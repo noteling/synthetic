@@ -805,6 +805,18 @@ class Store:
         "you your our its any all".split())
     MEMORY_ID = re.compile(r"memory-[0-9a-f]{0,32}")
     MEMORY_FIELDS = (("predicate", 3.0), ("subject", 2.0), ("value", 1.0), ("source", 0.5))
+    # #97 (Codex event-8613fcb4): fixed wording; it names only tools offered wherever memory_search is
+    # (floortools.READ_ONLY), so no roster_get.
+    MEMORY_EMPTY = ("No memory matched these words; this is not an empty memory (%d active). Your own name and role "
+                    "are your identity, and colleagues are in the roster (entities), not memories. Try fewer or "
+                    "other words, or no query for the newest.")
+    MEMORY_NONE = "No memory matched: this home holds no memories yet."
+    # #97 r1 (Codex event-b1e23bf1): an empty page with candidates also lists the newest few under "newest",
+    # capped at MEMORY_NEWEST, so the first result shows memory isn't empty. They are not matches.
+    MEMORY_NEWEST = 3
+    MEMORY_EMPTY_NEWEST = ("No memory matched these words; this is not an empty memory (%d active). The newest "
+                           "memories are listed under newest; they are not matches. Your own name and role are your "
+                           "identity, and colleagues are in the roster (entities), not memories.")
 
     @classmethod
     def _memory_terms(cls, text):
@@ -882,8 +894,36 @@ class Store:
             # skipped the ranked fill, whether a ranked match exists is looked up (no scoring, stops at the first).
             page = self._fit(out[:limit], *budget)
             capped = len(page) < len(out) or (unranked and self._ranked_match_exists(query, candidates, out))
-            return {"memories": page, "capped": capped}
+            result = {"memories": page, "capped": capped}
+            if not page:
+                # #97: an empty page says how many memories the home holds, so "nothing matched these words" is
+                # not read as "I have no memories". Non-empty pages are unchanged.
+                total = sum(1 for memory in self._all("memories")
+                            if include_superseded or not memory.get("superseded_by"))
+                result["active_total"] = total
+                if subjects is not None:
+                    result["subject_total"] = len(candidates)
+                result["empty"] = self.MEMORY_EMPTY % total if total else self.MEMORY_NONE
+                newest = self._newest_fit(candidates[:min(limit, self.MEMORY_NEWEST)], result, max_bytes)
+                if newest:
+                    result["newest"] = newest
+                    result["empty"] = self.MEMORY_EMPTY_NEWEST % total
+            return result
         return out[:limit]
+
+    def _newest_fit(self, items, result, max_bytes):
+        """#97 r1: the longest prefix of items (newest first) that keeps the whole result within max_bytes less the
+        page envelope once the longer empty text is in. Memories are never cut, so this may be empty."""
+        base = dict(result, newest=[], empty=self.MEMORY_EMPTY_NEWEST % result["active_total"])
+        room = max_bytes - self.PAGE_ENVELOPE - self._json_size(base)
+        kept, used = [], 0
+        for memory in items:
+            n = self._json_size(memory) + 2
+            if used + n > room:
+                break
+            kept.append(memory)
+            used += n
+        return kept
 
     MEMORY_INDEX_LIMIT = 300
     MEMORY_INDEX_BYTES = 24 * 1024
