@@ -127,6 +127,8 @@ class Meeting:
             self.room_from = out["line"]
             self.asks[ask_id] = dict(rev=rev, line=out["line"], state="open")
         turn = dict(id=ask_id, rev=rev, question=question)
+        if "purpose" in fields:   # #135: the session words a purpose-"sheet" ask as the sheet request (SHEET_ASK)
+            turn["purpose"] = fields["purpose"]
         if room:
             turn["room"] = room
         if sheet:

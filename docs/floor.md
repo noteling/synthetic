@@ -126,6 +126,10 @@ A `begin` line with `goal` (the human's brief for this meeting) runs the meeting
   `{"type": "sheet_withdrawn", "meeting"}` once, before that turn's answer or within 0.5 s, never after `end`. The
   reason stays in the journal. A Stand that sends no purpose never sees the line or an offer (an older Stand ends
   the meeting on a line type it doesn't know). The tool is listed in every meeting run, never in ordinary runs.
+- **Sheet ask (#135).** The turn for a `purpose: "sheet"` ask carries one fixed instruction before the question:
+  the voice may read sheet lines out as answers to other questions, so write only positive facts the records
+  support, no line saying something is absent, empty or zero, nothing about work when there is none on record, and
+  `NONE` if nothing is left. Every other ask's turn is unchanged. The text is the employee's own; Floor never edits it.
 - **Journal.** `HOME/meetings/<id>/journal.jsonl`, hash-chained, speaker class fixed by the line type.
   `text_mode: hash` stores only the size and sha256 of room words: a `heard` line's text and an `ask` line's
   question (C8). Panel notes and the employee's own answers are kept. The session itself still sees the question in
