@@ -35,6 +35,7 @@ FAILURE_SCAN = 50  # MTG F1: runs read to find FAILURE_WINDOW non-yielded ones
 YIELD_PREFIX = "yielded: meeting "
 PROVIDER_KEY = "provider_pause"  # #98 D4: capture_meta row, so a worker restart keeps the pause
 PROVIDER_RESET_SLACK = 120  # seconds after a parsed reset time (Codex Q3)
+AUTH_ESCALATE_SECONDS = 12 * 3600  # #138 R4: one more owner message if an auth pause lasts this long, then silence
 PROVIDER_RESET_MAX_AHEAD = 8 * 24 * 3600  # Codex Q3: a reset time later than this, or past, counts as unparsed
 
 
@@ -243,7 +244,7 @@ class Engine:
                     "unknown_cost_runs": usage["unknown_cost_runs"]}
         return None
 
-    # #98 D4: provider pause (quota / outage). One capture_meta row; every change is audited.
+    # #98 D4: provider pause (quota / outage; #138 auth). One capture_meta row; every change is audited.
     def _provider_pause_read(self, store):
         row = store.db.execute("SELECT v FROM capture_meta WHERE k=?", (PROVIDER_KEY,)).fetchone()
         if row is None:
@@ -309,13 +310,27 @@ class Engine:
                          updated_at=_iso(now), text=error.text)
             if first:
                 pause.update(run_id=run_id, since=_iso(now))
+            # #138 R3/R4: an auth pause needs a person. Tell the owner once when auth is first seen in this pause
+            # (also if the pause began as quota), and once more after AUTH_ESCALATE_SECONDS; never per try.
+            auth_tell = auth_escalate = False
+            if error.kind == "auth":
+                if not pause.get("auth_since"):
+                    pause["auth_since"] = _iso(now)
+                if not pause.get("auth_told"):
+                    pause["auth_told"] = auth_tell = True
+                auth_since = _parse_iso(pause.get("auth_since"))
+                if (not auth_tell and not pause.get("auth_escalated") and auth_since is not None
+                        and (now - auth_since).total_seconds() >= AUTH_ESCALATE_SECONDS):
+                    pause["auth_escalated"] = auth_escalate = True
             self._provider_pause_write(store, pause, "provider.paused",
                                        {"run_id": pause["run_id"], "last_run": run_id, "kind": error.kind,
                                         "attempts": attempts, "next_try_at": pause["next_try_at"]})
             public = self._provider_public(pause)
             self._last_pause = public
             sharedstatus.write(store, paused=public)  # Lookout's paused field is the primary signal (C2)
-            if first and self.limit_notify:
+            if self.limit_notify and (auth_tell or auth_escalate):
+                self._provider_auth_notice(store, pause, error, escalate=auth_escalate)
+            elif first and self.limit_notify:
                 body = ("Synthetics home %s: the model provider refused a session (%s; provider said: %s). New "
                         "sessions are paused; next try %s UTC, then it keeps retrying with backoff and resumes by "
                         "itself. No action needed. To try sooner: synthetics --home %s limit resume."
@@ -330,6 +345,32 @@ class Engine:
                 pass
         self.on_update(dict(public, type="provider_paused", last_run=run_id))
         return ProviderStep(failed)
+
+    def _provider_auth_notice(self, store, pause, error, escalate):
+        """#138 R3/R4 (Codex event-d19a3ecb): plain user terms first; the provider's text on one line marked as
+        quoted; the `limit resume` command only as an optional last line. Keys: the entry uses the pause's own
+        `provider-pause-<first run>` key when auth opened the pause (else `provider-auth-<first run>`); the one
+        escalation uses `provider-auth-escalate-<first run>`."""
+        quoted = " ".join((error.text or "no text").split()).replace('"', "'")
+        if escalate:
+            key = "provider-auth-escalate-%s" % pause["run_id"]
+            lead = ("Synthetics home %s: Claude sign-in on this Mac has still not been renewed after 12 hours "
+                    "(%s refused tries since %s UTC). Someone needs to sign in again. Work resumes by itself within an "
+                    "hour after that. No further reminders will be sent."
+                    % (self.home, pause.get("attempts"), pause.get("auth_since")))
+        else:
+            key = "provider-%s-%s" % ("pause" if pause.get("run_id") == pause.get("last_run") else "auth",
+                                      pause["run_id"])
+            lead = ("Synthetics home %s: Claude sign-in on this Mac has expired; someone needs to sign in again. "
+                    "Work resumes by itself within an hour after that." % self.home)
+        body = "\n".join([
+            lead,
+            'Provider said (quoted): "%s"' % quoted,
+            "Optional, to try at once after signing in: synthetics --home %s limit resume" % self.home])
+        try:
+            store.message_send(self.limit_notify, body, key=key)
+        except ValueError:
+            pass
 
     def _provider_resumed(self, store, run_id, outcome):
         """#98 D5: the first session that ends without a provider refusal (finished, or failed for its own reasons,
@@ -388,6 +429,11 @@ class Engine:
             store.message_send(self.limit_notify, body, key=key)
         except ValueError:
             pass  # Already queued under this key (content differed only in live spend).
+
+    def _auth_in_probation(self, error):
+        """#138 R5: is this an auth refusal while a runtime probation is undecided?"""
+        return (_provider_refused(error) and getattr(error, "kind", None) == "auth" and self.runtime is not None
+                and getattr(self.runtime, "probation", None) is not None)
 
     def _probation(self, store, run_id, error):
         try:
@@ -495,12 +541,16 @@ class Engine:
         except BaseException as error:
             if yielded.get("stopped") and isinstance(error, Exception):
                 return self._yielded_run(run["id"], error, yielded)
-            if _provider_refused(error):
+            # #138 R5: an auth refusal while a runtime probation is open decides it as failed (revert): the new
+            # settings may be what broke sign-in, and as a pause the probation would never be decided.
+            auth_probation = self._auth_in_probation(error)
+            if _provider_refused(error) and not auth_probation:
                 return self._provider_run(run["id"], error)
             # Tool effects may already exist. Failed input is retained for reconciliation.
             with Store(self.home) as store:
                 store.run_fail(run["id"], str(error) or type(error).__name__, cost=getattr(error, "cost", None))
-                if isinstance(error, Exception):  # a stop (KeyboardInterrupt) is no sign the provider is back
+                # a stop (KeyboardInterrupt) is no sign the provider is back; nor is a refused sign-in (R5)
+                if isinstance(error, Exception) and not auth_probation:
                     self._provider_resumed(store, run["id"], "failed")
                 sharedstatus.write(store, paused=self._last_pause)  # VIS: session ended (failed), idle
                 try:
