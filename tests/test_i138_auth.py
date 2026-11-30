@@ -122,7 +122,8 @@ class T3Serve(Base):
         self.assertEqual(len(entry), 1)
         body = entry[0]["body"]
         self.assertNotIn(NO_ACTION, body)
-        self.assertIn("Claude sign-in on this Mac has expired; someone needs to sign in again.", body)
+        self.assertIn("the Claude sign-in on this Mac has expired; all employees here are paused. Someone needs to "
+                      "sign in again.", body)  # #144 A1: host wording
         self.assertIn("Work resumes by itself within an hour after that.", body)
         lines = body.split("\n")
         self.assertEqual(len(lines), 3)
