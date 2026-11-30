@@ -31,6 +31,11 @@ IN_OPS = ("heard", "spoken", "note", "ask", "cancel", "confirm")
 TEXT_MAX = 8192
 QUESTION_MAX = 2048
 CORRECTION_OPS = ("note",)   # a panel correction journaled after an ask makes its answer stale (§4; L4: not floor_note)
+# #130: journal ops whose words reach the next ask's turn (room speech and panel notes; never the employee's own
+# spoken fragments, Codex ruling 2), with the same bounds as the restart tail.
+ROOM_LINE_OPS = ("heard", "note")
+ROOM_LINES = 40
+ROOM_TEXT = 400
 
 
 class LineError(ValueError):
@@ -58,6 +63,7 @@ class Meeting:
         self.asks = {}          # id -> {rev, line, state: open|cancelled|answered|stale}
         self.ended = False      # Stand said end (or EOF/cap): answers are journaled late, never emitted
         self.closed = False     # final end line written: nothing more is journaled
+        self.room_from = 0      # #130: journal lines before this index already went to an earlier ask's turn
 
     def _j(self, op, fields=None):
         return fj.append(self.home, self.id, op, fields, text_mode=self.text_mode)
@@ -107,10 +113,27 @@ class Meeting:
                 raise LineError("conflict", "ask id %s was already used" % ask_id)
             rev = _int(line.get("rev"), "rev")
             question = _str(line.get("question"), "question", QUESTION_MAX)
+            room = self._room_since_last_ask()
             out = self._j("ask", dict(id=ask_id, rev=rev, question=question))
+            self.room_from = out["line"]
             self.asks[ask_id] = dict(rev=rev, line=out["line"], state="open")
-        self.session.submit(dict(id=ask_id, rev=rev, question=question))
+        turn = dict(id=ask_id, rev=rev, question=question)
+        if room:
+            turn["room"] = room
+        self.session.submit(turn)
         return []
+
+    def _room_since_last_ask(self):
+        """#130: the heard and note lines journaled since the previous ask (caller holds the lock), oldest first,
+        newest ROOM_LINES kept, each cut to ROOM_TEXT characters. None when there were none. A heard line whose
+        words hash mode didn't keep is passed as text None. Returns {lines: [{op, text}], dropped: n}."""
+        picked = [l for l in fj.lines(self.home, self.id)[self.room_from:] if l.get("op") in ROOM_LINE_OPS]
+        if not picked:
+            return None
+        kept = picked[-ROOM_LINES:]
+        lines = [dict(op=l["op"], text=l["text"][:ROOM_TEXT] if isinstance(l.get("text"), str) else None)
+                 for l in kept]
+        return dict(lines=lines, dropped=len(picked) - len(kept))
 
     def commit(self, ask_id, text, work_id=None, due=None):
         return commit(self.home, self.id, ask_id, text, work_id=work_id, due=due, text_mode=self.text_mode)

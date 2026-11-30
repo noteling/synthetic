@@ -114,6 +114,9 @@ A `begin` line with `goal` (the human's brief for this meeting) runs the meeting
   (`floorsession.MeetingSession`) with `--tools ""` (no built-in tools) and `--allowedTools` limited to
   `floortools.MEETING_TOOLS`; its MCP server offers only those tools for a meeting run, in code (C5). Asks are
   answered one at a time, in order. Cancelling the ask in flight restarts the process with the journal tail.
+  Each ask's turn first quotes the `heard` lines and panel `note`s journaled since the previous ask (newest 40,
+  400 characters each, as unverified room speech; never the employee's own `spoken` lines; hash mode says the room
+  text wasn't kept), so a correction said in the room reaches the answer (#130).
 - **Journal.** `HOME/meetings/<id>/journal.jsonl`, hash-chained, speaker class fixed by the line type.
   `text_mode: hash` stores only the size and sha256 of room words: a `heard` line's text and an `ask` line's
   question (C8). Panel notes and the employee's own answers are kept. The session itself still sees the question in

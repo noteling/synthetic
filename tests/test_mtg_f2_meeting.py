@@ -34,7 +34,9 @@ class MeetingTest(unittest.TestCase):
     def test_answer_flow_and_speaker_classes(self):
         self.m.handle({"type": "heard", "seq": 1, "text": "When does Byline ship?"})
         self.m.handle({"type": "ask", "id": "a1", "rev": 1, "question": "Byline ship date?"})
-        self.assertEqual(self.session.turns, [{"id": "a1", "rev": 1, "question": "Byline ship date?"}])
+        self.assertEqual(self.session.turns, [{"id": "a1", "rev": 1, "question": "Byline ship date?",   # #130: room
+                                               "room": {"lines": [{"op": "heard", "text": "When does Byline ship?"}],
+                                                        "dropped": 0}}])
         out = self.m.finish("a1", "It's in review.")
         self.assertEqual(out, [{"type": "answer", "id": "a1", "rev": 1, "text": "It's in review.", "commitments": []}])
         self.m.handle({"type": "spoken", "seq": 2, "text": "It's in review.", "played": True})
