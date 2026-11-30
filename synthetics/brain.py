@@ -7,6 +7,7 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 import uuid
 from dataclasses import dataclass
 from typing import Any, Dict, Optional, Protocol
@@ -83,12 +84,13 @@ class BrainError(RuntimeError):
 
 class ProviderUnavailable(BrainError):
     """#98: the provider refused the session for quota or (untested) outage reasons;
-    #138: or because the executor's sign-in was rejected (auth, Claude only).
+    #138: or because the executor's sign-in was rejected (auth, Claude only);
+    #142: or the CLI reported computer_slept and the engine measured the host asleep (slept, Claude only).
 
     Not a verdict on the session's settings or work: the engine pauses and retries
     instead of counting it as a failure (for auth it also says a person is needed,
     and an auth refusal during a runtime probation fails that probation). kind is
-    "quota", "outage" or "auth"; text is the
+    "quota", "outage", "auth" or "slept"; slept_s is the measured sleep (slept only); text is the
     provider's own message bounded to TEXT_LIMIT UTF-8 bytes; reset_at is a UTC ISO
     time parsed from the text, or None.
     """
@@ -96,9 +98,10 @@ class ProviderUnavailable(BrainError):
     TEXT_LIMIT = 300  # bytes, cut at a UTF-8 boundary (Rowan n2; the E4 rule)
 
     def __init__(self, message="", cost=None, kind="quota", status=None, api_error=None,
-                 api_error_type=None, text="", reset_at=None):
+                 api_error_type=None, text="", reset_at=None, slept_s=None):
         super().__init__(message, cost=cost)
         self.kind = kind
+        self.slept_s = slept_s
         self.status = status
         self.api_error = api_error
         self.api_error_type = api_error_type
@@ -107,8 +110,11 @@ class ProviderUnavailable(BrainError):
 
     def provider(self):
         """IDs, ints and short strings only: the run's provider field."""
-        return {"kind": self.kind, "status": self.status, "api_error": self.api_error,
-                "reset_at": self.reset_at}
+        value = {"kind": self.kind, "status": self.status, "api_error": self.api_error,
+                 "reset_at": self.reset_at}
+        if self.slept_s is not None:  # #142 R3: only on a slept refusal
+            value["slept_s"] = int(self.slept_s)
+        return value
 
 
 def cut_utf8(text, limit):
@@ -155,12 +161,38 @@ def parse_reset_hint(text, now=None):
     return candidate.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def classify_provider(raw, now=None):
+SLEPT_MIN_SECONDS = 30  # #142 R2 / Codex Q1: measured sleep needed before computer_slept is believed
+
+
+def default_clocks():
+    """#142 R2 / Codex C1: (awake, boot) seconds read by name: CLOCK_UPTIME_RAW stops while the Mac sleeps,
+    CLOCK_MONOTONIC keeps counting. Never time.monotonic(), whose clock differs by platform and version. Either
+    constant missing (any host but macOS) -> None, and a computer_slept claim stays an ordinary failure (Q5)."""
+    awake_id = getattr(time, "CLOCK_UPTIME_RAW", None)
+    boot_id = getattr(time, "CLOCK_MONOTONIC", None)
+    if awake_id is None or boot_id is None:
+        return None
+    return (time.clock_gettime(awake_id), time.clock_gettime(boot_id))
+
+
+def measured_sleep(before, after):
+    """Seconds the host slept between two default_clocks() readings: the boot clock's advance minus the awake
+    clock's. Any reading missing or malformed -> None."""
+    try:
+        (awake0, boot0), (awake1, boot1) = before, after
+        return float((boot1 - boot0) - (awake1 - awake0))
+    except (TypeError, ValueError):
+        return None
+
+
+def classify_provider(raw, now=None, slept_s=None):
     """#98 D1: a ProviderUnavailable for a Claude result whose terminal_reason is
     api_error with auth (#138: 401 / authentication_error, checked first; UNTESTED:
     synthetic sample only), quota (429 / rate_limit_error / usage_limit_reached) or
     outage (529 / overloaded_error; UNTESTED: no observed sample, synthetic fixture
-    only) fields; otherwise None, and the caller keeps today's path. 403 /
+    only) fields; #142: api_error computer_slept is slept only when the engine measured slept_s >=
+    SLEPT_MIN_SECONDS of host sleep (checked last; UNTESTED against a real sleep: synthetic sample only, no
+    status or type on the observed results); otherwise None, and the caller keeps today's path. 403 /
     permission_error stay failures. Never looks at num_turns, duration, stderr or
     the result text when classifying."""
     if not isinstance(raw, dict) or raw.get("terminal_reason") != "api_error":
@@ -175,6 +207,9 @@ def classify_provider(raw, now=None):
         kind = "quota"
     elif status == 529 or etype == "overloaded_error":
         kind = "outage"  # untested: classified on documented fields, no sample on this host
+    elif (api_error == "computer_slept" and isinstance(slept_s, (int, float)) and not isinstance(slept_s, bool)
+          and slept_s >= SLEPT_MIN_SECONDS):
+        kind = "slept"  # #142 R1/R2: the CLI's word AND the engine's own measurement; else an ordinary failure
     else:
         return None
     text = raw.get("result") if isinstance(raw.get("result"), str) else ""
@@ -183,7 +218,8 @@ def classify_provider(raw, now=None):
     label = "/".join(str(part) for part in (api_error, status) if part is not None) or (etype or "api_error")
     message = "provider_unavailable %s (%s): %s" % (kind, label, text or "no provider text")
     return ProviderUnavailable(message, cost=_cost_of(raw), kind=kind, status=status, api_error=api_error,
-                               api_error_type=etype, text=text, reset_at=reset_at)
+                               api_error_type=etype, text=text, reset_at=reset_at,
+                               slept_s=int(slept_s) if kind == "slept" else None)
 
 
 def _cost_of(raw):
@@ -283,6 +319,14 @@ class ClaudeBrain:
         self.budget = float(budget)
         if self.timeout <= 0 or self.budget <= 0:
             raise ValueError("The session timeout and budget must be positive.")
+        self.clocks = default_clocks  # #142 R2: tests inject fakes
+
+    def _clock_reading(self):
+        """default_clocks(), or None if it fails: a broken clock must never break a session (fails closed)."""
+        try:
+            return self.clocks()
+        except Exception:  # noqa: BLE001
+            return None
 
     def command(self, run_id=None, grants=None, profile=CURRENT):
         package_root = str(Path(__file__).resolve().parent.parent)
@@ -456,12 +500,14 @@ class ClaudeBrain:
         ))
         profile = recorded_profile(run)
         command = self.command(run.get("id"), context.get("access_grants"), profile)
+        before = self._clock_reading()  # #142 R2: just before spawning the CLI
         if self.stream_output:
             process = self._run_stream(command, workspace, environment, user_message, output_path, error_path,
                                        records / (record_id + ".stream.jsonl"))
         else:
             process = self._run_json(command, workspace, environment, user_message, output_path, error_path)
-        return self._result(process, output_path, error_path)
+        slept_s = measured_sleep(before, self._clock_reading())
+        return self._result(process, output_path, error_path, slept_s=slept_s)
 
     @staticmethod
     def _drain(stream, reducer):
@@ -572,12 +618,12 @@ class ClaudeBrain:
                 self._stop_group(process)
         return process
 
-    def _result(self, process, output_path, error_path):
+    def _result(self, process, output_path, error_path, slept_s=None):
         stderr = error_path.read_text(encoding="utf-8", errors="replace")
         if len(stderr) > 16000:
             error_path.write_text(stderr[-16000:], encoding="utf-8")
         try:  # #98 D1: claude.json before the exit status; absent/invalid falls through unchanged (C1)
-            unavailable = classify_provider(json.loads(output_path.read_text(encoding="utf-8")))
+            unavailable = classify_provider(json.loads(output_path.read_text(encoding="utf-8")), slept_s=slept_s)
         except (ValueError, OSError):
             unavailable = None
         if unavailable is not None:

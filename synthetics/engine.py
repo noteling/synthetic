@@ -35,6 +35,8 @@ FAILURE_SCAN = 50  # MTG F1: runs read to find FAILURE_WINDOW non-yielded ones
 YIELD_PREFIX = "yielded: meeting "
 PROVIDER_KEY = "provider_pause"  # #98 D4: capture_meta row, so a worker restart keeps the pause
 PROVIDER_RESET_SLACK = 120  # seconds after a parsed reset time (Codex Q3)
+SLEPT_KIND = "slept"  # #142: the host slept mid-session (measured); Lookout reason host_slept, no owner message
+PROVIDER_REASONS = ("provider_unavailable", "host_slept")  # #142 Q3: both are the provider pause row
 AUTH_ESCALATE_SECONDS = 12 * 3600  # #138 R4: one more owner message if an auth pause lasts this long, then silence
 PROVIDER_RESET_MAX_AHEAD = 8 * 24 * 3600  # Codex Q3: a reset time later than this, or past, counts as unparsed
 
@@ -187,6 +189,7 @@ class Engine:
         self.limit_allow = frozenset(limit_allow or ())
         self.failure_pause = None  # latest failed run id when serve started in a failure streak
         self.provider_backoff = (300, 600, 1200, 2400, 3600)  # #98 D4 / Codex Q3: seconds, last one is the cap
+        self.slept_backoff = (60, 300, 900, 1800, 3600)  # #142 R4 / Codex Q2: first retry 1 min after the wake
         self._last_pause = None
         self.runtime = runtime  # M19 runtime.Controller, or None for a fixed argv configuration
         self.retention = {"keep_days": 30.0, "max_mb": 200.0}  # E4 runs/ retention (runtime.json runs_keep_days/_max_mb)
@@ -266,7 +269,8 @@ class Engine:
 
     @staticmethod
     def _provider_public(pause):
-        return {"reason": "provider_unavailable", "kind": pause.get("kind"), "run_id": pause.get("run_id"),
+        reason = "host_slept" if pause.get("kind") == SLEPT_KIND else "provider_unavailable"  # #142 Q3
+        return {"reason": reason, "kind": pause.get("kind"), "run_id": pause.get("run_id"),
                 "next_try_at": pause.get("next_try_at"), "attempts": pause.get("attempts")}
 
     def _provider_pause_state(self, store, override):
@@ -297,17 +301,29 @@ class Engine:
     def _provider_run(self, run_id, error):
         """#98 D3/D4/D5: the provider refused the session. The run is failed with its cause visible but is no
         verdict: no routine quarantine, no probation decision, no failure-streak or serve count. Inputs stay pending
-        and replay after the pause (at-least-once). The owner hears once on entering and once on leaving."""
+        and replay after the pause (at-least-once). The owner hears once on entering and once on leaving; #142: a
+        measured host sleep (kind slept) is told nobody and only shows on Lookout (reason host_slept)."""
         with Store(self.home) as store:
             failed = store.run_fail(run_id, str(error) or type(error).__name__, cost=getattr(error, "cost", None),
                                     provider=error.provider())
             now = _now()
             pause = self._provider_pause_read(store)
             first = pause is None
+            was_slept = not first and pause.get("kind") == SLEPT_KIND
             attempts = 1 if first else int(pause.get("attempts") or 0) + 1
-            next_try = self._provider_next_try(now, attempts, error.reset_at)
-            pause = dict(pause or {}, kind=error.kind, last_run=run_id, attempts=attempts, next_try_at=_iso(next_try),
-                         updated_at=_iso(now), text=error.text)
+            if error.kind == SLEPT_KIND and not first and not was_slept:
+                # #142 R4: a slept try inside a quota/outage/auth pause is one more try on that pause's own
+                # schedule; its kind, text, auth fields and messages stay as they are.
+                next_try = self._provider_next_try(now, attempts, None)
+                pause = dict(pause, last_run=run_id, attempts=attempts, next_try_at=_iso(next_try),
+                             updated_at=_iso(now))
+            else:
+                if error.kind == SLEPT_KIND:  # #142 R4: its own short schedule, 1 min then up to 1 h
+                    next_try = now + timedelta(seconds=self.slept_backoff[min(attempts, len(self.slept_backoff)) - 1])
+                else:
+                    next_try = self._provider_next_try(now, attempts, error.reset_at)
+                pause = dict(pause or {}, kind=error.kind, last_run=run_id, attempts=attempts,
+                             next_try_at=_iso(next_try), updated_at=_iso(now), text=error.text)
             if first:
                 pause.update(run_id=run_id, since=_iso(now))
             # #138 R3/R4: an auth pause needs a person. Tell the owner once when auth is first seen in this pause
@@ -324,13 +340,15 @@ class Engine:
                     pause["auth_escalated"] = auth_escalate = True
             self._provider_pause_write(store, pause, "provider.paused",
                                        {"run_id": pause["run_id"], "last_run": run_id, "kind": error.kind,
-                                        "attempts": attempts, "next_try_at": pause["next_try_at"]})
+                                        "attempts": attempts, "next_try_at": pause["next_try_at"],
+                                        "slept_s": getattr(error, "slept_s", None)})
             public = self._provider_public(pause)
             self._last_pause = public
             sharedstatus.write(store, paused=public)  # Lookout's paused field is the primary signal (C2)
             if self.limit_notify and (auth_tell or auth_escalate):
                 self._provider_auth_notice(store, pause, error, escalate=auth_escalate)
-            elif first and self.limit_notify:
+            elif (first or was_slept) and error.kind != SLEPT_KIND and self.limit_notify:
+                # #142 R5: a slept pause sends nothing; a real refusal after one is still told once
                 body = ("Synthetics home %s: the model provider refused a session (%s; provider said: %s). New "
                         "sessions are paused; next try %s UTC, then it keeps retrying with backoff and resumes by "
                         "itself. No action needed. To try sooner: synthetics --home %s limit resume."
@@ -383,7 +401,7 @@ class Engine:
             self._provider_pause_write(store, None, "provider.resumed",
                                        {"run_id": pause.get("run_id"), "accepted_run": run_id, "outcome": outcome,
                                         "attempts": pause.get("attempts")})
-            if self.limit_notify:
+            if self.limit_notify and pause.get("kind") != SLEPT_KIND:  # #142 R5: a slept-only pause ends silently
                 if outcome == "finished":
                     body = ("Synthetics home %s: the model provider accepted sessions again at %s after %s refused "
                             "session(s) (first %s); first accepted session %s (finished)."
@@ -413,7 +431,7 @@ class Engine:
             self._last_pause = pause
             self.on_update(dict(pause, type="paused"))
             sharedstatus.write(store, paused=pause)  # VIS C1: Lookout shows the pause
-        if not self.limit_notify or pause["reason"] == "provider_unavailable":
+        if not self.limit_notify or pause["reason"] in PROVIDER_REASONS:
             return  # #98 D5: the provider pause's one message is sent when it begins (_provider_run)
         if pause["reason"] == "daily_limit":
             key = "daily-soft-limit-%s-%s" % (pause["day"], pause["limit_usd"])
@@ -495,7 +513,7 @@ class Engine:
                     allowed = [e["id"] for e in store.event_pending_select(
                         lambda e: not store.admission_held(e) and self._admissible_during_limit(e, humans_cfg))]
                 if not allowed:
-                    return PROVIDER_IDLE if pause["reason"] == "provider_unavailable" else None
+                    return PROVIDER_IDLE if pause["reason"] in PROVIDER_REASONS else None
                 try:
                     run = store.run_begin(event_ids=allowed, **self._run_executor())
                 except WorkerHeld:
