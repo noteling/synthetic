@@ -12,7 +12,7 @@ import os
 import re
 import sys
 
-from . import boundedreads, ledgerline, sharedstatus
+from . import boundedreads, ledgerline, sharedstatus, worklist
 from .store import Store
 
 
@@ -109,7 +109,16 @@ TOOLS = [
         "publish": text_property("Optional: project whose Board backlog shows this work (you need a post grant). Published title, status, waiting_for, evidence refs and priority are visible to that project; description and note never are. \"\" unpublishes. Published or not, the title, status, priority, waiting_for and wake_at of every open work (not done or cancelled) also appear on the host's local Lookout status page (synthetics web); keep private details in the description or note."),
         "origin": {"type": "string", "enum": ["self", "assigned"], "description": "Optional: whether you found this work yourself or it was assigned."},
     }),
-    tool("work_list", "Inspect ongoing or completed work.", {"status": text_property()}),
+    tool("work_list", "Inspect work as trimmed rows, at most max_bytes per page. Default: open work (ready, waiting) in "
+         "engine order; closed_count says how many are done or cancelled. status done, cancelled or all gives closed rows, "
+         "newest change first (all: open first). title, waiting_for, description and note are cut to 300 characters "
+         "(<field>_len, <field>_truncated); evidence is counted, not listed. work_get is the full read. While next_cursor "
+         "is not null, pass it as cursor for the next rows.", {
+        "status": {"type": "string", "enum": list(worklist.STATUSES), "description": "Default open."},
+        "cursor": text_property("next_cursor of the previous page; not together with status. Refused once any listed "
+                                "work has changed: then start again without it."),
+        "max_bytes": {"type": "integer", "minimum": 1024, "maximum": 32000},
+    }),
     tool("work_get", "Read one assignment and its latest state. shared_with (present only when shared) lists, per linked question, your other waiting works that share it.", {"id": text_property()}, ["id"]),
     tool("floor_accept", "MTG Floor F3: turn ONE promise you issued in a meeting (a cid from the meeting's wrap event, field issued) into work. The only way to record a meeting promise as work: it copies the promise text verbatim (you choose only title and priority), sets origin meeting, cites the wrap event and journal line, and is refused unless the meeting has ended, its journal chain matches the wrap head, and the human did not decline it on the panel. Repeating it for the same cid returns the same work. A promise without a cid is not accepted here: ask the human (question_ask) before recording it.", {
         "meeting": text_property("The meeting ID from the wrap event."),
@@ -314,6 +323,8 @@ class Server:
                 value = floortools.call(self.store.home, self.meeting, name, arguments, text_mode=self.text_mode)
             elif name in boundedreads.NAMES:
                 value = boundedreads.page(self.store, name, arguments, self._yield_notice())
+            elif name in worklist.NAMES:
+                value = worklist.page(self.store, arguments, self._yield_notice())  # #64: the notice counts in the bound
             else:
                 method = getattr(self.store, name)
                 arguments = self._compact_defaults(name, arguments)
@@ -326,7 +337,7 @@ class Server:
         if self.store.resolved and isinstance(value, dict):
             # Backlog 24 (K6): show the full IDs short prefixes were expanded to.
             value = dict(value, resolved=dict(self.store.resolved))
-        if isinstance(value, dict) and name not in boundedreads.NAMES:
+        if isinstance(value, dict) and name not in boundedreads.NAMES and name not in worklist.NAMES:
             notice = self._yield_notice() if early is self._NO_VALUE else early
             if notice is not None:
                 value = dict(value, **{"yield": notice})  # MTG F1 (C2): before the receipt, so it records it

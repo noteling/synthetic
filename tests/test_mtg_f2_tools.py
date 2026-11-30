@@ -95,7 +95,7 @@ class ServerAllowListTest(unittest.TestCase):
         self.meeting.handle({"type": "ask", "id": "a1", "rev": 0, "question": "q"})
         out = self.server.call("floor_commit", {"ask": "a1", "text": "I'll send it Friday"})
         self.assertEqual(out["meeting"], "m1")
-        self.assertIsInstance(self.server.call("work_list", {}), list)
+        self.assertEqual(self.server.call("work_list", {})["kind"], "work_list")  # #64: a bounded page now
 
     def test_ordinary_run_never_sees_floor_tools(self):
         from synthetics.store import Store
