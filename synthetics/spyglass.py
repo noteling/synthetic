@@ -214,13 +214,13 @@ class ChromeReader:
 
     def _launch(self, url, resolver_rules, proxy_bypass):
         profile = tempfile.mkdtemp(prefix="spyglass-")
-        os.chmod(profile, 0o700)
-        os.mkdir(os.path.join(profile, "Default"), 0o700)
-        with open(os.path.join(profile, "Default", "Preferences"), "w", encoding="utf-8") as prefs:
-            json.dump(WEBRTC_PREFS, prefs)
-        dead = socket.socket(socket.AF_INET, socket.SOCK_STREAM)   # bound, never listening: connects are refused
-        process = None
-        try:
+        dead = process = None
+        try:   # everything after mkdtemp: a raise in setup still removes the fresh profile
+            os.chmod(profile, 0o700)
+            os.mkdir(os.path.join(profile, "Default"), 0o700)
+            with open(os.path.join(profile, "Default", "Preferences"), "w", encoding="utf-8") as prefs:
+                json.dump(WEBRTC_PREFS, prefs)
+            dead = socket.socket(socket.AF_INET, socket.SOCK_STREAM)   # bound, never listening: connects are refused
             dead.bind(("127.0.0.1", 0))
             args = [self.chrome, "--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check",
                     "--disable-extensions", "--disable-sync", "--use-mock-keychain", "--password-store=basic",
@@ -251,7 +251,8 @@ class ChromeReader:
             text = out.decode("utf-8", "replace") if isinstance(out, bytes) else (out or "")
             return text, process.pid
         finally:
-            dead.close()
+            if dead is not None:
+                dead.close()
             shutil.rmtree(profile, ignore_errors=True)
 
 

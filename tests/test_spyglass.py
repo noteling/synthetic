@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from synthetics import spyglass
 from synthetics.mcp import METHODS, MUTATIONS, Server, offered
@@ -314,6 +315,38 @@ class ChromeReaderTest(unittest.TestCase):
         with self.assertRaises(spyglass.PageError):
             self.reader(hang=True, pid=0)("http://example.test/", "r", "b")
         self.assertEqual(self.kills, [])
+
+    def _setup_raises(self, target, effect, exc=None):
+        exc = exc or effect
+        made = []
+        real = tempfile.mkdtemp
+
+        def mkdtemp(*a, **kw):
+            made.append(real(*a, dir=self.tmp.name, **kw))
+            return made[-1]
+
+        with mock.patch.object(spyglass.tempfile, "mkdtemp", mkdtemp), mock.patch(target, side_effect=effect):
+            with self.assertRaises(type(exc)):
+                self.reader()("http://example.test/", "r", "b")
+        self.assertEqual(len(made), 1)
+        self.assertFalse(os.path.exists(made[0]))   # the fresh profile never outlives a setup failure
+        self.assertEqual(self.procs, [])
+
+    def test_prefs_write_failure_removes_profile(self):
+        self._setup_raises("synthetics.spyglass.json.dump", OSError(28, "No space left on device"))
+
+    def test_default_dir_failure_removes_profile(self):
+        real, err = os.mkdir, OSError(13, "Permission denied")
+
+        def mkdir(path, *a, **kw):   # os is shared with tempfile, so only the Default dir fails
+            if os.path.basename(path) == "Default":
+                raise err
+            return real(path, *a, **kw)
+
+        self._setup_raises("synthetics.spyglass.os.mkdir", mkdir, err)
+
+    def test_socket_failure_removes_profile(self):
+        self._setup_raises("synthetics.spyglass.socket.socket", OSError(24, "Too many open files"))
 
     def test_chrome_missing(self):
         os.unlink(self.chrome)
