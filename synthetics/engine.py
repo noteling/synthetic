@@ -509,6 +509,16 @@ class Engine:
         except ValueError:
             pass  # Already queued under this key (content differed only in live spend).
 
+    def _retire_stop_notices(self, store, run_id):
+        """#140 R4: a session starting means the worker serves again, so its own stop/pause notices that no adapter
+        ever claimed are stale. Never blocks the session; a failure stays visible as an update."""
+        try:
+            dropped = store.outbox_retire_stop_notices("worker serving again (session %s started)" % run_id)
+            if dropped:
+                self.on_update({"type": "stop_notices_dropped", "run_id": run_id, "messages": dropped})
+        except Exception as problem:  # noqa: BLE001 - the notice stays queued, as before #140
+            self.on_update({"type": "stop_notices_error", "run_id": run_id, "error": type(problem).__name__})
+
     def _auth_in_probation(self, error):
         """#138 R5: is this an auth refusal while a runtime probation is undecided?"""
         return (_provider_refused(error) and getattr(error, "kind", None) == "auth" and self.runtime is not None
@@ -579,6 +589,7 @@ class Engine:
                     run = store.run_begin(event_ids=allowed, **self._run_executor())
                 except WorkerHeld:
                     return None
+            self._retire_stop_notices(store, run["id"])
         yielded = {}
         try:
             with Store(self.home) as store:

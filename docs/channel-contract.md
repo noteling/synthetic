@@ -277,6 +277,7 @@ Delivery state is kept per message × channel:
 pending → claimed → delivered | failed
                   ↘ uncertain → (reconcile) delivered | pending
 failed (retryable) → pending after 60 s, attempt + 1
+pending | uncertain | failed | expired claim → (operator drop) failed, never sent (#140)
 ```
 
 - `channel pending [--limit N]` (default 50, max 200) lists messages routed to
@@ -299,6 +300,24 @@ failed (retryable) → pending after 60 s, attempt + 1
   them; `channel reconcile --message ID --outcome delivered|failed [--receipt R]
   [--note N] [--by WHO]` is the only way out. `failed` returns the message to
   pending as a recorded decision. Reconcile also re-opens a final `failed`.
+- **Never send (#140).** When the operator has verified a message was not
+  delivered and it must not be sent (a stale "worker stopped" notice, say), the
+  operator runs `synthetics home drop ID --reason R [--by WHO]`. Every channel
+  state that is not final becomes `failed` ("dropped by the operator: R"), the
+  message is `dropped` and no channel lists or claims it again. Refused when any
+  channel recorded `delivered`, when it is already dropped, or while a claim
+  lease is live (wait for the ack, or for the lease to expire into `uncertain`).
+  Only the operator drops: not an employee session, not a channel key.
+  Reconcile refuses a dropped message. `outbox_list` shows it as `delivery`
+  `failed` with `dropped: {by, at, reason}` (the message keeps a `drops` list; a
+  message held after a restore keeps `hold_history`, docs/satchel.md), and it
+  leaves `outbox_stuck`.
+- **Stale stop notices (#140).** When a session starts, the worker drops its own
+  `worker-stop-*` and `worker-failure-pause-*` messages that are still pending
+  and were never claimed (by `worker`, reason "worker serving again"): the
+  worker is back, so the notice is stale. A notice that was claimed, acked or is
+  uncertain may have reached someone and stays for the operator. One
+  `message.dropped` audit row each; no new message.
 - Once any channel records `delivered`, the message leaves every channel's
   pending list. A late ack from another channel is recorded, not a conflict.
   `outbox_list` shows the overall `delivery` state and `channel_states`.

@@ -1497,6 +1497,8 @@ class Store:
         items = []
         for message in self._all("messages"):
             message["delivery"] = self.delivery_summary(message)
+            if message.get("dropped"):
+                message["dropped"] = self.drop_record(message)  # #140 Q4: who dropped it, when, why
             if status is None or message["delivery"] == status:
                 items.append(message)
         if limit is not None:
@@ -2171,7 +2173,7 @@ class Store:
                 raise ChannelError("invalid_state", "Message %s is held (%s); the operator releases or drops it."
                                    % (message["id"], message["held"].get("reason")))
             if message.get("dropped"):
-                raise ChannelError("invalid_state", "Message %s was dropped after a restore." % message["id"])
+                raise ChannelError("invalid_state", "Message %s was dropped by the operator." % message["id"])
             if self.delivery_summary(message) == "delivered" or state["state"] != "pending":
                 raise ChannelError("invalid_state", "Message %s is %s on channel %s, not pending." % (
                     message["id"], "delivered" if self.delivery_summary(message) == "delivered" else state["state"],
@@ -2235,6 +2237,9 @@ class Store:
         with self._tx():
             channel, now = self._begin(credential, None)
             message = self._routed_message(channel, message_id)
+            if message.get("dropped"):  # #140 R3: never "returned to pending" on a message nobody will send
+                raise ChannelError("invalid_state", "Message %s was dropped by the operator; it is never sent and "
+                                                    "cannot be reconciled." % message["id"])
             state = self._chan_state(message, channel["id"])
             last = state.get("reconciled") or {}
             expected = "delivered" if outcome == "delivered" else "pending"
@@ -2318,8 +2323,77 @@ class Store:
         return self._unhold(message_id, by, None)
 
     def outbox_drop(self, message_id, by, reason):
-        """Drop a held message: every channel not final records failed with the reason; nothing is sent."""
+        """Drop a message: every channel not final records failed with the reason; nothing is sent, ever.
+        Held (Satchel P2): as before, recorded in hold_history. Not held (#140): the operator's honest exit from
+        uncertain (or a pending message nobody should get), recorded in `drops`; refused when any channel
+        delivered it, when it is already dropped, or while an adapter holds a live claim lease."""
         return self._unhold(message_id, by, _text(reason, "reason"))
+
+    def _drop_unheld(self, message, by, reason, now):
+        """#140 C1: called inside the caller's _tx with the message read in that same transaction, so a claim
+        cannot land between these checks and the state change."""
+        states = message.get("channel_states") or {}
+        if message.get("dropped"):
+            raise ValueError("Message %s is already dropped." % message["id"])
+        delivered = sorted(name for name, state in states.items() if state.get("state") == "delivered")
+        if delivered or self.delivery_summary(message) == "delivered":
+            raise ValueError("Message %s was delivered on channel %s; it cannot be dropped."
+                             % (message["id"], ", ".join(delivered) or "(legacy ack)"))
+        live = sorted(name for name, state in states.items()
+                      if state.get("state") == "claimed" and state.get("lease_until", "") > now)
+        if live:
+            raise ValueError("Message %s is claimed on channel %s until %s (an adapter may be sending it); "
+                             "drop it after the adapter acks or the lease expires."
+                             % (message["id"], ", ".join(live), max(states[n]["lease_until"] for n in live)))
+        record = dict(by=by, at=now, reason=reason,
+                      from_states={name: state.get("state") for name, state in states.items()})
+        for state in states.values():
+            if state.get("state") not in FINAL_STATES:
+                state.update(state="failed", updated_at=now, reason="dropped by the operator: " + reason)
+                for key in ("lease_until", "claimed_at", "retry_after"):
+                    state.pop(key, None)
+        message["dropped"] = True
+        message.setdefault("drops", []).append(record)
+        return self._save("messages", message, "message.dropped")
+
+    @staticmethod
+    def drop_record(message):
+        """#140 Q4: {by, at, reason} of a dropped message (either list), else None."""
+        if not message.get("dropped"):
+            return None
+        if message.get("drops"):
+            last = message["drops"][-1]
+            return dict(by=last.get("by"), at=last.get("at"), reason=last.get("reason"))
+        for item in reversed(message.get("hold_history") or []):
+            if item.get("outcome") == "dropped":
+                return dict(by=item.get("released_by"), at=item.get("released_at"), reason=item.get("drop_reason"))
+        return dict(by=None, at=None, reason=None)
+
+    STOP_NOTICE_PREFIXES = ("worker-stop-", "worker-failure-pause-")
+
+    def outbox_retire_stop_notices(self, reason):
+        """#140 R4: when the worker serves again, its own stop/pause notices that are still pending and were never
+        claimed are stale; drop them (one message.dropped audit line each, no new message). A notice that was
+        claimed, acked or is uncertain may have reached someone and stays for the operator. Engine-only."""
+        if self.run_id is not None:
+            raise ValueError("Only the worker or an operator may retire stop notices.")
+        reason = _text(reason, "reason")
+        dropped = []
+        with self._tx():
+            rows = self.db.execute("SELECT key, record_id FROM idempotency WHERE namespace='message'").fetchall()
+            now = timestamp()
+            for row in rows:
+                if not row["key"].startswith(self.STOP_NOTICE_PREFIXES):
+                    continue
+                message = self._find("messages", row["record_id"])
+                if message is None or message.get("held") or message.get("dropped") or message.get("deliveries"):
+                    continue
+                states = (message.get("channel_states") or {}).values()
+                if any(s.get("state") != "pending" or s.get("attempt") or s.get("claimed_at") for s in states):
+                    continue
+                self._drop_unheld(message, "worker", reason, now)
+                dropped.append(message["id"])
+        return dropped
 
     def _unhold(self, message_id, by, drop_reason):
         if self.run_id is not None:
@@ -2330,6 +2404,8 @@ class Store:
             if message is None:
                 raise ValueError("No message %s." % message_id)
             if not message.get("held"):
+                if drop_reason:  # #140: the operator's "never send this" for a message that isn't held
+                    return self._drop_unheld(message, by, drop_reason, timestamp())
                 raise ValueError("Message %s is not held." % message["id"])
             now = timestamp()
             record = dict(message.pop("held"), released_at=now, released_by=by,

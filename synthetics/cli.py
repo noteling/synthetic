@@ -873,7 +873,7 @@ def parser():
     hrel = homes_.add_parser("release", help="release a held message so adapters may deliver it")
     hrel.add_argument("id")
     hrel.add_argument("--by", help="default: humans.json default_human")
-    hdrop = homes_.add_parser("drop", help="drop a held message: it is never sent (recorded failed)")
+    hdrop = homes_.add_parser("drop", help="never send this message (held, or not held and delivered nowhere; #140): recorded failed")
     hdrop.add_argument("id")
     hdrop.add_argument("--reason", required=True)
     hdrop.add_argument("--by", help="default: humans.json default_human")
