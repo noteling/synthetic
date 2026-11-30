@@ -1,9 +1,11 @@
+from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 import tempfile
 import unittest
 
-from scripts.experiment_replay import TASK, _sanitize, default_rewrites, initialize, manager_case
+from scripts.experiment_replay import (INITIAL_EVENT, NEXT_REVIEW, TASK, _sanitize, default_rewrites,
+                                       initialize, manager_case)
 from synthetics.store import Store
 
 
@@ -38,9 +40,9 @@ class ReplayPreparationTests(unittest.TestCase):
         self.review.write_text("# Original review\n\nInitial published gaps.\n\n## Discovery observation: 2026-11-15\nSECRET_VERDICT\n")
         self.output = self.base / "replay"
 
-    def prepare(self):
+    def prepare(self, now=None):
         return initialize(self.output, self.source, self.fieldstone, self.review,
-                          default_rewrites("/Users/someone/projects/synthetics"))
+                          default_rewrites("/Users/someone/projects/synthetics"), now=now)
 
     def test_pair_has_identical_common_material_and_no_later_feedback(self):
         protocol = self.prepare()
@@ -72,13 +74,30 @@ class ReplayPreparationTests(unittest.TestCase):
             diagnosis = next(item for item in work if item["priority"] == 100)
             standing = next(item for item in work if item["status"] == "waiting")
             self.assertEqual(diagnosis["description"], TASK)
-            self.assertTrue(standing["wake_at"].startswith("2026-11-22T20:00:00"))
+            wake = datetime.fromisoformat(standing["wake_at"].replace("Z", "+00:00"))
+            self.assertGreater(wake, datetime.now(timezone.utc))
+            self.assertLessEqual(wake, datetime.now(timezone.utc) + timedelta(days=8))
+            # The original episode date survives only as history.
+            self.assertIn("standing review was due 2026-11-22T20:00:00Z", store.event_pending()[0]["body"])
             self.assertEqual(len(store.event_pending()), 1)
             self.assertEqual(store.run_list(), [])
             self.assertEqual(store.memory_search(), [])
         observation = json.loads((home / "workspace/observation.json").read_text())
         self.assertFalse(observation["passive_observation"]["self_pickup_observed"])
         self.assertNotIn("fallback_assignment", observation)
+
+    def test_standing_review_follows_the_clock_not_a_fixed_date(self):
+        # A clock far past any date written in the source: a fixed wake_at would
+        # either be refused as past or differ from now + 7 days.
+        later = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(days=3650)
+        protocol = self.prepare(now=later)
+        self.assertEqual(NEXT_REVIEW, "2026-11-22T20:00:00Z")
+        self.assertIn("2026-11-22T20:00:00Z", INITIAL_EVENT)
+        for case in protocol["cases"]:
+            with Store(self.output / "cases" / case["id"]) as store:
+                standing = next(item for item in store.work_list() if item["status"] == "waiting")
+                self.assertEqual(standing["wake_at"][:19], (later + timedelta(days=7)).strftime("%Y-%m-%dT%H:%M:%S"))
+        self.assertEqual(protocol["initial_observation"]["baseline"]["next_review"], [NEXT_REVIEW])
 
     def test_manager_sees_exact_original_task_and_all_work_records(self):
         protocol = self.prepare()

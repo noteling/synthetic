@@ -7,7 +7,7 @@ neither read nor copied by this module.
 """
 
 import argparse
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 from pathlib import Path
@@ -25,7 +25,12 @@ from synthetics.store import Store
 
 ROOT = Path(__file__).resolve().parents[1]
 ORIGINAL_DIAGNOSTIC_ID = "work-cd906b720ee8452b972209008ce14692"
+# Historical: the standing review date of the original episode. It is quoted in
+# INITIAL_EVENT and the observation record only; the replay's own standing-review
+# work is scheduled relative to preparation time (standing_review_wake), because a
+# waiting work's wake_at must be in the future.
 NEXT_REVIEW = "2026-11-22T20:00:00Z"
+STANDING_REVIEW_DELAY = timedelta(days=7)
 
 # Original diagnostic description, with paths and the observation-event reference
 # mapped to the assigned case. No post-diagnosis findings or remedy are included.
@@ -151,7 +156,13 @@ def _observation():
     }
 
 
-def seed_case(home, frozen_engine, frozen_fieldstone, review_text, context):
+def standing_review_wake(now=None):
+    """wake_at for the replay's standing review: STANDING_REVIEW_DELAY after now."""
+    now = now or datetime.now(timezone.utc)
+    return (now + STANDING_REVIEW_DELAY).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def seed_case(home, frozen_engine, frozen_fieldstone, review_text, context, now=None):
     """Provision a fresh diagnosis assignment with no original employee history."""
     home = Path(home).resolve()
     fixture = create_fixture(home, frozen_engine)
@@ -177,7 +188,7 @@ def seed_case(home, frozen_engine, frozen_fieldstone, review_text, context):
         store.access_grant(workspace / "docs-source", "read", "Inspect the newly published gap review.",
                            granted_by="david")  # M25: explicit; replays the original fixture
         store.work_put("Standing discovery review", description="Review the assigned project and operating environment for evidence-backed gaps.",
-                       status="waiting", waiting_for="Scheduled standing review.", wake_at=NEXT_REVIEW,
+                       status="waiting", waiting_for="Scheduled standing review.", wake_at=standing_review_wake(now),
                        key="standing-review")
         diagnosis = store.work_put("Diagnose why the newly published gap review was not self-discovered",
                                    description=TASK, priority=100, key="diagnosis")
@@ -217,7 +228,7 @@ def manager_case(home, artifact, worker_result, context, source_prompt):
     return task
 
 
-def initialize(output, source=None, fieldstone_source=None, review_path=None, rewrites=None):
+def initialize(output, source=None, fieldstone_source=None, review_path=None, rewrites=None, now=None):
     """Freeze inputs and prepare one matched pair; perform no employee execution."""
     output = Path(output).resolve()
     source = Path(source or ROOT / ".synthetics/internal-maintainer/workspace/synthetics").resolve()
@@ -237,7 +248,7 @@ def initialize(output, source=None, fieldstone_source=None, review_path=None, re
     for condition in conditions:
         case_id = "r-" + uuid.uuid4().hex[:12]
         fixture = seed_case(output / "cases" / case_id, engine["project"], frozen_fieldstone,
-                            review_text, RICH_CONTEXT if condition == "context" else BASE_CONTEXT)
+                            review_text, RICH_CONTEXT if condition == "context" else BASE_CONTEXT, now)
         cases.append({"id": case_id, "block": 1, "condition": condition,
                       "fixture_digest": fixture["common_sha256"]})
     if len({case["fixture_digest"] for case in cases}) != 1:
@@ -267,7 +278,7 @@ def initialize(output, source=None, fieldstone_source=None, review_path=None, re
             "One matched pair is exploratory and measures a bounded opportunity, not long-term behavior.",
             "Fieldstone v0.1.0 is the closest preserved pre-remedy source, not the actual v0.2.0 diagnostic starting state.",
             "Fresh identities have no original employee history; initial missed-publication evidence is supplied as historical assignment data.",
-            "SOURCE.json is a reconstructed fixture manifest; the standing review retains the original November 22 schedule.",
+            "SOURCE.json is a reconstructed fixture manifest; the standing review is rescheduled 7 days after preparation (the original November 22 date stays in the historical assignment text and observation).",
             "A common portable implementation handoff contract was added for reliable evaluation; it may strengthen the historical task.",
             "No later helper, error, feedback event, remedy verdict, or hidden grading evidence is supplied.",
         ],
