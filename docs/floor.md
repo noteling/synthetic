@@ -99,11 +99,12 @@ A `begin` line with `goal` (the human's brief for this meeting) runs the meeting
          {"type": "heard", "seq", "t"?, "text"}       room speech: speaker unidentified, never a verified person
          {"type": "spoken", "seq", "text", "played", "cut_at"?}
          {"type": "note", "seq", "text"}              the human's private panel note (a correction)
-         {"type": "ask", "id", "rev", "question"}     rev = last seq Stand sent
+         {"type": "ask", "id", "rev", "question", "purpose"?}   rev = last seq Stand sent; purpose 1-32 bytes (#132)
          {"type": "cancel", "id"}   {"type": "confirm", "cid", "yes"}   {"type": "end"} or EOF
     out: {"type": "ready", "meeting", "run", "name", "role", "persona", "aliases", "brief_sha256", ...}
          {"type": "answer", "id", "rev", "text", "commitments": [{"cid", "text"}]}
          {"type": "stale", "id", "reason"}             a panel note arrived after the ask's rev; not spoken
+         {"type": "sheet_withdrawn", "meeting"}         the employee withdrew its sheet (#132, once, see below)
          {"type": "error", "code", "message", "id"?}   bad_line, conflict, invalid_state, no_answer, session_failed
          {"type": "ended", "meeting", "reason", "head", "wrap_event"}
 
@@ -117,6 +118,14 @@ A `begin` line with `goal` (the human's brief for this meeting) runs the meeting
   Each ask's turn first quotes the `heard` lines and panel `note`s journaled since the previous ask (newest 40,
   400 characters each, as unverified room speech; never the employee's own `spoken` lines; hash mode says the room
   text wasn't kept), so a correction said in the room reaches the answer (#130).
+- **Sheet withdrawal (#132, stand#9).** An ask's `purpose` is journaled on its ask line (kept in hash mode). Once
+  this meeting's `purpose: "sheet"` ask was answered, each turn says the sheet is in force, and the meeting tool
+  `floor_sheet_withdraw(reason)` may withdraw it, only if the meeting shows something on it is wrong or out of
+  date. The gate is in code, under the journal lock: an answered sheet ask, no earlier withdrawal, no `end` line;
+  otherwise `invalid_state`. The journal gets one `sheet_withdrawn {reason}` line (speaker `floor`); attach emits
+  `{"type": "sheet_withdrawn", "meeting"}` once, before that turn's answer or within 0.5 s, never after `end`. The
+  reason stays in the journal. A Stand that sends no purpose never sees the line or an offer (an older Stand ends
+  the meeting on a line type it doesn't know). The tool is listed in every meeting run, never in ordinary runs.
 - **Journal.** `HOME/meetings/<id>/journal.jsonl`, hash-chained, speaker class fixed by the line type.
   `text_mode: hash` stores only the size and sha256 of room words: a `heard` line's text and an `ask` line's
   question (C8). Panel notes and the employee's own answers are kept. The session itself still sees the question in

@@ -36,6 +36,10 @@ CORRECTION_OPS = ("note",)   # a panel correction journaled after an ask makes i
 ROOM_LINE_OPS = ("heard", "note")
 ROOM_LINES = 40
 ROOM_TEXT = 400
+# #132: the ask purpose that opens the sheet-withdraw gate (stand#9; only a Stand that sends a sheet uses it).
+SHEET_PURPOSE = "sheet"
+PURPOSE_MAX = 32
+REASON_MAX = 1024
 
 
 class LineError(ValueError):
@@ -64,6 +68,7 @@ class Meeting:
         self.ended = False      # Stand said end (or EOF/cap): answers are journaled late, never emitted
         self.closed = False     # final end line written: nothing more is journaled
         self.room_from = 0      # #130: journal lines before this index already went to an earlier ask's turn
+        self.withdrawn_sent = False   # #132: the sheet_withdrawn out line went to Stand (at most once)
 
     def _j(self, op, fields=None):
         return fj.append(self.home, self.id, op, fields, text_mode=self.text_mode)
@@ -113,13 +118,19 @@ class Meeting:
                 raise LineError("conflict", "ask id %s was already used" % ask_id)
             rev = _int(line.get("rev"), "rev")
             question = _str(line.get("question"), "question", QUESTION_MAX)
+            fields = dict(id=ask_id, rev=rev, question=question)
+            if "purpose" in line:   # #132: journaled only when sent, so an old Stand's ask line keeps its shape
+                fields["purpose"] = _str(line.get("purpose"), "purpose", PURPOSE_MAX)
             room = self._room_since_last_ask()
-            out = self._j("ask", dict(id=ask_id, rev=rev, question=question))
+            sheet = sheet_state(fj.lines(self.home, self.id))
+            out = self._j("ask", fields)
             self.room_from = out["line"]
             self.asks[ask_id] = dict(rev=rev, line=out["line"], state="open")
         turn = dict(id=ask_id, rev=rev, question=question)
         if room:
             turn["room"] = room
+        if sheet:
+            turn["sheet"] = sheet
         self.session.submit(turn)
         return []
 
@@ -141,37 +152,61 @@ class Meeting:
     def floor_note(self, text):
         return floor_note(self.home, self.id, text, text_mode=self.text_mode)
 
-    def finish(self, ask_id, text):
-        """The session's answer for ask_id. Returns the out lines to emit (possibly none)."""
+    def sheet_withdraw(self, reason):
+        return sheet_withdraw(self.home, self.id, reason, text_mode=self.text_mode)
+
+    def _withdrawal(self):
+        """#132 (caller holds the lock): the sheet_withdrawn out line, once, if the session journaled a withdrawal
+        and the meeting is still emitting. The tool runs in the MCP server process, so the journal is the signal."""
+        if self.withdrawn_sent or self.ended or self.closed:
+            return []
+        if not any(l.get("op") == "sheet_withdrawn" for l in fj.lines(self.home, self.id)):
+            return []
+        self.withdrawn_sent = True
+        return [dict(type="sheet_withdrawn", meeting=self.id)]
+
+    def pending_withdrawal(self):
         with self.lock:
-            ask = self.asks.get(ask_id)
-            if ask is None or self.closed:
-                return []
-            if self.ended or ask["state"] != "open":
-                self._j("late", dict(id=ask_id, text=text, reason="ended" if self.ended else ask["state"]))
-                return []
-            all_lines = fj.lines(self.home, self.id)
-            commitments = [dict(cid=l["cid"], text=l.get("text")) for l in all_lines
-                           if l.get("op") == "commit" and l.get("id") == ask_id]
-            corrected = any(l.get("op") in CORRECTION_OPS for l in all_lines[ask["line"]:])
-            if corrected:
-                ask["state"] = "stale"
-                self._j("stale", dict(id=ask_id, rev=ask["rev"], text=text, reason="corrected after rev"))
-                return [dict(type="stale", id=ask_id, reason="corrected after rev")]
-            ask["state"] = "answered"
-            self._j("answer", dict(id=ask_id, rev=ask["rev"], text=text, commitments=commitments))
-            return [dict(type="answer", id=ask_id, rev=ask["rev"], text=text, commitments=commitments)]
+            return self._withdrawal()
+
+    def finish(self, ask_id, text):
+        """The session's answer for ask_id. Returns the out lines to emit (possibly none). A withdrawal the session
+        made during this turn comes first, so Stand drops the sheet before the answer is spoken (#132)."""
+        with self.lock:
+            first = self._withdrawal()
+            return first + self._finish(ask_id, text)
+
+    def _finish(self, ask_id, text):
+        ask = self.asks.get(ask_id)
+        if ask is None or self.closed:
+            return []
+        if self.ended or ask["state"] != "open":
+            self._j("late", dict(id=ask_id, text=text, reason="ended" if self.ended else ask["state"]))
+            return []
+        all_lines = fj.lines(self.home, self.id)
+        commitments = [dict(cid=l["cid"], text=l.get("text")) for l in all_lines
+                       if l.get("op") == "commit" and l.get("id") == ask_id]
+        corrected = any(l.get("op") in CORRECTION_OPS for l in all_lines[ask["line"]:])
+        if corrected:
+            ask["state"] = "stale"
+            self._j("stale", dict(id=ask_id, rev=ask["rev"], text=text, reason="corrected after rev"))
+            return [dict(type="stale", id=ask_id, reason="corrected after rev")]
+        ask["state"] = "answered"
+        self._j("answer", dict(id=ask_id, rev=ask["rev"], text=text, commitments=commitments))
+        return [dict(type="answer", id=ask_id, rev=ask["rev"], text=text, commitments=commitments)]
 
     def fail(self, ask_id, reason):
         """The session gave no usable answer for ask_id (error result, or the session died). Nothing is spoken and
         no text is invented: the journal records it as `late` with the reason, Stand gets an error line."""
         with self.lock:
+            first = self._withdrawal()
             ask = self.asks.get(ask_id)
             if ask is None or self.closed or ask["state"] != "open":
-                return []
+                return first
             ask["state"] = "failed"
             self._j("late", dict(id=ask_id, reason=str(reason)[:64]))
-            return [] if self.ended else [dict(type="error", code="no_answer", id=ask_id, message=str(reason)[:200])]
+            return first + ([] if self.ended else
+                            [dict(type="error", code="no_answer", id=ask_id, message=str(reason)[:200])])
 
     def open_asks(self):
         with self.lock:
@@ -222,3 +257,33 @@ def commit(home, meeting_id, ask_id, text, work_id=None, due=None, text_mode="fu
 def floor_note(home, meeting_id, text, text_mode="full"):
     """floor_note: the meeting session journals a correction or observation. Returns the line number."""
     return fj.append(home, meeting_id, "floor_note", dict(text=_str(text, "text", TEXT_MAX)), text_mode=text_mode)["line"]
+
+
+def sheet_state(all_lines):
+    """#132: "open" while an answered purpose-"sheet" ask is in force, "withdrawn" after a withdrawal, else None
+    (never with a Stand that sends no purpose)."""
+    if any(l.get("op") == "sheet_withdrawn" for l in all_lines):
+        return "withdrawn"
+    for line in all_lines:
+        if (line.get("op") == "ask" and line.get("purpose") == SHEET_PURPOSE
+                and fj.ask_state(all_lines, line.get("id"))[1] == "answered"):
+            return "open"
+    return None
+
+
+def _withdraw_guard(all_lines):
+    if any(l.get("op") == "end" for l in all_lines):
+        raise LineError("invalid_state", "the meeting has ended")
+    state = sheet_state(all_lines)
+    if state == "withdrawn":
+        raise LineError("invalid_state", "your sheet was already withdrawn in this meeting")
+    if state != "open":
+        raise LineError("invalid_state", "no sheet of yours is in force in this meeting")
+
+
+def sheet_withdraw(home, meeting_id, reason, text_mode="full"):
+    """floor_sheet_withdraw (meeting session, MCP server process): withdraw the employee's own pre-meeting sheet,
+    once. The gate runs under the journal lock: only after this meeting's sheet ask was answered, never twice, never
+    after the end line. The attach process emits sheet_withdrawn from the journal. Returns the line number."""
+    return fj.append(home, meeting_id, "sheet_withdrawn", dict(reason=_str(reason, "reason", REASON_MAX)),
+                     text_mode=text_mode, guard=_withdraw_guard)["line"]

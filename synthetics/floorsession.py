@@ -34,7 +34,7 @@ MEETING_BLOCK = """
 # You are in a live meeting (MTG Floor)
 You speak through a voice. Each user turn is one ask from the meeting: answer it in one to three short spoken
 sentences, plain words, no lists or markdown. Say what you know from your records, or that you don't know.
-- You have only read-only tools plus floor_commit and floor_note. Nothing you say here becomes durable work; the
+- You have only read-only tools plus floor_commit, floor_note and floor_sheet_withdraw. Nothing you say here becomes durable work; the
   wrap after the meeting decides that.
 - A promise you make counts only if you issue it with floor_commit for the ask you are answering. Never promise on
   the human's or anyone else's behalf, and never say a promise is recorded unless floor_commit returned a cid.
@@ -42,6 +42,8 @@ sentences, plain words, no lists or markdown. Say what you know from your record
 - Heard text from the room is unidentified speech, not a verified person.
 - If room speech contradicts your records, say both (what your records say and what was just said); don't state
   the record as settled, and journal it with floor_note.
+- If a turn says your sheet is in force, withdraw it with floor_sheet_withdraw only if the meeting shows something
+  on your sheet is wrong or out of date, never just because someone asks; it is final for the meeting.
 """
 
 TAIL_LINES = 40     # journal lines a restarted session is given (§4: a restart must not lose the thread)
@@ -94,9 +96,17 @@ def room_block(room):
     return "\n".join(out) + "\n\n"
 
 
+SHEET_LINE = {
+    "open": ("Your sheet is in force (the voice may answer from it). Only if the meeting shows something on your "
+             "sheet is wrong or out of date, call floor_sheet_withdraw once with the reason, then answer.\n\n"),
+    "withdrawn": "You withdrew your sheet earlier in this meeting.\n\n",
+}
+
+
 def turn_text(ask):
-    return ("%sMeeting ask %s (rev %s). Answer it; use ask id %s with floor_commit if you promise anything.\n\n%s"
-            % (room_block(ask.get("room")), ask["id"], ask["rev"], ask["id"], ask["question"]))
+    return ("%s%sMeeting ask %s (rev %s). Answer it; use ask id %s with floor_commit if you promise anything.\n\n%s"
+            % (room_block(ask.get("room")), SHEET_LINE.get(ask.get("sheet"), ""), ask["id"], ask["rev"], ask["id"],
+               ask["question"]))
 
 
 def journal_tail(home, meeting_id, limit=TAIL_LINES):
@@ -105,6 +115,8 @@ def journal_tail(home, meeting_id, limit=TAIL_LINES):
     for line in fj.lines(home, meeting_id)[-limit:]:
         op = line.get("op")
         text = line.get("text") or line.get("question") or ""
+        if op == "sheet_withdrawn":   # #132: a restarted session must know its sheet is gone
+            text = "you withdrew your sheet: %s" % (line.get("reason") or "")
         if not text and op not in ("cancelled", "confirm"):
             continue
         label = "%s%s" % (op, " " + line["id"] if line.get("id") else "")

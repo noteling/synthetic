@@ -31,14 +31,14 @@ ROOM, PLAYED, UNPLAYED, PANEL, ISSUED, FLOOR = (
 SPEAKERS = (ROOM, PLAYED, UNPLAYED, PANEL, ISSUED, FLOOR)
 FIXED = {"heard": ROOM, "note": PANEL, "confirm": PANEL, "commit": ISSUED,
          "begin": FLOOR, "ask": FLOOR, "answer": FLOOR, "stale": FLOOR, "cancel": FLOOR, "cancelled": FLOOR,
-         "floor_note": FLOOR, "end": FLOOR, "late": FLOOR}
+         "floor_note": FLOOR, "end": FLOOR, "late": FLOOR, "sheet_withdrawn": FLOOR}
 OPS = frozenset(FIXED) | {"spoken"}
 # op -> the field holding room speech (other people's words): the only text that hash mode removes.
 ROOM_TEXT = {"heard": "text", "ask": "question"}
 ROOM_TEXT_OPS = frozenset(ROOM_TEXT)
 # Fields a caller may pass; everything else is dropped (no free-form keys reach the journal).
 FIELDS = frozenset({"seq", "t", "text", "played", "cut_at", "id", "rev", "cid", "yes", "reason", "question",
-                    "work_id", "due", "goal_sha256", "started_by", "commitments"})
+                    "work_id", "due", "goal_sha256", "started_by", "commitments", "purpose"})
 
 
 class JournalError(ValueError):
