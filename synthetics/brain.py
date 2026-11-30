@@ -82,10 +82,13 @@ class BrainError(RuntimeError):
 
 
 class ProviderUnavailable(BrainError):
-    """#98: the provider refused the session for quota or (untested) outage reasons.
+    """#98: the provider refused the session for quota or (untested) outage reasons;
+    #138: or because the executor's sign-in was rejected (auth, Claude only).
 
     Not a verdict on the session's settings or work: the engine pauses and retries
-    instead of counting it as a failure. kind is "quota" or "outage"; text is the
+    instead of counting it as a failure (for auth it also says a person is needed,
+    and an auth refusal during a runtime probation fails that probation). kind is
+    "quota", "outage" or "auth"; text is the
     provider's own message bounded to TEXT_LIMIT UTF-8 bytes; reset_at is a UTC ISO
     time parsed from the text, or None.
     """
@@ -154,17 +157,21 @@ def parse_reset_hint(text, now=None):
 
 def classify_provider(raw, now=None):
     """#98 D1: a ProviderUnavailable for a Claude result whose terminal_reason is
-    api_error with quota (429 / rate_limit_error / usage_limit_reached) or outage
-    (529 / overloaded_error; UNTESTED: no observed sample, synthetic fixture only)
-    fields; otherwise None, and the caller keeps today's path. Never looks at
-    num_turns, duration or stderr."""
+    api_error with auth (#138: 401 / authentication_error, checked first; UNTESTED:
+    synthetic sample only), quota (429 / rate_limit_error / usage_limit_reached) or
+    outage (529 / overloaded_error; UNTESTED: no observed sample, synthetic fixture
+    only) fields; otherwise None, and the caller keeps today's path. 403 /
+    permission_error stay failures. Never looks at num_turns, duration, stderr or
+    the result text when classifying."""
     if not isinstance(raw, dict) or raw.get("terminal_reason") != "api_error":
         return None
     status = raw.get("api_error_status")
     status = status if isinstance(status, int) and not isinstance(status, bool) else None
     etype = raw.get("api_error_type") if isinstance(raw.get("api_error_type"), str) else None
     api_error = raw.get("api_error") if isinstance(raw.get("api_error"), str) else None
-    if status == 429 or etype == "rate_limit_error" or api_error == "usage_limit_reached":
+    if status == 401 or etype == "authentication_error":
+        kind = "auth"  # #138 R1: before quota (as codexevents does), so an expired sign-in is never read as quota
+    elif status == 429 or etype == "rate_limit_error" or api_error == "usage_limit_reached":
         kind = "quota"
     elif status == 529 or etype == "overloaded_error":
         kind = "outage"  # untested: classified on documented fields, no sample on this host
