@@ -162,7 +162,8 @@ never left half-built and a retry works.
   any channel, so delivered on one channel but pending on another counts) or that no channel has handled yet is
   **held**: it may already have been delivered by the lost home. Adapters don't see held messages and can't claim them. The operator lists them with `home held` and
   either `home release ID` (adapters may deliver it) or `home drop ID --reason` (never sent; recorded failed, also on
-  channels provisioned later). Pending project captures are held too, released with `home release-captures`.
+  channels provisioned later). Since #140 `home drop` also takes a message that isn't held (docs/channel-contract.md
+  §4, "Never send"); a held message's drop is recorded in `hold_history` as before. Pending project captures are held too, released with `home release-captures`.
 - `REPROVISION.md` in the new home lists the operator's steps: the grant commands (paths rewritten by `--map`),
   the channels to provision with their prefixes and routes, Telegram and LaunchAgent install, held items, and the
   mask counts per kind. Satchel runs none of them and never installs or starts a worker.

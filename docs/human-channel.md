@@ -300,7 +300,8 @@ file, which still runs the unchanged single-home adapter).
 - `telegram status --config F` on the primary home shows the homes (key, label, primary), schema, held count,
   the selected home's key and route-map size.
 - Limit: an accepted send whose `ack` failed is marked in the local journal (no `acked`) and its claim lapses to
-  `uncertain` in that home; nothing is resent, and `channel reconcile` settles it.
+  `uncertain` in that home; nothing is resent, and `channel reconcile` settles it. If the operator has verified it
+  was not delivered and it must never be sent, the operator (only) drops it: `home drop ID --reason` (#140).
 
 ### The chooser (#100 P3)
 
