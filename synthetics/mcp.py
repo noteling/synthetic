@@ -206,12 +206,15 @@ TOOLS.extend(glance.TOOLS)
 from . import click  # noqa: E402  (stage 2: one approved, named click)
 
 TOOLS.extend(click.TOOLS)
+from . import spyglass  # noqa: E402  (P100 see: page_read, opt-in page.json)
+
+TOOLS.extend(spyglass.TOOLS)
 from . import floortools  # noqa: E402  (MTG F2: meeting runs only)
 
 METHODS = {entry["name"]: entry for entry in TOOLS + floortools.TOOLS}
 MUTATIONS = {"entity_put", "memory_put", "work_put", "floor_accept", "question_ask", "question_resolve", "question_close", "question_relays", "message_send", "reminder_set", "reminder_cancel", "routine_rearm",
              "runtime_restart"} | projecttools.MUTATIONS | rostertools.MUTATIONS | glance.MUTATIONS \
-    | click.MUTATIONS | floortools.MUTATIONS
+    | click.MUTATIONS | floortools.MUTATIONS | {"page_read"}
 
 
 def validate_arguments(specification, arguments):
@@ -263,7 +266,8 @@ def validate_value(name, field, value):
 def offered(home):
     """The tools this home is offered: screen_glance only when the home opts in (RW-1 C1, glance.json), the click
     tools only when it opts in to clicks (click.json)."""
-    hidden = (set() if glance.enabled(home) else glance.NAMES) | (set() if click.enabled(home) else click.NAMES)
+    hidden = (set() if glance.enabled(home) else glance.NAMES) | (set() if click.enabled(home) else click.NAMES) \
+        | (set() if spyglass.enabled(home) else spyglass.NAMES)
     return [entry for entry in TOOLS if entry["name"] not in hidden]
 
 
@@ -301,7 +305,8 @@ class Server:
         early = self._yield_notice() if name == "board_read" else self._NO_VALUE
         try:
             if (name not in METHODS or (name in glance.NAMES and not glance.enabled(self.store.home))
-                    or (name in click.NAMES and not click.enabled(self.store.home))):
+                    or (name in click.NAMES and not click.enabled(self.store.home))
+                    or (name in spyglass.NAMES and not spyglass.enabled(self.store.home))):
                 raise ValueError("Unknown tool: %s" % name)
             if (self.meeting and name not in floortools.MEETING_TOOLS) or (
                     not self.meeting and name in floortools.NAMES):
@@ -319,6 +324,8 @@ class Server:
                 value = glance.call(self.store, name, arguments)
             elif name in click.NAMES:
                 value = click.call(self.store, name, arguments)
+            elif name in spyglass.NAMES:
+                value = spyglass.call(self.store, name, arguments)
             elif name in floortools.NAMES:
                 value = floortools.call(self.store.home, self.meeting, name, arguments, text_mode=self.text_mode)
             elif name in boundedreads.NAMES:
