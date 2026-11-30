@@ -152,6 +152,10 @@ Proposal `reviews/E4/proposal.md` (Vesper's workspace), approved with Q1 E4-B (n
   is host-specific: on Vesper's host Claude Code 2.1.326 showed 40 105-character MCP results whole and spilled
   70 240 (token-based; both were repeated padding, so neither is a safe size for real text), so the predicted 32 000 over-flags; it stays for runs without a join (C5), since
   over-flagging is the safe direction.
+- **Bounded work_list (#64).** The MCP `work_list` is a page of at most `max_bytes` (1024-32000, default 32000):
+  open work by default, `closed_count` for the rest, title/waiting_for/description/note cut to 300 characters,
+  evidence counted; `next_cursor` continues and is refused once a listed work changes. `Store.work_list` (engine,
+  snapshot, Lookout, CLI) is unchanged.
 - **Export.** `export runs` adds `kind: stream` lines: `{run_id, seq, stream_kind, line_sha256, prev_sha256,
   facts}`; a field not allowed for its kind becomes `{bytes, sha256}`. Same fence as the rest of export.
 - **What the facts say about other people.** Only sha256 of displayed text that may contain their words (the

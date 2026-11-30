@@ -156,7 +156,9 @@ class C2YieldNotice(Base):
         self.assertIn("a meeting is starting", value["yield"])
         self.assertIn("start no new outbound action", value["yield"])  # F2: Rowan G6
         self.assertIn(pending["deadline"], value["yield"])
-        self.assertIsInstance(listed, list)  # list results get no field; the stop covers them
+        # #64: work_list is a bounded page now, so it carries the notice too, counted in its byte bound.
+        self.assertIn("a meeting is starting", listed["yield"])
+        self.assertLessEqual(len(json.dumps(listed, ensure_ascii=False).encode("utf-8")), 32000)
         lines = (self.home / "runs" / (run["id"] + ".mcp.jsonl")).read_text().splitlines()
         receipt = json.loads(lines[0])
         text = json.dumps(value, ensure_ascii=False).encode("utf-8")
