@@ -34,9 +34,10 @@ class MCPTests(unittest.TestCase):
         self.assertIn("tools", result["capabilities"])
         tools = self.request("tools/list")["result"]["tools"]
         # RW-1 C1: screen_glance is offered only in a home that opts in (glance.json); this one doesn't. The same
-        # for the stage-2 click tools (click.json).
+        # for the stage-2 click tools (click.json) and P100 page_read (page.json).
         self.assertEqual(tools, [entry for entry in TOOLS
-                                 if entry["name"] not in ("screen_glance", "screen_click_request", "screen_click")])
+                                 if entry["name"] not in ("screen_glance", "screen_click_request", "screen_click",
+                                                          "page_read")])
         self.assertIn("memory_search", {entry["name"] for entry in tools})
         self.assertIsNone(self.server.respond({"jsonrpc": "2.0", "method": "notifications/initialized"}))
 
