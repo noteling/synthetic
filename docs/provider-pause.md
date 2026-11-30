@@ -38,9 +38,30 @@ keeping auth a failure (it "needs a human") still holds:
   Lookout (`paused`, kind `auth`, attempts) and in the two messages.
 - The Codex backend is unchanged: its authentication text still fails the session (D1).
 
+## Host slept (#142)
+A Claude session cut short because the Mac went to sleep ends with `terminal_reason: "api_error"`,
+`api_error: "computer_slept"` and no status or type. Before #142 it was an ordinary failure, so three sleeps in a
+row stopped the worker (11-23 19:16Z; that failure's time matches a ~2 s maintenance DarkWake in the power log).
+- **The engine measures the sleep itself.** `ClaudeBrain.run` reads two clocks by name just before spawning the CLI
+  and just after it exits: `CLOCK_UPTIME_RAW` (stops in sleep) and `CLOCK_MONOTONIC` (keeps counting). The sleep
+  is the boot clock's advance minus the awake clock's. Only when the CLI says `computer_slept` **and** the measured
+  sleep is at least 30 s (`SLEPT_MIN_SECONDS`) is the session `ProviderUnavailable(kind="slept")`. It is checked
+  after auth, quota and outage. A clock constant missing (any host but macOS), a clock that raises, or a shorter
+  sleep leaves it an ordinary failure, so a CLI that falsely claims a sleep still stops the worker at three.
+- **No verdict**, as D3: no failure count, no routine quarantine, no probation decision; inputs replay. The run's
+  `provider` field adds `slept_s` (whole seconds).
+- **Retry**: its own schedule, 1, 5, 15, 30, then 60 min (cap), so the first try comes a minute after the Mac
+  wakes and a sleeping Mac's dark-wake cycle can't start sessions more than once an hour.
+- **Silent**: no owner message on entering or leaving. Lookout shows `paused` with reason `host_slept`, kind
+  `slept`, `next_try_at` and `attempts`. A Mac turned off for a week produces nothing.
+- **Inside another pause**: a slept try during a quota, outage or auth pause is one more try on that pause's own
+  backoff; the pause's kind, text, auth fields and messages are unchanged. If a slept pause turns into a real
+  refusal, the owner gets that refusal's one entry message as usual.
+- Claude only; Codex is unchanged.
+
 ## Visible cause (D2)
 The run's `error` is `provider_unavailable <kind> (<api_error>/<status>): <provider text>`, and its `provider`
-field is `{kind, status, api_error, reset_at}`. The provider's own text is bounded to 300 UTF-8 bytes, cut at a
+field is `{kind, status, api_error, reset_at}` (plus `slept_s` for kind `slept`). The provider's own text is bounded to 300 UTF-8 bytes, cut at a
 character boundary. The stream result fact keeps `terminal_reason`, `api_error`, `api_error_status`,
 `api_error_type`, and `api_error_text` only for `api_error` results.
 
@@ -81,5 +102,10 @@ character boundary. The stream result fact keeps `terminal_reason`, `api_error`,
   run's stream result fact (`terminal_reason`, `api_error`, `api_error_status`, `api_error_type`,
   `api_error_text`, ledgerline D2) and `runs/<run>.claude.json`: a real 401 should show `provider.kind` `auth` on
   the run; if the run instead failed with `Claude CLI exited with status 1`, those fields show what to classify.
+- The slept kind is untested against a real sleep: synthetic sample only (the fields of an 11-23 run). To check the
+  first real one, the run should show `provider.kind` `slept` with `slept_s`; compare with the timestamps of
+  `pmset -g log` Wake/DarkWake lines around the failed record.
+- A slept session that is replayed may redo tool effects already made before the sleep (as with quota).
+- A dark-wake cycle can still start up to about 24 sessions a day at the 1 h cap.
 - Several homes on one host share one Claude sign-in, so an expiry sends one entry and one escalation message per
   home (3 homes: 6 messages). Measured only, not fixed.

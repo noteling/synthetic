@@ -3695,8 +3695,8 @@ class Store:
     def run_fail(self, run_id, error, cost=None, yielded=None, provider=None):
         """Record a failed run. cost is the session's reported cost when known. yielded (MTG F1): the meeting this
         run was stopped for; such a run is no failure verdict and quarantines no routine (its inputs stay pending).
-        provider (#98 D2/D3): {kind, status, api_error, reset_at} when the provider refused the session (quota or
-        outage); likewise no failure verdict and no routine quarantine."""
+        provider (#98 D2/D3): {kind, status, api_error, reset_at} when the provider refused the session (quota,
+        outage, auth; #142 slept adds slept_s); likewise no failure verdict and no routine quarantine."""
         if not isinstance(cost, (int, float)) or isinstance(cost, bool):
             cost = None
         with self._tx():
@@ -3708,6 +3708,9 @@ class Store:
                 run["yielded"] = str(yielded)
             if provider is not None:
                 run["provider"] = {k: provider.get(k) for k in ("kind", "status", "api_error", "reset_at")}
+                slept_s = provider.get("slept_s")  # #142 R3: measured host sleep, slept refusals only
+                if isinstance(slept_s, int) and not isinstance(slept_s, bool):
+                    run["provider"]["slept_s"] = slept_s
             run["receipt_chain"] = self._receipt_chain(run_id)
             self._stream_chain(run, run_id)
             if yielded is None and provider is None:
