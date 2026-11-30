@@ -811,6 +811,12 @@ class Store:
                     "are your identity, and colleagues are in the roster (entities), not memories. Try fewer or "
                     "other words, or no query for the newest.")
     MEMORY_NONE = "No memory matched: this home holds no memories yet."
+    # #97 r1 (Codex event-b1e23bf1): an empty page with candidates also lists the newest few under "newest",
+    # capped at MEMORY_NEWEST, so the first result shows memory isn't empty. They are not matches.
+    MEMORY_NEWEST = 3
+    MEMORY_EMPTY_NEWEST = ("No memory matched these words; this is not an empty memory (%d active). The newest "
+                           "memories are listed under newest; they are not matches. Your own name and role are your "
+                           "identity, and colleagues are in the roster (entities), not memories.")
 
     @classmethod
     def _memory_terms(cls, text):
@@ -898,8 +904,26 @@ class Store:
                 if subjects is not None:
                     result["subject_total"] = len(candidates)
                 result["empty"] = self.MEMORY_EMPTY % total if total else self.MEMORY_NONE
+                newest = self._newest_fit(candidates[:min(limit, self.MEMORY_NEWEST)], result, max_bytes)
+                if newest:
+                    result["newest"] = newest
+                    result["empty"] = self.MEMORY_EMPTY_NEWEST % total
             return result
         return out[:limit]
+
+    def _newest_fit(self, items, result, max_bytes):
+        """#97 r1: the longest prefix of items (newest first) that keeps the whole result within max_bytes less the
+        page envelope once the longer empty text is in. Memories are never cut, so this may be empty."""
+        base = dict(result, newest=[], empty=self.MEMORY_EMPTY_NEWEST % result["active_total"])
+        room = max_bytes - self.PAGE_ENVELOPE - self._json_size(base)
+        kept, used = [], 0
+        for memory in items:
+            n = self._json_size(memory) + 2
+            if used + n > room:
+                break
+            kept.append(memory)
+            used += n
+        return kept
 
     MEMORY_INDEX_LIMIT = 300
     MEMORY_INDEX_BYTES = 24 * 1024

@@ -32,7 +32,7 @@ class EmptyPage(Case):
         self.assertEqual(out["memories"], [])
         self.assertEqual(out["active_total"], 1)
         self.assertNotIn("subject_total", out)
-        self.assertEqual(out["empty"], Store.MEMORY_EMPTY % 1)
+        self.assertEqual(out["empty"], Store.MEMORY_EMPTY_NEWEST % 1)  # r1: the newest is listed (test_i97_newest)
         self.assertIn("not an empty memory (1 active)", out["empty"])
 
     def test_2_hit_page_is_byte_identical_and_has_no_new_keys(self):
@@ -75,7 +75,7 @@ class EmptyPage(Case):
     def test_8_text_names_only_meeting_tools(self):
         offered = set(floortools.READ_ONLY)
         every_tool = {t["name"] for t in mcp.TOOLS} | {"roster_get"}
-        for text in (Store.MEMORY_EMPTY, Store.MEMORY_NONE):
+        for text in (Store.MEMORY_EMPTY, Store.MEMORY_NONE, Store.MEMORY_EMPTY_NEWEST):
             words = set(re.findall(r"[a-z_]+", text))
             self.assertLessEqual(words & every_tool, offered, text)
             self.assertNotIn("roster_get", text)
@@ -129,7 +129,8 @@ class MeetingRun(unittest.TestCase):
         Meeting(home, "m1", Fake()).begin()
         out = server.call("memory_search", {"query": "Aster role team"})
         self.assertEqual((out["memories"], out["active_total"]), ([], 1))
-        self.assertEqual(out["empty"], Store.MEMORY_EMPTY % 1)
+        self.assertEqual(out["empty"], Store.MEMORY_EMPTY_NEWEST % 1)
+        self.assertEqual([m["value"] for m in out["newest"]], ["Larch."])
 
 
 if __name__ == "__main__":
