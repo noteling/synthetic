@@ -626,27 +626,58 @@ def _fit(lines: list[str], budget: int, overflow: list[str] | None = None) -> st
 
 
 def render_self(identity: dict, self_state: dict, self_memories: list[dict]) -> str:
-    """C1: identity + explicit self entries + a short index of self-subject memories (IDs and gists only)."""
-    lines = [f"# Self: {identity.get('name')}", "",
-             f"- id: {identity.get('id')}", f"- role: {identity.get('role')}",
-             f"- purpose: {_gist(identity.get('purpose'), 400)}", ""]
-    overflow = []
-    for section in SELF_SECTIONS:
-        items = self_state.get("self", {}).get(section, [])
-        lines.append(f"## {section}")
-        if not items:
-            lines.append("_(none yet)_")
-        for it in items:
-            mark = "" if it["certainty"] == "observed" else " (inferred)"
-            lines.append(f"- {it['text']}{mark} — source: {it['source']} [{it['entry']}]")
-            overflow.append(f"- {section}: {it['entry']}")
-        lines.append("")
+    """C1: identity + explicit self entries + a short index of self-subject memories (IDs and gists only).
+
+    Each section lists its notes newest first. Over SELF_BUDGET, the memory index loses its oldest lines
+    first (those memories stay in the snapshot's memory_index), then notes go, oldest first, from whichever
+    section shows the most. A section that lost notes says how many it shows, so a fresh session knows the file is partial.
+    """
+    head = [f"# Self: {identity.get('name')}", "",
+            f"- id: {identity.get('id')}", f"- role: {identity.get('role')}",
+            f"- purpose: {_gist(identity.get('purpose'), 400)}", ""]
+    sections = {s: self_state.get("self", {}).get(s, []) for s in SELF_SECTIONS}
     mems = [m for m in self_memories if not m.get("superseded_by")]
-    if mems:
-        lines.append("## memory index (self-subject; fetch by ID)")
-        for m in mems:
-            lines.append(f"- {m['id']} [{m.get('kind')}] {_gist(m.get('predicate'), 60)}: {_gist(m.get('value'))}")
-    return _fit(lines, SELF_BUDGET, overflow)
+
+    def build(dropped: set, n_mems: int) -> list[str]:
+        lines = list(head)
+        for section, items in sections.items():
+            lines.append(f"## {section}")
+            if not items:
+                lines.append("_(none yet)_")
+            shown = [it for it in reversed(items) if it["entry"] not in dropped]
+            for it in shown:
+                mark = "" if it["certainty"] == "observed" else " (inferred)"
+                lines.append(f"- {it['text']}{mark} — source: {it['source']} [{it['entry']}]")
+            if len(shown) < len(items):
+                lines.append(f"_(truncated: {len(shown)} of {len(items)} notes shown, newest first; the "
+                             f"{len(items) - len(shown)} oldest are left out of this file)_")
+            lines.append("")
+        if mems and n_mems:
+            lines.append("## memory index (self-subject; fetch by ID)")
+            for m in mems[:n_mems]:
+                lines.append(f"- {m['id']} [{m.get('kind')}] {_gist(m.get('predicate'), 60)}: "
+                             f"{_gist(m.get('value'))}")
+            if n_mems < len(mems):
+                lines.append(f"_(truncated: {n_mems} of {len(mems)} listed; the rest are in memory_index)_")
+        elif mems:
+            lines.append(f"_(truncated: none of {len(mems)} self memories listed here; all are in memory_index)_")
+        return lines
+
+    def size(lines: list[str]) -> int:
+        return len(("\n".join(lines) + "\n").encode("utf-8"))
+
+    left = {s: sorted(items, key=lambda it: it["seq"]) for s, items in sections.items()}  # oldest first
+    dropped: set = set()
+    n_mems = len(mems)
+    lines = build(dropped, n_mems)
+    while size(lines) > SELF_BUDGET and (n_mems or any(left.values())):
+        if n_mems:
+            n_mems -= 1
+        else:  # the oldest note of the section showing the most, so a short section isn't crowded out
+            section = max((s for s in left if left[s]), key=lambda s: (len(left[s]), -left[s][0]["seq"]))
+            dropped.add(left[section].pop(0)["entry"])
+        lines = build(dropped, n_mems)
+    return _fit(lines, SELF_BUDGET)
 
 
 def render_person(p: dict) -> str:

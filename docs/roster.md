@@ -53,7 +53,12 @@ directories). Private means private between employees, not hidden from the opera
   `profile.history` lists the provenance (entry, seq, by, at, source, certainty, auth) of every active
   profile entry; alias, unalias and retire entries add `change` plus the `alias` text or retire `reason`.
 - `view_put(person, claims=[{cid, text, kind, source, certainty, ref?}], retract=[cid], reconciles=rev, key)`
-- `self_note(section, text, source, certainty, key)`
+- `self_note(section, text, source, certainty, key)`. The self file (`self` in the snapshot) is at most
+  4096 bytes and lists each section's notes newest first. When it overflows, the self-memory index
+  loses its oldest lines first (those memories stay in `memory_index`). Then the oldest notes go,
+  taken from whichever section shows the most. A cut section ends with
+  `_(truncated: N of M notes shown, newest first; …)_`. A note left out is still in the log, but no
+  tool reads it back yet.
 - `profile_put(...)` — company write grant required; fenced on the session run.
 
 ## CLI
