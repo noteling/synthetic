@@ -8,6 +8,7 @@ import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from . import authmark
 from . import board
 from . import capture
 from . import click
@@ -332,12 +333,30 @@ class Engine:
             if error.kind == "auth":
                 if not pause.get("auth_since"):
                     pause["auth_since"] = _iso(now)
-                if not pause.get("auth_told"):
-                    pause["auth_told"] = auth_tell = True
-                auth_since = _parse_iso(pause.get("auth_since"))
-                if (not auth_tell and not pause.get("auth_escalated") and auth_since is not None
-                        and (now - auth_since).total_seconds() >= AUTH_ESCALATE_SECONDS):
-                    pause["auth_escalated"] = auth_escalate = True
+                want_tell = not pause.get("auth_told")
+                shared = self._auth_shared(now, want_tell, not pause.get("auth_escalated"))
+                if shared is None:  # #144 R6: no marker (or it failed): per home, as before
+                    if want_tell:
+                        pause["auth_told"] = auth_tell = True
+                    auth_since = _parse_iso(pause.get("auth_since"))
+                    if (not auth_tell and not pause.get("auth_escalated") and auth_since is not None
+                            and (now - auth_since).total_seconds() >= AUTH_ESCALATE_SECONDS):
+                        pause["auth_escalated"] = auth_escalate = True
+                else:
+                    # #144 R2/R3: one entry and one escalation per recipient per episode, whichever home is first;
+                    # the others record who told and stay quiet. Each home's own pause is unchanged (A2).
+                    pause.update(auth_episode=shared["episode"], auth_episode_since=shared["since"],
+                                 auth_homes=shared["homes"])
+                    if want_tell:
+                        pause["auth_told"] = True
+                        if shared["tell"]:
+                            auth_tell = True
+                        else:
+                            pause["auth_told_by"] = shared["told_by"]
+                    if shared["escalate"]:
+                        pause["auth_escalated"] = auth_escalate = True
+                    elif shared["escalated_by"]:
+                        pause.update(auth_escalated=True, auth_escalated_by=shared["escalated_by"])
             self._provider_pause_write(store, pause, "provider.paused",
                                        {"run_id": pause["run_id"], "last_run": run_id, "kind": error.kind,
                                         "attempts": attempts, "next_try_at": pause["next_try_at"],
@@ -347,7 +366,8 @@ class Engine:
             sharedstatus.write(store, paused=public)  # Lookout's paused field is the primary signal (C2)
             if self.limit_notify and (auth_tell or auth_escalate):
                 self._provider_auth_notice(store, pause, error, escalate=auth_escalate)
-            elif (first or was_slept) and error.kind != SLEPT_KIND and self.limit_notify:
+            elif (first or was_slept) and error.kind not in (SLEPT_KIND, "auth") and self.limit_notify:
+                # #144: an auth try that sent nothing was told by another home (or already told); never the quota text
                 # #142 R5: a slept pause sends nothing; a real refusal after one is still told once
                 body = ("Synthetics home %s: the model provider refused a session (%s; provider said: %s). New "
                         "sessions are paused; next try %s UTC, then it keeps retrying with backoff and resumes by "
@@ -364,23 +384,58 @@ class Engine:
         self.on_update(dict(public, type="provider_paused", last_run=run_id))
         return ProviderStep(failed)
 
+    def _auth_shared(self, now, want_tell, want_escalate):
+        """#144: claim this try's auth messages in the host marker. None: no marker here, or it failed (R6, fail
+        open: the caller sends per home as before)."""
+        if not self.limit_notify:
+            return None
+        root = authmark.root_for(self.home)
+        if root is None:
+            return None
+        try:
+            return authmark.refused(root, self.home, authmark.canonical(self.home, self.limit_notify), now,
+                                    want_tell, want_escalate)
+        except Exception as problem:  # noqa: BLE001 - a duplicate message is the safe failure
+            self.on_update({"type": "auth_marker_error", "error": "%s: %s" % (type(problem).__name__, problem)})
+            return None
+
+    def _auth_resume_claim(self, pause, outcome):
+        """#144 Q2: may this home send the resume message of an auth pause? Once per recipient per closed episode;
+        a failed-outcome resume neither sends nor closes the episode (T7). Marker errors send (fail open)."""
+        if not pause.get("auth_episode"):
+            return True
+        if outcome != "finished":
+            return False
+        root = authmark.root_for(self.home)
+        if root is None:
+            return True
+        try:
+            return authmark.resumed(root, self.home, authmark.canonical(self.home, self.limit_notify),
+                                    pause["auth_episode"], _now())
+        except Exception as problem:  # noqa: BLE001
+            self.on_update({"type": "auth_marker_error", "error": "%s: %s" % (type(problem).__name__, problem)})
+            return True
+
     def _provider_auth_notice(self, store, pause, error, escalate):
         """#138 R3/R4 (Codex event-d19a3ecb): plain user terms first; the provider's text on one line marked as
         quoted; the `limit resume` command only as an optional last line. Keys: the entry uses the pause's own
         `provider-pause-<first run>` key when auth opened the pause (else `provider-auth-<first run>`); the one
         escalation uses `provider-auth-escalate-<first run>`."""
         quoted = " ".join((error.text or "no text").split()).replace('"', "'")
+        # #144 A1: the sign-in belongs to the Mac, not to one employee, and this message may come from any home.
         if escalate:
             key = "provider-auth-escalate-%s" % pause["run_id"]
-            lead = ("Synthetics home %s: Claude sign-in on this Mac has still not been renewed after 12 hours "
-                    "(%s refused tries since %s UTC). Someone needs to sign in again. Work resumes by itself within an "
-                    "hour after that. No further reminders will be sent."
-                    % (self.home, pause.get("attempts"), pause.get("auth_since")))
+            homes = pause.get("auth_homes")
+            lead = ("Synthetics: the Claude sign-in on this Mac has still not been renewed after 12 hours (first "
+                    "refused %s UTC%s). Someone needs to sign in again. Work resumes by itself within an hour after "
+                    "that. No further reminders will be sent."
+                    % (pause.get("auth_episode_since") or pause.get("auth_since"),
+                       "; %d employee home(s) on this Mac paused" % homes if homes else ""))
         else:
             key = "provider-%s-%s" % ("pause" if pause.get("run_id") == pause.get("last_run") else "auth",
                                       pause["run_id"])
-            lead = ("Synthetics home %s: Claude sign-in on this Mac has expired; someone needs to sign in again. "
-                    "Work resumes by itself within an hour after that." % self.home)
+            lead = ("Synthetics: the Claude sign-in on this Mac has expired; all employees here are paused. Someone "
+                    "needs to sign in again. Work resumes by itself within an hour after that.")
         body = "\n".join([
             lead,
             'Provider said (quoted): "%s"' % quoted,
@@ -401,8 +456,14 @@ class Engine:
             self._provider_pause_write(store, None, "provider.resumed",
                                        {"run_id": pause.get("run_id"), "accepted_run": run_id, "outcome": outcome,
                                         "attempts": pause.get("attempts")})
-            if self.limit_notify and pause.get("kind") != SLEPT_KIND:  # #142 R5: a slept-only pause ends silently
-                if outcome == "finished":
+            if (self.limit_notify and pause.get("kind") != SLEPT_KIND  # #142 R5: a slept-only pause ends silently
+                    and self._auth_resume_claim(pause, outcome)):
+                if outcome == "finished" and pause.get("auth_since"):
+                    # #144 A1: the sign-in works again for the whole Mac
+                    body = ("Synthetics: the model provider accepted sessions again at %s: the Claude sign-in on this "
+                            "Mac works again, and all employees here resume by themselves within an hour (first "
+                            "accepted session %s in home %s)." % (now, run_id, self.home))
+                elif outcome == "finished":
                     body = ("Synthetics home %s: the model provider accepted sessions again at %s after %s refused "
                             "session(s) (first %s); first accepted session %s (finished)."
                             % (self.home, now, pause.get("attempts"), pause.get("run_id"), run_id))

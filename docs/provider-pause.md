@@ -22,8 +22,8 @@ reverted good settings, quarantined routines, and after three tries stopped the 
 ## Auth: a person is needed (#138)
 An expired Claude sign-in pauses like quota (no stop, no failure count) but is never silent, so #98's reason for
 keeping auth a failure (it "needs a human") still holds:
-- The owner gets one message, in plain terms: "Claude sign-in on this Mac has expired; someone needs to sign in
-  again. Work resumes by itself within an hour after that." The provider's text follows on one line marked as
+- The owner gets one message, in plain terms: "the Claude sign-in on this Mac has expired; all employees here are
+  paused. Someone needs to sign in again. Work resumes by itself within an hour after that." The provider's text follows on one line marked as
   quoted, and `limit resume` is only an optional last line. It replaces the quota entry message (no "No action
   needed") under `provider-pause-<first run>`; if the pause began as quota and turns into auth, the quota message
   stays and this one is sent under `provider-auth-<first run>`.
@@ -37,6 +37,26 @@ keeping auth a failure (it "needs a human") still holds:
 - There is no hard stop: retries stay at the 60 min cap and cost about nothing. A revoked key is visible on
   Lookout (`paused`, kind `auth`, attempts) and in the two messages.
 - The Codex backend is unchanged: its authentication text still fails the session (D1).
+
+## One notice per recipient across homes (#144)
+Every home run by one OS account shares one Claude sign-in, so one expiry pauses them all. The homes of one roster
+root (a directory with `company/`) share a marker, `<root>/provider/auth.json` (directory 0700, file 0600, read and
+written under `fcntl.flock` on `<root>/provider/auth.lock`; `.synthetics/` is git-ignored). It holds one *episode*
+and, per recipient (canonical through the company roster, as routine routing does), which home told it:
+- **Entry**: the first home to see the refusal tells its recipient; a home whose recipient was already told in this
+  episode records `auth_told_by` in its own pause row and sends nothing. Different recipients each hear once.
+- **Escalation**: 12 h after the episode began (not the home's own `auth_since`), once per recipient; the text
+  counts the homes with an auth try in the last 2 h.
+- **Resume**: the first home whose auth pause ends with a **finished** session closes the episode and tells its
+  recipient that the sign-in works again; each other recipient hears once from the first of its homes to finish.
+  An auth pause that ends with a session failed for its own reasons sends nothing and leaves the episode open.
+- An episode with no auth try for 2 h is stale and a closed one is done: the next refusal starts a new one, so an old
+  marker never silences a new expiry.
+- **Fail open**: a corrupt marker, a lock not taken within 5 s, or any other marker error sends per home as before.
+- Each home still pauses, retries, resumes and shows `paused` on Lookout on its own. The texts describe the Mac,
+  not one employee. The marker holds no provider text, message bodies or credentials.
+- Today's 4 homes (recipients codex-manager, david, david, quill): one expiry sends 3 entry + 3 escalation + 3
+  resume messages, not 4 + 4 + 4.
 
 ## Host slept (#142)
 A Claude session cut short because the Mac went to sleep ends with `terminal_reason: "api_error"`,
@@ -107,5 +127,7 @@ character boundary. The stream result fact keeps `terminal_reason`, `api_error`,
   `pmset -g log` Wake/DarkWake lines around the failed record.
 - A slept session that is replayed may redo tool effects already made before the sleep (as with quota).
 - A dark-wake cycle can still start up to about 24 sessions a day at the 1 h cap.
-- Several homes on one host share one Claude sign-in, so an expiry sends one entry and one escalation message per
-  home (3 homes: 6 messages). Measured only, not fixed.
+- #144 dedupes only homes under one roster root and one OS account; a home under another root (for example a test
+  home) still sends its own messages. A recipient told through a stuck route still counts as told (Lookout shows
+  the stuck outbox item).
+- With #144, a recipient whose only homes all end their auth pause with failed sessions hears no resume message.
