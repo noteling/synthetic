@@ -103,9 +103,19 @@ SHEET_LINE = {
 }
 
 
+# #135: Stand's sheet request invites "what you are working on"; with no work rows the answer said "no open work
+# items", and the voice read that out as the answer to "how many open bugs" (stand#12 G-norse (c)). Only on a
+# purpose-"sheet" ask, never in MEETING_BLOCK: "not on record" stays the right live answer.
+SHEET_ASK = ("This ask writes your meeting sheet. The voice may read its lines out as answers to other questions, so "
+             "write only positive facts your records support. Leave out any line saying something is absent, empty "
+             "or zero (for example 'no open work items' or 'nothing blocking'). If you have no work on record, say "
+             "nothing about work. If nothing is left, answer only NONE.\n\n")
+
+
 def turn_text(ask):
-    return ("%s%sMeeting ask %s (rev %s). Answer it; use ask id %s with floor_commit if you promise anything.\n\n%s"
-            % (room_block(ask.get("room")), SHEET_LINE.get(ask.get("sheet"), ""), ask["id"], ask["rev"], ask["id"],
+    return ("%s%s%sMeeting ask %s (rev %s). Answer it; use ask id %s with floor_commit if you promise anything.\n\n%s"
+            % (room_block(ask.get("room")), SHEET_LINE.get(ask.get("sheet"), ""),
+               SHEET_ASK if ask.get("purpose") == "sheet" else "", ask["id"], ask["rev"], ask["id"],
                ask["question"]))
 
 
