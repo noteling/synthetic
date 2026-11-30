@@ -908,8 +908,52 @@ class Store:
                 if newest:
                     result["newest"] = newest
                     result["empty"] = self.MEMORY_EMPTY_NEWEST % total
+            elif query.strip():
+                self._more_on_subject(result, candidates, max_bytes)
             return result
         return out[:limit]
+
+    # #135 recall R1 (Codex event-27a72c6c): a query-mode hit page also counts the other active memories filed under
+    # a hit's subject, so a search that found "works on Larch" shows there is more on Larch and names the call.
+    MEMORY_MORE_SUBJECTS = 3
+    MEMORY_MORE = ("Other memories share a subject with these results (counts under more_on_subject); they did not "
+                   "match these words. To read them, call memory_search with subject=%s and no query.")
+
+    def _more_on_subject(self, result, candidates, max_bytes):
+        """#135 R1: more_on_subject {subject: count} for at most MEMORY_MORE_SUBJECTS subjects of the page's hits
+        (largest count first, ties in page order), counting active memories in candidates (the page's subject= and
+        alias rules) that are not on the page, plus a hint naming the exact call for the first. Dropped entry by
+        entry, smallest last, before the page could pass max_bytes less the page envelope; memories never move."""
+        on_page = {memory["id"] for memory in result["memories"]}
+        counts = {}
+        for memory in candidates:
+            if memory["id"] not in on_page and not memory.get("superseded_by"):
+                key = roster.fold_alias(memory["subject"])
+                counts[key] = counts.get(key, 0) + 1
+        if not counts:
+            return
+        company = roster.company_state_for_home(self.home)
+        groups, seen = [], set()
+        for memory in result["memories"]:
+            folded = roster.fold_alias(memory["subject"])
+            if folded in seen:
+                continue
+            canonical = self._company_person(memory["subject"], company)
+            labels = self._person_aliases(canonical, company) if canonical else {folded}
+            seen |= labels | {folded}
+            n = sum(counts.get(label, 0) for label in labels | {folded})
+            if n:
+                groups.append((memory["subject"], n))
+        groups.sort(key=lambda group: -group[1])  # stable: ties keep page order
+        groups = groups[:self.MEMORY_MORE_SUBJECTS]
+        room = max_bytes - self.PAGE_ENVELOPE
+        while groups:
+            trial = dict(result, more_on_subject=dict(groups),
+                         more=self.MEMORY_MORE % json.dumps(groups[0][0], ensure_ascii=False))
+            if self._json_size(trial) <= room:
+                result.update(more_on_subject=trial["more_on_subject"], more=trial["more"])
+                return
+            groups.pop()
 
     def _newest_fit(self, items, result, max_bytes):
         """#97 r1: the longest prefix of items (newest first) that keeps the whole result within max_bytes less the
