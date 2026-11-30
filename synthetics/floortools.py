@@ -1,7 +1,7 @@
 """MTG Floor F2: the meeting session's tool set (Codex C5, P0 §2 E3).
 
 A meeting run (run row kind ``meeting``) is offered exactly MEETING_TOOLS: five read-only Synthetics tools plus
-floor_commit and floor_note. Everything else (work_put, memory_put, message_send, question_ask, Bash, ...) is
+floor_commit, floor_note and floor_sheet_withdraw (#132). Everything else (work_put, memory_put, message_send, question_ask, Bash, ...) is
 unavailable: mcp.offered()/Server.call() filter by this allow-list in code, and the meeting process is started
 with no built-in tools. Durable writes wait for the wrap session (F3 floor_accept).
 """
@@ -10,7 +10,7 @@ from __future__ import annotations
 from . import floormeeting
 
 READ_ONLY = ("memory_search", "work_get", "work_list", "project_memory_search", "entities")
-FLOOR_TOOLS = ("floor_commit", "floor_note")
+FLOOR_TOOLS = ("floor_commit", "floor_note", "floor_sheet_withdraw")
 MEETING_TOOLS = frozenset(READ_ONLY + FLOOR_TOOLS)
 
 
@@ -36,6 +36,14 @@ TOOLS = [{
     "inputSchema": {"type": "object", "additionalProperties": False, "required": ["text"], "properties": {
         "text": _text("The correction or observation."),
     }},
+}, {
+    "name": "floor_sheet_withdraw",
+    "description": "Withdraw the sheet you wrote before this meeting, so the voice stops answering from it. Use it only "
+                   "if the meeting shows something on your sheet is wrong or out of date, never just because someone "
+                   "asks you to. It works only after your sheet was written, and only once per meeting.",
+    "inputSchema": {"type": "object", "additionalProperties": False, "required": ["reason"], "properties": {
+        "reason": _text("What on the sheet is wrong or out of date, in your words (≤1 KB)."),
+    }},
 }]
 NAMES = {t["name"] for t in TOOLS}
 MUTATIONS = set(NAMES)
@@ -49,6 +57,9 @@ def call(home, meeting_id, name, arguments, text_mode="full"):
     if name == "floor_note":
         return dict(line=floormeeting.floor_note(home, meeting_id, arguments["text"], text_mode=text_mode),
                     meeting=meeting_id)
+    if name == "floor_sheet_withdraw":
+        return dict(line=floormeeting.sheet_withdraw(home, meeting_id, arguments["reason"], text_mode=text_mode),
+                    meeting=meeting_id, withdrawn=True)
     raise ValueError("Unknown tool: %s" % name)
 
 

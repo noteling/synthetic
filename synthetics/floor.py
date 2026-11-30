@@ -27,6 +27,7 @@ from .store import SESSION_ENV, ChannelError, Store, read_credential_file
 VERSION = 1
 CHANNEL = "stand"           # E5: the provisioned key's channel name
 RENEW_SECONDS = 60.0
+WITHDRAW_POLL = 0.5         # #132: seconds between checks for a journaled sheet withdrawal
 WAIT_POLL = 0.5             # seconds between attach attempts while the yield target finishes
 WAIT_EXTRA = 60.0           # beyond the grace: how long attach waits for the stopped session to be recorded
 MEETING_CAP = 90 * 60.0     # F2: a meeting session ends after 90 minutes whatever Stand sends
@@ -261,7 +262,10 @@ def _meeting(home, channel, credential, meeting, hold, goal, text_mode, started_
     from . import channel as channel_mod
     from . import floormeeting, floorpersona
 
-    emit_lock = threading.Lock()
+    # C1 (#132): every out line goes through this one lock. A thread that computes lines from the Meeting (an answer
+    # in on_answer, a withdrawal in the watcher) holds it across compute + write, so a withdrawal computed for a turn
+    # can never be overtaken by that turn's answer. Order is always emit_lock, then Meeting.lock.
+    emit_lock = threading.RLock()
 
     def emit(obj):
         with emit_lock:
@@ -279,9 +283,10 @@ def _meeting(home, channel, credential, meeting, hold, goal, text_mode, started_
 
     def on_answer(ask_id, text):
         room = holder["meeting"]
-        lines = room.finish(ask_id, text) if text else room.fail(ask_id, failed[0] if failed else "no usable answer")
-        for line in lines:
-            emit(line)
+        with emit_lock:
+            lines = room.finish(ask_id, text) if text else room.fail(ask_id, failed[0] if failed else "no usable answer")
+            for line in lines:
+                emit(line)
 
     def on_error(reason):
         failed.append(reason)
@@ -306,7 +311,26 @@ def _meeting(home, channel, credential, meeting, hold, goal, text_mode, started_
             except Exception:  # noqa: BLE001 - retried; the hold's own expiry is the backstop
                 continue
 
+    journal = floormeeting.fj.path(home, meeting)
+
+    def watch():
+        """#132: a withdrawal the session journaled mid-turn reaches Stand within WITHDRAW_POLL even if the answer is
+        slow. Parses the journal only when it grew; stops with the meeting (stop event; Meeting.end stops emitting)."""
+        size = -1
+        while not stop.wait(WITHDRAW_POLL):
+            try:
+                now = journal.stat().st_size
+            except OSError:
+                continue
+            if now == size:
+                continue
+            size = now
+            with emit_lock:
+                for line in room.pending_withdrawal():
+                    emit(line)
+
     renewer = threading.Thread(target=renew, name="floor-renew", daemon=True)
+    watcher = threading.Thread(target=watch, name="floor-sheet-watch", daemon=True)
     lines = queue.Queue()
     reader = threading.Thread(target=_stdin_lines, args=(stdin, lines), name="floor-stdin", daemon=True)
     try:
@@ -315,6 +339,7 @@ def _meeting(home, channel, credential, meeting, hold, goal, text_mode, started_
         except OSError as exc:
             failed.append("could not start the meeting session: %s" % exc)
         renewer.start()
+        watcher.start()
         if not failed:
             emit(dict(type="ready", meeting=meeting, hold_expires_at=hold["expires_at"], run=run["id"],
                       **persona["ready"]))
@@ -358,6 +383,8 @@ def _meeting(home, channel, credential, meeting, hold, goal, text_mode, started_
         stop.set()
         if renewer.is_alive():
             renewer.join(timeout=5)
+        if watcher.is_alive():
+            watcher.join(timeout=5)
         for ask_id in room.open_asks():
             room.fail(ask_id, "meeting " + reason)
         room.close(reason)
