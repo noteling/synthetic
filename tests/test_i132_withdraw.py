@@ -25,6 +25,9 @@ OLD_TURN = "Meeting ask %s (rev %s). Answer it; use ask id %s with floor_commit 
 WIRE = {"meeting": "m1", "type": "sheet_withdrawn", "v": 1}
 
 
+ANSWERS_WAIT = 5.0  # 09c: cap on waiting for the SLOW answers before `end` (seconds); a miss fails, never hangs
+
+
 class Fake:
     def __init__(self):
         self.turns = []
@@ -301,13 +304,22 @@ class AttachTest(unittest.TestCase):
         self.addCleanup(env.stop)
         os.environ.pop(SESSION_ENV, None)
 
-    def attach(self, lines, meeting="m1", stdin=None, **kw):
+    def attach(self, lines, meeting="m1", stdin=None, stdout=None, **kw):
         begin = dict(type="begin", meeting=meeting, goal="status", started_by="david")
         stdin = stdin or io.StringIO("".join(json.dumps(dict(v=1, **l)) + "\n" for l in [begin] + lines))
-        stdout = io.StringIO()
+        stdout = stdout or io.StringIO()
         kw.setdefault("session_factory", WithdrawSession)
         rc = floor.attach(self.home, self.key_file, stdin=stdin, stdout=stdout, **kw)
+        if isinstance(stdout, _Lines):
+            return rc, list(stdout.objs)
         return rc, [json.loads(l) for l in stdout.getvalue().splitlines()]
+
+    def race_diag(self, meeting, types, waited):
+        """What a 09c miss needs to name its cause: the out lines, whether both SLOW answers came out before `end`
+        was sent, and the journal ops for a1 and a2 (a `late` line with reason `ended` = answered after the end)."""
+        ops = [(l.get("op"), l.get("id"), l.get("reason")) for l in fj.lines(self.home, meeting)
+               if l.get("id") in ("a1", "a2") or l.get("op") == "sheet_withdrawn"]
+        return "out=%r answers_before_end=%r journal=%r" % (types, waited, ops)
 
     SHEET = dict(type="ask", id="s", rev=0, question="Write your sheet", purpose="sheet")
 
@@ -323,13 +335,21 @@ class AttachTest(unittest.TestCase):
         with mock.patch.object(floor, "WITHDRAW_POLL", 0.001):
             for i in range(12):
                 mid = "r%d" % i
+                stdout = _Lines()
+                waited = []
+                # `end` goes only after both SLOW answers are out (capped): a fixed delay let a1's threaded answer
+                # land after Meeting.end, where it is journaled late and never emitted (flake seen 12-01, PR #154).
                 feed = _Feed(dict(v=1, type="begin", meeting=mid, goal="status", started_by="david"),
                              [self.SHEET, dict(type="ask", id="a1", rev=1, question="WITHDRAW SLOW q"),
-                              dict(type="ask", id="a2", rev=2, question="SLOW next")], 0.1)
-                rc, out = self.attach([], meeting=mid, stdin=feed)
+                              dict(type="ask", id="a2", rev=2, question="SLOW next")], 0.1,
+                             before_end=lambda: waited.append(stdout.wait_for_ids(("a1", "a2"), ANSWERS_WAIT)))
+                rc, out = self.attach([], meeting=mid, stdin=feed, stdout=stdout)
                 types = [(o["type"], o.get("id")) for o in out]
-                self.assertEqual(sum(1 for t in types if t[0] == "sheet_withdrawn"), 1, types)
-                self.assertLess(types.index(("sheet_withdrawn", None)), types.index(("answer", "a1")), types)
+                diag = self.race_diag(mid, types, waited)
+                self.assertEqual(waited, [True], diag)
+                self.assertEqual(sum(1 for t in types if t[0] == "sheet_withdrawn"), 1, diag)
+                self.assertIn(("answer", "a1"), types, diag)
+                self.assertLess(types.index(("sheet_withdrawn", None)), types.index(("answer", "a1")), diag)
 
     def test_09d_c1_watcher_holds_the_emit_lock_across_compute_and_write(self):
         """A withdrawal the watcher has taken from the Meeting can't be overtaken by the turn's answer: the answer
@@ -441,13 +461,19 @@ class _Lines(io.StringIO):
                 self.cond.wait(left)
             return True
 
+    def wait_for_ids(self, ids, seconds):
+        """True once an out line carrying each of ids (answer, stale or failed) has been written; False at the cap."""
+        return self.wait_for(lambda o: set(ids) <= {x.get("id") for x in self.objs}, seconds)
+
 
 class _Feed:
-    """A readline() source: begin and the lines at once, then `end` after a delay (the meeting stays open)."""
+    """A readline() source: begin and the lines at once, then `end` after a delay (the meeting stays open), and after
+    before_end() returns when given (a capped wait for out lines)."""
 
-    def __init__(self, begin, lines, delay):
+    def __init__(self, begin, lines, delay, before_end=None):
         self.queue = [begin] + [dict(v=1, **l) for l in lines]
         self.delay = delay
+        self.before_end = before_end
 
     def readline(self):
         if self.queue:
@@ -455,6 +481,8 @@ class _Feed:
         if self.delay is not None:
             time.sleep(self.delay)
             self.delay = None
+            if self.before_end is not None:
+                self.before_end()
             return json.dumps(dict(v=1, type="end")) + "\n"
         return ""
 
