@@ -3800,6 +3800,7 @@ class Store:
             run.update(status="finished", summary=summary, cost=cost, finished_at=timestamp())
             run["receipt_chain"] = self._receipt_chain(run_id)
             self._stream_chain(run, run_id)
+            self._shell_net_audit(run_id)
             for event_id in run["event_ids"]:
                 self.db.execute("UPDATE events SET processed_run=? WHERE id=? AND processed_run IS NULL", (run_id, event_id))
             self._quarantine_left_ready(run, "finished")
@@ -3826,6 +3827,7 @@ class Store:
                     run["provider"]["slept_s"] = slept_s
             run["receipt_chain"] = self._receipt_chain(run_id)
             self._stream_chain(run, run_id)
+            self._shell_net_audit(run_id)
             if yielded is None and provider is None:
                 self._quarantine_left_ready(run, "failed")
             return self._save("runs", run, "run.failed")
@@ -3904,6 +3906,38 @@ class Store:
             head = {"error": type(exc).__name__}
         if head is not None:
             run["stream_chain"] = head
+
+    def _shell_net_audit(self, run_id):
+        """#141 D3: one `shell.net` audit row per network target seen in the run's Bash command text (from the
+        executor stream's shell_net facts): run, tool_use_id, tool, host, port, class. Never the path, query or the
+        command. Visibility only; never fails the run transition."""
+        if not isinstance(run_id, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}", run_id):
+            return
+        try:
+            facts = ledgerline.stream_shell_net(self.home, run_id)
+        except Exception:  # noqa: BLE001
+            return
+        for fact in facts:
+            self._audit("shell.net", run_id, dict(fact, run_id=run_id))
+
+    def shell_net_today(self, now=None):
+        """#141 D3: today's (UTC) shell.net audit rows counted by class, {day, loopback, private, public}. Reads the
+        audit log newest first and stops at the day's start (its seq order follows time)."""
+        now = now or datetime.now(timezone.utc)
+        day = now.astimezone(timezone.utc).strftime("%Y-%m-%d")
+        counts = dict(day=day, loopback=0, private=0, public=0)
+        for row in self.db.execute("SELECT at, action, data FROM audit ORDER BY seq DESC"):
+            if str(row["at"])[:10] < day:
+                break
+            if row["action"] != "shell.net" or str(row["at"])[:10] != day:
+                continue
+            try:
+                kind = json.loads(row["data"]).get("class")
+            except (ValueError, AttributeError):
+                continue
+            if kind in ("loopback", "private", "public"):
+                counts[kind] += 1
+        return counts
 
     RUNS_TERMINAL = ("finished", "failed", "interrupted")
     RUN_CITE = re.compile(r"(?<![0-9A-Za-z_-])run-([0-9a-f]{8,32})(?![0-9a-f])")
@@ -4043,6 +4077,7 @@ class Store:
                                finished_at=timestamp())
                     run["receipt_chain"] = self._receipt_chain(run["id"])
                     self._stream_chain(run, run["id"])
+                    self._shell_net_audit(run["id"])
                     self._quarantine_left_ready(run, "interrupted")
                     self._save("runs", run, "run.interrupted")
                     count += 1

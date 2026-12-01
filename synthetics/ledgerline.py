@@ -646,6 +646,9 @@ STREAM_ALLOWED = {
     # E4-r2 (Rowan B1): the pipe was still held open after the CLI exited (an escaped descendant); the reader was
     # left to its daemon thread and later lines are ignored. join_seconds is how long the worker waited for it.
     "reader_detached": frozenset({"join_seconds"}),
+    # #141 D3: a network target seen in a Bash command's text. Host, port and class only: never the path, query,
+    # fragment, userinfo or the command itself.
+    "shell_net": frozenset({"tool_use_id", "tool", "host", "port", "class"}),
 }
 # Never in stream.jsonl (Codex C2); a static test checks none of them is allowed.
 STREAM_FORBIDDEN = ("session_id", "cwd", "original_cwd", "messaging_socket_path", "credential_expires_at",
@@ -662,6 +665,156 @@ PREVIEW_KB = re.compile(r"<persisted-output>\nOutput too large \(([0-9]{1,4}(?:\
 
 def _name(value):
     return value if isinstance(value, str) and NAME.fullmatch(value) else None
+
+
+# -- #141 D3: shell network targets seen in Bash command text (visibility, not a boundary) --
+#
+# A heuristic over the command text only: curl, wget and nc/ncat/netcat calls, and any URL literal (including one
+# inside `python3 -c` or `node -e`). An obfuscated fetch, a script file, a variable host or another tool's own
+# network use is not seen. Each target is reduced to host, port and class; nothing else of the command is kept.
+
+SHELL_NET_TOOLS = ("curl", "wget", "nc", "url-literal")
+SHELL_NET_CLASSES = ("loopback", "private", "public")
+SHELL_NET_MAX = 20  # targets kept per Bash call
+_URL = re.compile(r"(?i)\b(https?|wss?|ftp)://([^\s/?#'\"<>`|;&()\\]*)")
+_HOSTNAME = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,62})(?:\.[a-z0-9](?:[a-z0-9-]{0,62}))*\.?")
+_IPV6 = re.compile(r"[0-9a-f:.]{2,45}")
+_SCHEMELESS = re.compile(r"(?i)(localhost|\[[0-9a-f:.]+\]|[0-9]{1,3}(?:\.[0-9]{1,3}){3}|"
+                         r"[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,63})(?::([0-9]{1,5}))?(?:[/?#].*)?")
+_DEFAULT_PORT = {"http": 80, "https": 443, "ws": 80, "wss": 443, "ftp": 21}
+_SEGMENT = re.compile(r"\|\||&&|[;|&\n]")
+_NC = ("nc", "ncat", "netcat")
+# Options whose next word is their value (so that value is never read as a host).
+_CURL_VALUE_OPTS = frozenset(
+    "-o -d -H -X -u -A -e -b -c -F -T -w -m -x -K -r -E -C -D -U -y -Y -z -P -Q --output --data --data-raw "
+    "--data-binary --data-urlencode --header --request --user --user-agent --referer --cookie --cookie-jar --form "
+    "--upload-file --write-out --max-time --proxy --config --range --cert --continue-at --dump-header "
+    "--proxy-user --connect-timeout --retry --resolve --connect-to --cacert --key --output-dir --json".split())
+_WGET_VALUE_OPTS = frozenset(
+    "-O -o -a -P -U -t -T -w -e -i -B --output-document --output-file --append-output --directory-prefix "
+    "--user-agent --tries --timeout --wait --execute --input-file --base --header --user --password "
+    "--post-data --post-file --referer --load-cookies --save-cookies".split())
+_NC_VALUE_OPTS = frozenset("-p -s -w -x -X -i -q -I -O -T -V -e -c -m".split())
+
+
+def _net_class(host):
+    import ipaddress
+    if host == "localhost" or host.endswith(".localhost"):
+        return "loopback"
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return "private" if host.endswith(".local") or "." not in host else "public"
+    if ip.is_loopback or ip.is_unspecified:
+        return "loopback"
+    return "public" if ip.is_global else "private"
+
+
+def _net_target(tool, host, port):
+    """One shell_net fact body, or None when the host is not a plain name or IP (a variable, a glob, ...)."""
+    host = (host or "").lower()
+    if host.startswith("[") and host.endswith("]"):
+        host = host[1:-1]
+        if not _IPV6.fullmatch(host) or ":" not in host:
+            return None
+    elif not _HOSTNAME.fullmatch(host) or len(host) > 253:
+        return None
+    host = host.rstrip(".")
+    if port is not None:
+        try:
+            port = int(port)
+        except (TypeError, ValueError):
+            port = None
+        if port is not None and not 0 < port < 65536:
+            port = None
+    return {"tool": tool, "host": host, "port": port, "class": _net_class(host)}
+
+
+def _authority(text):
+    """(host, port text) from a URL authority: userinfo dropped, IPv6 brackets kept."""
+    text = text.rpartition("@")[2]
+    if text.startswith("["):
+        end = text.find("]")
+        if end < 0:
+            return None, None
+        host, rest = text[:end + 1], text[end + 1:]
+        return host, rest[1:] if rest.startswith(":") else None
+    host, _, port = text.partition(":")
+    return host, port or None
+
+
+def _words(segment):
+    import shlex
+    try:
+        return shlex.split(segment, posix=True)
+    except ValueError:
+        return segment.split()
+
+
+def _command_word(words):
+    """The command of a simple command: skips VAR=value assignments and sudo/env/command/exec/nohup/time."""
+    for i, word in enumerate(words):
+        if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", word) or word in ("sudo", "env", "command", "exec", "nohup",
+                                                                         "time", "then", "do", "else", "!"):
+            continue
+        return word.rsplit("/", 1)[-1], words[i + 1:]
+    return None, []
+
+
+def _positionals(args, value_opts):
+    skip = False
+    for word in args:
+        if skip:
+            skip = False
+            continue
+        if re.match(r"[0-9]*[<>]", word):
+            return  # a redirection: the rest are file names, not targets
+        if word.startswith("-") and len(word) > 1:
+            skip = word in value_opts
+            continue
+        yield word
+
+
+def shell_targets(command):
+    """#141 D3: [{tool, host, port, class}] seen in one Bash command's text, deduplicated, at most SHELL_NET_MAX."""
+    if not isinstance(command, str) or not command:
+        return []
+    out, seen = [], set()
+
+    def add(fact):
+        if fact is None:
+            return
+        key = (fact["tool"], fact["host"], fact["port"])
+        if key not in seen and len(out) < SHELL_NET_MAX:
+            seen.add(key)
+            out.append(fact)
+
+    for segment in _SEGMENT.split(command):
+        name, args = _command_word(_words(segment))
+        tool = "curl" if name == "curl" else "wget" if name == "wget" else "nc" if name in _NC else None
+        urls = list(_URL.finditer(segment))
+        for match in urls:
+            scheme = match.group(1).lower()
+            host, port = _authority(match.group(2))
+            if port is None:
+                port = _DEFAULT_PORT.get(scheme)
+            add(_net_target(tool if tool in ("curl", "wget") else "url-literal", host, port))
+        if tool in ("curl", "wget"):
+            opts = _CURL_VALUE_OPTS if tool == "curl" else _WGET_VALUE_OPTS
+            for word in _positionals(args, opts):
+                if "://" in word:
+                    continue  # already read as a URL above
+                match = _SCHEMELESS.fullmatch(word)
+                if match:
+                    add(_net_target(tool, match.group(1), match.group(2) or 80))
+        elif tool == "nc":
+            if any(w == "-l" or (w.startswith("-") and not w.startswith("--") and "l" in w[1:]) for w in args):
+                continue  # a listener, not a reach
+            words = list(_positionals(args, _NC_VALUE_OPTS))
+            if words:
+                port = words[1] if len(words) > 1 and words[1].isdigit() else None
+                add(_net_target("nc", words[0], port))
+    return out
 
 
 def _tool_use_id(value):
@@ -751,9 +904,14 @@ class StreamReducer:
             for block in blocks:
                 if isinstance(block, dict) and block.get("type") == "tool_use":
                     raw = json.dumps(block.get("input"), ensure_ascii=False, sort_keys=True)
-                    yield dict({"kind": "tool_use", "tool_use_id": _tool_use_id(block.get("id")),
-                                "name": _name(block.get("name"))},
-                               **{"input_" + k: v for k, v in text_facts(raw).items()})
+                    used = text_facts(raw)
+                    tool_use_id = _tool_use_id(block.get("id"))
+                    yield dict({"kind": "tool_use", "tool_use_id": tool_use_id, "name": _name(block.get("name"))},
+                               **{"input_" + k: v for k, v in used.items()})
+                    if block.get("name") == "Bash" and not used.get("masked"):  # #141 D3; a masked input stays unread
+                        command = (block.get("input") or {}).get("command") if isinstance(block.get("input"), dict) else None
+                        for target in shell_targets(command):
+                            yield dict(target, kind="shell_net", tool_use_id=tool_use_id)
             if texts:
                 yield {"kind": "turn", "text_blocks": len(texts),
                        "text_bytes": sum(len(t.encode("utf-8")) for t in texts)}
@@ -846,6 +1004,16 @@ class StreamReducer:
             except Exception:  # noqa: BLE001
                 pass
             self.handle = None
+
+
+def stream_shell_net(home, run_id):
+    """#141 D3: the shell_net facts of runs/<run>.stream.jsonl ([] when the run has no stream)."""
+    lines = _receipt_lines(Path(home) / "runs" / (run_id + STREAM_SUFFIX))
+    out = []
+    for _, _, record in lines or ():
+        if record and record.get("kind") == "shell_net" and record.get("class") in SHELL_NET_CLASSES:
+            out.append({k: record.get(k) for k in ("tool_use_id", "tool", "host", "port", "class")})
+    return out
 
 
 def stream_displayed(home, run_id):

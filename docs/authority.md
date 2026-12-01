@@ -14,7 +14,8 @@ What stays refused names the authority that is really missing.
   must name the actor or is refused (`by_mismatch`). Only the owner can produce an `operator:*` author.
 - Access grants, humans.json `operators` and `--by` text are never read as authority.
 - Honest limit: the shell is not sandboxed. A session that strips its environment looks like the owner.
-  Warrant makes the supported path scoped and audited; it is not an OS boundary.
+  Warrant makes the supported path scoped and audited; it is not an OS boundary. Shell network use is likewise
+  only made visible (#141: `shell.net` audit rows from command text, docs/spyglass.md), not restricted.
 
 ## Delegations (company log kind `delegation`)
 

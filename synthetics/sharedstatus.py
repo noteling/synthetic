@@ -31,6 +31,9 @@ Fields (v1; add, never rename):
   routine_flags [{code, severity, work_id, kind, detail?, total?, last_7_days?}]   (RTN P1, routines.flags)
   board_busy [{thread, wakes}]   (#151 N2, board.busy: today's UTC threads that woke this employee at least
            board.BUSY_THREAD_WAKES times; observation only, delivery is never blocked)
+  shell_net {day, loopback, private, public}   (#141 D3, Store.shell_net_today: today's UTC count of network
+           targets seen in this employee's Bash command text, by class; counts only, never a host, path or
+           command. Visibility, not a boundary)
 """
 
 from __future__ import annotations
@@ -121,6 +124,10 @@ def build(store, paused=None, now=None):
         board_busy = board.busy(store, now)
     except Exception:  # noqa: BLE001 - an older home without capture_meta; the rest of the export still matters
         board_busy = []
+    try:
+        shell_net = store.shell_net_today(now)
+    except Exception:  # noqa: BLE001 - the rest of the export still matters
+        shell_net = None
     return dict(
         v=VERSION, employee=identity["id"], name=identity.get("name"), role=identity.get("role"),
         written_at=now.strftime("%Y-%m-%dT%H:%M:%S.%fZ"), pid=os.getpid(),
@@ -131,7 +138,7 @@ def build(store, paused=None, now=None):
                           items=[{k: item.get(k) for k in STUCK_KEYS} for item in stuck.get("items") or []],
                           problems=_problems(stuck.get("problems"))),
         glances=glances, clicks=clicks, routine_flags=routines.flags(store.work_list(), now, active is not None),
-        board_busy=board_busy)
+        board_busy=board_busy, shell_net=shell_net)
 
 
 def _problems(problems):

@@ -576,6 +576,13 @@ def _home_block(member, people, authors, now):
                    "still delivered)</span></p><ul>" + "".join(
                        "<li>%s woke this employee %s times</li>" % (_v(b.get("thread")), _v(b.get("wakes")))
                        for b in busy) + "</ul>")
+    net = _shell_net(status, now)
+    if net and net["total"]:  # #141 D3: targets seen in Bash command text today; visibility, not a boundary
+        out.append("<p id='shell-net' class='%s'><b>Shell network use today</b> <span class='muted'>(UTC; seen in "
+                   "command text, so a script file or an obfuscated fetch is missed; visibility, not a "
+                   "boundary)</span>: %d target%s: loopback %d, LAN %d, public %d.</p>" % (
+                       "bad" if net["private"] else "muted", net["total"], "" if net["total"] == 1 else "s",
+                       net["loopback"], net["private"], net["public"]))
     stuck = status.get("outbox_stuck") or {}
     counts = _stuck_counts(stuck)
     current = isinstance(stuck.get("problems"), dict)  # #157 P2: an older status.json keeps today's lines
@@ -709,6 +716,23 @@ def _by_priority(works):
     first, a missing or non-integer priority last, then the most recently updated first."""
     works = sorted(works, key=lambda w: str(w.get("updated_at") or ""), reverse=True)
     return sorted(works, key=lambda w: projectview.priority_rank(w.get("priority")))
+
+
+def _shell_net(status, now=None):
+    """#141 D3: {loopback, private, public, total} from status.json's shell_net when it is for today (UTC), else
+    None (an older export without the field, or yesterday's counts)."""
+    value = status.get("shell_net") if isinstance(status, dict) else None
+    if not isinstance(value, dict):
+        return None
+    now = now or datetime.now(timezone.utc)
+    if value.get("day") != now.astimezone(timezone.utc).strftime("%Y-%m-%d"):
+        return None
+    counts = {}
+    for key in ("loopback", "private", "public"):
+        n = value.get(key)
+        counts[key] = n if isinstance(n, int) and not isinstance(n, bool) and n > 0 else 0
+    counts["total"] = sum(counts.values())
+    return counts
 
 
 def _stuck_problems(stuck):
@@ -885,6 +909,9 @@ def problems(members, agents):
         for f in m["status"].get("routine_flags") or []:
             if isinstance(f, dict) and f.get("severity") == "error":
                 out.append(("%s has a routine problem (%s)." % (name, f.get("code") or "?"), href + "#routines"))
+        net = _shell_net(m["status"])
+        if net and net["private"]:  # #141 Q3: LAN only; loopback and public never appear here
+            out.append(("%s's shell reached a LAN address today (seen in command text)." % name, href + "#shell-net"))
         counts = _stuck_counts(m["status"].get("outbox_stuck"))
         least = "" if counts["exact"] else "at least "
         if counts["no_route"]:
