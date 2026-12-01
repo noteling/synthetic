@@ -56,7 +56,9 @@ class MCPTests(unittest.TestCase):
         created = self.call("work_put", {"title": "Investigate", "description": "Find the fault", "priority": 9, "note": "Inspect the fixture"})
         work = json.loads(created["content"][0]["text"])
         updated = self.call("work_put", {"id": work["id"], "note": "Fixture reproduced it"})
-        value = json.loads(updated["content"][0]["text"])
+        self.assertEqual(json.loads(updated["content"][0]["text"])["set"], ["note"])
+        # #64: work_put echoes a compact result; work_get reads the whole work.
+        value = json.loads(self.call("work_get", {"id": work["id"]})["content"][0]["text"])
         self.assertEqual(value["description"], "Find the fault")
         self.assertEqual(value["priority"], 9)
         self.assertEqual(value["title"], "Investigate")

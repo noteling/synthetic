@@ -12,7 +12,7 @@ import os
 import re
 import sys
 
-from . import boundedreads, ledgerline, sharedstatus, worklist
+from . import boundedreads, ledgerline, sharedstatus, workecho, worklist
 from .store import Store
 
 
@@ -86,7 +86,7 @@ TOOLS = [
         "since": text_property("ISO timestamp with timezone. Only items created at or after it, oldest first, every query word required; the result is {memories, since, capped, unread_from, next_cursor, truncated_from}. capped=true means the limit or max_bytes cut the page: unread_from is the created_at of the first item not returned (an omission's from); pass next_cursor as cursor to read the next page."),
         "cursor": text_property("next_cursor of the previous since= page: continues strictly after its last item, so items with the same created_at are neither repeated nor skipped."),
     }),
-    tool("work_put", "Create or update ongoing work, including commitments and progress. Pass id to update; omitted fields retain their values. Waiting needs a blocker or future wake-up. A final summary alone does not update work. id, question IDs in waiting_for and evidence refs accept a unique prefix of 8+ hex characters; the full ID is stored.", {
+    tool("work_put", "Create or update ongoing work, including commitments and progress. Pass id to update; omitted fields retain their values. Waiting needs a blocker or future wake-up. A final summary alone does not update work. id, question IDs in waiting_for and evidence refs accept a unique prefix of 8+ hex characters; the full ID is stored. The result is a short echo (under 4 KB): the work's state, set (the fields this call gave), evidence_count and evidence_added (the items this call appended); it does not repeat earlier evidence. work_get reads the whole work.", {
         "title": text_property(), "description": text_property(), "id": text_property(),
         "status": {"type": "string", "enum": ["ready", "waiting", "done", "cancelled"]},
         "waiting_for": text_property(), "wake_at": text_property("ISO 8601 timestamp with an explicit timezone."),
@@ -112,14 +112,22 @@ TOOLS = [
     tool("work_list", "Inspect work as trimmed rows, at most max_bytes per page. Default: open work (ready, waiting) in "
          "engine order; closed_count says how many are done or cancelled. status done, cancelled or all gives closed rows, "
          "newest change first (all: open first). title, waiting_for, description and note are cut to 300 characters "
-         "(<field>_len, <field>_truncated); evidence is counted, not listed. work_get is the full read. While next_cursor "
+         "(<field>_len, <field>_truncated); evidence is counted, not listed. work_get reads one work. While next_cursor "
          "is not null, pass it as cursor for the next rows.", {
         "status": {"type": "string", "enum": list(worklist.STATUSES), "description": "Default open."},
         "cursor": text_property("next_cursor of the previous page; not together with status. Refused once any listed "
                                 "work has changed: then start again without it."),
         "max_bytes": {"type": "integer", "minimum": 1024, "maximum": 32000},
     }),
-    tool("work_get", "Read one assignment and its latest state. shared_with (present only when shared) lists, per linked question, your other waiting works that share it.", {"id": text_property()}, ["id"]),
+    tool("work_get", "Read one assignment and its latest state. shared_with (present only when shared) lists, per linked "
+         "question, your other waiting works that share it. At most max_bytes: a work that fits is returned whole. A "
+         "larger one returns the newest evidence that fits with evidence_total and evidence_partial true; while "
+         "evidence_next_cursor is not null, pass it as evidence_cursor for older items (description and note may then "
+         "be cut, with <field>_len and <field>_truncated).", {
+        "id": text_property(),
+        "max_bytes": {"type": "integer", "minimum": 1024, "maximum": 32000},
+        "evidence_cursor": text_property("evidence_next_cursor of the previous work_get of this work."),
+    }, ["id"]),
     tool("floor_accept", "MTG Floor F3: turn ONE promise you issued in a meeting (a cid from the meeting's wrap event, field issued) into work. The only way to record a meeting promise as work: it copies the promise text verbatim (you choose only title and priority), sets origin meeting, cites the wrap event and journal line, and is refused unless the meeting has ended, its journal chain matches the wrap head, and the human did not decline it on the panel. Repeating it for the same cid returns the same work. A promise without a cid is not accepted here: ask the human (question_ask) before recording it.", {
         "meeting": text_property("The meeting ID from the wrap event."),
         "cid": text_property("The issued cid (cid-...)."),
@@ -332,10 +340,14 @@ class Server:
                 value = boundedreads.page(self.store, name, arguments, self._yield_notice())
             elif name in worklist.NAMES:
                 value = worklist.page(self.store, arguments, self._yield_notice())  # #64: the notice counts in the bound
+            elif name in workecho.GET_NAMES:
+                value = workecho.get(self.store, arguments, self._yield_notice())  # #64: bounded, the notice counts
             else:
                 method = getattr(self.store, name)
                 arguments = self._compact_defaults(name, arguments)
                 value = method(**arguments)
+                if name == "work_put":
+                    value = workecho.echo(value, arguments)  # #64: the MCP result, not the whole stored work
         except Exception as exc:
             self.receipt(name, arguments, success=False, error=str(exc))
             raise
@@ -344,7 +356,8 @@ class Server:
         if self.store.resolved and isinstance(value, dict):
             # Backlog 24 (K6): show the full IDs short prefixes were expanded to.
             value = dict(value, resolved=dict(self.store.resolved))
-        if isinstance(value, dict) and name not in boundedreads.NAMES and name not in worklist.NAMES:
+        if (isinstance(value, dict) and name not in boundedreads.NAMES and name not in worklist.NAMES
+                and name not in workecho.GET_NAMES):
             notice = self._yield_notice() if early is self._NO_VALUE else early
             if notice is not None:
                 value = dict(value, **{"yield": notice})  # MTG F1 (C2): before the receipt, so it records it

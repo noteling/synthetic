@@ -30,9 +30,10 @@ class EvidenceRefTests(unittest.TestCase):
         out = Server(self.store).call("work_put", {"id": work["id"], "status": "done",
                                                    "evidence": [{"level": "observed", "ref": "reviews/test.log"}]})
         self.assertEqual(out["status"], "done")
-        self.assertEqual(out["evidence"][0]["ref"], self.absolute)
-        self.assertEqual(out["evidence"][0]["ref_kind"], "file")
-        self.assertEqual(out["evidence"][0]["check"]["path"], self.absolute)
+        # #64: the echo carries the items this call appended (evidence_added), not the whole history.
+        self.assertEqual(out["evidence_added"][0]["ref"], self.absolute)
+        self.assertEqual(out["evidence_added"][0]["ref_kind"], "file")
+        self.assertEqual(out["evidence_added"][0]["check"]["path"], self.absolute)
         self.assertEqual(out["resolved"], {"reviews/test.log": self.absolute})
 
     def test_resolves_against_workspace_not_cwd(self):
