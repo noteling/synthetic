@@ -24,8 +24,11 @@ METADATA = ("version", "written_by", "request_id", "written_at")
 # E4 (Ledgerline): optional settings. A config without them stays valid and keeps its digest; readers use
 # setting(). stream_output false restores the pre-E4 `--output-format json` session path exactly (Codex C1).
 OPTIONAL = {"stream_output": True, "runs_keep_days": 30.0, "runs_max_mb": 200.0,
-            "brain": "claude", "codex": None, "brain_config": None, "brain_config_sha256": None}
-OPTIONAL_BOUNDS = {"runs_keep_days": (1.0, 3650.0), "runs_max_mb": (1.0, 100000.0)}
+            "brain": "claude", "codex": None, "brain_config": None, "brain_config_sha256": None,
+            "stuck_flag_hours": 24.0}
+# #157 Q2: stuck_flag_hours = hours a message may wait on a routed channel before Lookout/doctor/snapshot flag it.
+# Operator/delegated only (never SELF_SERVICE), so an employee cannot silence its own flag.
+OPTIONAL_BOUNDS = {"runs_keep_days": (1.0, 3650.0), "runs_max_mb": (1.0, 100000.0), "stuck_flag_hours": (1.0, 720.0)}
 
 
 def setting(config, name):
@@ -396,6 +399,28 @@ def read_state(home):
     except (OSError, ValueError):
         return None
     return value if isinstance(value, dict) and isinstance(value.get("policy"), dict) else None
+
+
+def stuck_flag_hours(home):
+    """#157 Q2: the running worker's effective stuck_flag_hours, else runtime.json as written, else the default.
+    A value outside the bounds is ignored (the default applies), so a bad file never hides stalled messages."""
+    state = read_state(home)
+    sources = [state.get("effective")] if state and isinstance(state.get("effective"), dict) else []
+    if not sources:
+        try:
+            raw = json.loads((Path(home) / CONFIG_FILE).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            raw = None
+        if isinstance(raw, dict):
+            sources = [raw]
+    for config in sources:
+        value = config.get("stuck_flag_hours")
+        if value is not None:
+            try:
+                return _optional("stuck_flag_hours", value)
+            except ValueError:
+                break
+    return OPTIONAL["stuck_flag_hours"]
 
 
 # ---------------------------------------------------------------------------

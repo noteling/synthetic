@@ -109,7 +109,7 @@ class StatusDrillDownTests(_Project):
         stuck = value["outbox_stuck"]
         self.assertEqual(stuck["count"], 1)
         self.assertEqual(set(stuck["items"][0]), {"id", "to", "kind", "question_id", "state", "age_minutes",
-                                                  "routed_by"})
+                                                  "routed_by", "problem"})  # #157: per-item problem
         self.assertEqual((stuck["items"][0]["to"], stuck["items"][0]["routed_by"]), ("nobody-routes-this", []))
         self.assertNotIn("STUCK-BODY-SENTINEL", json.dumps(value))
 

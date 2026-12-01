@@ -26,7 +26,7 @@ Board · Memory · David's direction.
 
 | Path | For whom | What for |
 |---|---|---|
-| `/` | David (human management) | **Overview**, in plain words, without labels, PIDs, run IDs or costs (IDs only as tooltips). **Problems**, only when there are any, one linked line each: a worker not loaded or not running or inconsistent, a session past its timeout, a home without status, an out-of-date status, a pause, a quarantined routine or an error routine flag, stuck messages that no channel can deliver or whose delivery was not confirmed (pending on a routed channel, such as a pull channel a secretary drains, is not a problem and shows on the details page only), an adapter loaded but not running. **Needs you**: every home's open asks of the human (the Docket; a home without a Docket contributes its open questions to that human), oldest first: who asks, the first line, when, the works it holds up, and how to answer in one phrase from the delivery route ("reply on Telegram", or "not delivered to you yet"). **Goals**: the manager's open non-routine works, at most 6, highest priority first as the engine orders work (a missing priority last), then most recently updated, with status in words; work and question IDs in waiting_for read as the work's title or "<name>'s answer". The manager is the employee the homes' runtime `limit_notify` names (routines E2's source, via `runtime.state.json`), resolved through company aliases; none or a tie is said plainly. **Team**: one line per employee: name, short role, working now / idle / needs attention, open and waiting counts (and how many wait on the human), the top ready work (same order as Goals). Footer: each project's David's direction, Projects, Diagnostics. |
+| `/` | David (human management) | **Overview**, in plain words, without labels, PIDs, run IDs or costs (IDs only as tooltips). **Problems**, only when there are any, one linked line each: a worker not loaded or not running or inconsistent, a session past its timeout, a home without status, an out-of-date status, a pause, a quarantined routine or an error routine flag, stuck messages that no channel can deliver or whose delivery was not confirmed, messages a routed channel has not picked up yet after the operator's set time (runtime key `stuck_flag_hours`, default 24 h, the same for every channel including a pull channel a secretary drains; #157), counted over every message at any age, not only the listed ones, an adapter loaded but not running. **Needs you**: every home's open asks of the human (the Docket; a home without a Docket contributes its open questions to that human), oldest first: who asks, the first line, when, the works it holds up, and how to answer in one phrase from the delivery route ("reply on Telegram", or "not delivered to you yet"). **Goals**: the manager's open non-routine works, at most 6, highest priority first as the engine orders work (a missing priority last), then most recently updated, with status in words; work and question IDs in waiting_for read as the work's title or "<name>'s answer". The manager is the employee the homes' runtime `limit_notify` names (routines E2's source, via `runtime.state.json`), resolved through company aliases; none or a tie is said plainly. **Team**: one line per employee: name, short role, working now / idle / needs attention, open and waiting counts (and how many wait on the human), the top ready work (same order as Goals). Footer: each project's David's direction, Projects, Diagnostics. |
 | `/e/<home>` | Maintainers (manager, Synthetics maintainer, the employee) | **Details** of one employee, as the pre-VIS-O Team page showed it: three liveness states, work with IDs, routines and flags, Docket, open questions (relay hops linked, G3), last 5 sessions with cost, last 5 glances (RW-1), last 5 click requests (stage 2, anchor `#clicks`), stuck outbox with how many are a problem and the drill-down. Sections have anchors (`#service`, `#work`, `#routines`, `#docket`, `#questions`, `#sessions`, `#glances`, `#outbox`) that the overview's problem lines link to. An unknown home is 404. |
 | `/diagnostics` | Maintainers | Every home's worker row (label, loaded, launchd pid, lock pid, alive, session, status age), then other people from the company log, then loaded adapters. |
 | `/team` | Maintainers | Every home's details block on one page, then People and Adapters (the pre-VIS-O `/`). |
@@ -53,8 +53,10 @@ A project with no `log.jsonl` (for example an empty `noteling` store) renders as
   `updated_at` from status.json, and the backlog row's latest projection time.
 - **Stuck outbox (G8).** Under the stuck count, a collapsed table lists the newest stuck messages (as many as the
   employee's own snapshot shows): message ID, linked question, recipient, kind, state, the channels that route it
-  (or "no channel routes this address") and age. Messages older than 48 hours are counted only. No body is shown or
-  exported.
+  (or "no channel routes this address") and age, plus the oldest problem message when it is not among the newest.
+  Messages older than 48 hours are not listed but are included in the problem counts (#157). The flag is
+  visibility only: nothing is resent or changed. A status.json written before #157 (no `problems`) shows the
+  earlier lines. No body is shown or exported.
 
 ## Boundary
 
@@ -93,7 +95,7 @@ from the home's own database (`synthetics/sharedstatus.py`), replacing it atomic
 A failed write never fails the operation that triggered it; the next trigger rewrites the file.
 Its fields (v1; fields are added, never renamed): `v, employee, name, role, written_at, pid,
 session {state, run, started_at, paused}, works[] (G7 adds updated_at), docket, docket_error, questions_open[] (G3 adds hop_via, carries), runs[]
-(newest 10), outbox_stuck {count, older_than_48h, items[] (G8)}, board_busy[] (#151)`.
+(newest 10), outbox_stuck {count, older_than_48h, items[] (G8), problems{no_route, uncertain, stalled, stalled_after_hours, oldest_minutes, oldest} (#157)}, board_busy[] (#151)`.
 
 ## Liveness: three states
 

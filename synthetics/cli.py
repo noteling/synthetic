@@ -844,7 +844,7 @@ def parser():
     rreq = rts.add_parser("request", help="operator or manager only: queue a restart of this home's worker")
     rreq.add_argument("--set", action="append", default=[], metavar="NAME=VALUE",
                       help="claude, model, budget, timeout, poll, retry, daily_limit, limit_notify (none clears), "
-                           "limit_allow (comma-separated)")
+                           "limit_allow (comma-separated), stuck_flag_hours (operator/delegated only, #157)")
     rreq.add_argument("--reason", required=True)
     rreq.add_argument("--by", required=True, help="who is asking; recorded and notified of the outcome")
     rreq.add_argument("--key")

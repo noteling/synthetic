@@ -577,26 +577,48 @@ def _home_block(member, people, authors, now):
                        "<li>%s woke this employee %s times</li>" % (_v(b.get("thread")), _v(b.get("wakes")))
                        for b in busy) + "</ul>")
     stuck = status.get("outbox_stuck") or {}
-    if stuck.get("count"):
+    counts = _stuck_counts(stuck)
+    current = isinstance(stuck.get("problems"), dict)  # #157 P2: an older status.json keeps today's lines
+    items = [i for i in stuck.get("items") or [] if isinstance(i, dict)]
+    if current and (counts["no_route"] or counts["uncertain"] or counts["stalled"]):
+        parts = [text % n for text, n in (("%d with no channel for the address", counts["no_route"]),
+                                          ("%d with an unconfirmed delivery", counts["uncertain"]),
+                                          ("%%d not picked up yet after %s" % _hours(counts["hours"]), counts["stalled"]))
+                 if n]
+        out.append("<p id='outbox' class='bad'>Outbox: %s%s. Visibility only: nothing is resent.</p>" % (
+            "; ".join(parts), " (oldest %s)" % E(_span(counts["oldest_minutes"])) if counts["oldest_minutes"] else ""))
+    elif current and stuck.get("count"):
+        out.append("<p id='outbox' class='muted'>Outbox: %d message(s) waiting on a routed channel, none for %s yet.</p>"
+                   % (stuck["count"], _hours(counts["hours"])))
+    elif stuck.get("count"):
         flagged = _stuck_problems(stuck)
         out.append("<p id='outbox' class='%s'>Outbox: %d message(s) stuck over 10 minutes; %d of the newest %d have no channel or an unconfirmed delivery, the rest wait on a routed channel.</p>" % (
-                "bad" if flagged else "muted", stuck["count"], len(flagged),
-                len([i for i in stuck.get("items") or [] if isinstance(i, dict)])))
-        items = [i for i in stuck.get("items") or [] if isinstance(i, dict)]
-        if items:  # VIS G8: drill-down; status.json carries no message body
-            out.append("<details><summary>Stuck messages (newest %d of %d)</summary><table><tr><th>message</th>"
-                       "<th>to</th><th>kind</th><th>state</th><th>route</th><th>age</th></tr>" % (len(items), stuck["count"]))
-            for i in items:
-                routes = i.get("routed_by") or []
-                out.append("<tr><td><code>%s</code>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>" % (
-                    _v(i.get("id")), " (question %s)" % _qlink(i["question_id"]) if i.get("question_id") else "",
-                    _who(people, i.get("to")), _v(i.get("kind")), _v(i.get("state")),
-                    E(", ".join(str(r) for r in routes)) if routes else "<span class='bad'>no channel routes this address</span>",
-                    E(_span(i["age_minutes"])) if isinstance(i.get("age_minutes"), int) else ""))
-            out.append("</table></details>")
+                "bad" if flagged else "muted", stuck["count"], len(flagged), len(items)))
+    rows = list(items)
+    oldest = counts["oldest"]
+    if oldest and oldest.get("id") not in {i.get("id") for i in rows}:
+        rows.append(dict(oldest, oldest=True))  # #157 P1: the oldest problem row, even when not among the newest
+    if rows:  # VIS G8: drill-down; status.json carries no message body
+        out.append("<details><summary>Stuck messages (newest %d of %d%s)</summary><table><tr><th>message</th>"
+                   "<th>to</th><th>kind</th><th>state</th><th>route</th><th>age</th></tr>" % (
+                       len(items), stuck.get("count") or 0, ", plus the oldest problem" if len(rows) > len(items) else ""))
+        for i in rows:
+            routes = i.get("routed_by") or []
+            out.append("<tr%s><td><code>%s</code>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>" % (
+                " class='bad'" if i.get("problem") else "",
+                _v(i.get("id")), " (question %s)" % _qlink(i["question_id"]) if i.get("question_id") else "",
+                _who(people, i.get("to")), _v(i.get("kind")),
+                _v(i.get("state")) + (" (oldest problem)" if i.get("oldest") else ""),
+                E(", ".join(str(r) for r in routes)) if routes else "<span class='bad'>no channel routes this address</span>",
+                E(_span(i["age_minutes"])) if isinstance(i.get("age_minutes"), int) else ""))
+        out.append("</table></details>")
     if stuck.get("older_than_48h"):
-        out.append("<p class='muted'>Outbox: %d older message(s) still undelivered (over 48 h, counted only).</p>"
-                   % stuck["older_than_48h"])
+        if current:
+            out.append("<p class='muted'>Outbox: %d message(s) older than 48 h are not listed above; they are "
+                       "included in the problem counts.</p>" % stuck["older_than_48h"])
+        else:
+            out.append("<p class='muted'>Outbox: %d older message(s) still undelivered (over 48 h, counted only).</p>"
+                       % stuck["older_than_48h"])
     return out
 
 
@@ -692,9 +714,39 @@ def _by_priority(works):
 def _stuck_problems(stuck):
     """VIS-O point 1: stuck messages that are a real problem: no channel routes the address, or the delivery was
     attempted and left uncertain. A pending message on a routed channel (e.g. a pull channel a secretary drains) is
-    not a problem; it is counted on the details page only. Only the newest items are exported (STUCK_ITEMS)."""
+    not a problem; it is counted on the details page only. Only the newest items are exported (STUCK_ITEMS).
+    #157 P2: kept for a status.json written before `problems` existed; newer exports use _stuck_counts."""
     items = [i for i in (stuck or {}).get("items") or [] if isinstance(i, dict)]
     return [i for i in items if not i.get("routed_by") or i.get("state") == "uncertain"]
+
+
+def _count(value):
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
+
+
+def _stuck_counts(stuck):
+    """#157 P1/P2: {no_route, uncertain, stalled, hours, oldest_minutes, oldest, exact}. A current export carries the
+    store's counts over EVERY row at any age (exact); an older status.json falls back to judging the exported items
+    (no stalled, `exact` False when more rows exist than were exported, i.e. "at least")."""
+    stuck = stuck if isinstance(stuck, dict) else {}
+    problems = stuck.get("problems")
+    if isinstance(problems, dict):
+        hours = problems.get("stalled_after_hours")
+        oldest = problems.get("oldest")
+        return dict(no_route=_count(problems.get("no_route")), uncertain=_count(problems.get("uncertain")),
+                    stalled=_count(problems.get("stalled")),
+                    hours=hours if isinstance(hours, (int, float)) and not isinstance(hours, bool) else None,
+                    oldest_minutes=problems.get("oldest_minutes") if isinstance(problems.get("oldest_minutes"), int)
+                    else None, oldest=oldest if isinstance(oldest, dict) else None, exact=True)
+    bad = _stuck_problems(stuck)
+    more = len([i for i in stuck.get("items") or [] if isinstance(i, dict)]) < (stuck.get("count") or 0)
+    return dict(no_route=len([i for i in bad if not i.get("routed_by")]),
+                uncertain=len([i for i in bad if i.get("routed_by")]), stalled=0, hours=None,
+                oldest_minutes=None, oldest=None, exact=not more)
+
+
+def _hours(value):
+    return "%g h" % value if isinstance(value, (int, float)) else "the set time"
 
 
 def _lookup(root, members):
@@ -833,17 +885,19 @@ def problems(members, agents):
         for f in m["status"].get("routine_flags") or []:
             if isinstance(f, dict) and f.get("severity") == "error":
                 out.append(("%s has a routine problem (%s)." % (name, f.get("code") or "?"), href + "#routines"))
-        stuck = m["status"].get("outbox_stuck") or {}
-        bad = _stuck_problems(stuck)
-        noroute = [i for i in bad if not i.get("routed_by")]
-        unsure = [i for i in bad if i.get("routed_by")]
-        more = len([i for i in stuck.get("items") or [] if isinstance(i, dict)]) < (stuck.get("count") or 0)
-        if noroute:
+        counts = _stuck_counts(m["status"].get("outbox_stuck"))
+        least = "" if counts["exact"] else "at least "
+        if counts["no_route"]:
             out.append(("%s has %s%d message%s that no channel can deliver." % (
-                name, "at least " if more else "", len(noroute), "" if len(noroute) == 1 else "s"), href + "#outbox"))
-        if unsure:
+                name, least, counts["no_route"], "" if counts["no_route"] == 1 else "s"), href + "#outbox"))
+        if counts["uncertain"]:
             out.append(("%s has %s%d message%s whose delivery was not confirmed." % (
-                name, "at least " if more else "", len(unsure), "" if len(unsure) == 1 else "s"), href + "#outbox"))
+                name, least, counts["uncertain"], "" if counts["uncertain"] == 1 else "s"), href + "#outbox"))
+        if counts["stalled"]:  # #157 R1/Q4: same threshold for every channel, neutral wording
+            out.append(("%s has %d message%s that a channel has not picked up yet after %s%s." % (
+                name, counts["stalled"], "" if counts["stalled"] == 1 else "s", _hours(counts["hours"]),
+                " (oldest %s)" % _span(counts["oldest_minutes"]) if counts["oldest_minutes"] else ""),
+                href + "#outbox"))
     for label in sorted(agents):
         if ADAPTER_LABELS.match(label) and agents[label] is None:
             short = label.split(".")[2] if label.count(".") >= 2 else label

@@ -1508,22 +1508,48 @@ class Store:
     STUCK_AFTER_SECONDS = 600
     STUCK_WINDOW_SECONDS = 48 * 3600
     STUCK_ITEMS = 5
+    STUCK_FLAG_HOURS = 24.0  # #157 Q2: default of the operator-only runtime key stuck_flag_hours
 
     def outbox_stuck(self, now=None):
         """M27 (ii): own outbox items still pending or uncertain after 10 minutes, newest first.
 
         Only items younger than 48 hours are listed (older leftovers are only counted), so
         pre-contract backlog does not crowd the snapshot. routed_by names every channel whose routes
-        include the recipient; an empty list means no configured channel will ever carry it."""
-        result = self.outbox_stuck_from(self._all("messages"), self._all("channels"), now)
-        del result["items_all"]
+        include the recipient; an empty list means no configured channel will ever carry it.
+        #157: `problems` judges EVERY pending/uncertain row at any age (not just the listed ones):
+        no_route, uncertain, and stalled = pending on a routed channel for stuck_flag_hours (default 24 h).
+        Visibility only; nothing here changes or resends a message."""
+        result = self.outbox_stuck_from(self._all("messages"), self._all("channels"), now,
+                                        flag_hours=self.stuck_flag_hours())
+        del result["items_all"], result["problem_rows"]
         return result
 
+    def stuck_flag_hours(self):
+        """#157 Q2: the operator-only runtime key stuck_flag_hours (never self-service), else the default."""
+        try:
+            from . import runtime
+            return float(runtime.stuck_flag_hours(self.home))
+        except Exception:  # noqa: BLE001 - a missing/odd runtime file never hides the outbox view
+            return self.STUCK_FLAG_HOURS
+
     @classmethod
-    def outbox_stuck_from(cls, messages, channels, now=None):
-        """outbox_stuck over plain rows (doctor reads them read-only); items_all is uncapped."""
+    def stuck_problem(cls, state, routed_by, age_seconds, flag_hours):
+        """#157: why a stuck row needs someone (no_route | uncertain | stalled), or None while it just waits."""
+        if not routed_by:
+            return "no_route"
+        if state == "uncertain":
+            return "uncertain"
+        if age_seconds >= float(flag_hours) * 3600:
+            return "stalled"
+        return None
+
+    @classmethod
+    def outbox_stuck_from(cls, messages, channels, now=None, flag_hours=None):
+        """outbox_stuck over plain rows (doctor reads them read-only); items_all is uncapped (< 48 h) and
+        problem_rows lists every problem row at any age, oldest first (#157)."""
         now = now or datetime.now(timezone.utc)
-        items, older = [], 0
+        flag_hours = float(cls.STUCK_FLAG_HOURS if flag_hours is None else flag_hours)
+        items, older, problem_rows = [], 0, []
         for message in messages:
             state = cls.delivery_summary(message)
             if state not in ("pending", "uncertain"):
@@ -1535,14 +1561,25 @@ class Store:
             age = (now - created).total_seconds()
             if age < cls.STUCK_AFTER_SECONDS:
                 continue
+            routed = sorted(c["id"] for c in channels if message["to"] in (c.get("routes") or []))
+            item = dict(id=message["id"], to=message["to"], kind=message.get("kind"),
+                        question_id=message.get("question_id"), state=state, age_minutes=int(age // 60),
+                        routed_by=routed, problem=cls.stuck_problem(state, routed, age, flag_hours))
+            if item["problem"]:
+                problem_rows.append(item)
             if age > cls.STUCK_WINDOW_SECONDS:
                 older += 1
                 continue
-            items.append(dict(id=message["id"], to=message["to"], kind=message.get("kind"),
-                              question_id=message.get("question_id"), state=state, age_minutes=int(age // 60),
-                              routed_by=sorted(c["id"] for c in channels if message["to"] in (c.get("routes") or []))))
+            items.append(item)
         items.sort(key=lambda item: item["age_minutes"])
-        return dict(items=items[:cls.STUCK_ITEMS], count=len(items), older_than_48h=older, items_all=items)
+        problem_rows.sort(key=lambda item: -item["age_minutes"])
+        problems = dict(no_route=0, uncertain=0, stalled=0, stalled_after_hours=flag_hours,
+                        oldest_minutes=problem_rows[0]["age_minutes"] if problem_rows else None,
+                        oldest=dict(problem_rows[0]) if problem_rows else None)
+        for item in problem_rows:
+            problems[item["problem"]] += 1
+        return dict(items=items[:cls.STUCK_ITEMS], count=len(items), older_than_48h=older, problems=problems,
+                    items_all=items, problem_rows=problem_rows)
 
     def question_routed(self, question_id, to_id, routed_by):
         """Record the authenticated identity a delivery adapter routed this question to.
