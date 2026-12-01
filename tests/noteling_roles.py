@@ -1,4 +1,6 @@
 """How Noteling 0.10.5-0.10.14 matches --role, copied for faithful test fakes (not a test module).
+Noteling 0.10.15 also accepts kind words for --role (HeadlessRead.swift roleFits, #180); we never send them, and roleFits
+tries roleAgrees first, so the AX roles we send match exactly as below.
 
 Source (read-only, github.com/noteling/noteling at v0.10.5, v0.10.10, v0.10.14; byte-identical in all three):
 - PageReader.swift `kinds` (v0.10.14 :122-128): the AX roles Noteling lists and the kind word it reports.
@@ -43,3 +45,24 @@ def answer(args, report):
         for key in ("page_token", "hit_token"):
             out.pop(key, None)
     return out
+
+
+# Exit 3 in 0.10.15 (tag v0.10.15 = d185551b, noteling #181): HeadlessRead.swift report() :120-126, with no page and
+# Accessibility trusted, sets reason = seen == nil ? "no_browser_window" : "page_not_read", bundle = seen?.bundle,
+# heldNow = seen?.heldNow. JSON leaves nil fields out (NoPageReasonTests), so bundle/heldNow appear only with
+# page_not_read, and bundle can be missing (an Optional). Noteling 0.10.14 and older send none of the three.
+NO_PAGE_ERROR = "No browser window with a page was found."
+
+
+def exit3(seen=None, bundle="com.google.Chrome", held_now=True):
+    """Noteling 0.10.15's exit-3 report: seen=False -> no_browser_window; seen=True -> page_not_read with bundle
+    (None leaves it out) and heldNow. seen=None -> the 0.10.14 shape, no reason at all."""
+    report = {"ok": False, "exit": 3, "error": NO_PAGE_ERROR}
+    if seen is None:
+        return report
+    report["reason"] = "page_not_read" if seen else "no_browser_window"
+    if seen:
+        if bundle is not None:
+            report["bundle"] = bundle
+        report["heldNow"] = held_now
+    return report

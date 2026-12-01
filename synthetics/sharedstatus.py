@@ -19,7 +19,9 @@ Fields (v1; add, never rename):
   outbox_stuck {count, older_than_48h, items [{id, to, kind, question_id, state, age_minutes, routed_by}]}
            (VIS G8: the newest Store.STUCK_ITEMS stuck items, as in the employee's snapshot; never a body)
   glances [{id, run_id, at, ok, exit, status, counts, find, browser}]   (RW-1, newest 5; already whitelisted by
-           glance.py: counts and find summary only, never page text, hit labels or frames)
+           glance.py: counts and find summary only, never page text, hit labels or frames; with Noteling 0.10.15
+           also reason, held_now, browser_seen (a bundle ID) and retried {waited_s, first_reason, first_held_now},
+           each only when the stored row has it)
   clicks [{id, run_id, created_at, updated_at, name, role, browser, host, state, reason, question_id, guard, find,
            result}]   (stage 2, newest 5; whitelisted by click.recent: never tokens, why, labels or frames)
   works[].routine {kind, every_minutes, last_fired_at, last_rearmed_at, quarantined, failures}   (RTN P1, routine
@@ -45,6 +47,8 @@ PAUSE_KEYS = ("reason", "day", "limit_usd", "cost_usd", "run_id", "kind", "next_
 KEEP = object()
 STUCK_KEYS = ("id", "to", "kind", "question_id", "state", "age_minutes", "routed_by")  # VIS G8: never the body
 GLANCE_KEYS = ("id", "run_id", "at", "ok", "exit", "status", "counts", "find", "browser")
+# Exit-3 reason and retry (Noteling 0.10.15): exported only when the stored row has them.
+GLANCE_EXTRA = ("reason", "held_now", "browser_seen", "retried")
 
 
 def path(home):
@@ -102,7 +106,8 @@ def build(store, paused=None, now=None):
                              events=len(run.get("event_ids") or []), failed_tool_count=failed))
     stuck = store.outbox_stuck(now)
     try:
-        glances = [{k: g.get(k) for k in GLANCE_KEYS} for g in glance.recent(store)]
+        glances = [dict({k: g.get(k) for k in GLANCE_KEYS}, **{k: g[k] for k in GLANCE_EXTRA if k in g})
+                   for g in glance.recent(store)]
     except Exception:  # noqa: BLE001 - an older home without the table; the rest of the export still matters
         glances = []
     try:

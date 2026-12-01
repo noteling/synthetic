@@ -42,8 +42,8 @@ Synthetics starts a second, background Noteling instance through LaunchServices:
   it is refused. `tab`, `switch`, `search field` and `password field` are refused as kind words: Noteling makes
   those kinds from a subrole, which `--role` can't select, so the refusal points to the base kind or to leaving
   role out. Any other word is refused with the accepted list. The stored record keeps the role as asked.
-- Noteling 0.10.15 is planned to accept kind words too. Synthetics always sends the AX value, so nothing changes
-  for it.
+- Noteling 0.10.15 accepts kind words too (`roleFits`, which tries `roleAgrees` first). Synthetics always sends
+  the AX value, so nothing changes for it.
 - One glance runs at a time on the Mac: each takes the lock `synthetics-glance.lock` in the user's own temp
   folder (`getconf DARWIN_USER_TEMP_DIR`, so every home and worker finds the same one whether or not `$TMPDIR` is
   set; not world-writable `/tmp`) and waits up to 15 s for it (`busy` otherwise). The lock is opened with `O_NOFOLLOW`, so a symlink planted there is refused
@@ -52,15 +52,33 @@ Synthetics starts a second, background Noteling instance through LaunchServices:
 - Noteling ≥ 0.10.5 is needed (`--read-page --json` and `--find`, noteling #131/#132). It is browsers only.
 - OUT and ERR live in a fresh 0700 temp folder that is removed on every exit path.
 - The read is capped at 15 s. On timeout, `open` is killed, and so is the Noteling instance it started (found as
-  this app's executable run with `--json` that wasn't there before the launch). There are no retries: one glance
-  launches at most one instance. The lock wait and the read each have their own 15 s cap, so the worst case for
-  one call is about 30 s (a glance that waited its full turn, then a read that timed out).
+  this app's executable run with `--json` that wasn't there before the launch). The lock wait and the read each
+  have their own 15 s cap.
+- One retry, only for a page that wasn't read yet (exit 3 with `reason: "page_not_read"`, Noteling 0.10.15).
+  Synthetics waits `glance.RETRY_WAIT` = 12 s after the first launch ends, then launches once more with the same
+  arguments; the second answer is final, whatever it says. Nothing else is retried: not `no_browser_window`, not an
+  exit-3 report without a reason (Noteling 0.10.14 and older), not any other exit, not `busy`/`timeout`/`no_answer`.
+  `heldNow` true or false gets the same retry. The lock is held for each launch only, so it is free during the wait
+  and another home's glance can run then. So one glance launches at most two instances.
+- Time for one call (estimated from the caps, not measured end to end): without a retry at most about 30 s (a full
+  lock wait, then a read that timed out). With the retry at most about 72 s (15 + 15 + 12 + 15 + 15). The case seen
+  live is about 24 s: a cold read that took 11.6 s, the 12 s wait, then a 0.3 s read
+  (rowan/workspace/glancediag/live/logs/live-015-run1.log).
 
 ## What the employee gets back
 
 The tool result has `ok`, `exit`, `status`, Noteling's page counts (including `site`), and, with `find`, Noteling's
 hits: role, kind, label, visible, enabled and frame. It also has a sentence when the glance failed, and
 `glance_id`.
+
+With Noteling 0.10.15, exit 3 (`status: "no_browser"`, unchanged) also says why:
+- `reason`: `"no_browser_window"` (no on-screen browser window, or `app`'s browser isn't running) or
+  `"page_not_read"` (a browser was found, but its page wasn't read in time). Any other value is left out.
+- `bundle` (only with page_not_read, only if it is a bundle-ID shape): the browser Noteling found.
+- `heldNow` (only with page_not_read, only a real boolean): true when that call switched the browser's page tree on
+  and re-read it up to 6 times 0.5 s apart; false when the tree was already on and the page was read once.
+- `retried` (only when the retry happened): `{waited_s: 12, first: {reason, heldNow}}`, the first answer. The
+  rest of the result is the second answer.
 
 A hit's label can carry page words, because an "alike" hit names the control as the page does. Only known
 page-count fields are passed on; Noteling's page text (`text`, only with `--full`) and `contains` never are.
@@ -69,9 +87,9 @@ page-count fields are passed on; Noteling's page text (`text`, only with `--full
 
 | Where | What | Who can see it |
 | --- | --- | --- |
-| Store table `glances`, audit log (`glance.recorded`) | Whitelisted fields only: time, run, ok/exit/status, numeric counts and `kinds`, `site` as host only, the asked name and role, match kind, count, unique, visible/enabled per hit, browser bundle asked for | Shared: Lookout and status readers |
-| `<home>/shared/status.json` → `glances` | The newest 5 stored rows | Shared |
-| Lookout Team page, "Recent glances" | The same rows | Shared (localhost GET) |
+| Store table `glances`, audit log (`glance.recorded`) | Whitelisted fields only: time, run, ok/exit/status, numeric counts and `kinds`, `site` as host only, the asked name and role, match kind, count, unique, visible/enabled per hit, browser bundle asked for. With Noteling 0.10.15, only when present: `reason`, `held_now`, `browser_seen` (the bundle Noteling found) and `retried {waited_s, first_reason, first_held_now}`. One row per call, retried or not | Shared: Lookout and status readers |
+| `<home>/shared/status.json` → `glances` | The newest 5 stored rows (the 0.10.15 fields only when the row has them) | Shared |
+| Lookout Team page, "Recent glances" | The same rows; the status reads e.g. `no_browser (page_not_read), after a 12 s retry` or `ok, after a 12 s retry` | Shared (localhost GET) |
 | The calling session's model context. Sessions run with `--no-session-persistence`, documented (read 2026-11-22, not tested here) as not saving the session to disk. A result too large to show would be saved to a file outside the home (README, "Execution and limits") | The full tool result, **including hit labels and frames** | The calling session; a saved file would be readable by the host account |
 | `<home>/runs/*.mcp.jsonl` | The receipt only: tool name, arguments (`find`, `role`, `app`) and success. No result. (`synthetics/mcp.py` `Server.receipt`) | Private to the calling home |
 
@@ -96,7 +114,8 @@ reports counts and doesn't fail.
 | `launch_failed` | Noteling couldn't be launched. |
 | `not_found` (exit 1) | The page was read, but no control by that name is on it. |
 | `usage` (exit 2) | Noteling rejected the request as a usage mistake. |
-| `no_browser` (exit 3) | There is no browser window with a page in front, so there is nothing to read. Don't retry until the human brings a browser page forward. |
+| `no_browser` (exit 3), no reason (Noteling ≤ 0.10.14) or `reason: no_browser_window` | There is no browser window with a page in front, so there is nothing to read. Don't retry until the human brings a browser page forward. |
+| `no_browser` (exit 3), `reason: page_not_read`, after the retry | A browser (BUNDLE) is open, but its page couldn't be read yet: a browser that was just opened or just switched on for reading can need several seconds to build it. Synthetics waited 12 s and tried once more. You may try one more glance a minute later; if that also fails, tell the human what you were trying to read. ("(BUNDLE)" is left out when Noteling gave none.) |
 | `no_permission` (exit 4) | Noteling has no Accessibility permission. Don't retry: tell your manager, who can ask the human to grant it. |
 | `partial` (exit 5) | The page was only partly read (still loading, or too large to walk). A later glance may see more. |
 
@@ -114,7 +133,25 @@ checks these behaviours:
 - whitelisting into the table, status.json and Lookout;
 - host-only `site`;
 - the shape-based version gate;
-- timeout cleanup.
+- timeout cleanup;
+- exit 3's reason and the one spaced retry (`tests/test_glance_reason.py`), with fakes built like Noteling
+  0.10.15's `HeadlessRead.report()` (`noteling_roles.exit3`, checked against a live 0.10.15 line), including that
+  the lock is free during the wait.
+
+## Known limits
+
+- The 12 s retry spacing rests on three live samples: Rowan's 0.10.14 runs (calls ~0.3 s apart never succeeded in
+  96 s; 12 s apart the second succeeded) and one 0.10.15 run (cold read failed after 11.6 s, the next call 12 s
+  later succeeded), plus one success after a 7 s gap in Codex's diag. One Google Chrome 158, one Mac. Untested on
+  Safari, Edge or Brave. `held_now` is stored so live data can tune it.
+- Chrome for Testing and Chromium aren't in Noteling's browser list, so with either in front the reason is
+  `no_browser_window` (noteling #181 limits).
+- `screen_click_request` has no retry: a click on a cold Chrome can still fail with `no_browser`. Click's exit 3
+  carries no 0.10.15 reason on the no-page path, and a click retry needs its own decision before the first live
+  click.
+- Belief, not checked: the Claude CLI's MCP tool-call timeout is well above the ~72 s worst case. Nothing in
+  Synthetics' code or docs sets one (searched `synthetics/`, `docs/`, README for MCP_TOOL_TIMEOUT/tool_timeout).
+- The retry itself is untested live: no glance has run on Noteling 0.10.15 through Synthetics yet.
 
 The live path needs a signed Noteling 0.10.5 and the human at an unlocked screen. It is the acceptance kit, not
 the unit suite.
