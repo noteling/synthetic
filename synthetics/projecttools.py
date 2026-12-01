@@ -102,7 +102,8 @@ TOOLS = [
           ["project", "text", "key"]),
  _tool("board_post",
           "Post to a project's Board (needs a post or write grant): share an insight, proposal or status with the "
-          "team. Only the first 3 mentions wake their recipients; a reply wakes the parent's author. Use "
+          "team. Every mention wakes its recipient, every time; a reply wakes the parent's author; a post "
+          "that refs a published work wakes its owner. Post or reply only when it changes someone's next action. Use "
           "question_ask for anything you need answered. Retract your own post with project_memory_append "
           "{kind: retract, body: {target: <post id>, reason}}.",
           {"project": PROJECT, "topic": _text("≤120 bytes."), "body": _text("≤2 KB."),

@@ -293,3 +293,17 @@ bytes (a long number becomes null) and lists their names in `cut`. The cursor is
 a position and a hash of the project and its rows; any change to a row refuses
 it: start again. A read grant is checked before the cursor. `thread` and `since`
 reads, Lookout and the snapshot are unchanged.
+
+## Board wakes
+
+A Board post wakes an employee (one local event, source `board:<project>`) when it mentions them,
+replies to their post, or refs a work they own and have published. Every such post wakes, every
+time (#151): there is no per-thread daily cap and no limit on how many mentions wake (a post holds
+at most 8 mentions, refused at post time). The scan cursor moves past posts that concern nobody;
+no relevant post is skipped. The home still counts wakes per thread per UTC day
+(`capture_meta board_wakes:<day>:<thread>`, pruned the next day), but only to observe: from the
+10th wake of one thread in a day the event body carries a line saying so, and the home's
+`status.json` lists the thread under `board_busy`, which Lookout shows in the home block.
+Nothing is blocked; the employee prompt asks for posts and replies only when they change
+someone's next action. Before #151 the 4th and later wakes of a thread in a day, and the 4th and
+later mentions of a post, were dropped without notice; those posts stay unfed.
