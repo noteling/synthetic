@@ -25,7 +25,7 @@ from the human through a registered channel key the session doesn't hold.
 `screen_click_request {name, why, role?, app?, work_id?}`
 
 1. Values are checked as Glance checks them (nothing may start with `-` or contain control characters, `role` is
-   letters, `app` is a bundle ID), plus `why`: one line, at most 200 characters.
+   an accepted kind word or AX role, sent to Noteling as the AX role; see docs/glance.md, `app` is a bundle ID), plus `why`: one line, at most 200 characters.
 2. **Irreversible-looking names are refused outright, whatever any answer would say** (v1, Codex's call, not
    David's limit). Whole words, any case: Noteling's `IrreversibleGuard.confirmWords` (send, submit, pay, purchase,
    buy, checkout, confirm, delete, remove, discard, sign, approve, reject, publish, post, transfer, unsubscribe,
@@ -38,7 +38,8 @@ from the human through a registered channel key the session doesn't hold.
    per-request key; Noteling returns `page_token` and `hit_token` as HMACs under it, so the URL path and DOM ids
    never leave Noteling.
 5. The **engine** asks the home's `default_human` (humans.json) one tracked question in a fixed form, naming the
-   employee, the role and name asked, the site's host, the why, the reply that allows it (`yes <name>`), and the
+   employee, the kind of control (always the kind word, e.g. "button", even when the employee asked with
+   `AXButton`) and name asked, the site's host, the why, the reply that allows it (`yes <name>`), and the
    windows. The question is marked `click_id`. An employee's own `question_ask` never creates one.
 
 `screen_click {request}` reads the answer from records only and fires only when **all** of these hold:
@@ -60,6 +61,9 @@ from the human through a registered channel key the session doesn't hold.
 - Compare-and-set `asked → firing` inside one write transaction. Exactly one caller gets past it. Then Noteling
   `--click NAME --fire --json --token T --expect PAGE,HIT --named-approval NAME --require-front` presses at most
   once: it refuses when the page or control changed (`page_changed`) or the browser isn't frontmost (`not_front`).
+  The stored role is mapped to its AX role at fire time; a stored role that is no longer accepted (e.g. a word
+  asked before the mapping) is never sent raw: the request ends `failed` with reason `bad_role` before the
+  compare-and-set, and nothing is launched.
 
 ## States
 
@@ -71,7 +75,7 @@ from the human through a registered channel key the session doesn't hold.
 | `expired` | outside the 30/10-minute windows. If its question is still open, it is withdrawn in the same transaction, so it leaves the human's Docket. An abandoned request (never fired) is settled the same way before the next request and at the start of every session. A work the withdrawal leaves with no linked question gets `wake_at` = now, so the next clock tick makes it ready for a re-check (never an answer wake), and `screen_click` lists it in `work_unlinked`. An asked request that can never be approved for another reason (its question is gone) is settled once both windows have passed. A clicks row that can't be read is skipped and counted (audit `click.expire_skipped`); if settling fails at session start, the session still runs and the engine writes `click.expire_failed` {error class} |
 | `firing` | the one fire is in progress |
 | `done` | pressed (`result.pressed`, `result.changed` as Noteling saw it) |
-| `failed` | Noteling refused or couldn't start; nothing was pressed (`page_changed`, `not_front`, `busy`, ...) |
+| `failed` | Noteling refused or couldn't start, or the stored role is no longer accepted (`bad_role`); nothing was pressed (`page_changed`, `not_front`, `busy`, ...) |
 | `unknown` | a fire started but never finished (timeout, crash, any unexpected reader error, `firing` older than 2 minutes). **Never retried**: the employee tells the human and may glance |
 
 Every later `screen_click` on a used request answers `already_used`.

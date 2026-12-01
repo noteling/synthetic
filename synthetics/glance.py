@@ -52,7 +52,26 @@ LOCK_NAME = "synthetics-glance.lock"
 # Unicode control (incl. DEL), format, line- and paragraph-separator categories: never part of a control's
 # name as a person says it (review L3).
 UNPRINTABLE = {"Cc", "Cf", "Cs", "Zl", "Zp"}
-ROLE = re.compile(r"[A-Za-z]{1,40}\Z")
+# Noteling's role kinds (PageReader.swift `kinds`, identical in 0.10.5, 0.10.10 and 0.10.14): AX role -> the kind word
+# it reports. Noteling's --role compares only the AX role (NoteAnchor.roleAgrees), so a kind word is sent as its AX
+# role. Only these 17 AX roles are ever listed, so any other AX role could never match and is refused.
+AX_KINDS = {
+    "AXButton": "button", "AXLink": "link", "AXTextField": "text field", "AXTextArea": "text area",
+    "AXSearchField": "search field", "AXCheckBox": "checkbox", "AXRadioButton": "radio button",
+    "AXPopUpButton": "pop-up button", "AXComboBox": "combo box", "AXMenuButton": "menu button",
+    "AXMenuItem": "menu item", "AXDisclosureTriangle": "disclosure", "AXSlider": "slider",
+    "AXHeading": "heading", "AXStaticText": "text", "AXImage": "image", "AXTab": "tab",
+}
+# Kinds Noteling makes from a subrole: --role can't select them exactly (a role-only match would be broader or
+# narrower), so they're refused as kind words with a pointer. AXTab and AXSearchField stay accepted as AX values.
+SUBROLE_KINDS = {
+    "tab": "leave role out (a tab can be a radio button underneath)",
+    "switch": "use role checkbox, or leave role out",
+    "search field": "use role text field, or leave role out (a search field can be either underneath)",
+    "password field": "use role text field, or leave role out",
+}
+ROLE_WORDS = {kind: ax for ax, kind in AX_KINDS.items() if kind not in SUBROLE_KINDS}
+ACCEPTED_ROLES = ", ".join(ROLE_WORDS)
 BUNDLE = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*(\.[A-Za-z0-9][A-Za-z0-9-]*)+\Z")
 
 PAGE_FIELDS = ("app", "bundle", "site", "documents", "tabs", "sheetOpen", "kinds", "withPageID", "elements",
@@ -257,7 +276,7 @@ def check(find=None, role=None, app=None):
     """Refuse values that could become Noteling flags (review F1). Noteling picks its mode with
     CommandLine.arguments.contains(...), and --ask, --record-clicks and others are tested before --find, so a value
     such as "--ask" or "--full" would change what Noteling does. find may be any name that doesn't start with "-";
-    role is letters only; app is a bundle-ID shape."""
+    role is one of the accepted kind words or AX roles (ax_role); app is a bundle-ID shape."""
     for name, value in (("find", find), ("role", role), ("app", app)):
         if value is not None and not isinstance(value, str):
             raise ValueError("%s must be text." % name)
@@ -271,10 +290,38 @@ def check(find=None, role=None, app=None):
     if role is not None:
         if find is None:
             raise ValueError("role narrows find; give find too.")
-        if not ROLE.match(role):
-            raise ValueError("role is a single word of letters, e.g. button or link.")
+        ax_role(role)
     if app is not None and not BUNDLE.match(app):
         raise ValueError("app is a browser bundle ID such as com.google.Chrome.")
+
+
+def _kind_key(role):
+    return " ".join(role.split()).casefold()
+
+
+def ax_role(role):
+    """The AX role Noteling's --role needs for an asked role: a kind word (case and spacing ignored) maps through
+    ROLE_WORDS, one of the 17 AX roles passes unchanged (exact case). Anything else raises ValueError, so only these
+    fixed values ever reach Noteling's command line (review F1)."""
+    if not isinstance(role, str):
+        raise ValueError("role must be text.")
+    if role in AX_KINDS:
+        return role
+    key = _kind_key(role)
+    if key in ROLE_WORDS:
+        return ROLE_WORDS[key]
+    if key in SUBROLE_KINDS:
+        raise ValueError("Noteling can't narrow find to a %s; %s." % (key, SUBROLE_KINDS[key]))
+    raise ValueError("role must be one of: %s (or an AX role such as AXButton); leave role out to match any kind."
+                     % ACCEPTED_ROLES)
+
+
+def kind_word(role):
+    """The kind word a human reads for an accepted role (AXButton -> button, AXTab -> tab); None if not accepted."""
+    try:
+        return AX_KINDS[ax_role(role)]
+    except ValueError:
+        return None
 
 
 def arguments(find=None, role=None, app=None):
@@ -282,7 +329,7 @@ def arguments(find=None, role=None, app=None):
     check(find=find, role=role, app=app)
     args = ["--read-page", "--json"]
     if find is not None:
-        args = ["--find", find] + (["--role", role] if role is not None else []) + ["--json"]
+        args = ["--find", find] + (["--role", ax_role(role)] if role is not None else []) + ["--json"]
     if app is not None:
         args += ["--app", app]
     return args
@@ -380,7 +427,8 @@ TOOLS = [{
                    "Browsers only. On no_permission or noteling_missing, tell your manager rather than retrying.",
     "inputSchema": {"type": "object", "additionalProperties": False, "required": [], "properties": {
         "find": _text("A control's name as a person would say it, e.g. \"Add to cart\"."),
-        "role": _text("Optional role for find, e.g. button, link."),
+        "role": _text("Optional kind for find: " + ACCEPTED_ROLES + " (or the AX role, e.g. AXButton). Leave it "
+                      "out to match any kind."),
         "app": _text("Optional browser bundle ID (com.google.Chrome, com.apple.Safari); default the front browser."),
     }},
 }]

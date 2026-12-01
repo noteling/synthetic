@@ -32,7 +32,18 @@ Synthetics starts a second, background Noteling instance through LaunchServices:
 - The employee's values are checked before anything launches, because Noteling picks its mode by looking for a
   flag anywhere in its arguments (`CommandLine.arguments.contains`), and modes like `--ask` are tested before
   `--find`. So `find` may not start with `-` or contain line breaks or other Unicode control, format or separator
-  characters, `role` is letters only, and `app` must look like a bundle ID (`com.google.Chrome`). A refused value is a tool error: no launch, no record.
+  characters, `role` is one of the accepted kinds below, and `app` must look like a bundle ID (`com.google.Chrome`). A refused value is a tool error: no launch, no record.
+- `role` (and Click's `role`): Noteling compares `--role` with the element's AX role only (`NoteAnchor.roleAgrees`
+  in Noteling 0.10.5-0.10.14), never with the kind word it reports. So the employee asks with a kind word and
+  Synthetics sends its AX role (`glance.ROLE_WORDS`, a copy of Noteling's `kinds` table): button, link, text field,
+  text area, checkbox, radio button, pop-up button, combo box, menu button, menu item, disclosure, slider, heading,
+  text, image. Case and extra spaces in a kind word are ignored. One of Noteling's 17 AX roles (`AXButton`, ...,
+  `AXTab`, `AXSearchField`) is also accepted and passed unchanged, exact case; any other AX role can never match, so
+  it is refused. `tab`, `switch`, `search field` and `password field` are refused as kind words: Noteling makes
+  those kinds from a subrole, which `--role` can't select, so the refusal points to the base kind or to leaving
+  role out. Any other word is refused with the accepted list. The stored record keeps the role as asked.
+- Noteling 0.10.15 is planned to accept kind words too. Synthetics always sends the AX value, so nothing changes
+  for it.
 - One glance runs at a time on the Mac: each takes the lock `synthetics-glance.lock` in the user's own temp
   folder (`getconf DARWIN_USER_TEMP_DIR`, so every home and worker finds the same one whether or not `$TMPDIR` is
   set; not world-writable `/tmp`) and waits up to 15 s for it (`busy` otherwise). The lock is opened with `O_NOFOLLOW`, so a symlink planted there is refused
@@ -97,6 +108,8 @@ Every refusal is a normal tool result with `ok: false` and is recorded like a su
 checks these behaviours:
 - the opt-in switch;
 - argument building (no `--full`/`--contains`) and refusal of values that could be Noteling flags;
+- kind word → AX role (`tests/test_glance_role.py`), with fakes that match `--role` as Noteling does, AX role only
+  (`tests/noteling_roles.py`);
 - the host-wide lock and the `no_answer` status;
 - whitelisting into the table, status.json and Lookout;
 - host-only `site`;
