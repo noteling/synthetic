@@ -242,6 +242,30 @@ def _feed_event(store: Any, *, in_reply_to: Optional[str] = None,
     return store.feed(in_reply_to=in_reply_to, **kwargs)
 
 
+def _question_message_id(store: Any, question_id: str) -> str:
+    """relay-answer G2: our outbox message id that carried *question_id* (the question id if unknown)."""
+    try:
+        for question in store.question_list():
+            if question.get("id") == question_id:
+                return question.get("message_id") or question_id
+    except Exception as exc:  # a lookup failure must not lose the reply; the question id still names it
+        logger.warning("Could not look up the message of %s: %s", question_id, exc)
+    return question_id
+
+
+LATE_REPLY_NOTICE = "That question was already closed, so your reply went to %s as a normal message."
+
+
+def late_reply_notice(store: Any) -> str:
+    """relay-answer G2b: the fixed line the bot sends once for a Reply to a closed question."""
+    try:
+        identity = store.identity() or {}
+        name = identity.get("name") or identity.get("id")
+    except Exception:
+        name = None
+    return LATE_REPLY_NOTICE % (name or "the employee")
+
+
 class ChannelConfigError(RuntimeError):
     """The channel key is not registered in the home, or may not write this source (issue #5).
 
@@ -902,7 +926,9 @@ class UpdateProcessor:
                     )
                 except ValueError:
                     # Question closed or sender mismatch: feed as ordinary message
-                    # with generic reply metadata only (no question resolution).
+                    # (no question resolution). relay-answer G2: in_reply_to names our
+                    # message that carried the question, as v2 and the channel contract
+                    # do, so the employee can tell which question the late words were for.
                     logger.info(
                         "Question %s not open for reply; feeding update %d as plain message",
                         reply_to_question_id, update_id,
@@ -911,9 +937,11 @@ class UpdateProcessor:
                         store,
                         credential=self.credential,
                         reply_to=None,
-                        in_reply_to=tg_in_reply_to,
+                        in_reply_to=_question_message_id(store, reply_to_question_id),
                         **feed_kwargs,
                     )
+                    return {"processed": True, "reason": kind, "event_id": event["id"],
+                            "late_question": reply_to_question_id}
             else:
                 event = _feed_event(
                     store,
@@ -1705,6 +1733,13 @@ class TelegramAdapter:
 
                 self.state.update_cursor = update_id
                 self.state.save()
+                if result.get("late_question"):
+                    # relay-answer G2b: tell the human once, after the cursor moved, so a
+                    # retried update never sends it twice. Best effort: the reply is stored.
+                    try:
+                        client.send_message(self.state.bound_chat_id, late_reply_notice(store))
+                    except Exception as exc:
+                        logger.warning("Late-reply notice for update %d not sent: %s", update_id, exc)
 
             if self.state.paired:
                 try:
