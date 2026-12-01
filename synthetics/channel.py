@@ -40,7 +40,11 @@ class UsageFailure(Exception):
 
 
 def _err(code, message):
-    return {"code": code, "message": str(message)}
+    error = {"code": code, "message": str(message)}
+    # relay-answer slice 2: "late_reply": true when an inbound line's question is closed and the sender is its
+    # recipient (the adapter may tell the human once). Added only when true, so older readers see no change.
+    error.update({k: v for k, v in (getattr(message, "detail", None) or {}).items() if v})
+    return error
 
 
 def _emit(out, obj):
@@ -149,7 +153,9 @@ def _inbound_one(store, channel, credential, item):
     except ValueError as exc:
         text = str(exc)
         if "Reply must come from" in text:
-            raise ChannelError("invalid_state", text + " (an operator relaying a human's answer sets \"routed\": true)")
+            late = bool(question_id) and store.late_reply_target(question_id, item["sender"]) is not None
+            raise ChannelError("invalid_state", text + " (an operator relaying a human's answer sets \"routed\": true)",
+                               late_reply=late)
         if "different" in text or "idempotency" in text.lower() or "already routed" in text:
             raise ChannelError("conflict", text)
         raise ChannelError("bad_line", text)

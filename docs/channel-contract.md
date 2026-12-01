@@ -125,6 +125,11 @@ an employee session.
 | `unknown_message` | no such message or question in this home |
 | `conflict` | the same idempotency key with different content, or a competing claim/outcome |
 | `invalid_state` | the operation is not allowed in the current delivery state |
+
+An inbound line whose `question_id` names a question that is no longer open, sent by that question's
+recipient, is rejected `invalid_state` with `"late_reply": true` in its error (relay-answer slice 2). The adapter
+may then feed the same line without `question_id` and tell the human once that the question was already closed.
+The field is present only when true; any other `invalid_state` has no such field.
 | `in_session` | refused inside an employee session |
 | `sealed` | the home was sealed by `synthetics home extract --move` (docs/satchel.md §Move); it takes no inputs or deliveries |
 

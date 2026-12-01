@@ -253,6 +253,16 @@ def _question_message_id(store: Any, question_id: str) -> str:
     return question_id
 
 
+def _late_reply_target(store: Any, question_id: str, sender: str) -> Optional[str]:
+    """relay-answer slice 2: Store.late_reply_target, or None when it can't be read (then no "already closed" line:
+    the reply itself is still stored)."""
+    try:
+        return store.late_reply_target(question_id, sender)
+    except Exception as exc:
+        logger.warning("Could not check whether the reply to %s is late: %s", question_id, exc)
+        return None
+
+
 LATE_REPLY_NOTICE = "That question was already closed, so your reply went to %s as a normal message."
 
 
@@ -929,19 +939,24 @@ class UpdateProcessor:
                     # (no question resolution). relay-answer G2: in_reply_to names our
                     # message that carried the question, as v2 and the channel contract
                     # do, so the employee can tell which question the late words were for.
+                    # Slice 2: only a closed question answered by its recipient is a late
+                    # reply that gets the "already closed" line; any other refusal gets none.
+                    late = _late_reply_target(store, reply_to_question_id, self.colleague_id)
                     logger.info(
-                        "Question %s not open for reply; feeding update %d as plain message",
-                        reply_to_question_id, update_id,
+                        "Question %s not open for reply (%s); feeding update %d as plain message",
+                        reply_to_question_id, "late" if late else "not late", update_id,
                     )
                     event = _feed_event(
                         store,
                         credential=self.credential,
                         reply_to=None,
-                        in_reply_to=_question_message_id(store, reply_to_question_id),
+                        in_reply_to=late or _question_message_id(store, reply_to_question_id),
                         **feed_kwargs,
                     )
-                    return {"processed": True, "reason": kind, "event_id": event["id"],
-                            "late_question": reply_to_question_id}
+                    result = {"processed": True, "reason": kind, "event_id": event["id"]}
+                    if late:
+                        result["late_question"] = reply_to_question_id
+                    return result
             else:
                 event = _feed_event(
                     store,

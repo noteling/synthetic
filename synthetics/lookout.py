@@ -583,6 +583,22 @@ def _home_block(member, people, authors, now):
                    "boundary)</span>: %d target%s: loopback %d, LAN %d, public %d.</p>" % (
                        "bad" if net["private"] else "muted", net["total"], "" if net["total"] == 1 else "s",
                        net["loopback"], net["private"], net["public"]))
+    relays = _relays(status, now)
+    if relays:  # relay-answer G5: answers this employee owes back to an asker, and recently settled links
+        lines = []
+        for r in relays:
+            if r["state"] == "owed":
+                lines.append("<li class='%s'>owes %s an answer to %s (via %s): the onward question was answered "
+                             "%s</li>" % ("bad" if r in _relays_overdue(relays) else "", _who(people, r.get("asker")),
+                                          _qlink(r.get("question_id")), _qlink(r.get("via")),
+                                          _rel(r.get("answered_at"), now) or "at an unknown time"))
+            else:
+                lines.append("<li class='muted'>%s for %s (via %s): settled %s, not passed on</li>" % (
+                    _qlink(r.get("question_id")), _who(people, r.get("asker")), _qlink(r.get("via")),
+                    _rel(r.get("settled_at"), now)))
+        out.append("<p id='relays'><b>Relayed answers</b> <span class='muted'>(questions this employee carried "
+                   "onward; an answered one is owed back to its asker until a reply or a settle)</span></p><ul>"
+                   + "".join(lines) + "</ul>")
     stuck = status.get("outbox_stuck") or {}
     counts = _stuck_counts(stuck)
     current = isinstance(stuck.get("problems"), dict)  # #157 P2: an older status.json keeps today's lines
@@ -716,6 +732,29 @@ def _by_priority(works):
     first, a missing or non-integer priority last, then the most recently updated first."""
     works = sorted(works, key=lambda w: str(w.get("updated_at") or ""), reverse=True)
     return sorted(works, key=lambda w: projectview.priority_rank(w.get("priority")))
+
+
+RELAY_OWED_WARN_MINUTES = 240  # relay-answer G5: as Store.RELAY_OWED_WARN_MINUTES (doctor warns from 4 h)
+
+
+def _relays(status, now=None):
+    """relay-answer G5: status.json's relay rows (owed, settled) with each owed row's age in minutes since the
+    onward question was answered, measured now (the export may be older); [] for an export without the field."""
+    now = now or datetime.now(timezone.utc)
+    rows = []
+    for item in (status.get("relays") if isinstance(status, dict) else None) or []:
+        if not isinstance(item, dict) or item.get("state") not in ("owed", "settled"):
+            continue
+        at = _parse(item.get("answered_at")) if item.get("answered_at") else None
+        if at is not None and at.tzinfo is None:
+            at = at.replace(tzinfo=timezone.utc)
+        age = max(0, int((now - at).total_seconds() // 60)) if at is not None else None
+        rows.append(dict(item, age=age))
+    return rows
+
+
+def _relays_overdue(rows):
+    return [r for r in rows if r["state"] == "owed" and r["age"] is not None and r["age"] >= RELAY_OWED_WARN_MINUTES]
 
 
 def _shell_net(status, now=None):
@@ -912,6 +951,11 @@ def problems(members, agents):
         net = _shell_net(m["status"])
         if net and net["private"]:  # #141 Q3: LAN only; loopback and public never appear here
             out.append(("%s's shell reached a LAN address today (seen in command text)." % name, href + "#shell-net"))
+        overdue = _relays_overdue(_relays(m["status"]))
+        if overdue:  # relay-answer G5: same 4 h threshold as doctor's relay_owed warning
+            out.append(("%s owes %d relayed answer%s for over 4 h (oldest %s)." % (
+                name, len(overdue), "" if len(overdue) == 1 else "s", _span(max(r["age"] for r in overdue))),
+                href + "#relays"))
         counts = _stuck_counts(m["status"].get("outbox_stuck"))
         least = "" if counts["exact"] else "at least "
         if counts["no_route"]:

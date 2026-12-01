@@ -435,6 +435,7 @@ class HomesAdapter:
         self.contract = contract or Contract(str(self.credential_file), self.instance, command=data.get("command"))
         self.client = client
         self.down: Dict[str, str] = {}
+        self.names: Dict[str, str] = {}   # relay-answer slice 2: each home's employee name, from `channel identity`
         self.features: List[str] = []
         self._lock_fd: Optional[int] = None
         self._next_activity_at = 0.0
@@ -509,6 +510,8 @@ class HomesAdapter:
             if row.get("employee_id") != home["employee_id"]:
                 self.down[home["key"]] = "identity mismatch: home reports %r, config pins %r" % (
                     row.get("employee_id"), home["employee_id"])
+            elif row.get("name"):
+                self.names[home["key"]] = str(row["name"])
         for key, reason in self.down.items():
             logger.error("Home %s stopped: %s", key, reason)
 
@@ -844,12 +847,16 @@ class HomesAdapter:
               entry: Optional[Dict[str, Any]], question: Optional[str], body: Optional[str] = None,
               directive: Optional[str] = None) -> Dict[str, Any]:
         line = self._line(home, update_id, message, reply_to, entry, body, directive)
+        late = False
         try:
             row = self._inbound(home, dict(line, question_id=question) if question else line)
             if question and row.get("result") == "rejected" and (row.get("error") or {}).get("code") in (
                     "invalid_state", "unknown_message"):
                 # Closed or answered elsewhere: the same line without question_id, context kept (§2 rule 2).
-                # A refused line wrote no event, so the same external_id is reused.
+                # A refused line wrote no event, so the same external_id is reused. relay-answer slice 2: the
+                # home says late_reply only for a closed question answered by its recipient; only then does the
+                # human get the "already closed" line (once, after the update is recorded).
+                late = (row.get("error") or {}).get("late_reply") is True
                 row = self._inbound(home, line)
         except ContractError as exc:
             if exc.code in ("auth_failed", "in_session"):
@@ -874,7 +881,18 @@ class HomesAdapter:
                                                    event=row.get("event_id"), kind="in")
         self.d.setdefault("awaiting", {})[home["key"]] = _now()
         self.state.save()
-        return {"processed": True, "reason": "fed", "event_id": row.get("event_id"), "home": home["key"]}
+        result = {"processed": True, "reason": "fed", "event_id": row.get("event_id"), "home": home["key"]}
+        if late and row.get("result") in ("accepted", "duplicate"):
+            result["late_question"] = question
+        return result
+
+    def late_reply_notice(self, home_key: Optional[str]) -> None:
+        """relay-answer slice 2 (v1 G2b in this adapter): one Router line for a Reply to a closed question. Best
+        effort: the reply is already recorded, and notice() only logs a failed send."""
+        from .telegram import LATE_REPLY_NOTICE
+        home = next((h for h in self.homes if h["key"] == home_key), None)
+        name = self.names.get(home_key or "") or (home or {}).get("label") or "the employee"
+        self.notice(LATE_REPLY_NOTICE % name)
 
     def _inbound(self, home: Dict[str, Any], line: Dict[str, Any]) -> Dict[str, Any]:
         rows = self.contract.call(home["home"], "inbound", lines=[line])
@@ -1005,6 +1023,8 @@ class HomesAdapter:
             released += 1
             if record.get("notice") is not None:
                 self._edit(record["notice"], SENT_TO % home["button"])
+            if result.get("late_question"):
+                self.late_reply_notice(home["key"])  # after the record left the held list and the state was saved
         self.d["chooser_gen"] = self._gen() + 1     # every inline chooser shown before now is stale
         self.state.save()
         return {"released": released}
@@ -1152,6 +1172,9 @@ class HomesAdapter:
                 break
             self.state.update_cursor = update["update_id"]
             self.state.save()
+            if result.get("late_question"):
+                # As v1: after the cursor moved, so a retried update never sends the line twice.
+                self.late_reply_notice(result.get("home"))
         if self.state.paired:
             try:
                 self.process_outbox()

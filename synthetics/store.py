@@ -99,10 +99,11 @@ class ChannelError(ValueError):
     CODES = ("bad_version", "bad_line", "auth_failed", "source_not_allowed", "not_routed", "unknown_message",
              "conflict", "invalid_state", "in_session", "sealed")
 
-    def __init__(self, code, message):
+    def __init__(self, code, message, **detail):
         assert code in self.CODES, code
         super().__init__(message)
         self.code = code
+        self.detail = detail  # relay-answer slice 2: extra error fields (late_reply), added only when true
 
 
 CLAIM_LEASE_SECONDS = 600
@@ -1811,6 +1812,40 @@ class Store:
                                   answered_at=answered, age_minutes=age, link_auth=link.get("link_auth")))
         items.sort(key=lambda item: item["answered_at"])
         return items
+
+    def late_reply_target(self, question_id, sender):
+        """relay-answer slice 2: when a reply to *question_id* from *sender* is late (the question exists, is no
+        longer open, and *sender* is its recipient), our outbox message that carried it (the question ID when that
+        is unknown); else None. A refusal for any other reason (unknown question, someone else replying) is not a
+        late reply and gets no "already closed" line."""
+        question = self._find("questions", question_id) if isinstance(question_id, str) else None
+        if not question or question.get("status") == "open":
+            return None
+        if sender not in (question.get("to"), question.get("to_id")):
+            return None
+        return question.get("message_id") or question_id
+
+    RELAY_SETTLED_SHOWN = 5  # relay-answer G5: newest settled links exported, so the export stays bounded
+
+    def relay_view(self, now=None):
+        """relay-answer G5: every relay owed (as relay_owed) with state "owed", then the newest RELAY_SETTLED_SHOWN
+        settled links with state "settled" and settled_at. IDs and times only: never a body or a settle reason."""
+        return self.relay_view_from(self._all("messages"), self._all("questions"), now)
+
+    @classmethod
+    def relay_view_from(cls, messages, questions, now=None):
+        owed = [dict(item, state="owed", settled_at=None) for item in cls.relay_owed_from(messages, questions, now)]
+        settled = []
+        for question in questions:
+            for link in question.get("relays") or []:
+                mark = link.get("settled")
+                if isinstance(mark, dict):
+                    settled.append(dict(question_id=link.get("question_id"), asker=link.get("asker"),
+                                        via=question["id"], answered_at=question.get("answered_at"),
+                                        age_minutes=None, link_auth=link.get("link_auth"), state="settled",
+                                        settled_at=mark.get("at")))
+        settled.sort(key=lambda item: str(item.get("settled_at") or ""), reverse=True)
+        return owed + settled[:cls.RELAY_SETTLED_SHOWN]
 
     def question_list(self, status=None):
         return [q for q in self._all("questions") if status is None or q["status"] == status]
