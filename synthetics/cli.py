@@ -1383,11 +1383,23 @@ def main(argv=None):
                     if args.credential_file:
                         _refuse_in_session("feed --credential-file")
                         credential = read_credential_file(args.credential_file)
-                    output(store.feed(args.sender, args.body, kind=args.kind, thread=args.thread,
-                                      reply_to=args.reply_to, source=args.source, external_id=args.external_id,
-                                      occurred_at=args.occurred_at, in_reply_to=args.in_reply_to,
-                                      credential=credential, project=args.project, project_by=args.project_by,
-                                      **_recipient_work(args)))
+                    common = dict(kind=args.kind, thread=args.thread, source=args.source,
+                                  external_id=args.external_id, occurred_at=args.occurred_at, credential=credential,
+                                  project=args.project, project_by=args.project_by, **_recipient_work(args))
+                    try:
+                        output(store.feed(args.sender, args.body, reply_to=args.reply_to,
+                                          in_reply_to=args.in_reply_to, **common))
+                    except ValueError:
+                        # relay-answer G4: a reply to a question that has since closed, from its recipient, is
+                        # kept as an ordinary message (answers nothing, wakes nothing) instead of being lost.
+                        # Any other refusal stands. A refused feed wrote nothing, so the external ID is reused.
+                        late = store.late_reply_target(args.reply_to, args.sender) if args.reply_to else None
+                        if late is None:
+                            raise
+                        target = args.in_reply_to or late
+                        event = store.feed(args.sender, args.body, reply_to=None, in_reply_to=target, **common)
+                        output(dict(event, late_reply=dict(question_id=args.reply_to, in_reply_to=target,
+                                                           note="question no longer open; kept as a plain message")))
                 elif args.command == "channel":
                     if args.channel_command == "register":
                         _refuse_in_session("channel register")

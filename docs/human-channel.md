@@ -72,15 +72,21 @@ which question the late words were for; it answers nothing and wakes no work.
 The bot then answers once in the chat: "That question was already closed, so
 your reply went to <employee> as a normal message." The line is sent after the
 update is recorded; if sending it fails, the reply is still kept (relay-answer
-G2/G2b, single-home adapter `telegram.py`; the several-managers adapter keeps
-our message ID too but does not send the line yet).
+G2/G2b). Both adapters send it: the single-home `telegram.py` and, as a Router
+line naming that home's employee, the several-managers adapter (slice 2). The
+line is only for a question the home says is closed and was addressed to the
+human who replied (`Store.late_reply_target`; through the channel contract the
+rejected line's error carries `late_reply: true`). A Reply refused for any other
+reason (a question for someone else, or one the home doesn't know) is stored the
+same way but gets no line, since "already closed" would not be true.
 
-Known limit until relay-answer slice 2: on the desktop path, `feed --reply-to
-question-<id>` for a question that is no longer open is refused ("Reply must
-come from the question's recipient and answer an open question") and stores
-nothing. The desktop operator must feed the words again without `--reply-to`
-(with `--in-reply-to` naming the question's message when known), or they are
-lost.
+On the desktop path, `feed --reply-to question-<id>` for a question that has
+since closed, fed as its recipient, is kept as an ordinary message too (slice 2,
+G4): `in_reply_to` is the question's message (or the `--in-reply-to` given), it
+answers nothing, and the printed event carries `late_reply {question_id,
+in_reply_to, note}` so the desktop operator sees what happened. A `--reply-to`
+refused for any other reason (wrong sender, unknown question) is still refused
+and stores nothing.
 
 The work engine includes the latest 30 items from each conversation represented
 in its captured input batch. It preserves older items in full. `thread_history`

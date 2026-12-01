@@ -186,7 +186,8 @@ class LateTelegramReplyTests(unittest.TestCase):
         self.state.add_question_mapping(103, "question-" + "e" * 32)
         result, event = self.tg(6, "late", reply_to=103)
         self.assertEqual(event["in_reply_to"], "question-" + "e" * 32)
-        self.assertEqual(result["late_question"], "question-" + "e" * 32)
+        # Slice 2: the store doesn't know it, so it can't be called closed: no "already closed" line.
+        self.assertNotIn("late_question", result)
 
 
 class LateReplyNoticeTests(unittest.TestCase):
