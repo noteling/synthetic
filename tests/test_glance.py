@@ -13,6 +13,7 @@ from pathlib import Path
 from synthetics import glance, lookout, sharedstatus
 from synthetics.mcp import METHODS, MUTATIONS, Server
 from synthetics.store import Store
+from tests import noteling_roles
 
 LABEL = "Add to cart - Velvet Lamp Zebra42"   # stands in for page words an "alike" hit carries
 SITE = "www.example-shop.test"
@@ -48,7 +49,7 @@ class Fake:
         self.calls.append(list(args))
         if isinstance(self.result, Exception):
             raise self.result
-        return self.result
+        return noteling_roles.answer(args, self.result)   # matches --role as Noteling does: AX role only
 
 
 class GlanceToolTest(unittest.TestCase):
@@ -114,7 +115,7 @@ class GlanceToolTest(unittest.TestCase):
         find = {"name": "Add to cart", "role": "button", "match": "alike", "count": 1, "unique": True, "hits": [HIT]}
         result, fake = self.glance(report(find=find), find="Add to cart", role="button", app="com.google.Chrome")
         args = fake.calls[0]
-        self.assertEqual(args[:5], ["--find", "Add to cart", "--role", "button", "--json"])
+        self.assertEqual(args[:5], ["--find", "Add to cart", "--role", "AXButton", "--json"])
         self.assertEqual(args[-2:], ["--app", "com.google.Chrome"])
         self.assertNotIn("--full", args)
         self.assertNotIn("--contains", args)
@@ -244,7 +245,7 @@ class GlanceToolTest(unittest.TestCase):
         result, fake = self.glance(report(find={"name": "Save - draft", "match": "none", "count": 0,
                                                 "unique": False, "hits": []}, exit_code=1, ok=False),
                                    find="Save - draft", role="button", app="com.google.Chrome")
-        self.assertEqual(fake.calls, [["--find", "Save - draft", "--role", "button", "--json",
+        self.assertEqual(fake.calls, [["--find", "Save - draft", "--role", "AXButton", "--json",
                                        "--app", "com.google.Chrome"]])
         self.assertEqual(result["status"], "not_found")
 

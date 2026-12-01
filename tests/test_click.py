@@ -17,6 +17,7 @@ from synthetics import click, glance, lookout, sharedstatus
 from synthetics.capture import write_humans
 from synthetics.mcp import Server
 from synthetics.store import Store
+from tests import noteling_roles
 
 TELEGRAM_KEY = b"t" * 32
 DESKTOP_KEY = b"d" * 32
@@ -56,7 +57,7 @@ class Fake:
             time.sleep(self.delay)
         if isinstance(result, BaseException):
             raise result
-        return result
+        return noteling_roles.answer(args, result)   # matches --role as Noteling does: AX role only
 
     def fires(self):
         return [c for c in self.calls if "--fire" in c]

@@ -95,6 +95,8 @@ SENTENCES = {
                "human and glance at the page to see what happened.",
     "page_changed": "The page or the control changed since the human approved it, so nothing was pressed.",
     "not_front": "The browser wasn't the frontmost app, so nothing was pressed.",
+    "bad_role": "This request's role is not one Glance accepts any more, so nothing was pressed. Ask again with an "
+                "accepted role, or leave role out.",
 }
 
 
@@ -166,7 +168,7 @@ def check(name, role=None, app=None, why=None):
 
 
 def _base(name, role, app):
-    args = ["--click", name] + (["--role", role] if role is not None else [])
+    args = ["--click", name] + (["--role", glance.ax_role(role)] if role is not None else [])
     return args
 
 
@@ -238,7 +240,7 @@ def _summary(found):
 
 def question_body(identity, record):
     """The fixed form of the approval question. The host is the only thing from the page (owner-decisions Q6)."""
-    role = record.get("role") or "control"
+    role = glance.kind_word(record.get("role")) or "control"
     return ("%s asks to press the %s \"%s\" on %s, once.\nWhy: %s\n"
             "To allow it, reply: yes %s\n"
             "Anything else declines. The ask expires %d minutes after it was sent, and an approval is good for %d "
@@ -459,6 +461,10 @@ def screen_click(store, request):
             if record["state"] == "expired":
                 return _result(record, work_unlinked=unlinked)
             return _result(record)
+        if record.get("role") is not None and glance.kind_word(record["role"]) is None:
+            # A record asked before the role map (e.g. "push") is never sent raw to Noteling.
+            _finish(store, record, "failed", "bad_role")
+            return _result(record)
         # Compare-and-set asked -> firing inside this BEGIN IMMEDIATE transaction: exactly one caller gets here.
         record.update(state="firing", reason=None, firing_at=timestamp(), firing_run=store.run_id)
         changed = store.db.execute(
@@ -513,7 +519,7 @@ TOOLS = [{
     "inputSchema": {"type": "object", "additionalProperties": False, "required": ["name", "why"], "properties": {
         "name": _text("The control's name as a person would say it, e.g. \"Add to cart\"."),
         "why": _text("One line (≤200 chars) the human sees: why you want to press it."),
-        "role": _text("Optional role, e.g. button, link."),
+        "role": _text("Optional kind: " + glance.ACCEPTED_ROLES + " (or the AX role, e.g. AXButton)."),
         "app": _text("Optional browser bundle ID (com.google.Chrome, com.apple.Safari)."),
         "work_id": _text("Optional: your work that waits on the human's answer."),
     }},
