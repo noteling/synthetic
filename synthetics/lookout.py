@@ -547,8 +547,14 @@ def _home_block(member, people, authors, now):
             seen_text = "%s / %s" % (counts.get("elements", "?"), counts.get("onScreen", "?")) if counts else ""
             find_text = ("“%s”%s → %s ×%s" % (find.get("name"), " (%s)" % find["role"] if find.get("role") else "",
                                                find.get("match"), find.get("count"))) if find else ""
+            status_text = str(g.get("status") if g.get("status") is not None else "")
+            if g.get("reason"):
+                status_text += " (%s)" % g["reason"]
+            retried = g.get("retried") if isinstance(g.get("retried"), dict) else None
+            if retried:
+                status_text += ", after a %s s retry" % retried.get("waited_s")
             out.append("<tr><td>%s</td><td><code>%s</code></td><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>"
-                       % (_rel(g.get("at"), now), _v(g.get("run_id")), _v(g.get("status")), _v(counts.get("site")),
+                       % (_rel(g.get("at"), now), _v(g.get("run_id")), E(status_text), _v(counts.get("site")),
                           E(seen_text), E(find_text)))
         out.append("</table>")
     clicks = (status.get("clicks") or [])[:5]

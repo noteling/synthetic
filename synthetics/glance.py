@@ -21,6 +21,11 @@ Privacy (v1, intent pm-c12016e1 and Noteling's counts-only default for agents):
 
 The reader is a seam: ``glance.reader`` (default LaunchReader) is any callable(args: list[str]) -> dict that
 returns Noteling's report or raises GlanceError. Tests replace it with a fake.
+
+Exit 3 says why (Noteling 0.10.15, #181): ``reason`` is "no_browser_window" or "page_not_read"; with page_not_read,
+``bundle`` and ``heldNow``. A page that wasn't read yet (a browser just opened, or its page tree just switched on) is
+tried once more after RETRY_WAIT seconds with the same arguments; the second answer is final. The glance lock is
+held per launch only, so it is free during the wait. ``glance.sleep`` is a seam for tests.
 """
 from __future__ import annotations
 
@@ -40,6 +45,11 @@ from pathlib import Path
 DEFAULT_APP = "/Applications/Noteling.app"
 MIN_VERSION = (0, 10, 5)
 TIMEOUT = 15.0
+# Seconds between a page_not_read answer and the one retry. The only observed success after a cold failure came
+# 12 s later (Rowan's live 0.10.14 and 0.10.15 runs); back-to-back calls ~0.3 s apart never succeeded.
+RETRY_WAIT = 12
+REASONS = ("no_browser_window", "page_not_read")
+sleep = time.sleep
 RECENT = 5
 OPT_IN = "glance.json"
 TOO_OLD = "Noteling too old (need ≥ 0.10.5)."
@@ -86,6 +96,17 @@ SENTENCES = {
     4: "Noteling has no Accessibility permission. Don't retry: tell your manager, who can ask the human to grant it.",
     5: "The page was only partly read (still loading, or too large to walk). A later glance may see more.",
 }
+NOT_READ = ("A browser%s is open, but its page couldn't be read yet: a browser that was just opened or just switched "
+            "on for reading can need several seconds to build it.")
+RETRIED = " Synthetics waited %d s and tried once more."
+TRY_LATER = (" You may try one more glance a minute later; if that also fails, tell the human what you were trying "
+             "to read.")
+
+
+def not_read_sentence(bundle=None, waited=None):
+    """The page_not_read sentence: who acts next, never \"Don't retry\"."""
+    return (NOT_READ % (" (%s)" % bundle if bundle else "") + (RETRIED % waited if waited is not None else "")
+            + TRY_LATER)
 
 
 class GlanceError(Exception):
@@ -382,7 +403,25 @@ def answer(report):
         result["explanation"] = SENTENCES[code]
     if isinstance(report.get("error"), str):
         result["error"] = report["error"][:300]
+    if code == 3 and report.get("reason") in REASONS:   # Noteling 0.10.15; older ones send no reason
+        result["reason"] = report["reason"]
+        if result["reason"] == "page_not_read":
+            bundle = report.get("bundle")
+            if isinstance(bundle, str) and BUNDLE.match(bundle):
+                result["bundle"] = bundle
+            if isinstance(report.get("heldNow"), bool):
+                result["heldNow"] = report["heldNow"]
+            result["explanation"] = not_read_sentence(result.get("bundle"))
     return result
+
+
+def _read(read, args):
+    """(report, result) for one launch; a GlanceError becomes a result with that status."""
+    try:
+        report = read(args)
+        return report, answer(report)
+    except GlanceError as exc:
+        return {}, dict(ok=False, exit=None, status=exc.reason, explanation=str(exc))
 
 
 def screen_glance(store, find=None, role=None, app=None):
@@ -390,17 +429,31 @@ def screen_glance(store, find=None, role=None, app=None):
         raise ValueError("Unknown tool: screen_glance")
     check(find=find, role=role, app=app)
     read = reader or LaunchReader()
-    try:
-        report = read(arguments(find=find, role=role, app=app))
-        result = answer(report)
-        reason = None
-    except GlanceError as exc:
-        report, reason = {}, exc.reason
-        result = dict(ok=False, exit=None, status=reason, explanation=str(exc))
+    args = arguments(find=find, role=role, app=app)
+    report, result = _read(read, args)
+    retried = None
+    if result.get("reason") == "page_not_read":
+        # One spaced retry, never a loop. The reader holds the glance lock per launch, so it is free while we wait.
+        retried = dict(waited_s=RETRY_WAIT, first=dict(reason="page_not_read", heldNow=result.get("heldNow")))
+        sleep(RETRY_WAIT)
+        report, result = _read(read, args)
+        result["retried"] = retried
+        if result.get("reason") == "page_not_read":
+            result["explanation"] = not_read_sentence(result.get("bundle"), RETRY_WAIT)
     record = dict(id="glance-" + uuid.uuid4().hex, run_id=store.run_id, ok=result["ok"], exit=result["exit"],
                   status=result["status"], counts=stored_counts(report.get("page")),
                   find=stored_find(report.get("find"), find, role) if find is not None else None,
                   browser=app if app is not None else None)
+    # Added only when Noteling said them, so a glance with an older Noteling stores exactly what it did before.
+    if "reason" in result:
+        record["reason"] = result["reason"]
+    if "heldNow" in result:
+        record["held_now"] = result["heldNow"]
+    if "bundle" in result:
+        record["browser_seen"] = result["bundle"]
+    if retried is not None:
+        record["retried"] = dict(waited_s=retried["waited_s"], first_reason=retried["first"]["reason"],
+                                 first_held_now=retried["first"]["heldNow"])
     with store._tx():
         from .store import timestamp
         record["at"] = timestamp()
@@ -424,7 +477,9 @@ TOOLS = [{
     "description": "Look at the human's front browser page through Noteling, read-only: what kinds of things it "
                    "has (counts, never its text) and, with find, whether a named control is there (exact or "
                    "alike match, unique, visible, enabled). A glance is recorded without labels or page words. "
-                   "Browsers only. On no_permission or noteling_missing, tell your manager rather than retrying.",
+                   "Browsers only. On no_permission or noteling_missing, tell your manager rather than retrying. A page "
+                   "that wasn't read yet (reason page_not_read) is tried once more after %d s; the result says so."
+                   % RETRY_WAIT,
     "inputSchema": {"type": "object", "additionalProperties": False, "required": [], "properties": {
         "find": _text("A control's name as a person would say it, e.g. \"Add to cart\"."),
         "role": _text("Optional kind for find: " + ACCEPTED_ROLES + " (or the AX role, e.g. AXButton). Leave it "
