@@ -564,6 +564,12 @@ def _home_block(member, people, authors, now):
                        % (_rel(c.get("updated_at"), now), E(control), _v(c.get("host")), _v(c.get("state")),
                           _v(c.get("reason")), _v(c.get("question_id"))))
         out.append("</table>")
+    busy = [b for b in status.get("board_busy") or [] if isinstance(b, dict)]
+    if busy:  # #151 N2: a thread that woke this employee unusually often today; observation only
+        out.append("<p id='board-busy'><b>Busy Board threads</b> <span class='muted'>(today, UTC; every wake is "
+                   "still delivered)</span></p><ul>" + "".join(
+                       "<li>%s woke this employee %s times</li>" % (_v(b.get("thread")), _v(b.get("wakes")))
+                       for b in busy) + "</ul>")
     stuck = status.get("outbox_stuck") or {}
     if stuck.get("count"):
         flagged = _stuck_problems(stuck)

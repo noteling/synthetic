@@ -73,6 +73,7 @@ Lookout reads only these files. It never opens a SQLite database.
 | Session id, status, times, cost, event count, failed tool count | `<home>/shared/status.json` | Run summary, error text, transcripts (`<home>/runs/`) |
 | Screen glances (RW-1): time, run, status, Noteling's counts, the name/role asked, match kind, count, unique, visible/enabled per hit; `site` as its host only (no port, path, query or fragment) | `<home>/shared/status.json` (`glances`, from the home's `glances` table, already whitelisted by `synthetics/glance.py`) | Page text (never requested: no `--full`/`--contains`), hit labels and frames (the employee's tool result only; an alike label carries page words) |
 | Click requests (stage 2): time, the name/role/browser asked, host, state, reason, question ID, guard class, find summary, result codes | `<home>/shared/status.json` (`clicks`, whitelisted by `synthetics/click.py` `recent`) | The why, the per-request key and tokens, hit labels and frames |
+| Busy Board threads (#151): thread key and today's wake count, for threads that woke the employee at least 10 times today (UTC) | `<home>/shared/status.json` (`board_busy`, from the home's own counters by `synthetics/board.py` `busy`) | Post text |
 | Liveness | `launchctl list`, `<home>/runtime.state.json`, `<home>/worker.lock` (its pid text; no lock is taken), `<home>/shared/status.json` | — |
 
 Lookout never reads a home's `state.sqlite3`, `roster/`, `runs/`, `workspace/`, `humans.json` or
@@ -92,7 +93,7 @@ from the home's own database (`synthetics/sharedstatus.py`), replacing it atomic
 A failed write never fails the operation that triggered it; the next trigger rewrites the file.
 Its fields (v1; fields are added, never renamed): `v, employee, name, role, written_at, pid,
 session {state, run, started_at, paused}, works[] (G7 adds updated_at), docket, docket_error, questions_open[] (G3 adds hop_via, carries), runs[]
-(newest 10), outbox_stuck {count, older_than_48h, items[] (G8)}`.
+(newest 10), outbox_stuck {count, older_than_48h, items[] (G8)}, board_busy[] (#151)`.
 
 ## Liveness: three states
 

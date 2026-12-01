@@ -63,17 +63,16 @@ class WakeTest(unittest.TestCase):
         self.assertNotIn("work_ref", ev)
         self.assertEqual(self.store.work_get(work["id"])["status"], "waiting")
 
-    def test_c3_only_first_three_mentions(self):
+    def test_c3_every_mention_wakes(self):  # #151: was "only the first 3 mentions"
         self.add(post("many", mentions=["a", "b", "c", self.me]), self.rid)
-        self.assertEqual(board.scan(self.store), [])
+        self.assertEqual(len(board.scan(self.store)), 1)
 
-    def test_c1_thread_cap_per_day(self):
+    def test_c1_no_thread_cap_per_day(self):  # #151: was a 3-per-thread-per-day cap
         mine = self.add(post("root"), self.me)
         for i in range(5):
             self.add(post("re%d" % i, reply_to=mine), self.rid)
         day = datetime(2026, 11, 18, 5, tzinfo=timezone.utc)
-        self.assertEqual(len(board.scan(self.store, now=day)), board.THREAD_WAKES_PER_DAY)
-        self.assertEqual([o["post"] for o in self.store.context()["board_open"]][:1] != [], True)
+        self.assertEqual(len(board.scan(self.store, now=day)), 5)
         self.add(post("next day", reply_to=mine), self.rid)
         self.assertEqual(len(board.scan(self.store, now=datetime(2026, 11, 19, 1, tzinfo=timezone.utc))), 1)
 

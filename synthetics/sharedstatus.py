@@ -25,6 +25,8 @@ Fields (v1; add, never rename):
   works[].routine {kind, every_minutes, last_fired_at, last_rearmed_at, quarantined, failures}   (RTN P1, routine
            works only; never the review text)
   routine_flags [{code, severity, work_id, kind, detail?, total?, last_7_days?}]   (RTN P1, routines.flags)
+  board_busy [{thread, wakes}]   (#151 N2, board.busy: today's UTC threads that woke this employee at least
+           board.BUSY_THREAD_WAKES times; observation only, delivery is never blocked)
 """
 
 from __future__ import annotations
@@ -34,7 +36,7 @@ import os
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import click, docket, glance, routines
+from . import board, click, docket, glance, routines
 
 VERSION = 1
 RUNS = 10
@@ -107,6 +109,10 @@ def build(store, paused=None, now=None):
         clicks = click.recent(store)
     except Exception:  # noqa: BLE001 - an older home without the table
         clicks = []
+    try:
+        board_busy = board.busy(store, now)
+    except Exception:  # noqa: BLE001 - an older home without capture_meta; the rest of the export still matters
+        board_busy = []
     return dict(
         v=VERSION, employee=identity["id"], name=identity.get("name"), role=identity.get("role"),
         written_at=now.strftime("%Y-%m-%dT%H:%M:%S.%fZ"), pid=os.getpid(),
@@ -115,7 +121,8 @@ def build(store, paused=None, now=None):
         works=works, docket=dock, docket_error=dock_error, questions_open=questions, runs=run_rows,
         outbox_stuck=dict(count=stuck.get("count", 0), older_than_48h=stuck.get("older_than_48h", 0),
                           items=[{k: item.get(k) for k in STUCK_KEYS} for item in stuck.get("items") or []]),
-        glances=glances, clicks=clicks, routine_flags=routines.flags(store.work_list(), now, active is not None))
+        glances=glances, clicks=clicks, routine_flags=routines.flags(store.work_list(), now, active is not None),
+        board_busy=board_busy)
 
 
 def read(home):

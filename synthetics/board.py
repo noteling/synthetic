@@ -279,15 +279,18 @@ def advance(store, run_id: str, finished: bool) -> None:
         store.db.execute("DELETE FROM capture_meta WHERE k=?", (k,))
 
 
-# ---- step 4: wake scan (design §5; C1-C4, Q4) ------------------------------------------------------------------
-WAKE_MENTIONS = 3        # C3: only the first 3 mentions of a post wake
-THREAD_WAKES_PER_DAY = 3  # C1: per home, per thread, per UTC day; then the thread shows only in board_open
+# ---- step 4: wake scan (design §5 and "Board wakes"; C2, C4, Q4; #151) ----------------------------------------
+# #151: no cap on delivery. Every mention, reply to my post and owned-work ref wakes, every time. The per-thread
+# counter board_wakes:<UTC day>:<thread> only observes: from BUSY_THREAD_WAKES wakes of one thread in a day the wake
+# carries a notice line and the home's status.json lists the thread (board_busy, shown on Lookout).
+BUSY_THREAD_WAKES = 10
+BUSY_NOTE = "note: this Board thread has woken you %d times today (UTC). Reply only if it changes someone's next action."
 
 
 def _wake_reason(post: dict, entry: dict, posts: dict, owned: set, me: str):
     if entry["author"] == me:
         return None
-    if me in list(post.get("mentions") or [])[:WAKE_MENTIONS]:
+    if me in list(post.get("mentions") or []):  # #151: every mention, not the first 3
         return "mention"
     parent = posts.get(post.get("reply_to") or "")
     if parent and parent["author"] == me:
@@ -299,7 +302,8 @@ def _wake_reason(post: dict, entry: dict, posts: dict, owned: set, me: str):
 
 def scan(store, me: str | None = None, opener=None, now: datetime | None = None) -> list:
     """Feed one local event per new post that concerns this employee. Cursor capture_meta board_scan:<p> moves
-    past every scanned entry (a capped or irrelevant post never wakes later). Returns the event ids created."""
+    past every scanned entry; an irrelevant post never wakes later, and no relevant post is ever skipped (#151).
+    Returns the event ids created."""
     opener = opener or _default_opener(store)
     me = me or store.identity()["id"]
     day = (now or datetime.now(timezone.utc)).strftime("%Y-%m-%d")
@@ -330,18 +334,33 @@ def scan(store, me: str | None = None, opener=None, now: datetime | None = None)
                 continue
             thread = "board:%s:%s" % (name, post["root"])
             ck = "board_wakes:%s:%s" % (day, thread)
-            count = int(_meta(store, ck) or 0)
-            if count >= THREAD_WAKES_PER_DAY:
-                continue  # C1: ping-pong guard; the thread stays visible in board_open
-            body = ("Board post %s in project %s (%s) by %s\ntopic: %s\nreply_to: %s\nrefs: %s\n\n%s" % (
+            count = int(_meta(store, ck) or 0) + 1  # #151: observes only; delivery never stops
+            note = ("\n" + BUSY_NOTE % count) if count >= BUSY_THREAD_WAKES else ""
+            body = ("Board post %s in project %s (%s) by %s\ntopic: %s\nreply_to: %s\nrefs: %s%s\n\n%s" % (
                 e["id"], name, reason, e["author"], e["body"].get("topic", ""), e["body"].get("reply_to") or "-",
-                ", ".join(e["body"].get("refs") or []) or "-", e["body"].get("body", "")))
+                ", ".join(e["body"].get("refs") or []) or "-", note, e["body"].get("body", "")))
             event = store.board_feed(e["author"], body, project=name, external_id=e["id"], thread=thread,
                                      occurred_at=e["at"], authenticated=bool(e.get("run")))
-            _put_meta(store, ck, str(count + 1))
+            _put_meta(store, ck, str(count))
             created.append(event["id"])
         _put_meta(store, k, str(head))
     return created
+
+
+def busy(store, now: datetime | None = None) -> list:
+    """#151 N2: today's (UTC) threads that woke this employee at least BUSY_THREAD_WAKES times, busiest first:
+    [{thread, wakes}]. Read-only; status.json publishes it as board_busy."""
+    day = (now or datetime.now(timezone.utc)).strftime("%Y-%m-%d")
+    prefix = "board_wakes:%s:" % day
+    rows = []
+    for k, v in store.db.execute("SELECT k, v FROM capture_meta WHERE k LIKE ?", (prefix + "%",)):
+        try:
+            wakes = int(v)
+        except (TypeError, ValueError):
+            continue
+        if wakes >= BUSY_THREAD_WAKES:
+            rows.append(dict(thread=k[len(prefix):], wakes=wakes))
+    return sorted(rows, key=lambda r: (-r["wakes"], r["thread"]))
 
 
 def prune(store, day: str) -> dict:
