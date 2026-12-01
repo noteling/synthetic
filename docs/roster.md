@@ -80,6 +80,15 @@ source are skipped and counted. Memories about other people become claims in the
 view of them. Self memories are never seeded (counted as `skipped_self`): they already appear once in
 the snapshot, in the `self` index or in `memory_index`, and self notes come only from `self_note`.
 
+**init with a company person (#149).** `init --human X` or `--by X` may name a company person by ID, name or
+alias. Init then writes no private entity for them (the roster describes them) and the welcome event comes
+from the canonical company ID; humans.json keeps `X` as given (capture folds aliases). Init output reports
+`colleague: {id, company_person}`. Everything that can refuse is checked before the first write: an existing
+identity (a home with an identity but no welcome is named as a failed init: move it aside and rerun), the
+roster lookup (a missing company log reads as empty and is not created; an unreadable one refuses), and a
+`--colleague-name` that names a company person while the colleague itself is not one (`use_company_person`). Known limit: a crash after the first write can
+still leave a partial home, which the next init then names.
+
 ## Doctor
 
 `synthetics --home H doctor` adds a `roster` summary and these findings:

@@ -83,6 +83,57 @@ def _init_humans(home, human, channels):
     return str(capture.write_humans(home, cfg))
 
 
+def _init_refuse_existing(home):
+    """#149 F1d/F3: refuse init on a home that already has an identity, before anything is written.
+
+    Read-only (sqlro, never a Store). A home with an identity but no welcome event is a failed init from before
+    #149 (or a crash mid-init): it is named, never completed or cleaned up."""
+    db = Path(home) / "state.sqlite3"
+    if not db.exists():
+        return
+    import sqlite3
+    from .sqlro import connect_ro
+    conn = connect_ro(db)
+    try:
+        try:
+            row = conn.execute("SELECT data FROM identity LIMIT 1").fetchone()
+        except sqlite3.OperationalError:
+            return  # no identity table: Store() has never finished creating this database
+        if row is None:
+            return
+        welcomed = conn.execute("SELECT 1 FROM idempotency WHERE namespace=? AND key=?",
+                                ("feed:provisioning", "welcome")).fetchone()
+    finally:
+        conn.close()
+    if welcomed:
+        raise ValueError("This employee is already initialized.")
+    ident = json.loads(row[0])
+    raise ValueError("%s already has employee %s (%s) but no welcome event: probably a failed init (#149). "
+                     "Move the directory aside and run init again." % (home, ident.get("name"), ident.get("id")))
+
+
+def _init_colleague(home, args):
+    """#149 F1b/F1c: the colleague and its canonical company person ID, checked before anything is written.
+
+    Returns (colleague, canonical); colleague is None when neither --by, --human nor an existing default_human
+    names one (the unchanged rule then writes the empty humans.json and fails as before). canonical is None for a
+    colleague outside the company roster. A missing company log reads as an empty roster and is not created; an
+    unreadable or invalid one raises here, before any write, the error entity_put would raise."""
+    from . import roster
+    colleague = args.by or args.human or capture.default_human(home)
+    if not colleague:
+        return None, None
+    company = roster.company_state_for_home(home)
+    canonical = roster.resolve(company, colleague)["id"]
+    if canonical is None and args.colleague_name:
+        named = roster.resolve(company, args.colleague_name)["id"]
+        if named:
+            raise roster.ProjectError("use_company_person", "%r is the company person %s; pass that ID as --by "
+                                      "or --human, or leave --colleague-name out" % (args.colleague_name, named),
+                                      id=named)
+    return colleague, canonical
+
+
 def _m28_gate(args, home):
     """M28: commands a session must never run (owner-only or credential), checked on the caller, not --home."""
     from . import authority
@@ -1298,19 +1349,27 @@ def main(argv=None):
             if args.profile is not None:
                 from . import profiles
                 profiles.shipped(args.profile)  # refuse an unknown profile before the home is created
+            # #149 F1: validate everything that can refuse before the first write (no half-made homes).
+            _init_refuse_existing(home)
+            colleague, canonical = _init_colleague(home, args)
             humans_written = _init_humans(home, args.human, args.human_channels)
-            colleague = _human_or_fail(home, args.by or args.human, "--by")
+            if colleague is None:
+                colleague = _human_or_fail(home, args.by or args.human, "--by")
         with Store(home) as store:
             if args.command == "init":
                 result = store.initialize(args.name, args.role, purpose=args.purpose)
-                store.entity_put(colleague, args.colleague_name or colleague, "person",
-                                 "Initial colleague; provides onboarding and discusses work.")
-                store.feed(colleague,
+                if canonical is None:
+                    store.entity_put(colleague, args.colleague_name or colleague, "person",
+                                     "Initial colleague; provides onboarding and discusses work.")
+                # #149 F2: a company person has no private entity row (the roster describes them); the welcome
+                # comes from the canonical company ID, whatever label was given.
+                store.feed(canonical or colleague,
                            "Welcome, %s. Your role is %s. %s Read your identity and current situation, introduce yourself through the outbox, and ask for onboarding information you need. Your workspace starts empty. Access to a working copy and company accounts will be provided separately."
                            % (args.name, args.role, args.purpose),
                            kind="onboarding", source="provisioning", external_id="welcome")
                 shown = {"identity": result, "home": str(home), "workspace": str(home / "workspace"),
-                         "humans": humans_written}
+                         "humans": humans_written,
+                         "colleague": {"id": canonical or colleague, "company_person": canonical is not None}}
                 if args.profile is not None:
                     from . import profiles
                     shown["profile"] = profiles.set_config(home, args.profile)["to"]
