@@ -374,8 +374,12 @@ never carries from this home, so messages stay pending) and
 `relay_without_channel_route` (the relay carries it but the channel would
 answer `not_routed`). Every doctor run also warns `outbox_stuck` for this
 home's messages still pending or uncertain after 10 minutes (younger than 48
-hours), and `outbox_unroutable` when no channel routes their address. The
-employee's own snapshot shows the same list as `outbox_stuck`.
+hours), and `outbox_unroutable` when no channel routes their address (at any
+age, #157). It warns `outbox_stalled` when a routed channel has not picked a
+message up within the runtime key `stuck_flag_hours` (operator-set, never
+self-service; default 24 h, the same for every channel). The employee's own
+snapshot shows the same list as `outbox_stuck`, with `problems` counted over
+every message at any age. Nothing is resent or changed by these flags.
 Runtime-request outcome notices (applied, failed, reverted) are not queued
 to an address that no channel record in the home routes, for example a request
 filed `--by operator`; the request record already holds the outcome, and an

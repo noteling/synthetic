@@ -16,8 +16,10 @@ Fields (v1; add, never rename):
            named by the latest hop notice; carries [{question_id, asker}] = the askers' questions this one relays.
            IDs only, never a relayed body)
   runs [{id, status, started_at, finished_at, cost, events, failed_tool_count}]   (newest 10)
-  outbox_stuck {count, older_than_48h, items [{id, to, kind, question_id, state, age_minutes, routed_by}]}
-           (VIS G8: the newest Store.STUCK_ITEMS stuck items, as in the employee's snapshot; never a body)
+  outbox_stuck {count, older_than_48h, items [{id, to, kind, question_id, state, age_minutes, routed_by, problem}],
+                problems {no_route, uncertain, stalled, stalled_after_hours, oldest_minutes, oldest}}
+           (VIS G8: the newest Store.STUCK_ITEMS stuck items, as in the employee's snapshot; never a body.
+            #157: problems counts every row at any age; oldest = the oldest problem row, same keys as items)
   glances [{id, run_id, at, ok, exit, status, counts, find, browser}]   (RW-1, newest 5; already whitelisted by
            glance.py: counts and find summary only, never page text, hit labels or frames; with Noteling 0.10.15
            also reason, held_now, browser_seen (a bundle ID) and retried {waited_s, first_reason, first_held_now},
@@ -45,7 +47,8 @@ RUNS = 10
 FILENAME = "status.json"
 PAUSE_KEYS = ("reason", "day", "limit_usd", "cost_usd", "run_id", "kind", "next_try_at", "attempts")  # #98: provider pause
 KEEP = object()
-STUCK_KEYS = ("id", "to", "kind", "question_id", "state", "age_minutes", "routed_by")  # VIS G8: never the body
+STUCK_KEYS = ("id", "to", "kind", "question_id", "state", "age_minutes", "routed_by", "problem")  # VIS G8: never the body
+PROBLEM_KEYS = ("no_route", "uncertain", "stalled", "stalled_after_hours", "oldest_minutes")  # #157
 GLANCE_KEYS = ("id", "run_id", "at", "ok", "exit", "status", "counts", "find", "browser")
 # Exit-3 reason and retry (Noteling 0.10.15): exported only when the stored row has them.
 GLANCE_EXTRA = ("reason", "held_now", "browser_seen", "retried")
@@ -125,9 +128,19 @@ def build(store, paused=None, now=None):
                      started_at=active.get("started_at") if active else None, paused=_pause(paused)),
         works=works, docket=dock, docket_error=dock_error, questions_open=questions, runs=run_rows,
         outbox_stuck=dict(count=stuck.get("count", 0), older_than_48h=stuck.get("older_than_48h", 0),
-                          items=[{k: item.get(k) for k in STUCK_KEYS} for item in stuck.get("items") or []]),
+                          items=[{k: item.get(k) for k in STUCK_KEYS} for item in stuck.get("items") or []],
+                          problems=_problems(stuck.get("problems"))),
         glances=glances, clicks=clicks, routine_flags=routines.flags(store.work_list(), now, active is not None),
         board_busy=board_busy)
+
+
+def _problems(problems):
+    """#157: the store's problem counts and the oldest problem row (G8 keys only, never a body)."""
+    problems = problems if isinstance(problems, dict) else {}
+    value = {k: problems.get(k) for k in PROBLEM_KEYS}
+    oldest = problems.get("oldest")
+    value["oldest"] = {k: oldest.get(k) for k in STUCK_KEYS} if isinstance(oldest, dict) else None
+    return value
 
 
 def read(home):

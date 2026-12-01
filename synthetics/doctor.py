@@ -121,6 +121,11 @@ def _launchd_pid(label, runner=subprocess.run):
     return True, None
 
 
+def _hours(value):
+    """24.0 -> "24", 1.5 -> "1.5" (#157 wording)."""
+    return ("%g" % float(value))
+
+
 def _parse_time(text):
     try:
         return datetime.fromisoformat(str(text).replace("Z", "+00:00"))
@@ -392,15 +397,24 @@ def diagnose(home, label=None, compare=None, key_files=(), launchd=_launchd_pid,
         report["outbox"] = {"undelivered": len(pending),
                             "oldest_age_seconds": int((now - oldest).total_seconds()) if oldest else None}
         # M27 (ii): the same view the employee's snapshot shows (pending/uncertain >10 min, <48 h)
-        stuck = Store.outbox_stuck_from(_all(db, "messages"), channels, now)
+        flag_hours = runtime.stuck_flag_hours(home)  # #157 Q2: operator-only runtime key, default 24 h
+        stuck = Store.outbox_stuck_from(_all(db, "messages"), channels, now, flag_hours=flag_hours)
         report["outbox"]["stuck"] = stuck["count"]
-        unroutable = [i for i in stuck["items_all"] if not i["routed_by"]]
+        report["outbox"]["problems"] = {k: v for k, v in stuck["problems"].items() if k != "oldest"}
+        # #157 R2: a problem row counts at any age (an unrouted message no longer drops out after 48 h)
+        unroutable = [i for i in stuck["problem_rows"] if i["problem"] == "no_route"]
+        stalled = [i for i in stuck["problem_rows"] if i["problem"] == "stalled"]
         if stuck["count"]:
             add("warning", "outbox_stuck", "%d messages undelivered for over 10 minutes (newest %s to %s)."
                 % (stuck["count"], stuck["items_all"][0]["id"], stuck["items_all"][0]["to"]))
         if unroutable:
             add("warning", "outbox_unroutable", "%d stuck messages go to addresses no channel routes: %s"
                 % (len(unroutable), ", ".join(sorted({i["to"] for i in unroutable}))))
+        if stalled:
+            add("warning", "outbox_stalled", "%d messages on a routed channel not picked up yet after %s h "
+                "(oldest %s to %s, %s h); visibility only, nothing is resent."
+                % (len(stalled), _hours(flag_hours), stalled[0]["id"], stalled[0]["to"],
+                   stalled[0]["age_minutes"] // 60))
 
         # Docket P1b (Q4): answered relay questions whose carried questions still await my reply
         owed = Store.relay_owed_from(_all(db, "messages"), _all(db, "questions"), now)
