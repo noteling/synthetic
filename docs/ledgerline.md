@@ -132,11 +132,21 @@ Proposal `reviews/E4/proposal.md` (Vesper's workspace), approved with Q1 E4-B (n
   were printed as 58.6KB; another unit or wording gives no key; an output that itself begins with the client's two
   lines would be read as one, as the shape already is); `turn {text_blocks, text_bytes}`;
   `result {subtype, is_error, num_turns, total_cost_usd, duration_ms}`; `stream_error {stage, type}`;
-  `reader_detached {join_seconds}` (below). Never text,
+  `reader_detached {join_seconds}` (below); `shell_net {tool_use_id, tool, host, port, class}` (#141, below). Never text,
   input, thinking, paths, cwd, session ID, socket path, credential expiry or memory paths (static test,
   `STREAM_FORBIDDEN`). The stream's `result` line is kept apart before any reduction and written to
   `<run>.claude.json` as json mode wrote it, so cost, budget-cap and error handling are unchanged; a reducer or
   stream-file failure only means fewer facts.
+- **Shell network targets (#141 D3).** For each Bash `tool_use` whose input is not masked, the reducer reads the
+  command text with `ledgerline.shell_targets` and writes one `shell_net` fact per target: `tool` is `curl`, `wget`,
+  `nc` (also ncat/netcat; a listener `-l` is skipped) or `url-literal` (any `http(s)://`, `ws(s)://` or `ftp://`
+  literal elsewhere in the command, including inside `python3 -c` or `node -e`); `host` is the URL's host with the
+  userinfo dropped (a name or an IP; a variable or anything else is skipped); `port` is the given port or the
+  scheme's default; `class` is `loopback` (localhost, 127/8, ::1, 0.0.0.0), `private` (any other non-global IP, a
+  single-label name or `*.local`) or `public`. Never the path, query, fragment, userinfo or the command. At most 20
+  per call, deduplicated. When the run ends (finished, failed or interrupted) the store writes one `shell.net` audit
+  row per fact (`{run_id, tool_use_id, tool, host, port, class}`, record_id = the run). It is a heuristic over
+  command text: visibility, not a boundary (docs/spyglass.md).
 - **Escaped pipe holder (E4-r2, Rowan B1).** After the CLI exits and its process group is stopped, the worker
   waits at most `ClaudeBrain.READER_JOIN` (10 s) for the reader. A descendant that left the group (setsid and a
   double fork) can still hold the pipe's write end; closing the stream then would block until that holder exits,

@@ -52,7 +52,15 @@ Chrome pid and byte counts: never the path, query or text. Like every tool, the 
 ## Limits
 
 Chrome only (no fallback). The shell route (`curl` through Bash in Claude sessions) still exists; the tool
-description steers page reads here. Whether a headless launch ever shows a Dock icon or takes focus while the
+description and the employee prompt steer page reads here (#141 D1: "Do not fetch local, LAN or other network
+services with curl, wget, nc or scripts unless your assignment names that service").
+
+The shell route is visible, not blocked (#141 D3, docs/ledgerline.md): network targets seen in a Bash command's
+text become `shell.net` audit rows (host, port, class) and today's counts on Lookout, with a Problems line when a
+LAN address was seen. This is visibility, not a boundary. Known limits: an obfuscated fetch, a script file, a
+host in a variable or another program's own network use is missed; Codex-backend sessions are not covered (the
+E4 reducer reads only the Claude stream); the Read tool's file access (for example `/etc/hosts`) is out of scope;
+counts appear when the session ends. A per-employee network policy on Bash is a separate owner decision. Whether a headless launch ever shows a Dock icon or takes focus while the
 Mac is in use is measured by the live demo, not by these tests.
 
 Known limits (not changed in code):
