@@ -65,6 +65,23 @@ to a delivered question can additionally resolve its exact local `question_id`,
 which resumes the linked work. An unrelated message cannot answer an arbitrary
 open question.
 
+A Telegram Reply to the message of a question that is already closed (withdrawn,
+answered, or answered by proxy) is stored as an ordinary message. Its
+`in_reply_to` is our message that carried the question, so the employee can see
+which question the late words were for; it answers nothing and wakes no work.
+The bot then answers once in the chat: "That question was already closed, so
+your reply went to <employee> as a normal message." The line is sent after the
+update is recorded; if sending it fails, the reply is still kept (relay-answer
+G2/G2b, single-home adapter `telegram.py`; the several-managers adapter keeps
+our message ID too but does not send the line yet).
+
+Known limit until relay-answer slice 2: on the desktop path, `feed --reply-to
+question-<id>` for a question that is no longer open is refused ("Reply must
+come from the question's recipient and answer an open question") and stores
+nothing. The desktop operator must feed the words again without `--reply-to`
+(with `--in-reply-to` naming the question's message when known), or they are
+lost.
+
 The work engine includes the latest 30 items from each conversation represented
 in its captured input batch. It preserves older items in full. `thread_history`
 and the CLI page through both sides, including processed messages and sourced

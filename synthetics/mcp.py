@@ -143,10 +143,12 @@ TOOLS = [
         "work_ids": {"type": "array", "items": {"type": "string"}, "description": "Optional: several of your own works this one question blocks (a shared blocker). Each waits on it and any answer wakes all of them; work_id defaults to the first."},
         "relays": {"type": "array", "items": {"type": "string"}, "description": "Optional: when this question carries others onward (you ask David what a colleague asked you), the colleague's question IDs from the question-id: header of their received messages. Each asker then sees where their question is (with-<recipient>, answered-pending-relay); you still answer them yourself."},
     }, ["to", "body", "key"]),
-    tool("question_relays", "Link received questions (their question-id: header IDs) to one of your own open or answered questions that carries them onward. Each asker is told the hop automatically; an answered question means you owe them the relay (relay_owed).", {
+    tool("question_relays", "Link received questions (their question-id: header IDs) to one of your own open or answered questions that carries them onward. Each asker is told the hop automatically; an answered question means you owe them the relay (relay_owed), which clears when you message the asker with in_reply_to set to their question ID. Give add, or settle with a reason for links you will not pass on that way (for example the asker already closed their question): relay_owed then skips them, the link stays on your question marked settled, and nothing is sent.", {
         "question_id": text_property("Your question that carries them."),
         "add": {"type": "array", "items": {"type": "string"}, "description": "Question IDs from received messages' question-id: headers."},
-    }, ["question_id", "add"]),
+        "settle": {"type": "array", "items": {"type": "string"}, "description": "Question IDs already linked to this question that you no longer owe a relay for."},
+        "reason": text_property("Required with settle (at most 300 characters): why you will not pass these answers on."),
+    }, ["question_id"]),
     tool("message_send", "Queue a message from your own identity in the outbox for a configured delivery adapter. Queuing is not proof of delivery. Check earlier messages before repeating one.", {
         "to": text_property(), "body": text_property(), "work_id": text_property(), "key": KEY,
         "recipient_work_id": text_property("Optional: the recipient's own work ID this concerns, if they gave you one. work_id is always your own work; recipient_work_id is theirs and only a hint to them unless the delivery is authenticated."),

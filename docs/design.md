@@ -119,7 +119,12 @@ fairness guarantee yet.
   notices ignored). A hop never wakes, answers or changes status. The asker's questions show `hop`,
   `hop_person`, `hop_since`, `hop_via`, `hop_history`; the docket shows `now: with-david since …`, what each
   question `carries`, and `relay_owed` (answered onward questions whose carried questions have had no reply
-  from me since), which is also in the snapshot; doctor warns `relay_owed` after 4 h. Published works add
+  from me since), which is also in the snapshot; doctor warns `relay_owed` after 4 h. A relay is passed on by a
+  message to the asker with `in_reply_to` = their question ID. When it won't be (the asker closed their question,
+  or it was answered another way), the carrier settles the link: `question_relays(question_id, settle=[...],
+  reason)` (reason required, at most 300 characters; only links already on that question). The link stays on the
+  question marked `settled {at, reason, by_run}`, `relay_owed` and doctor skip it, nothing is sent, and the store
+  audits `question.relays_settled` (relay-answer G1). Published works add
   `blocked_by` lines `"<question ID> <hop>"` to their backlog row (ID and hop only; queued / with-<to> when
   no notice has arrived); the project log refuses any other shape.
 - Project memory (M21) is a per-project append-only log under `.synthetics/projects/<project>/`

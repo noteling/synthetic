@@ -1665,12 +1665,28 @@ class Store:
         for link in links if links is not None else question.get("relays") or []:
             self._queue_hop(question, link, hop, now)
 
-    def question_relays(self, question_id, add):
-        """Link already-received questions (asker-side IDs) to my own question, which then carries them onward.
+    RELAY_SETTLE_REASON_MAX = 300  # relay-answer A1: a settle reason is required, non-empty and capped
 
-        The question must be mine and open or answered (an answered one owes the relay: answered-pending-relay).
-        Each new link queues one hop notice to its asker. Audited as question.relays."""
+    def question_relays(self, question_id, add=None, settle=None, reason=None):
+        """Link already-received questions (asker-side IDs) to my own question, which then carries them onward,
+        or settle links I no longer owe.
+
+        add: the question must be mine and open or answered (an answered one owes the relay:
+        answered-pending-relay). Each new link queues one hop notice to its asker. Audited as question.relays.
+
+        settle (relay-answer G1): links already on this question that I will not pass on through an in_reply_to
+        message, for example because the asker closed their question. Needs a reason (non-empty, at most
+        RELAY_SETTLE_REASON_MAX characters). The link stays on the question, marked settled {at, reason,
+        by_run}; relay_owed skips it. Settling a settled link changes nothing. Audited as
+        question.relays_settled. Nothing is sent to the asker."""
         question_id = self._resolve(_text(question_id, "question_id"), "questions")
+        if (add is None) == (settle is None):
+            raise ValueError("Give exactly one of add (link received questions) or settle (links you no longer "
+                             "owe).")
+        if settle is not None:
+            return self._question_relays_settle(question_id, settle, reason)
+        if reason is not None:
+            raise ValueError("reason applies to settle only.")
         if not isinstance(add, list) or not add:
             raise ValueError("add must be a non-empty list of question IDs from received messages.")
         with self._tx():
@@ -1695,6 +1711,35 @@ class Store:
             hop = "with-person" if question["status"] == "open" else "answered-pending-relay"
             self._queue_hops(question, hop, timestamp(), new)
             return question
+
+    def _question_relays_settle(self, question_id, settle, reason):
+        if not isinstance(settle, list) or not settle:
+            raise ValueError("settle must be a non-empty list of question IDs linked to %s." % question_id)
+        if not isinstance(reason, str) or not reason.strip():
+            raise ValueError("settle needs a reason: why you will not pass these answers on.")
+        reason = reason.strip()
+        if len(reason) > self.RELAY_SETTLE_REASON_MAX:
+            raise ValueError("reason is %d characters; at most %d." % (len(reason), self.RELAY_SETTLE_REASON_MAX))
+        with self._tx():
+            question = self._get("questions", question_id)
+            asked = self._find("messages", question.get("message_id") or "")
+            if asked is not None and asked.get("sender") not in (None, self.identity()["id"]):
+                raise ValueError("Only the asker can settle relay links on a question.")
+            links = [dict(link) for link in question.get("relays") or []]
+            by_id = {link["question_id"]: link for link in links}
+            wanted = list(dict.fromkeys(_text(item, "settle item") for item in settle))
+            unknown = [item for item in wanted if item not in by_id]
+            if unknown:
+                raise ValueError("unknown_relay: %s not linked to %s; only its own relay links can be settled."
+                                 % (", ".join(unknown), question_id))
+            fresh = [item for item in wanted if not by_id[item].get("settled")]
+            if not fresh:
+                return question
+            mark = dict(at=timestamp(), reason=reason, by_run=self.run_id)
+            for item in fresh:
+                by_id[item]["settled"] = dict(mark)
+            question["relays"] = links
+            return self._save("questions", question, "question.relays_settled")
 
     def question_hop(self, question_id, hop, since, via, sender, person=None):
         """Adapter/CLI only (like question_routed): record where my open question now is, as reported by its
@@ -1754,6 +1799,8 @@ class Store:
                 continue
             answered = question.get("answered_at") or ""
             for link in question["relays"]:
+                if link.get("settled"):
+                    continue  # relay-answer G1: the carrier settled it with a reason
                 if any(at >= answered for at in replies.get(link["question_id"], [])):
                     continue
                 try:
