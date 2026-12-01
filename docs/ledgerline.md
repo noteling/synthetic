@@ -166,6 +166,21 @@ Proposal `reviews/E4/proposal.md` (Vesper's workspace), approved with Q1 E4-B (n
   open work by default, `closed_count` for the rest, title/waiting_for/description/note cut to 300 characters,
   evidence counted; `next_cursor` continues and is refused once a listed work changes. `Store.work_list` (engine,
   snapshot, Lookout, CLI) is unchanged.
+- **Compact work_put echo and bounded work_get (#64, `synthetics/workecho.py`).** The MCP `work_put` result is a
+  short echo under 4 KB: `id`, `title` and `waiting_for` (cut to 300 characters with `<field>_len`,
+  `<field>_truncated`), `status`, `priority`, `wake_at`, `waiting_question_ids`, `updated_at`, `set` (the names of
+  the argument fields the call gave, not a diff), `evidence_count`, `evidence_added` (the stored form of the items
+  this call appended, newest kept within 3 000 bytes, `evidence_added_truncated` when cut) with
+  `evidence_added_count`, `evidence_floor`/`reopened_at` on reopened work, `cancellation` (reason cut to 300),
+  `publish`, and `full_record: "work_get"`; `resolved` and `yield` are added as before, outside the 4 KB. The MCP
+  `work_get` takes `max_bytes` (1024-32000, default 32000): a work that fits comes back exactly as
+  `Store.work_get` returns it. A larger one keeps its fields (description and note cut to 300 characters when the
+  rest would take more than half the budget) and returns the newest evidence that fits, with `evidence_total`,
+  `evidence_partial: true`, `evidence_from` (index of the first item shown) and `evidence_next_cursor`; pass it as
+  `evidence_cursor` for older items. `Store.work_put`, `Store.work_get`, the CLI, the engine and `floor_accept`
+  keep the full record. **Known limits:** the echo no longer repeats earlier evidence or the description and note;
+  `work_get` is the read for those. A same-key replay echoes the stored work; its `evidence_added` is the last
+  items stored, which after later calls may not be the ones the first call appended.
 - **Export.** `export runs` adds `kind: stream` lines: `{run_id, seq, stream_kind, line_sha256, prev_sha256,
   facts}`; a field not allowed for its kind becomes `{bytes, sha256}`. Same fence as the rest of export.
 - **What the facts say about other people.** Only sha256 of displayed text that may contain their words (the
