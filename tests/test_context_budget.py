@@ -51,7 +51,7 @@ class Config(Base):
         self.assertEqual(c["mode"], "measure")
         self.assertEqual(c["R"], 3.0)
         self.assertEqual(c["total"], 24000)
-        self.assertEqual(c["caps"]["memory"], 10000)
+        self.assertEqual(c["caps"]["memory"], 11000)  # P2-fix A: + selection 1000
         self.assertEqual(c["problems"], [])
 
     def test_bad_values_fall_back_and_are_reported(self):

@@ -22,9 +22,14 @@ METHOD = "estimate (utf8 bytes / R)"
 DEFAULT_R = 3.0
 # Starting targets in est. tokens (#164 issue table; Codex Q1 event-f7216409). Tunable, not owner tradeoffs.
 DEFAULT_CAPS = {
-    "working": 3000, "long_term": 2000, "project": 4000, "index": 1000, "memory": 10000,
+    "working": 3000, "long_term": 2000, "selection": 1000, "project": 4000, "index": 1000, "memory": 11000,
     "work": 5000, "events": 6000, "runs": 1500, "rest": 1500,
 }
+# P2-fix A (Codex event-3d2e9b0d): `selection` is the room of the dream's long_term_selection, apart from the self
+# file; it renders inside the long_term layer, so it is a cap but not a layer of its own (accounting reports the
+# long_term layer against long_term + selection).
+NOT_LAYERS = ("selection",)
+COST_LIST_MAX = 10
 DEFAULT_TOTAL = 24000
 EVENT_BODY_BYTES = 8 * 1024  # Codex Q2: per-event body cap; the input is never dropped
 WORK_DESCRIPTION_CHARS = 600
@@ -157,6 +162,10 @@ def account(context, config, rendered_bytes=None):
     total_bytes = rendered_bytes if rendered_bytes is not None else field_sum
     out_layers = {}
     for name, cap in config["caps"].items():
+        if name in NOT_LAYERS:
+            continue
+        if name == "long_term":
+            cap = cap + config["caps"].get("selection", 0)
         est = estimate(layers[name], r)
         out_layers[name] = {"bytes": layers[name], "est_tokens": est, "cap": cap, "over": est > cap}
     total_est = estimate(total_bytes, r)
@@ -229,10 +238,12 @@ def layered(store, full, config):
 
     # Long-term: self/people/views as rendered today, then the dream's long_term_selection in its order (P2 D1),
     # then procedures and preferences newest first in any room left.
+    # P2-fix A: the selection has its own room (caps.selection), independent of the self file; the fill keeps
+    # long_term minus self/people/views.
     fixed = sum(_size(full.get(key)) for key in MEMORY_KEYS["long_term"] if key in full and key != "long_term")
-    room = caps["long_term"] * r - fixed
     long_term, lt_more = [], 0
     in_self = _self_ids(full)
+    room = caps["selection"] * r
     for item in selected:
         if item["id"] in shown_ids or item["id"] in in_self:
             continue
@@ -243,6 +254,7 @@ def layered(store, full, config):
         long_term.append(item)
         shown_ids.add(item["id"])
         room -= cost
+    room = caps["long_term"] * r - fixed
     for memory in _active_newest(store):
         if memory.get("kind") not in ("procedure", "preference") or memory["id"] in shown_ids:
             continue
@@ -257,7 +269,7 @@ def layered(store, full, config):
         shown_ids.add(memory["id"])
         room -= cost
     view["long_term"] = long_term
-    while long_term and fixed + _size(long_term) > caps["long_term"] * r:
+    while long_term and fixed + _size(long_term) > (caps["long_term"] + caps["selection"]) * r:
         shown_ids.discard(long_term.pop()["id"])
         lt_more += 1
     if lt_more:
@@ -597,29 +609,74 @@ def _digest_selected(store, project, state, views_state):
 
 
 def selection_room(store, predicate, subject, ids):
-    """(needed, room) in est. tokens for a selection about to be written, under the home's caps now. Rendering
-    re-checks, since self/people/views change after the dream."""
+    """(needed, room) in est. tokens for a selection about to be written, under the home's caps now."""
+    fit = selection_fit(store, predicate, subject, ids)
+    return fit["needed"], fit["room"]
+
+
+def selection_rooms(config):
+    """P2-fix D: the room of each selection view in est. tokens and the cap key that sets it."""
+    caps = config["caps"]
+    return {"long_term_selection": [int(caps["selection"]), "context_budget.caps.selection"],
+            "project_digest": [int(caps["project"] / MAX_PROJECTS), "context_budget.caps.project / %d" % MAX_PROJECTS]}
+
+
+def selection_fit(store, predicate, subject, ids):
+    """P2-fix A+D: {needed, room, cap_key, costs [[id, est]], fit, fit_tokens} for a selection about to be written,
+    under the home's caps now. long_term_selection's room is caps.selection, apart from the self file (A); a
+    project_digest's is caps.project / 3. fit = how many IDs fit in the given order (the longest fitting prefix)."""
     from . import routines
     config = load(store.home)
-    r, caps = config["R"], config["caps"]
+    r = config["R"]
+    room, cap_key = selection_rooms(config)[
+        "long_term_selection" if predicate == routines.LONG_TERM_SELECTION else "project_digest"]
+    costs, fit, fit_bytes = [], 0, 0
     if predicate == routines.LONG_TERM_SELECTION:
-        identity = store.identity()
-        sections = store._roster_sections(identity, [], store.work_list("open"), store.question_list("open"))
-        sections.pop("_self_index", None)
-        fixed = sum(_size(sections.get(key)) for key in MEMORY_KEYS["long_term"] if key in sections)
         items = []
         for memory_id in ids:
             memory = store._find("memories", memory_id)
             if memory is not None:
-                items.append(dict(_memory_full(memory), selected=True))
+                item = dict(_memory_full(memory), selected=True)
+                items.append(item)
+                costs.append([memory_id, estimate(_size(item) + 4, r)])
         needed = _size(items) + 4 * len(items)
-        return estimate(needed, r), max(0, int(caps["long_term"] - estimate(fixed, r)))
-    from . import board, capture
-    with board._default_opener(store)(subject) as ps:
-        records = (ps.state() or {}).get("records") or {}
-    lines = [_digest_line(records[i]) for i in ids if i in records]
-    needed = sum(len(json.dumps(line, ensure_ascii=False).encode("utf-8")) + 6 for line in lines) + 80
-    return estimate(needed, r), int(caps["project"] / MAX_PROJECTS)
+        for k in range(1, len(items) + 1):
+            prefix = _size(items[:k]) + 4 * k
+            if estimate(prefix, r) > room:
+                break
+            fit, fit_bytes = k, prefix
+    else:
+        from . import board
+        with board._default_opener(store)(subject) as ps:
+            records = (ps.state() or {}).get("records") or {}
+        line_bytes = []
+        for record_id in ids:
+            if record_id in records:
+                nbytes = len(json.dumps(_digest_line(records[record_id]), ensure_ascii=False).encode("utf-8")) + 6
+                line_bytes.append(nbytes)
+                costs.append([record_id, estimate(nbytes, r)])
+        needed = sum(line_bytes) + 80
+        total = 80
+        for k, nbytes in enumerate(line_bytes, 1):
+            total += nbytes
+            if estimate(total, r) > room:
+                break
+            fit, fit_bytes = k, total
+    return {"needed": estimate(needed, r), "room": room, "cap_key": cap_key, "costs": costs, "fit": fit,
+            "fit_tokens": estimate(fit_bytes, r)}
+
+
+def over_room_text(predicate, fit):
+    """P2-fix D (Codex event-3d2e9b0d, addition 1): the over-room refusal names the room and its cap key, the
+    fitting prefix, per-ID costs (at most COST_LIST_MAX) and that the rewrite must come before routine_rearm."""
+    shown = ", ".join("%s %d" % (ident, cost) for ident, cost in fit["costs"][:COST_LIST_MAX])
+    more = len(fit["costs"]) - COST_LIST_MAX
+    if more > 0:
+        shown += ", +%d more" % more
+    return ("%s is over its room: about %d est. tokens rendered, %d left (%s). In your order the first %d IDs fit "
+            "(about %d); costs: %s. The old view stays active and nothing was saved. Write it again BEFORE "
+            "routine_rearm: routine_rearm closes the dream window."
+            % (predicate, fit["needed"], fit["room"], fit["cap_key"], fit["fit"], fit["fit_tokens"], shown))
 
 
 def returned_ids(name, value):
@@ -757,7 +814,9 @@ def consolidation_from(works):
                 "current": ({"from": current.get("from"), "through": current.get("through"),
                              "omissions": len(current.get("omissions") or [])} if current else None),
                 "covered_through": routine.get("covered_through"),
-                "omissions": len(coverage.get("omissions") or [])}
+                "omissions": len(coverage.get("omissions") or []),
+                # P2-fix d3: what the last dream run actually saved (store fact next to its review text).
+                "views_written": (routine.get("last_review") or {}).get("views")}
     return None
 
 
@@ -900,6 +959,8 @@ def dream_layers(store):
     else:
         out["accounting"] = None
     out["views"] = views_status(store)
+    # P2-fix D: the room each selection view has, so the dream sizes its pick before writing.
+    out["selection_room"] = {name: value[0] for name, value in selection_rooms(load(store.home)).items()}
     working = store._working_context()
     since = working.get("created_at") if working else None
     out["since_dream"] = sum(1 for m in store._all("memories") if not m.get("superseded_by") and not _is_view(m)

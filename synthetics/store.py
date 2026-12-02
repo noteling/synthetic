@@ -691,10 +691,7 @@ class Store:
                              "never from the CLI or another home." % r.WORKING_CONTEXT)
         if subject != self.identity()["id"]:
             raise ValueError("%s is about yourself: use your own identity ID as subject." % r.WORKING_CONTEXT)
-        moment = r.parse(timestamp())
-        if not any(w["routine"]["kind"] == "dream" and r.due_state(w, moment) for w in self._routines()):
-            raise ValueError("%s is written by a dream session: this session has no dream routine in "
-                             "routines_due." % r.WORKING_CONTEXT)
+        self._dream_window(r.WORKING_CONTEXT)
         if kind not in r.WORKING_CONTEXT_KINDS:
             # H3: a reflection derived from reviewed material, never a new fact, evidence or authority.
             raise ValueError("%s is a derived reflection: kind must be %s, not %s."
@@ -708,6 +705,34 @@ class Store:
         if current and replaces != current["id"]:
             raise ValueError("%s %s is active: pass replaces=%s so only one stays active."
                              % (r.WORKING_CONTEXT, current["id"], current["id"]))
+
+    def _dream_window(self, predicate):
+        """The dream window = routines_due lists the dream routine. P2-fix d1: when this run's own routine_rearm
+        closed it, the refusal says so and that nothing was saved; other sessions keep the plain text."""
+        r = routines_mod()
+        moment = r.parse(timestamp())
+        dreams = [w for w in self._routines() if w["routine"]["kind"] == "dream"]
+        if any(r.due_state(w, moment) for w in dreams):
+            return
+        if any(w["routine"].get("rearmed_by_run") == self.run_id for w in dreams):
+            raise ValueError("%s: the dream window closed at routine_rearm in this session; the %s was not saved. "
+                             "The next dream can write it." % (predicate, predicate))
+        raise ValueError("%s is written by a dream session: this session has no dream routine in "
+                         "routines_due." % predicate)
+
+    def dream_views_written(self, since):
+        """P2-fix d3: per dream view, the active view's ID when it was written at or after ``since`` (this run's
+        start), else null. Computed by the store, so a review text can't stand in for it."""
+        r = routines_mod()
+        out = {r.WORKING_CONTEXT: None, r.LONG_TERM_SELECTION: None, "project_digests": {}}
+        for memory in self.dream_views():
+            if str(memory.get("created_at", "")) < since:
+                continue
+            if memory["predicate"] == r.PROJECT_DIGEST:
+                out["project_digests"][memory["subject"]] = memory["id"]
+            else:
+                out[memory["predicate"]] = memory["id"]
+        return out
 
     def dream_view(self, predicate, subject=None):
         """#164 P2 D1: the active dream view `predicate` about `subject` (default: yourself), or None."""
@@ -729,10 +754,7 @@ class Store:
         if self.run_id is None:
             raise ValueError("%s is written only by the employee's own dream session (memory_put with replaces), "
                              "never from the CLI or another home." % predicate)
-        moment = r.parse(timestamp())
-        if not any(w["routine"]["kind"] == "dream" and r.due_state(w, moment) for w in self._routines()):
-            raise ValueError("%s is written by a dream session: this session has no dream routine in "
-                             "routines_due." % predicate)
+        self._dream_window(predicate)
         if kind not in r.SELECTION_KINDS:
             raise ValueError("%s is a judgement of what matters: kind must be %s, not %s."
                              % (predicate, " or ".join(r.SELECTION_KINDS), kind))
@@ -781,10 +803,9 @@ class Store:
                 if not contextbudget.digest_ok(record):
                     raise ValueError("%s: %s is %s; select current intents and accepted or proposed lessons."
                                      % (predicate, record_id, record.get("status")))
-        needed, room = contextbudget.selection_room(self, predicate, subject, ids)
-        if needed > room:
-            raise ValueError("%s is over its room: about %d est. tokens rendered, %d left (the old view stays "
-                             "active). Trim it and write again." % (predicate, needed, room))
+        fit = contextbudget.selection_fit(self, predicate, subject, ids)
+        if fit["needed"] > fit["room"]:
+            raise ValueError(contextbudget.over_room_text(predicate, fit))
         current = self.dream_view(predicate, subject)
         if replaces and not current:
             raise ValueError("%s replaces only the active %s; there is none, so leave replaces out."
@@ -3460,8 +3481,12 @@ class Store:
                 routine["current"] = dict(run=self.run_id, at=stamp, cutoff=cutoff, through=through,
                                           omissions=current_omitted, **{"from": start})
             wake = timestamp(routines.rearm_target(routine, moment))
+            last_review = dict(run=self.run_id, at=stamp, state=state, text=review)
+            if routine["kind"] == "dream":
+                # P2-fix d3 (Codex Q2): the views this run actually saved, beside the review text.
+                last_review["views"] = self.dream_views_written(run["started_at"])
             routine.update(anchor_at=wake, last_rearmed_at=stamp, rearmed_by_run=self.run_id, quarantine=None,
-                           last_review=dict(run=self.run_id, at=stamp, state=state, text=review))
+                           last_review=last_review)
             self.db.execute("UPDATE events SET processed_run=? WHERE processed_run IS NULL AND id IN (SELECT id FROM "
                             "events WHERE json_extract(data,'$.kind')='work_due' AND json_extract(data,'$.work_id')=?)",
                             (self.run_id, work_id))

@@ -64,9 +64,11 @@ The runtime key `context_budget` (operator or manager only, never self-service; 
 Layers and starting caps, in estimated tokens (`est_tokens = ceil(UTF-8 bytes / R)`, R = 3.0; one R everywhere; an
 estimate, never called exact): working 3 000 (the dream's `working_context` + `since_dream`: every memory written
 after it, newest first), long-term 2 000 (`self`, `people`, `views` as rendered today + `long_term`: procedures and
-preferences newest first), project 4 000 (`project_knowledge`: up to 3 readable projects tagged on current events or
+preferences newest first) plus selection 1 000 (the dream's `long_term_selection`, rendered first in `long_term` in a
+room of its own, so a large self file never squeezes it; cap key `selection`, accounted inside the long-term layer,
+whose reported cap is long-term + selection), project 4 000 (`project_knowledge`: up to 3 readable projects tagged on current events or
 on open published work, newest activity first; lines are current intents, then accepted, then proposed lessons, each
-with its pm- ID), index 1 000 (`memory_index`: one line per hidden memory), memory total 10 000; work 5 000 (every
+with its pm- ID), index 1 000 (`memory_index`: one line per hidden memory), memory total 11 000; work 5 000 (every
 open work row stays with its status, waits, links and priority; description over 600 and note over 1 200 characters
 are cut, evidence becomes `evidence_count` + the newest 2 + `evidence_partial`; when the work layer is still over its cap, a second stage cuts every description and note to 200 characters and drops the evidence lists, keeping the counts, and a third leaves descriptions out and cuts notes to 120 characters; each stage is one `cuts` entry pointing to `work_get`), events 6 000 (current inputs are
 never dropped: a body over 8 KB is a head + `body_len` + `body_truncated` + `body_next`; threads keep their newest
@@ -109,8 +111,16 @@ The dream chooses what the layers show; it never rewrites what they show. Code: 
   renders the P1 fill.
 - Write checks. Refused, keeping the old view: unknown, superseded or dream-view memory IDs; records that are not a
   current intent or an accepted/proposed lesson of a project the employee can read; duplicates; over 60 IDs; a
-  selection whose rendering is over its room now (long_term: cap minus self/people/views as rendered now; project:
-  cap / 3). Rendering re-checks, since self and people change.
+  selection whose rendering is over its room now (long_term_selection: `caps.selection`; project: `caps.project` / 3).
+  Rendering re-checks. The over-room refusal names the room and its cap key, how many IDs fit in the given order,
+  each ID's cost (at most 10) and that the rewrite must come before `routine_rearm`; the dream's `layers` input
+  carries `selection_room` so it can size a pick first (#164 P2-fix).
+- The dream window. A dream view is written only while `routines_due` lists the dream routine, so `routine_rearm`
+  closes it. A write after the session's own re-arm is refused with "the dream window closed at routine_rearm in this
+  session; the <predicate> was not saved" (other sessions keep the plain "no dream routine in routines_due"). The
+  dream's re-arm stores `last_review.views` beside its review text: per view, the ID this run saved (an active view
+  written since the run started) or null. It is computed by the store, so a review that claims a refused write is
+  visible as such; status.json `consolidation.views_written` and Lookout's `#context-views` line show it.
 - Task use. MCP receipts (`runs/<run>.mcp.jsonl`, private) add `returned_ids` for `memory_search` (`memory_ids`) and
   `project_memory_search`/`project_memory_get` (`record_ids`): IDs only, at most 50, in result order. A search whose
   query is a full memory ID counts like any hit. Task use per ID = distinct non-dream runs whose receipts returned it,
