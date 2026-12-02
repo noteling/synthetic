@@ -173,11 +173,12 @@ class T3Render(Base):
 
 class T3bRenderRecheck(Base):
     def test_selection_over_room_at_render_is_cut_with_continuation(self):
-        picks = self.remember(5, kind="preference", size=60)
+        picks = self.remember(5, kind="preference", size=25)
         run, sess = self.dream_session()
         self.select(sess, picks)
         self.end(run)
-        write_config(self.home, {"mode": "enforce", "caps": {"long_term": 300}})
+        # P2-fix A: the selection's room is caps.selection (it was long_term minus self/people/views).
+        write_config(self.home, {"mode": "enforce", "caps": {"selection": 300}})
         self.store.feed("codex-manager", "hello")
         run = self.store.run_begin()
         ctx = self.store.context(run_id=run["id"])

@@ -785,6 +785,11 @@ def _budget_views_line(budget):
         parts.append("last consolidation %s; today's material read through %s; history contiguous through %s" % (
             _v(cons.get("at")), ("%s (%s omissions)" % (_v(current.get("through")), _v(current.get("omissions"))))
             if current else "not recorded", _v(cons.get("covered_through"))))
+        written = cons.get("views_written") if isinstance(cons.get("views_written"), dict) else None
+        if written is not None:
+            names = [name for name in ("working_context", "long_term_selection") if written.get(name)]
+            names += ["project_digest %s" % _v(p) for p in sorted(written.get("project_digests") or {})]
+            parts.append("saved by that dream: %s" % (", ".join(names) if names else "no view"))
     if not parts:
         return ""
     bad = isinstance(lt, dict) and (lt.get("stale") or lt.get("error"))
