@@ -597,6 +597,9 @@ def _home_block(member, people, authors, now):
         layers = _budget_views_line(budget)
         if layers:
             out.append(layers)
+        compact = _budget_compaction_line(budget)
+        if compact:
+            out.append(compact)
     relays = _relays(status, now)
     if relays:  # relay-answer G5: answers this employee owes back to an asker, and recently settled links
         lines = []
@@ -794,6 +797,28 @@ def _budget_views_line(budget):
         return ""
     bad = isinstance(lt, dict) and (lt.get("stale") or lt.get("error"))
     return "<p id='context-views' class='%s'><b>Dream views</b>: %s.</p>" % ("bad" if bad else "muted", "; ".join(parts))
+
+
+def _budget_compaction(budget):
+    value = budget.get("compaction") if isinstance(budget, dict) else None
+    return value if isinstance(value, dict) else None
+
+
+def _budget_compaction_line(budget):
+    """#164 P3 D6: the overflow compaction's counters today (UTC) and, when the last one did not help, its line."""
+    c = _budget_compaction(budget)
+    if c is None:
+        return ""
+    hours = c.get("would_fire_hours") if isinstance(c.get("would_fire_hours"), dict) else {}
+    text = "%s today (UTC %s): %s compaction%s, would have fired %s time%s%s; last working demand %s of cap; %s" % (
+        "", _v(c.get("day")), _v(c.get("count_today")), "" if c.get("count_today") == 1 else "s",
+        _v(c.get("would_fire_today")), "" if c.get("would_fire_today") == 1 else "s",
+        (" (hours %s)" % ", ".join("%s:00 x%s" % (_v(h), _v(n)) for h, n in sorted(hours.items()))) if hours else "",
+        _v(c.get("last_ratio")), "armed" if c.get("armed") else "disarmed")
+    if c.get("ineffective") and c.get("ineffective_line"):
+        text += "; " + _v(c["ineffective_line"])
+    return "<p id='context-compaction' class='%s'><b>Compaction</b>%s.</p>" % (
+        "bad" if c.get("ineffective") else "muted", text)
 
 
 def _budget_bad(budget):
@@ -1007,6 +1032,10 @@ def problems(members, agents):
             out.append(("%s's shell reached a LAN address today (seen in command text)." % name, href + "#shell-net"))
         if _budget_bad(m["status"].get("context_budget")):  # #164 P1: enforce only
             out.append(("%s's last session context was over its budget." % name, href + "#context-budget"))
+        compaction = _budget_compaction(m["status"].get("context_budget"))
+        if compaction and compaction.get("ineffective"):  # #164 P3 D6: a compaction that did not help
+            out.append(("%s: %s." % (name, str(compaction.get("ineffective_line") or "compaction did not help")),
+                        href + "#context-compaction"))
         overdue = _relays_overdue(_relays(m["status"]))
         if overdue:  # relay-answer G5: same 4 h threshold as doctor's relay_owed warning
             out.append(("%s owes %d relayed answer%s for over 4 h (oldest %s)." % (

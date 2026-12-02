@@ -49,3 +49,11 @@ A daily reflection over the evidence that arrived since your last checkpoint: `c
    - The review says what you read (counts and range), what you corrected or added, and what you left unread.
 
 Private reflections about yourself and colleagues stay in your memory or views; only project lessons go to project logs, through the project tools.
+
+## compact
+
+A short mid-day rewrite of your working context, fired because the memories written since it have pushed the working layer past its high-water mark. It is not a dream: no backfill, no coverage, no selection views.
+
+1. Read what this item's `input` lists: the working layer's `demand` against its `cap`, how many memories came after the working context (`since_count`), and their IDs with a short predicate, newest first (`more` = how many did not fit; read them with `memory_search` as `read_with` says). Read the active `working_context` and those memories in full where they matter.
+2. Write one new `working_context` (subject your own identity ID, kind `belief` or `procedure`, at most 4000 characters, `replaces=<the active one's id>`): the current goals, waits and next steps, absorbing what changed since the last one. Cite the memory IDs you absorbed in its source. A memory you don't absorb stays active, searchable and in the index; it just leaves the working layer.
+3. Then `routine_rearm(work_id, review, cycle)`: the review says what you absorbed and what you left out. Re-arming returns the routine to dormant and closes the window; a later write in this session is refused and not saved. If the working context should not change, re-arm and say why: zero change is valid.

@@ -133,7 +133,7 @@ The dream chooses what the layers show; it never rewrites what they show. Code: 
   as part of `routines_due`): the newest layered accounting of the memory layers, the views (IDs and counts), the 30
   most used IDs and the count of memories after the working context.
 - Visibility. `status.json` `context_budget` gains `views` {working_context {id, at}, long_term_selection {id, at, n,
-  stale, replaced, error}, project_digests [{project, id, at, n, error}]} and `consolidation` {armed, run, at, current
+  stale, replaced, error}, project_digests [{project, id, at, n, error}] (newest 5, P3) + project_digests_total} and `consolidation` {armed, run, at, current
   {from, through, omissions}, covered_through, omissions}. `consolidation.at` is the dream routine's last re-arm, so
   every dream refreshes it, one that changed no view included; a view's own `at` changes only when it is rewritten.
   Lookout's details page shows them under `#context-views`. Doctor `context_budget_views` warns only while a dream
@@ -147,6 +147,52 @@ The dream chooses what the layers show; it never rewrites what they show. Code: 
 Gate before any live home goes to `enforce` (manager ruling): the P2 tests, plus one scripted real-model recall run on
 an isolated temp home (the #164 P0 recall questions), with usage reported against a `measure` baseline on the same
 fixture.
+
+## Overflow compaction (#164 P3)
+
+Between dreams `since_dream` only grows: on a busy day the working layer passes its cap after a few new memories and
+the rest is cut. P3 lets the store fire a short mid-day rewrite of `working_context`, bounded by hysteresis. Code:
+`synthetics/compaction.py`, `Store._compaction_check` (in `run_finish`), `prompts/routines.md` `## compact`.
+
+- Demand (all modes but off). The run's `context_budget` record gains `demand` {working, long_term, project}: the
+  uncut est. tokens each layer would need, as [est, cap]. status.json `context_budget.working_demand_ratio` is the
+  working one. Only the working layer triggers: long_term and project are over by design (the dream curates them),
+  and work, events and runs are records that are cut, never compacted.
+- The check. After every finished session the store measures the working layer from the fresh store (memories that
+  session wrote count) and keeps one meta row (`capture_meta.compaction_state`). It fires when armed, demand is at
+  least `high` x `caps.working`, `cooldown_hours` have passed since the last compaction or dream re-arm, fewer than
+  `max_per_day` compactions ran this UTC day (the dream is not counted), the dream is not due within 2 h, and no
+  compaction is already fired or quarantined. Firing disarms it; a later check at or below `low` x cap, or a dream
+  re-arm, arms it again. A failed or provider-refused session checks nothing.
+- Mode. It fires only in `enforce` with a seeded `compact` routine. Otherwise (`measure`, or no routine, or the day's
+  maximum reached) the same decision is recorded as `would_fire`, counted per UTC day and per UTC hour
+  (`would_fire_hours`); on a measure home the cooldown, not disarming, spaces those records, since demand never
+  drops there. The measure snapshot is unchanged: `compaction` and `compaction_check` stay on the run record like
+  `context_budget`.
+- The routine. `synthetics routine seed compact` (operator) adds a dormant routine (waiting, no `wake_at`; doctor's
+  `routine_unarmed` skips it). Firing sets it ready with a `work_due` input and a new cycle. Its `routines_due` item
+  carries `input` (at most 2 KB): demand, cap, the since-dream count and every since-dream ID with a short predicate
+  that fits, newest first, plus `more` and the `memory_search` call that reads the rest. While it is due, the session
+  may write `working_context` only; selections stay dream-only. `routine_rearm` returns it to dormant and stores
+  `last_review.views` {working_context: the ID this run saved, or null}. A run that leaves it ready is quarantined
+  with one notice, as any routine.
+- Since-dream boundary. A compaction's `working_context` moves where `since_dream` starts for ordinary sessions.
+  Memories it did not absorb leave the working layer only; they stay active, searchable and in `memory_index`. A
+  dream session's `since_dream` (and its `layers.since_dream` count) starts no later than the previous dream's re-arm
+  (`since_dream_from` in its routines_due item), so a compaction never narrows what the dream reviews.
+- Ineffective guard. The check after a compaction run records `demand_after`. Still above `low`: the trigger stays off
+  until the next dream re-arm and doctor (`context_budget_compaction`) and Lookout (`#context-compaction`, Problems)
+  show one plain line, e.g. "compaction left working at 0.81 of cap (was 0.95); off until tonight's dream".
+- P4 fields. A compaction run's record has `compaction` {routine, trigger_run, demand_before, cap, demand_after,
+  ratio_after, listed, more, cited (listed IDs named in the new working_context's value or source), written,
+  ineffective}; every finished run has `compaction_check` {demand, cap, ratio, action, mode}. status.json
+  `context_budget.compaction` = {armed, count_today, would_fire_today, would_fire_hours, day, last_at, last_ratio,
+  ineffective, ineffective_line}.
+- Settings: operator keys under `context_budget.compaction`: `high` (0.5-0.99, 0.90), `low` (0.2 to below high,
+  0.65), `cooldown_hours` (1-24, 4), `max_per_day` (0-6, 2; 0 = never fire, would_fire still recorded). A bad value
+  falls back to its default and doctor says so.
+- Views status (P2 flag i). status.json, the dream's `layers` and doctor read only the active dream-view rows through
+  a SQL `json_extract` filter and look selected IDs up by primary key, instead of parsing every memory.
 
 Ordinary Claude sessions also make the built-in `ToolSearch` available and permit it in headless
 mode. This lets supported Claude Code versions defer Synthetics tool definitions until needed;

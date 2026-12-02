@@ -301,6 +301,14 @@ The `## dream` section of `synthetics/prompts/routines.md` is the guidance; the 
 - **Seeding.** `routine seed --kinds dream [--dream-at HH:MM]` (default 01:30Z, just after the daily-limit
   reset); `--first dream=+MIN` for a test home.
 
+## Compaction (#164 P3)
+
+`compact` is a fourth kind, dormant: seeded with `synthetics routine seed compact`, it waits with no `wake_at` and
+never fires on time. The store fires it after a session when the working layer passes its high-water mark (only in
+`context_budget` mode `enforce`; docs/prompt-context.md "Overflow compaction"). Its guidance is `## compact`: rewrite
+`working_context` only, then `routine_rearm`, which returns it to dormant (no anchor target; `rearm_wake_at` is null).
+`routine restore compact` clears a quarantine back to dormant. `--first` does not apply to it.
+
 ## Test map (E1-E3, D3; P2 addendum)
 
 | Rule | Tests |
