@@ -157,6 +157,10 @@ def build(store, paused=None, now=None):
             context_budget = dict(context_budget or {}, compaction=state)
     except Exception:  # noqa: BLE001
         pass
+    try:  # #170 R5: pending background inputs (no session of their own yet); Lookout shows "Background unread N"
+        background = store.background_pending()
+    except Exception:  # noqa: BLE001 - the rest of the export still matters
+        background = None
     return dict(
         v=VERSION, employee=identity["id"], name=identity.get("name"), role=identity.get("role"),
         written_at=now.strftime("%Y-%m-%dT%H:%M:%S.%fZ"), pid=os.getpid(),
@@ -167,7 +171,8 @@ def build(store, paused=None, now=None):
                           items=[{k: item.get(k) for k in STUCK_KEYS} for item in stuck.get("items") or []],
                           problems=_problems(stuck.get("problems"))),
         glances=glances, clicks=clicks, routine_flags=routines.flags(store.work_list(), now, active is not None),
-        board_busy=board_busy, shell_net=shell_net, relays=relays, context_budget=context_budget)
+        board_busy=board_busy, shell_net=shell_net, relays=relays, context_budget=context_budget,
+        background_pending=background)
 
 
 def _problems(problems):

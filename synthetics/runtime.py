@@ -690,13 +690,16 @@ class Controller:
                 # outcome; leave an audit row instead of an undeliverable message.
                 store.runtime_audit("notice_unroutable", record["id"], {"to": target, "status": status})
                 continue
-            self._send(store, target, "%s-%s" % (key, target), body)
+            # #170 R2/U2 (Codex r1 GO event-bc974057): only the "applied" receipt is background; every failure,
+            # refusal and revert notice is urgent. The runtime sets the level; no sender chooses it.
+            self._send(store, target, "%s-%s" % (key, target), body,
+                       level="background" if status == "applied" else "urgent")
 
     @staticmethod
-    def _send(store, to, key, body):
+    def _send(store, to, key, body, level=None):
         if not to:
             return
         try:
-            store.message_send(to, body, key=key)
+            store.message_send(to, body, key=key, level=level)
         except ValueError:
             pass  # Already queued under this key.

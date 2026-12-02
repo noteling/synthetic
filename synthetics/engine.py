@@ -192,6 +192,7 @@ class Engine:
         self.provider_backoff = (300, 600, 1200, 2400, 3600)  # #98 D4 / Codex Q3: seconds, last one is the cap
         self.slept_backoff = (60, 300, 900, 1800, 3600)  # #142 R4 / Codex Q2: first retry 1 min after the wake
         self._last_pause = None
+        self._last_background = None  # #170 Q6: pending background count last written to status.json
         self.runtime = runtime  # M19 runtime.Controller, or None for a fixed argv configuration
         self.retention = {"keep_days": 30.0, "max_mb": 200.0}  # E4 runs/ retention (runtime.json runs_keep_days/_max_mb)
 
@@ -374,7 +375,8 @@ class Engine:
                         "itself. No action needed. To try sooner: synthetics --home %s limit resume."
                         % (self.home, error.kind, error.text or "no text", pause["next_try_at"], self.home))
                 try:
-                    store.message_send(self.limit_notify, body, key="provider-pause-%s" % pause["run_id"])
+                    store.message_send(self.limit_notify, body, key="provider-pause-%s" % pause["run_id"],
+                                       level="urgent")  # #170 U2
                 except ValueError:
                     pass
             try:
@@ -441,7 +443,7 @@ class Engine:
             'Provider said (quoted): "%s"' % quoted,
             "Optional, to try at once after signing in: synthetics --home %s limit resume" % self.home])
         try:
-            store.message_send(self.limit_notify, body, key=key)
+            store.message_send(self.limit_notify, body, key=key, level="urgent")  # #170 U2
         except ValueError:
             pass
 
@@ -505,7 +507,7 @@ class Engine:
                     "It is paused and will not call the model until an operator inspects the runs and runs: "
                     "synthetics --home %s limit resume." % (FAILURE_WINDOW, pause["run_id"], self.home))
         try:
-            store.message_send(self.limit_notify, body, key=key)
+            store.message_send(self.limit_notify, body, key=key, level="urgent")  # #170 U2
         except ValueError:
             pass  # Already queued under this key (content differed only in live spend).
 
@@ -548,6 +550,17 @@ class Engine:
             except Exception:
                 pass
 
+    def _background_status(self, store):
+        """#170 Q6 (Codex): an idle home rewrites status.json only when its pending background count changes, so
+        Lookout's "Background unread N" is current between sessions. Never fails the step."""
+        try:
+            count = store.background_pending()["count"]
+        except Exception:  # noqa: BLE001
+            return
+        if count != getattr(self, "_last_background", None):
+            if sharedstatus.write(store, paused=self._last_pause):
+                self._last_background = count
+
     def _step(self):
         with Store(self.home) as store:
             store.identity()  # A worker must have been provisioned.
@@ -569,8 +582,9 @@ class Engine:
                 board.scan(store)
             except Exception:  # noqa: BLE001 - the cursor didn't move; retried next step
                 pass
-            if not store.event_admissible(limit=1) and not store.runnable_work():
-                return None
+            self._background_status(store)
+            if not store.event_waking(limit=1) and not store.runnable_work():
+                return None  # #170: a background input alone (younger than 4 h) starts no session
             if store.worker_hold() is not None:
                 return None  # M28 D10c: a delegated worker op (or a floor meeting) holds the idle boundary
             if store.meeting_pending() is not None:
@@ -596,7 +610,8 @@ class Engine:
                     # Issue #6: scan every pending event, not the 50 oldest, so held peer traffic can't hide an
                     # admissible input; at most one ordinary batch (50) is admitted.
                     allowed = [e["id"] for e in store.event_pending_select(
-                        lambda e: not store.admission_held(e) and self._admissible_during_limit(e, humans_cfg))]
+                        lambda e: not store.admission_held(e) and store.event_wakes(e)
+                        and self._admissible_during_limit(e, humans_cfg))]  # #170: background never bypasses
                 if not allowed:
                     return PROVIDER_IDLE if pause["reason"] in PROVIDER_REASONS else None
                 try:

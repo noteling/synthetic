@@ -951,6 +951,7 @@ class UpdateProcessor:
                         credential=self.credential,
                         reply_to=None,
                         in_reply_to=late or _question_message_id(store, reply_to_question_id),
+                        late_answer=reply_to_question_id if late else None,  # #170 Q5: a late answer is urgent
                         **feed_kwargs,
                     )
                     result = {"processed": True, "reason": kind, "event_id": event["id"]}

@@ -155,6 +155,8 @@ TOOLS = [
         "thread": text_property("Preserve the incoming conversation ID when replying in that conversation."),
         "in_reply_to": text_property("Message/event being replied to; this metadata does not answer an open question."),
         "project": text_property("Optional: one project this message is for, when you hold a write grant on it. The recipient captures it into that project only if the channel is unbound; your own body is captured too. Omitted: when work_id is your own work published to a project you can write, that project is used (the result's project_default says so, or why not). Pass \"\" for a message about several projects or none."),
+        "level": {"type": "string", "enum": ["urgent", "normal", "background"],
+                  "description": "Optional, default normal. background: the recipient reads it at their next session (within 4 h) without being woken; for receipts and status they need not act on now. urgent: failures, blockers and answers; read first. An answer to a question is never background."},
     }, ["to", "body", "key"]),
     tool("question_resolve", "Record that a message you already received answers one of your open questions, when it arrived without correlation (an ordinary reply). The message must come from the question's recipient and arrive after the question; linked work wakes. Do not use it for messages from anyone else.", {
         "question_id": text_property("Your open question."),

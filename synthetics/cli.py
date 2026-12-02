@@ -51,7 +51,7 @@ def _queue_stop_alert(home, reason, failure_count, notify):
             last = runs[0]["id"] if runs else "none"
             body = ("%s stopped after %d failed sessions. Last error: %s\nInspect runs, resolve the error, "
                     "then restart the worker." % (name, failure_count, str(reason)[:500]))
-            return store.message_send(notify, body, key="worker-stop-%s" % last)
+            return store.message_send(notify, body, key="worker-stop-%s" % last, level="urgent")  # #170 U2
     except Exception as error:
         print("synthetics: stop alert to %s not queued: %s" % (notify, type(error).__name__), file=sys.stderr)
         return None
@@ -742,6 +742,8 @@ def parser():
     send.add_argument("--recipient-work-id", help="the recipient's work this message concerns (work-<32 hex>)")
     send.add_argument("--question", action="store_true", help="record a question awaiting an answer")
     send.add_argument("--project", help="tag for one project you hold a write grant on; your body is captured there")
+    send.add_argument("--level", choices=("urgent", "normal", "background"),
+                      help="message level (#170; default normal): background does not wake the recipient")
     routed = sub.add_parser("question-routed",
                             help="adapter/operator: record the identity a question was routed to (not available to models)")
     routed.add_argument("id", help="question ID in this employee's store")
@@ -1398,7 +1400,8 @@ def main(argv=None):
                         if late is None:
                             raise
                         target = args.in_reply_to or late
-                        event = store.feed(args.sender, args.body, reply_to=None, in_reply_to=target, **common)
+                        event = store.feed(args.sender, args.body, reply_to=None, in_reply_to=target,
+                                           late_answer=args.reply_to, **common)  # #170 Q5: stored urgent
                         output(dict(event, late_reply=dict(question_id=args.reply_to, in_reply_to=target,
                                                            note="question no longer open; kept as a plain message")))
                 elif args.command == "channel":
@@ -1441,6 +1444,10 @@ def main(argv=None):
                         if not args.question:
                             raise ValueError("--also-work applies to --question only.")
                         extra["work_ids"] = ([args.work_id] if args.work_id else []) + args.work_ids
+                    if args.level is not None:
+                        if args.question:
+                            raise ValueError("--level applies to messages only.")
+                        extra["level"] = args.level
                     output(method(args.to, args.body, key=args.key, thread=args.thread,
                                   in_reply_to=args.in_reply_to, work_id=args.work_id, project=args.project,
                                   **extra))

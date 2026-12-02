@@ -390,11 +390,13 @@ def layered(store, full, config, demand=None, fit=None):
             view[key] = [_event_head(event, long_events, head_bytes) for event in full[key]]
     if isinstance(full.get("run"), dict) and isinstance(full["run"].get("events"), list):
         view["run"] = dict(full["run"], events=[_event_head(event, [], head_bytes) for event in full["run"]["events"]])
+    heads_by_id = {e.get("id"): _head_limit(head_bytes, e) for key in ("events", "pending_events")
+                   for e in (full.get(key) or []) if isinstance(e, dict)}
     lengths = {e.get("id"): len(e["body"].encode("utf-8")) for key in ("events", "pending_events")
                for e in (full.get(key) or []) if isinstance(e, dict) and isinstance(e.get("body"), str)}
     for event_id in sorted(set(long_events)):
         cuts.append(_cut("events", "body of %s (%s bytes) shown as a %d-byte head" % (event_id, lengths.get(event_id),
-                                                                                     head_bytes),
+                                                                                     heads_by_id.get(event_id, head_bytes)),
                          "event_get", {"id": event_id, "body_offset": 0, "body_chars": 8000}))
     if fit is not None:
         fit.update(events_fit, cut=len(set(long_events)))
@@ -477,9 +479,21 @@ def _work_row(work, cuts):
     return row
 
 
+def _level(event):
+    """#170: an input's message level (urgent | normal | background); absent means normal."""
+    level = event.get("level") if isinstance(event, dict) else None
+    return level if level in ("urgent", "background") else "normal"
+
+
+def _head_limit(limit, event):
+    """#170 Q3: ``limit`` is one common head (int) or a head per level ({"urgent": u, "normal": n, "background": b})."""
+    return limit.get(_level(event), EVENT_BODY_BYTES) if isinstance(limit, dict) else limit
+
+
 def _event_head(event, long_events, limit=EVENT_BODY_BYTES):
     if not isinstance(event, dict) or not isinstance(event.get("body"), str):
         return event
+    limit = _head_limit(limit, event)
     body = event["body"]
     raw = body.encode("utf-8")
     if len(raw) <= limit:
@@ -506,24 +520,56 @@ def _events_layer_bytes(full, limit):
 
 def _fit_heads(full, room):
     """P3-fix D1/D2: the largest common head n in [floor, 8 KB] whose events part fits ``room`` bytes (binary search
-    on the serialized size, not raw body bytes: escaping and cut fields count). Returns (n, events_fit)."""
+    on the serialized size, not raw body bytes: escaping and cut fields count). Returns (n, events_fit).
+
+    #170 Q3 (Codex event-23178683): when inputs carry levels, background bodies go to the floor first, then the
+    common head applies to normal bodies, and urgent bodies are headed last. The head is then a per-level dict
+    and events_fit gains ``heads``; with only normal inputs the result is the P3-fix common head, unchanged."""
     inputs = full.get("events") if isinstance(full.get("events"), list) else full.get("pending_events")
     count = len(inputs) if isinstance(inputs, list) else 0
     fit = {"inputs": count, "head_bytes": EVENT_BODY_BYTES, "at_floor": False}
     if not count or _events_layer_bytes(full, EVENT_BODY_BYTES) <= room:
         return EVENT_BODY_BYTES, fit
+    levels = {_level(event) for event in inputs}
+    if levels == {"normal"}:
+        if _events_layer_bytes(full, EVENT_HEAD_FLOOR_BYTES) > room:
+            fit.update(head_bytes=EVENT_HEAD_FLOOR_BYTES, at_floor=True)
+            return EVENT_HEAD_FLOOR_BYTES, fit
+        fit["head_bytes"] = _search_head(full, room, lambda n: n)
+        return fit["head_bytes"], fit
+    floor, top = EVENT_HEAD_FLOOR_BYTES, EVENT_BODY_BYTES
+    stages = (lambda n: {"background": floor, "normal": top, "urgent": top} if n == top else None,
+              lambda n: {"background": floor, "normal": n, "urgent": top},
+              lambda n: {"background": floor, "normal": floor, "urgent": n})
+    heads = None
+    for stage in stages:
+        if stage(top) is None:
+            continue
+        if _events_layer_bytes(full, stage(top)) <= room:
+            heads = stage(top)
+            break
+        if stage(floor) is not None and _events_layer_bytes(full, stage(floor)) <= room:
+            heads = stage(_search_head(full, room, stage))
+            break
+    at_floor = heads is None
+    if at_floor:
+        heads = {"background": floor, "normal": floor, "urgent": floor}
+    fit.update(head_bytes=heads["normal"], at_floor=at_floor, heads=dict(heads))
+    return heads, fit
+
+
+def _search_head(full, room, shape):
+    """The largest n in [floor, 8 KB] for which the head shape(n) fits ``room``; the floor when none does."""
     low, high = EVENT_HEAD_FLOOR_BYTES, EVENT_BODY_BYTES
-    if _events_layer_bytes(full, low) > room:
-        fit.update(head_bytes=low, at_floor=True)
-        return low, fit
+    if _events_layer_bytes(full, shape(low)) > room:
+        return low
     while low < high:  # invariant: low fits
         mid = (low + high + 1) // 2
-        if _events_layer_bytes(full, mid) <= room:
+        if _events_layer_bytes(full, shape(mid)) <= room:
             low = mid
         else:
             high = mid - 1
-    fit["head_bytes"] = low
-    return low, fit
+    return low
 
 
 def overflow_reason(accounting, fit):
@@ -1068,6 +1114,8 @@ def status_summary(latest):
         out["layered_error"] = record["layered_error"]
     if isinstance(record.get("events_fit"), dict):
         out["events_fit"] = {key: record["events_fit"].get(key) for key in ("inputs", "cut", "head_bytes", "at_floor")}
+        if isinstance(record["events_fit"].get("heads"), dict):
+            out["events_fit"]["heads"] = dict(record["events_fit"]["heads"])  # #170 Q3
     if isinstance(record.get("overflow_reason"), str):
         out["overflow_reason"] = record["overflow_reason"][:200]  # #164 P3-fix D3: plain words, no IDs
     demand = record.get("demand") if isinstance(record.get("demand"), dict) else {}

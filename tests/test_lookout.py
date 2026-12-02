@@ -99,7 +99,7 @@ class StatusExportTests(_Root):
         self.assertEqual(set(value), {"v", "employee", "name", "role", "written_at", "pid", "session", "works",
                                       "docket", "docket_error", "questions_open", "runs", "outbox_stuck", "glances",
                                       "routine_flags", "clicks", "board_busy", "shell_net", "relays",
-                                      "context_budget"})  # RTN P1; stage 2 clicks; #151; #141; G5; #164
+                                      "context_budget", "background_pending"})  # RTN P1; stage 2 clicks; #151; #141; G5; #164; #170
         self.assertEqual(value["session"], {"state": "idle", "run": None, "started_at": None, "paused": None})
         self.assertEqual([x["id"] for x in value["works"]], [w["id"]])
         self.assertEqual(set(value["works"][0]), {"id", "title", "status", "priority", "waiting_for", "wake_at",
