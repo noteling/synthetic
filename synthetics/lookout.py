@@ -1136,10 +1136,10 @@ def overview_page(root, agents=None, now=None, desk=None):
         word = ("<span class='bad'>needs attention</span>" if href in bad_homes else
                 "working now" if sess == "running" else "idle" if sess == "idle" else E(sess))
         role = (m["profile"].get("role") or m["status"].get("role") or "").split(" — ")[0].split(",")[0]
-        out.append("<li><a href='%s'>%s</a>%s — %s — %d open, %d waiting%s%s</li>" % (
+        out.append("<li><a href='%s'>%s</a>%s — %s — %d open, %d waiting%s%s%s</li>" % (
             href, E(m["name"]), " <span class='muted'>(%s)</span>" % E(role) if role else "", word, len(works),
             len(waiting), " (%d on %s)" % (on_human, E(_name(people, human))) if on_human else "",
-            " — next: " + E(ready[0].get("title") or "") if ready else ""))
+            " — next: " + E(ready[0].get("title") or "") if ready else "", _background_words(m["status"], now)))
     out.append("</ul>")
     if plist:
         out.append("<p>David's direction: %s · <a href='/projects'>Projects</a> · <a href='/diagnostics'>Diagnostics</a>"
@@ -1147,6 +1147,18 @@ def overview_page(root, agents=None, now=None, desk=None):
     return page("Overview", "\n".join(out), plist,
                 caption="For David: what needs you, where the goals stand, and who is doing what. "
                         "Details and diagnostics are one click away.")
+
+
+def _background_words(status, now):
+    """#170 R5: " — Background unread N (oldest X)" when the home has pending background inputs; nothing when none
+    or when an older status.json lacks the key."""
+    value = status.get("background_pending") if isinstance(status, dict) else None
+    count = value.get("count") if isinstance(value, dict) else None
+    if not isinstance(count, int) or isinstance(count, bool) or count <= 0:
+        return ""
+    at = _parse(value.get("oldest_at")) if value.get("oldest_at") else None
+    oldest = " (oldest %s)" % _span(max(0, int((now - at).total_seconds() // 60))) if at is not None else ""
+    return " — Background unread %d%s" % (count, oldest)
 
 
 def _status_words(work, lookup, people, canon):

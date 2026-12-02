@@ -50,6 +50,33 @@ metadata differences, changed bodies, escaped pointer keys, small inputs and det
 Size measurements refer to serialized UTF-8 bytes. They are not a measured token or subscription
 quota saving; executor token telemetry must be compared separately.
 
+## Message levels (#170)
+
+`message_send` takes `level`: `urgent`, `normal` (the default) or `background` (CLI `send --level`). The level is
+kept on the outbox row and in the operation key's payload only when it is not normal; `question_ask` has none. A
+received event carries `level` the same way.
+
+- **background** starts no session by itself. It is stored and delivered like every input and is never dropped; the
+  next session for any reason takes it along, and an idle home reads it once the oldest is 4 hours old
+  (`BACKGROUND_MAX_DELAY_SECONDS`, a module constant). An answer is never background (see urgent below). An
+  authenticated `work_ref` still wakes its waiting work, and the event rides along in that session. A daily-limit
+  pause never admits a background input.
+- **normal** wakes as before.
+- **urgent** is admitted like normal but captured first. It does not bypass a daily-limit pause or a quarantine. The
+  runtime also sets it, and no sender can lower it: an answer to a question, open or late (a reply fed as a plain
+  message because the question has closed: `Store.feed(late_answer=)`, used by CLI `feed --reply-to` and Telegram),
+  is stored urgent with the sender's choice kept as `level_sent` and the audit row `event.level_upgraded {from, to,
+  reason answer|late_answer, question}`; runtime failure, refusal and revert notices and the engine's pause and stop
+  notices are queued urgent.
+
+A new session captures urgent inputs first, then normal, then background, each in seq order, at most 50, so
+background inputs never push a waking input out. Runtime receipts: only "applied" is background. The snapshot holds
+`background` {in_this_session, still_pending, oldest_pending_at, max_delay_minutes} when the session carries a
+background input or one is still pending. Each run record keeps `levels` {urgent, normal, background} (counts of its
+captured inputs) and `woke_by` (urgent, normal, work or background: the highest waking level, else runnable work,
+else an aged background input) for the 24 h count. `status.json` has `background_pending` {count, oldest_at};
+Lookout's overview row says "Background unread N".
+
 ## Context budget (#164 P1)
 
 The runtime key `context_budget` (operator or manager only, never self-service; `synthetics runtime request --set
@@ -73,7 +100,9 @@ open work row stays with its status, waits, links and priority; description over
 are cut, evidence becomes `evidence_count` + the newest 2 + `evidence_partial`; when the work layer is still over its cap, a second stage cuts every description and note to 200 characters and drops the evidence lists, keeping the counts, and a third leaves descriptions out and cuts notes to 120 characters; each stage is one `cuts` entry pointing to `work_get`), events 6 000 (current inputs are
 never dropped: a body over 8 KB is a head + `body_len` + `body_truncated` + `body_next`; when the inputs at 8 KB heads
 are over the events cap, one common head size is chosen, down to a 1 KB floor, so that all of them fit, and any body
-over it is cut the same way (#164 P3-fix); threads keep their newest items in what the inputs leave), runs 1 500 (`summary` head + `summary_len` + event IDs), rest 1 500; total 24 000. The total is the rendered
+over it is cut the same way (#164 P3-fix); when the inputs carry message levels (#170 Q3), background bodies go to
+the floor first, then normal bodies share the common head, and urgent bodies are cut last, and `events_fit` gains
+`heads` per level; threads keep their newest items in what the inputs leave), runs 1 500 (`summary` head + `summary_len` + event IDs), rest 1 500; total 24 000. The total is the rendered
 message, so the reference envelope and JSON overhead count.
 
 `context_budget.cuts` lists every shortened field with the tool and arguments that read the rest (`memory_search`,

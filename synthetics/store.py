@@ -20,6 +20,25 @@ from . import roster
 
 UNSET = object()
 WORK_ID = re.compile(r"^work-[0-9a-f]{32}$")
+# #170 (Codex event-23178683): message levels. normal is the default and is never stored.
+LEVELS = ("urgent", "normal", "background")
+# #170 Q1/R6: a background input starts a session of its own once it is this old (team-chosen; module constant).
+BACKGROUND_MAX_DELAY_SECONDS = 4 * 3600
+
+
+def _level(value):
+    """#170: validate a message level; None means normal. Unknown values are refused, never read as normal."""
+    if value is None:
+        return "normal"
+    if not isinstance(value, str) or value not in LEVELS:
+        raise ValueError("level must be one of urgent, normal, background.")
+    return value
+
+
+def event_level(event):
+    """#170: an input's level (urgent | normal | background); events without the key are normal."""
+    level = event.get("level") if isinstance(event, dict) else None
+    return level if level in ("urgent", "background") else "normal"
 # Backlog 24: a unique prefix (8..31 lowercase hex) of an own-home record ID is accepted at the tool
 # boundary and expanded to the full ID before anything is checked, keyed or stored.
 SHORT_ID = re.compile(r"^(event|run|question|message|memory|work|reminder)-([0-9a-f]{8,31})$")
@@ -1461,10 +1480,14 @@ class Store:
         return [work for work in self.work_list("ready") if not (work.get("routine") or {}).get("quarantine")]
 
     def _send(self, to, body, work_id, key, question, thread=None, in_reply_to=None, recipient_work_id=None,
-              project=None, work_ids=None, relays=None, marks=None):
+              project=None, work_ids=None, relays=None, marks=None, level=None):
         """marks: engine-only fields stored on the question record (never a model tool argument), e.g. the
-        click_id of an engine-created click approval question (synthetics/click.py)."""
+        click_id of an engine-created click approval question (synthetics/click.py).
+        level (#170): messages only; stored on the outbox row and in the idempotency payload when not normal."""
         to, body, key = _text(to, "to"), _text(body, "body"), _text(key, "key")
+        level = _level(level)
+        if question and level != "normal":
+            raise ValueError("level applies to messages only; a question is always at least normal.")
         work_id = self._resolve(work_id, "works")
         in_reply_to = self._resolve(in_reply_to)  # own message/question/event; recipient_work_id never (K5)
         payload = dict(to=to, body=body, work_id=work_id)
@@ -1518,6 +1541,8 @@ class Store:
             payload["thread"] = _text(thread, "thread")
         if in_reply_to is not None:
             payload["in_reply_to"] = _text(in_reply_to, "in_reply_to")
+        if level != "normal":
+            payload["level"] = level  # #170: absent when normal, so older keys still reconcile
         namespace = "question" if question else "message"
         with self._tx():
             old = self._once(namespace, key, payload)
@@ -1606,9 +1631,9 @@ class Store:
                                            project, work_ids, relays))
 
     def message_send(self, to, body, work_id=None, key=None, thread=None, in_reply_to=None, recipient_work_id=None,
-                     project=None):
+                     project=None, level=None):
         return self._with_route(self._send(to, body, work_id, key, False, thread, in_reply_to, recipient_work_id,
-                                           project))
+                                           project, level=level))
 
     def _with_route(self, result):
         """Backlog 26 (Codex ruling event-ba3b2852): an unroutable `to` is still queued, never refused; the caller
@@ -2062,9 +2087,14 @@ class Store:
 
     def feed(self, sender, body, kind="message", thread=None, reply_to=None, source="manual", external_id=None, occurred_at=None,
              in_reply_to=None, credential=None, recipient_work_id=None, project=None, project_by="feeder",
-             route=None, provider=None):
+             route=None, provider=None, level=None, late_answer=None):
         """route: the routed_by label of a relayed answer (channel C1). The question_routed stamp is then
-        made inside this feed's transaction, so a rejected feed leaves no stamp (issue #9)."""
+        made inside this feed's transaction, so a rejected feed leaves no stamp (issue #9).
+        level (#170): the sender's message level; stored when not normal. late_answer (#170 Q5): a reply fed as a
+        plain message because the question it answers is no longer open (its ID). An answer, open or late, is
+        stored urgent whatever the sender chose; the sender's level is kept as level_sent and the upgrade audited.
+        late_answer is outside the idempotency payload (derived by the feeder, like auth); it upgrades only when
+        Store.late_reply_target confirms it (a closed question this sender was asked), else it is ignored."""
         self._refuse_sealed()
         sender, body, source = _text(sender, "sender"), _text(body, "body"), _text(source, "source")
         if route is not None:
@@ -2088,6 +2118,10 @@ class Store:
             if not isinstance(provider, dict):
                 raise ValueError("provider must be an object.")
             payload["provider"] = dict(provider)
+        level = _level(level)
+        if level != "normal":
+            # #170: present only when not normal (older feed keys reconcile); inside the idempotency payload.
+            payload["level"] = level
         if recipient_work_id is not None:
             # Present only when supplied, so pre-M23 feed keys still reconcile.
             payload["recipient_work_id"] = _text(recipient_work_id, "recipient_work_id")
@@ -2121,7 +2155,20 @@ class Store:
             if ref is not None:
                 # Placeholder so the stamp sits outside the idempotency payload like auth.
                 stamped["work_ref"] = None
+            # #170 U1 (Codex r1 GO event-bc974057, Q5): an answer is urgent, to an open question or a late one.
+            answered = question["id"] if question else None
+            reason = "answer" if answered else None
+            if answered is None and late_answer is not None and reply_to is None \
+                    and self.late_reply_target(late_answer, sender) is not None:
+                answered, reason = late_answer, "late_answer"
+            sent = stamped.get("level", "normal")
+            upgraded = answered is not None and sent != "urgent"
+            if upgraded:
+                stamped.update(level="urgent", level_sent=sent)
             event = self._event(stamped)
+            if upgraded:
+                self._audit("event.level_upgraded", event["id"], {"from": sent, "to": "urgent", "reason": reason,
+                                                                  "question": answered})
             if question:
                 self._answer(question, event, waiting, "question.answered", event["created_at"])
             if ref is not None:
@@ -2967,6 +3014,42 @@ class Store:
     def event_admissible(self, limit=50):
         """Pending inputs that may start or join a session (event_pending minus admission_held)."""
         return self.event_pending_select(lambda e: not self.admission_held(e), limit=limit)
+
+    @staticmethod
+    def event_wakes(event, now=None):
+        """#170 R1/R6: may this input start a session by itself? Every input does except a background one younger
+        than BACKGROUND_MAX_DELAY_SECONDS (age from the recipient's receipt time, created_at)."""
+        if event_level(event) != "background":
+            return True
+        try:
+            created = datetime.fromisoformat(event["created_at"].replace("Z", "+00:00"))
+        except (KeyError, TypeError, ValueError, AttributeError):
+            return True  # an unreadable stamp never parks an input
+        now = now or datetime.now(timezone.utc)
+        return (now - created).total_seconds() >= BACKGROUND_MAX_DELAY_SECONDS
+
+    def event_waking(self, limit=1, now=None):
+        """#170: admissible pending inputs that may start a session by themselves (the engine's start gate)."""
+        return self.event_pending_select(lambda e: not self.admission_held(e) and self.event_wakes(e, now),
+                                         limit=limit)
+
+    def event_capture(self, limit=50):
+        """#170 (Codex C1): the inputs a new session captures: admissible pending events, urgent first, then
+        normal, then background, each in seq order, at most ``limit``. So background inputs ride along with any
+        session but can never push a waking input out of the batch."""
+        found = []
+        for level in LEVELS:
+            if len(found) >= limit:
+                break
+            found += self.event_pending_select(
+                lambda e, level=level: not self.admission_held(e) and event_level(e) == level, limit=limit - len(found))
+        return found
+
+    def background_pending(self):
+        """#170 R5: {count, oldest_at} of pending background inputs (one scan of pending rows; Lookout/snapshot)."""
+        row = self.db.execute("SELECT COUNT(*) AS n, MIN(json_extract(data,'$.created_at')) AS oldest FROM events "
+                              "WHERE processed_run IS NULL AND json_extract(data,'$.level')='background'").fetchone()
+        return dict(count=row["n"], oldest_at=row["oldest"])
 
     def event_pending_count(self):
         """How many inputs are pending in total (event_pending returns at most its limit)."""
@@ -4036,7 +4119,7 @@ class Store:
                                  % (pending["meeting"], pending["expires_at"]))
             now = timestamp()
             if event_ids is None:
-                events = self.event_admissible()
+                events = self.event_capture()
             else:
                 # Exactly the named events that are still pending, in seq order, wherever they sit in the queue
                 # (issue #6: not only those inside the default 50-event window).
@@ -4049,10 +4132,16 @@ class Store:
                         % ",".join("?" * len(chunk)), chunk).fetchall())
                 events = [json.loads(row["data"]) for row in sorted(events, key=lambda row: row["seq"])]
                 events = [e for e in events if not self.admission_held(e)]
+                events.sort(key=lambda e: LEVELS.index(event_level(e)))  # #170: urgent first (stable: seq order)
             history_sequence = self.db.execute("SELECT COALESCE(MAX(seq),0) AS seq FROM audit").fetchone()["seq"]
             record = dict(id="run-" + uuid.uuid4().hex, status="running", started_at=now, created_at=now,
                           event_ids=[e["id"] for e in events], events=events, history_sequence=history_sequence,
                           finished_at=None, summary="", error=None, cost=None)
+            # #170 A4: what this session carried and what started it, for the 24 h count by level.
+            levels = {level: sum(1 for e in events if event_level(e) == level) for level in LEVELS}
+            record["levels"] = levels
+            record["woke_by"] = next((level for level in ("urgent", "normal") if levels[level]), None) or (
+                "work" if self.runnable_work() else ("background" if levels["background"] else "work"))
             from . import profiles
             # Role profile the session starts under. Always present (None = no profile.json), so a run record without
             # the key is distinguishable and ClaudeBrain.run fails closed on it (#85 L1).
@@ -4594,7 +4683,22 @@ class Store:
                     project_bindings=capture.binding_lines(self), project_capture=capture.capture_status(self), publish_failing=board.publish_failing(self),
                     project_uncovered=capture.uncovered_counts(self, capture.home_id(self)),
                     routines_due=self.routines_due(run, now=as_of),
-                    **self._reminder_line(), **self._board_section(run_id))
+                    **self._reminder_line(), **self._board_section(run_id), **self._background_line(events))
+
+    def _background_line(self, events):
+        """#170 R5: {background: {in_this_session, still_pending, oldest_pending_at, max_delay_minutes}}; left out
+        (zero bytes) when this session carries no background input and none is pending."""
+        here = [e for e in events if event_level(e) == "background"]
+        ids = {e.get("id") for e in here}
+        rows = self.db.execute("SELECT data FROM events WHERE processed_run IS NULL "
+                               "AND json_extract(data,'$.level')='background'").fetchall()
+        rest = [json.loads(row["data"]) for row in rows]
+        rest = [e for e in rest if e.get("id") not in ids]
+        if not here and not rest:
+            return {}
+        oldest = min((e.get("created_at") for e in rest if e.get("created_at")), default=None)
+        return dict(background=dict(in_this_session=len(here), still_pending=len(rest), oldest_pending_at=oldest,
+                                    max_delay_minutes=BACKGROUND_MAX_DELAY_SECONDS // 60))
 
     def _reminder_line(self):
         """#124: {pending, next_at} so a fresh session sees that reminders exist; left out when there are none."""

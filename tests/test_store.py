@@ -231,8 +231,10 @@ class StoreTests(unittest.TestCase):
     def test_uncaptured_answer_in_input_backlog_also_prevents_stale_wait(self):
         work = self.store.work_put("Onboard")
         question = self.store.question_ask("david", "Where is the checkout?", work["id"], key="checkout")
+        # #170: answers are urgent and a session takes urgent inputs first, so the backlog that pushes this
+        # answer past the batch must itself be urgent (stable seq order within a level).
         for number in range(50):
-            self.store.feed("david", "Earlier event %s" % number)
+            self.store.feed("david", "Earlier event %s" % number, level="urgent")
         answer = self.store.feed("david", "The checkout is ready", reply_to=question["id"])
         run = self.store.run_begin()
         self.assertNotIn(answer["id"], run["event_ids"])

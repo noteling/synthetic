@@ -169,7 +169,7 @@ class MockStore:
 
     def feed(self, sender, body, kind="message", thread=None, reply_to=None,
              source="manual", external_id=None, occurred_at=None,
-             in_reply_to=None):
+             in_reply_to=None, late_answer=None):
         self.call_log.append("feed")
         if reply_to and reply_to in self._closed_questions:
             raise ValueError(
