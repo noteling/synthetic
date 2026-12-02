@@ -32,6 +32,9 @@ NOT_LAYERS = ("selection",)
 COST_LIST_MAX = 10
 DEFAULT_TOTAL = 24000
 EVENT_BODY_BYTES = 8 * 1024  # Codex Q2: per-event body cap; the input is never dropped
+# #164 P3-fix D2 (Codex Q1 event-3f50e5fb): when current inputs at 8 KB heads are over caps.events, one common head n
+# in [EVENT_HEAD_FLOOR_BYTES, EVENT_BODY_BYTES] is chosen so they fit; at the floor they may still go over (reason).
+EVENT_HEAD_FLOOR_BYTES = 1024
 WORK_DESCRIPTION_CHARS = 600
 WORK_NOTE_CHARS = 1200
 WORK_EVIDENCE_SHOWN = 2
@@ -212,7 +215,7 @@ def since_anchor(full):
     return since_at
 
 
-def layered(store, full, config, demand=None):
+def layered(store, full, config, demand=None, fit=None):
     """A new dict; ``full`` is not modified. Returns (view, cuts) where cuts lists every capped field with its
     continuation. ``demand`` (a dict, when given) receives the uncut est. tokens of the working, long_term and
     project layers as [est, cap] (#164 P3 D1)."""
@@ -377,21 +380,29 @@ def layered(store, full, config, demand=None):
                          % (RUN_SUMMARY_CHARS, len(runs), len(full.get("recent_runs") or [])),
                          "employee_context", {"section": "recent_runs"}))
 
-    # Current events: never dropped; a long body is a head + body_len + event_get pointer.
+    # Current events: never dropped; a long body is a head + body_len + event_get pointer. P3-fix D1: one common head
+    # size, scaled down from 8 KB to the floor so the events layer (as accounted, after the dedupe) fits its cap.
+    reserve = _size(full["threads"]) if "threads" in full and not full["threads"] else 0  # an empty threads key
+    head_bytes, events_fit = _fit_heads(full, caps["events"] * r - reserve)
     long_events = []
     for key in ("events", "pending_events"):
         if isinstance(full.get(key), list):
-            view[key] = [_event_head(event, long_events) for event in full[key]]
+            view[key] = [_event_head(event, long_events, head_bytes) for event in full[key]]
     if isinstance(full.get("run"), dict) and isinstance(full["run"].get("events"), list):
-        view["run"] = dict(full["run"], events=[_event_head(event, []) for event in full["run"]["events"]])
+        view["run"] = dict(full["run"], events=[_event_head(event, [], head_bytes) for event in full["run"]["events"]])
+    lengths = {e.get("id"): len(e["body"].encode("utf-8")) for key in ("events", "pending_events")
+               for e in (full.get(key) or []) if isinstance(e, dict) and isinstance(e.get("body"), str)}
     for event_id in sorted(set(long_events)):
-        cuts.append(_cut("events", "body of %s over %d bytes shown as head" % (event_id, EVENT_BODY_BYTES),
+        cuts.append(_cut("events", "body of %s (%s bytes) shown as a %d-byte head" % (event_id, lengths.get(event_id),
+                                                                                     head_bytes),
                          "event_get", {"id": event_id, "body_offset": 0, "body_chars": 8000}))
+    if fit is not None:
+        fit.update(events_fit, cut=len(set(long_events)))
 
     # Threads: newest items kept within what the events layer has left.
     threads = full.get("threads") or {}
     if threads:
-        room = caps["events"] * r - _size(view.get("events"))
+        room = caps["events"] * r - _events_layer_bytes(full, head_bytes)  # P3-fix: the leftover after all inputs
         bounded = {}
         share = max(0, room / max(1, len(threads)))
         for name in sorted(threads):
@@ -466,17 +477,70 @@ def _work_row(work, cuts):
     return row
 
 
-def _event_head(event, long_events):
+def _event_head(event, long_events, limit=EVENT_BODY_BYTES):
     if not isinstance(event, dict) or not isinstance(event.get("body"), str):
         return event
     body = event["body"]
     raw = body.encode("utf-8")
-    if len(raw) <= EVENT_BODY_BYTES:
+    if len(raw) <= limit:
         return event
-    head = raw[:EVENT_BODY_BYTES].decode("utf-8", "ignore")
+    head = raw[:limit].decode("utf-8", "ignore")
     long_events.append(event.get("id"))
     return dict(event, body=head, body_len=len(body), body_truncated=True,
                 body_next={"tool": "event_get", "id": event.get("id"), "body_offset": len(head)})
+
+
+def _events_layer_bytes(full, limit):
+    """Bytes the events layer's input part (events, pending_events, run) would count with heads at ``limit``,
+    measured as account() measures it: after the lossless dedupe, each key serialized."""
+    from .promptcontext import project_context
+    part = {}
+    for key in ("events", "pending_events"):
+        if isinstance(full.get(key), list):
+            part[key] = [_event_head(event, [], limit) for event in full[key]]
+    if isinstance(full.get("run"), dict) and isinstance(full["run"].get("events"), list):
+        part["run"] = dict(full["run"], events=[_event_head(event, [], limit) for event in full["run"]["events"]])
+    projected, _refs = project_context(part)
+    return sum(_size(value) for value in projected.values())
+
+
+def _fit_heads(full, room):
+    """P3-fix D1/D2: the largest common head n in [floor, 8 KB] whose events part fits ``room`` bytes (binary search
+    on the serialized size, not raw body bytes: escaping and cut fields count). Returns (n, events_fit)."""
+    inputs = full.get("events") if isinstance(full.get("events"), list) else full.get("pending_events")
+    count = len(inputs) if isinstance(inputs, list) else 0
+    fit = {"inputs": count, "head_bytes": EVENT_BODY_BYTES, "at_floor": False}
+    if not count or _events_layer_bytes(full, EVENT_BODY_BYTES) <= room:
+        return EVENT_BODY_BYTES, fit
+    low, high = EVENT_HEAD_FLOOR_BYTES, EVENT_BODY_BYTES
+    if _events_layer_bytes(full, low) > room:
+        fit.update(head_bytes=low, at_floor=True)
+        return low, fit
+    while low < high:  # invariant: low fits
+        mid = (low + high + 1) // 2
+        if _events_layer_bytes(full, mid) <= room:
+            low = mid
+        else:
+            high = mid - 1
+    fit["head_bytes"] = low
+    return low, fit
+
+
+def overflow_reason(accounting, fit):
+    """P3-fix D3 + A1 (Codex event-3f50e5fb): a plain-words cause when the layered view is over its total; None
+    otherwise. At the floor: "N large inputs; heads at floor"; any other layer over its own cap is named too."""
+    if not isinstance(accounting, dict) or not (accounting.get("total") or {}).get("over"):
+        return None
+    layers = accounting.get("layers") or {}
+    over = [name for name in DEFAULT_CAPS if isinstance(layers.get(name), dict) and layers[name].get("over")
+            and name != "memory"]
+    parts = []
+    if isinstance(fit, dict) and fit.get("at_floor") and "events" in over:
+        parts.append("%d large input%s; heads at floor" % (fit.get("cut") or 0, "" if fit.get("cut") == 1 else "s"))
+        over.remove("events")
+    if over:
+        parts.append("%s over %s share" % (", ".join(over), "its" if len(over) == 1 else "their"))
+    return "; ".join(parts) or "no single layer over its share"
 
 
 def relevant_projects(store, full, me):
@@ -950,9 +1014,9 @@ def prepare(store, context, render):
         return context, None
     full_bytes = len(render(context).encode("utf-8"))
     full_acc = account(context, config, rendered_bytes=full_bytes)
-    demand = {}
+    demand, fit = {}, {}
     try:
-        view, cuts = layered(store, context, config, demand)
+        view, cuts = layered(store, context, config, demand, fit)
         if config["mode"] == "enforce":
             view["context_budget"] = None  # placeholder so its own size is counted below
             view_bytes = len(render(view).encode("utf-8"))
@@ -971,6 +1035,11 @@ def prepare(store, context, render):
               "full": full_acc, "layered": view_acc, "cuts": len(cuts), "problems": list(config["problems"])}
     if demand:
         record["demand"] = demand  # #164 P3 D1: uncut need per memory layer, [est, cap], numbers only
+    if fit:
+        record["events_fit"] = fit  # #164 P3-fix D3: {inputs, cut, head_bytes, at_floor}
+    reason = overflow_reason(view_acc, fit)
+    if reason:
+        record["overflow_reason"] = reason
     if layered_error:
         record["layered_error"] = layered_error
     if config["mode"] == "enforce" and view is not None:
@@ -997,6 +1066,10 @@ def status_summary(latest):
             out[view] = None
     if record.get("layered_error"):
         out["layered_error"] = record["layered_error"]
+    if isinstance(record.get("events_fit"), dict):
+        out["events_fit"] = {key: record["events_fit"].get(key) for key in ("inputs", "cut", "head_bytes", "at_floor")}
+    if isinstance(record.get("overflow_reason"), str):
+        out["overflow_reason"] = record["overflow_reason"][:200]  # #164 P3-fix D3: plain words, no IDs
     demand = record.get("demand") if isinstance(record.get("demand"), dict) else {}
     working = demand.get("working")
     if isinstance(working, list) and len(working) == 2 and working[1]:
