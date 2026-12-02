@@ -150,6 +150,13 @@ def build(store, paused=None, now=None):
             context_budget = dict(context_budget or {}, views=views, consolidation=consolidation)
     except Exception:  # noqa: BLE001
         pass
+    try:  # #164 P3 D6: the overflow compaction's counters (numbers and flags; the ineffective line is plain words)
+        from . import compaction
+        state = compaction.status(store.compaction_state()) if store_has_compaction(store) else None
+        if state is not None:
+            context_budget = dict(context_budget or {}, compaction=state)
+    except Exception:  # noqa: BLE001
+        pass
     return dict(
         v=VERSION, employee=identity["id"], name=identity.get("name"), role=identity.get("role"),
         written_at=now.strftime("%Y-%m-%dT%H:%M:%S.%fZ"), pid=os.getpid(),
@@ -203,3 +210,13 @@ def write(store, paused=KEEP, now=None):
         return True
     except Exception:  # noqa: BLE001
         return False
+
+
+def store_has_compaction(store):
+    """#164 P3: a compaction meta row exists (a home that never checked exports nothing new)."""
+    from . import compaction
+    try:
+        row = store.db.execute("SELECT 1 FROM capture_meta WHERE k=?", (compaction.STATE_KEY,)).fetchone()
+    except Exception:  # noqa: BLE001 - no table yet
+        return False
+    return row is not None

@@ -71,14 +71,16 @@ def estimate(nbytes, r):
 
 def parse(raw):
     """``raw`` = the runtime key's value (or None). Returns {mode, R, total, caps, problems}."""
-    config = {"mode": "measure", "R": DEFAULT_R, "total": DEFAULT_TOTAL, "caps": dict(DEFAULT_CAPS), "problems": []}
+    from . import compaction
+    config = {"mode": "measure", "R": DEFAULT_R, "total": DEFAULT_TOTAL, "caps": dict(DEFAULT_CAPS), "problems": [],
+              "compaction": dict(compaction.DEFAULTS)}
     if raw is None:
         return config
     problems = config["problems"]
     if not isinstance(raw, dict):
         problems.append("context_budget must be an object; defaults used")
         return config
-    for name in sorted(set(raw) - {"mode", "R", "total", "caps"}):
+    for name in sorted(set(raw) - {"mode", "R", "total", "caps", "compaction"}):
         problems.append("context_budget.%s is not a known setting; ignored" % name)
     mode = raw.get("mode", "measure")
     if mode in MODES:
@@ -111,6 +113,8 @@ def parse(raw):
                                     % ((name,) + CAP_BOUNDS + (DEFAULT_CAPS[name],)))
                 else:
                     config["caps"][name] = int(value)
+    # #164 P3 D7: the overflow compaction thresholds (operator keys, lenient like the caps)
+    config["compaction"] = compaction.parse(raw.get("compaction"), problems)
     return config
 
 
@@ -195,18 +199,33 @@ def _layer_of(key):
 # ---------------------------------------------------------------------------------------------------------------
 # The layered view (enforce). Input: the full snapshot from Store.context plus the engine's extras.
 
-def layered(store, full, config):
+def since_anchor(full):
+    """#164 P3 A1: where since_dream starts. Normally the active working_context's time (a mid-day compaction moves
+    it, Codex Q5). In a dream session (routines_due lists the dream) it is never later than the previous dream's
+    re-arm (`since_dream_from`), so a compaction's working_context cannot narrow what the dream reviews."""
+    working = full.get("working_context")
+    since_at = working.get("created_at") if isinstance(working, dict) else None
+    for item in full.get("routines_due") or []:
+        if isinstance(item, dict) and item.get("kind") == "dream" and item.get("since_dream_from"):
+            if since_at is None or item["since_dream_from"] < since_at:
+                since_at = item["since_dream_from"]
+    return since_at
+
+
+def layered(store, full, config, demand=None):
     """A new dict; ``full`` is not modified. Returns (view, cuts) where cuts lists every capped field with its
-    continuation."""
+    continuation. ``demand`` (a dict, when given) receives the uncut est. tokens of the working, long_term and
+    project layers as [est, cap] (#164 P3 D1)."""
     r, caps = config["R"], config["caps"]
     view = dict(full)
     cuts = []
     view.pop("memories", None)
+    need = {"working": 0, "long_term": 0, "project": 0}
 
     # Working: the dream's working_context + every memory written since it (newest first), so answers and
     # corrections that arrived after the dream are visible at once.
     working = full.get("working_context")
-    since_at = working.get("created_at") if isinstance(working, dict) else None
+    since_at = since_anchor(full)
     shown_ids = set()
     if isinstance(working, dict):
         shown_ids.add(working.get("id"))
@@ -222,12 +241,14 @@ def layered(store, full, config):
             continue
         item = _memory_full(memory)
         cost = _size(item) + 4
+        need["working"] += cost
         if room - cost < 0:
             since_more += 1
             continue
         since.append(item)
         shown_ids.add(memory["id"])
         room -= cost
+    need["working"] += _size(working) + _size({"since": since_at, "memories": [], "more": 0})
     view["since_dream"] = {"since": since_at, "memories": since, "more": since_more}
     while since and _size(working) + _size(view["since_dream"]) > caps["working"] * r:  # exact, as rendered
         shown_ids.discard(since.pop()["id"])
@@ -244,10 +265,12 @@ def layered(store, full, config):
     long_term, lt_more = [], 0
     in_self = _self_ids(full)
     room = caps["selection"] * r
+    need["long_term"] += fixed
     for item in selected:
         if item["id"] in shown_ids or item["id"] in in_self:
             continue
         cost = _size(item) + 4
+        need["long_term"] += cost
         if room - cost < 0:
             lt_more += 1
             continue
@@ -262,6 +285,7 @@ def layered(store, full, config):
             continue
         item = _memory_full(memory)
         cost = _size(item) + 4
+        need["long_term"] += cost
         if room - cost < 0:
             lt_more += 1
             continue
@@ -278,7 +302,7 @@ def layered(store, full, config):
 
     # Project knowledge: per relevant readable project (max 3), the dream's project_digest IDs looked up in the
     # current fold (P2 D1), then the deterministic digest in any room left.
-    view["project_knowledge"], project_cuts = _project_digests(store, full, caps["project"] * r, views_state)
+    view["project_knowledge"], project_cuts = _project_digests(store, full, caps["project"] * r, views_state, need)
     cuts.extend(project_cuts)
 
     # Retrieval index: compact one-line pointers to active memories not shown, ranked by task use (P2 D2: distinct
@@ -389,6 +413,10 @@ def layered(store, full, config):
         view["threads"] = bounded
     if views_state["stale"] or views_state["errors"] or views_state["replaced"]:
         view["dream_views"] = {key: views_state[key] for key in ("stale", "replaced", "errors") if views_state[key]}
+    if demand is not None:
+        demand.update({"working": [estimate(need["working"], r), caps["working"]],
+                       "long_term": [estimate(need["long_term"], r), caps["long_term"] + caps["selection"]],
+                       "project": [estimate(need["project"], r), caps["project"]]})
     return view, cuts
 
 
@@ -472,7 +500,7 @@ def relevant_projects(store, full, me):
     return ordered[:MAX_PROJECTS]
 
 
-def _project_digests(store, full, room_bytes, views_state=None):
+def _project_digests(store, full, room_bytes, views_state=None, need=None):
     from . import board, capture
     views_state = views_state if views_state is not None else _views_state()
     cuts = []
@@ -498,6 +526,9 @@ def _project_digests(store, full, room_bytes, views_state=None):
         picked_ids = {line.split(" ", 1)[0] for line in picked}
         lines = picked + [line for line in _digest_lines(state) if line.split(" ", 1)[0] not in picked_ids]
         kept, used = [], _size({"project": name, "lines": [], "more": 0}) + 40
+        if need is not None:  # #164 P3 D1: every digest line, uncut
+            need["project"] += used + sum(len(json.dumps(line, ensure_ascii=False).encode("utf-8")) + 6
+                                          for line in lines)
         for line in lines:
             cost = len(json.dumps(line, ensure_ascii=False).encode("utf-8")) + 6
             if used + cost > share:
@@ -759,16 +790,43 @@ def task_use(store, days=TASK_USE_DAYS, max_runs=TASK_USE_MAX_RUNS, now=None):
     return counts
 
 
-def views_status(store):
-    """P2 D5: the dream views for status.json, IDs and counts only."""
-    return views_from(store._all("memories"))
+PROJECT_DIGESTS_LISTED = 5  # #164 P3 D5: status lists the newest 5 digests + project_digests_total
 
 
-def views_from(memories):
-    """P2 D5 over a list of memory records (doctor reads the database directly): the active dream views with
-    their time, ID count, stale (gone) and replaced (superseded since the selection) counts."""
+def view_rows(db):
+    """#164 P3 D5 (P2 flag i): only the active dream-view rows, by a SQL filter, oldest first (no full scan and no
+    per-row parse of every memory)."""
     from . import routines
-    by_id = {m.get("id"): m for m in memories}
+    marks = ",".join("?" for _ in routines.DREAM_VIEWS)
+    rows = db.execute("SELECT data FROM memories WHERE json_extract(data,'$.predicate') IN (%s) AND "
+                      "json_extract(data,'$.superseded_by') IS NULL ORDER BY rowid" % marks,
+                      tuple(routines.DREAM_VIEWS)).fetchall()
+    return [json.loads(row[0]) for row in rows]
+
+
+def memory_lookup(db):
+    """A by-ID memory reader for views_from (primary key, at most SELECTION_MAX_IDS calls)."""
+    def find(memory_id):
+        row = db.execute("SELECT data FROM memories WHERE id=?", (memory_id,)).fetchone()
+        return json.loads(row[0]) if row else None
+    return find
+
+
+def views_status(store):
+    """P2 D5: the dream views for status.json, IDs and counts only. P3 D5: view rows by SQL filter, selected IDs
+    by primary key."""
+    return views_from(view_rows(store.db), memory_lookup(store.db))
+
+
+def views_from(memories, find=None):
+    """P2 D5 over memory records (doctor reads the database directly): the active dream views with their time, ID
+    count, stale (gone) and replaced (superseded since the selection) counts. ``find`` (P3 D5) looks a selected ID
+    up by primary key; without it, ``memories`` must hold every memory. The digest list is the newest
+    PROJECT_DIGESTS_LISTED, with project_digests_total."""
+    from . import routines
+    if find is None:
+        by_id = {m.get("id"): m for m in memories}
+        find = by_id.get
     out = {"working_context": None, "long_term_selection": None, "project_digests": []}
     for memory in memories:
         predicate = memory.get("predicate")
@@ -783,7 +841,7 @@ def views_from(memories):
         if predicate == routines.LONG_TERM_SELECTION:
             stale = replaced = 0
             for memory_id in ids:
-                found = by_id.get(memory_id)
+                found = find(memory_id)
                 if found is None:
                     stale += 1
                 elif found.get("superseded_by"):
@@ -793,6 +851,8 @@ def views_from(memories):
         else:
             row["project"] = memory.get("subject")
             out["project_digests"].append(row)
+    out["project_digests_total"] = len(out["project_digests"])
+    out["project_digests"] = out["project_digests"][-PROJECT_DIGESTS_LISTED:][::-1]  # newest first
     return out
 
 
@@ -890,8 +950,9 @@ def prepare(store, context, render):
         return context, None
     full_bytes = len(render(context).encode("utf-8"))
     full_acc = account(context, config, rendered_bytes=full_bytes)
+    demand = {}
     try:
-        view, cuts = layered(store, context, config)
+        view, cuts = layered(store, context, config, demand)
         if config["mode"] == "enforce":
             view["context_budget"] = None  # placeholder so its own size is counted below
             view_bytes = len(render(view).encode("utf-8"))
@@ -908,6 +969,8 @@ def prepare(store, context, render):
     record = {"mode": config["mode"], "method": METHOD, "R": config["R"],
               "shown": "layered" if config["mode"] == "enforce" and view is not None else "full",
               "full": full_acc, "layered": view_acc, "cuts": len(cuts), "problems": list(config["problems"])}
+    if demand:
+        record["demand"] = demand  # #164 P3 D1: uncut need per memory layer, [est, cap], numbers only
     if layered_error:
         record["layered_error"] = layered_error
     if config["mode"] == "enforce" and view is not None:
@@ -934,6 +997,10 @@ def status_summary(latest):
             out[view] = None
     if record.get("layered_error"):
         out["layered_error"] = record["layered_error"]
+    demand = record.get("demand") if isinstance(record.get("demand"), dict) else {}
+    working = demand.get("working")
+    if isinstance(working, list) and len(working) == 2 and working[1]:
+        out["working_demand_ratio"] = round(working[0] / float(working[1]), 3)  # #164 P3 D1
     first = record.get("first_call")
     if isinstance(first, dict):
         out["first_call_tokens"] = sum(v for v in first.values() if isinstance(v, int) and not isinstance(v, bool))
@@ -963,6 +1030,9 @@ def dream_layers(store):
     out["selection_room"] = {name: value[0] for name, value in selection_rooms(load(store.home)).items()}
     working = store._working_context()
     since = working.get("created_at") if working else None
+    dream_from = store.since_dream_from()  # #164 P3 A1: never later than the previous dream's re-arm
+    if dream_from and (since is None or dream_from < since):
+        since = dream_from
     out["since_dream"] = sum(1 for m in store._all("memories") if not m.get("superseded_by") and not _is_view(m)
                              and (since is None or str(m.get("created_at", "")) > since))
     use = task_use(store)
@@ -974,4 +1044,59 @@ def dream_layers(store):
         out["task_use_cut"] = True
     if _size(out) > LAYERS_INPUT_BYTES:
         out["views"]["project_digests"] = out["views"]["project_digests"][:3]
+    return out
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# #164 P3: the working layer's demand after a session (from the fresh store) and the compact routine's input.
+
+def since_items(store, since_at):
+    """Active, non-view memories written after ``since_at`` (all when None), newest first, minus the dream's
+    current long_term_selection (those render in long_term, as in layered)."""
+    from . import routines
+    me = store.identity()["id"]
+    selected = set()
+    view = store.dream_view(routines.LONG_TERM_SELECTION, me)
+    if view is not None:
+        selected = set(_view_ids(view, _views_state()))
+    out = []
+    for memory in _active_newest(store):
+        if since_at is not None and str(memory.get("created_at", "")) <= since_at:
+            break
+        if _is_view(memory) or memory["id"] in selected:
+            continue
+        out.append(memory)
+    return out
+
+
+def working_demand(store, config):
+    """[est, cap] of the working layer, uncut: the working_context + every since-dream memory, sized as layered
+    renders them. Returns (est, cap, since_items)."""
+    working = store._working_context()
+    since_at = working.get("created_at") if working else None
+    items = since_items(store, since_at)
+    nbytes = _size(working) + _size({"since": since_at, "memories": [], "more": 0})
+    nbytes += sum(_size(_memory_full(m)) + 4 for m in items)
+    return estimate(nbytes, config["R"]), config["caps"]["working"], items
+
+
+def compact_input(store, config):
+    """A2: the compact routine's bounded input (<= compaction.INPUT_BYTES): demand against cap, the since-dream
+    count, and every since-dream ID with a short predicate that fits, newest first, plus how many more."""
+    from . import compaction
+    est, cap, items = working_demand(store, config)
+    working = store._working_context()
+    out = {"demand": est, "cap": cap, "ratio": round(est / float(cap), 3) if cap else None,
+           "working_context": working["id"] if working else None,
+           "since": working.get("created_at") if working else None, "since_count": len(items),
+           "ids": [], "more": 0,
+           "read_with": {"tool": "memory_search", "args": {"since": (working or {}).get("created_at")
+                                                          or "1970-01-01T00:00:00Z", "limit": 50}}}
+    for n, memory in enumerate(items):
+        line = [memory["id"], _clip(" ".join(str(memory.get("predicate", "")).split()), compaction.PREDICATE_CHARS)]
+        out["ids"].append(line)
+        if _size(out) > compaction.INPUT_BYTES:
+            out["ids"].pop()
+            out["more"] = len(items) - n
+            break
     return out

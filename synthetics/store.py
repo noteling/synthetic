@@ -33,11 +33,15 @@ def _known_cost(value):
     return float(value)
 
 
+RECORD_ONLY_RUN_KEYS = ("context_budget", "compaction", "compaction_check")
+
+
 def _without_budget(run):
-    """#164 P1: a run record as snapshots show it: the context_budget accounting stays on the record only."""
-    if "context_budget" not in run:
+    """#164 P1: a run record as snapshots show it: the context_budget accounting stays on the record only. P3: so
+    do the compaction fields (measuring never changes what a session sees)."""
+    if not any(key in run for key in RECORD_ONLY_RUN_KEYS):
         return run
-    return {key: value for key, value in run.items() if key != "context_budget"}
+    return {key: value for key, value in run.items() if key not in RECORD_ONLY_RUN_KEYS}
 
 
 def timestamp(value=None):
@@ -714,7 +718,11 @@ class Store:
         dreams = [w for w in self._routines() if w["routine"]["kind"] == "dream"]
         if any(r.due_state(w, moment) for w in dreams):
             return
-        if any(w["routine"].get("rearmed_by_run") == self.run_id for w in dreams):
+        # #164 P3 D3: a due compact routine opens the window for working_context only; selections stay dream-only.
+        compacts = [w for w in self._routines("compact")] if predicate == r.WORKING_CONTEXT else []
+        if any(r.due_state(w, moment) for w in compacts):
+            return
+        if any(w["routine"].get("rearmed_by_run") == self.run_id for w in dreams + compacts):
             raise ValueError("%s: the dream window closed at routine_rearm in this session; the %s was not saved. "
                              "The next dream can write it." % (predicate, predicate))
         raise ValueError("%s is written by a dream session: this session has no dream routine in "
@@ -740,6 +748,11 @@ class Store:
         found = [m for m in self._all("memories") if m.get("predicate") == predicate
                  and m.get("subject") == subject and not m.get("superseded_by")]
         return found[-1] if found else None
+
+    def since_dream_from(self):
+        """#164 P3 A1: the previous dream's re-arm (the open dream routine's last_rearmed_at), or None."""
+        dreams = [w for w in self._routines("dream") if w["status"] not in ("done", "cancelled")]
+        return dreams[-1]["routine"].get("last_rearmed_at") if dreams else None
 
     def dream_views(self):
         """#164 P2 D5: every active dream view of this home, oldest first."""
@@ -3267,6 +3280,10 @@ class Store:
 
     @staticmethod
     def _routine_waiting(routine, wake):
+        if wake is None:  # #164 P3 D3: a dormant compact routine
+            return dict(status="waiting", wake_at=None, waiting_question_id=None, waiting_question_ids=[],
+                        waiting_for="routine %s: dormant until the working layer passes its high-water mark"
+                                    % routine["kind"])
         return dict(status="waiting", wake_at=wake, waiting_question_id=None, waiting_question_ids=[],
                     waiting_for="routine %s: next review at %s" % (routine["kind"], wake))
 
@@ -3316,7 +3333,12 @@ class Store:
                     continue
                 minutes = every.get(kind, routines.DEFAULT_EVERY[kind])
                 regular = routines.first_wake(kind, minutes, moment, dream_at or routines.DEFAULT_DREAM_AT)
-                wake, anchor = timestamp(regular), timestamp(regular)
+                if regular is None and kind in first:
+                    raise ValueError("--first does not apply to %s: it is dormant and fires only when the working "
+                                     "layer passes its high-water mark." % kind)
+                wake = anchor = timestamp(regular) if regular is not None else None
+                if regular is None:
+                    anchor = stamp  # P3 D3: dormant; the store sets anchor_at (the cycle) when it fires
                 if kind in first:
                     # G1: an explicit first wake sets wake_at only; the anchor is the grid point before the regular
                     # first wake, so the first routine_rearm lands back on the regular grid (dream: next --dream-at).
@@ -3357,8 +3379,12 @@ class Store:
                 raise ValueError("No %s routine to restore (a torn-down routine is seeded again)." % kind)
             work = found[-1]
             stamp = timestamp(moment)
-            wake = timestamp(routines.rearm_target(work["routine"], moment))
-            routine = dict(work["routine"], anchor_at=wake, quarantine=None, restored_at=stamp)
+            if kind in routines.DORMANT_KINDS:  # P3 D3: back to dormant; the anchor moves so a fresh fire is new
+                wake = None
+                routine = dict(work["routine"], anchor_at=stamp, quarantine=None, restored_at=stamp)
+            else:
+                wake = timestamp(routines.rearm_target(work["routine"], moment))
+                routine = dict(work["routine"], anchor_at=wake, quarantine=None, restored_at=stamp)
             # n3 (P2): the restore is the repair, so it consumes the held work_due (never run) like routine_rearm.
             self.db.execute("UPDATE events SET processed_run=? WHERE processed_run IS NULL AND id IN (SELECT id FROM "
                             "events WHERE json_extract(data,'$.kind')='work_due' AND json_extract(data,'$.work_id')=?)",
@@ -3480,13 +3506,20 @@ class Store:
                                      % (through, start))
                 routine["current"] = dict(run=self.run_id, at=stamp, cutoff=cutoff, through=through,
                                           omissions=current_omitted, **{"from": start})
-            wake = timestamp(routines.rearm_target(routine, moment))
+            if routine["kind"] in routines.DORMANT_KINDS:
+                wake = None  # #164 P3 D3: back to dormant; anchor_at stays this cycle until the next fire
+            else:
+                wake = timestamp(routines.rearm_target(routine, moment))
             last_review = dict(run=self.run_id, at=stamp, state=state, text=review)
+            if routine["kind"] == "compact":
+                # P3: whether this run really wrote the working_context (a store fact beside the review text)
+                written = self.dream_views_written(run["started_at"])
+                last_review["views"] = {routines.WORKING_CONTEXT: written[routines.WORKING_CONTEXT]}
             if routine["kind"] == "dream":
                 # P2-fix d3 (Codex Q2): the views this run actually saved, beside the review text.
                 last_review["views"] = self.dream_views_written(run["started_at"])
-            routine.update(anchor_at=wake, last_rearmed_at=stamp, rearmed_by_run=self.run_id, quarantine=None,
-                           last_review=last_review)
+            routine.update(anchor_at=wake or routine.get("anchor_at"), last_rearmed_at=stamp,
+                           rearmed_by_run=self.run_id, quarantine=None, last_review=last_review)
             self.db.execute("UPDATE events SET processed_run=? WHERE processed_run IS NULL AND id IN (SELECT id FROM "
                             "events WHERE json_extract(data,'$.kind')='work_due' AND json_extract(data,'$.work_id')=?)",
                             (self.run_id, work_id))
@@ -3575,12 +3608,20 @@ class Store:
             if r["kind"] == "dream":
                 item.update(covered_through=r.get("covered_through"),
                             evidence_cutoff=(run or {}).get("started_at") or timestamp(moment),
-                            current_from=routines.current_from(r))
+                            current_from=routines.current_from(r),
+                            since_dream_from=r.get("last_rearmed_at"))  # #164 P3 A1
                 try:  # #164 P2 D4: the layers' state for the dream's "refresh the layers" step, bounded
                     from . import contextbudget
                     item["layers"] = contextbudget.dream_layers(self)
                 except Exception as exc:  # noqa: BLE001 - never blocks the dream
                     item["layers"] = {"error": type(exc).__name__}
+            if r["kind"] == "compact":
+                item["rearm_wake_at"] = None  # dormant after the re-arm
+                try:  # #164 P3 A2: what to absorb, bounded
+                    from . import contextbudget
+                    item["input"] = contextbudget.compact_input(self, contextbudget.load(self.home))
+                except Exception as exc:  # noqa: BLE001 - never blocks the session
+                    item["input"] = {"error": type(exc).__name__}
             out.append(item)
         return out
 
@@ -4091,7 +4132,99 @@ class Store:
             for event_id in run["event_ids"]:
                 self.db.execute("UPDATE events SET processed_run=? WHERE id=? AND processed_run IS NULL", (run_id, event_id))
             self._quarantine_left_ready(run, "finished")
+            self._compaction_check(run)
             return self._save("runs", run, "run.finished")
+
+    # -- #164 P3 overflow compaction (synthetics/compaction.py) ---------------------------------------------
+
+    def compaction_state(self):
+        """The compaction meta row (one JSON object), or a fresh state."""
+        from . import compaction
+        self.db.execute("CREATE TABLE IF NOT EXISTS capture_meta (k TEXT PRIMARY KEY, v TEXT NOT NULL)")
+        row = self.db.execute("SELECT v FROM capture_meta WHERE k=?", (compaction.STATE_KEY,)).fetchone()
+        try:
+            state = json.loads(row["v"]) if row is not None else None
+        except ValueError:
+            state = None
+        return dict(compaction.fresh_state(), **state) if isinstance(state, dict) else compaction.fresh_state()
+
+    def _compaction_save(self, state):
+        from . import compaction
+        self.db.execute("INSERT INTO capture_meta(k,v) VALUES (?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v",
+                        (compaction.STATE_KEY, _json(state)))
+
+    def _compaction_check(self, run):
+        """P3 D2: after a finished session (inside run_finish's transaction), judge the working layer from the fresh
+        store. A compaction run records demand_after (and the ineffective guard); a dream run re-arms the trigger;
+        any other run may fire the dormant compact routine (enforce) or record would_fire (measure). Never raises:
+        a failure is kept on the run record as compaction_check.error."""
+        try:
+            from . import compaction, contextbudget, routines
+            config = contextbudget.load(self.home)
+            if config["mode"] == "off":
+                return
+            settings = config["compaction"]
+            compacts = [w for w in self._routines("compact") if w["status"] in ("ready", "waiting")]
+            work = compacts[-1] if compacts else None
+            dreams = [w for w in self._routines("dream") if w["status"] in ("ready", "waiting")]
+            captured = {e.get("work_id") for e in run.get("events") or [] if e.get("kind") == "work_due"}
+
+            def ran(w):
+                return w["id"] in captured or w["routine"].get("rearmed_by_run") == run["id"]
+
+            state = self.compaction_state()
+            now = routines.parse(timestamp())
+            est, cap, _items = contextbudget.working_demand(self, config)
+            ratio = round(est / float(cap), 3) if cap else None
+            if work is not None and ran(work):
+                pending = state.get("pending") or {}
+                compaction.after_compaction(state, now=now, demand=est, cap=cap, settings=settings)
+                working = self._working_context()
+                written = working if working and str(working.get("created_at", "")) >= run["started_at"] else None
+                text = ("%s %s" % (written.get("value"), written.get("source"))) if written else ""
+                ids = pending.get("ids") or []
+                run["compaction"] = dict(routine=work["id"], trigger_run=pending.get("trigger_run"),
+                                         demand_before=pending.get("demand"), cap=cap, demand_after=est,
+                                         ratio_after=ratio, listed=len(ids), more=pending.get("more", 0),
+                                         cited=sum(1 for i in ids if i in text) if written else 0,
+                                         written=bool(written), ineffective=bool(state.get("ineffective")))
+                state["pending"] = None
+                action = "compacted"
+            elif any(ran(d) for d in dreams):
+                compaction.roll_day(state, now)  # the dream is not counted (Codex Q4)
+                state.update(armed=True, ineffective=None)
+                state["last_check"] = {"at": timestamp(now), "demand": est, "cap": cap, "ratio": ratio}
+                action = "dream"
+            else:
+                quarantined = bool(work and work["routine"].get("quarantine"))
+                state, action = compaction.decide(
+                    state, now=now, demand=est, cap=cap, settings=settings, enforce=config["mode"] == "enforce",
+                    routine_ready=bool(work and (work["status"] == "ready" or quarantined)),
+                    routine_open=work is not None, dream_rearmed_at=self.since_dream_from(),
+                    dream_wake_at=dreams[-1].get("wake_at") if dreams else None, parse_time=routines.parse)
+                if action == "fire":
+                    self._compaction_fire(work, run, est, cap, ratio, config, now)
+                    state["pending"] = dict(self._compaction_pending, trigger_run=run["id"])
+            run["compaction_check"] = dict(demand=est, cap=cap, ratio=ratio, action=action, mode=config["mode"])
+            self._compaction_save(state)
+        except Exception as exc:  # noqa: BLE001 - finishing the run matters more
+            run["compaction_check"] = dict(error=type(exc).__name__)
+
+    def _compaction_fire(self, work, run, est, cap, ratio, config, now):
+        """Set the dormant compact routine ready with a work_due input (so the next session takes it and a run
+        that leaves it ready quarantines it), a new cycle (anchor_at) and the A2 input's IDs kept as pending."""
+        from . import contextbudget
+        stamp = timestamp(now)
+        given = contextbudget.compact_input(self, config)
+        self._compaction_pending = dict(demand=est, cap=cap, ratio=ratio,
+                                        ids=[line[0] for line in given.get("ids") or []], more=given.get("more", 0))
+        routine = dict(work["routine"], anchor_at=stamp, previous_fired_at=work["routine"].get("last_fired_at"),
+                       last_fired_at=stamp, fired_by_run=run["id"])
+        self._event(dict(sender="clock", body="Scheduled work is due: " + work["title"], kind="work_due",
+                         source="clock", external_id=work["id"] + ":" + stamp, work_id=work["id"], thread=None,
+                         reply_to=None))
+        self._routine_save(work, routine, stamp, "routine.fired", status="ready", waiting_for="",
+                           waiting_question_id=None, waiting_question_ids=[], wake_at=None)
 
     def run_fail(self, run_id, error, cost=None, yielded=None, provider=None):
         """Record a failed run. cost is the session's reported cost when known. yielded (MTG F1): the meeting this

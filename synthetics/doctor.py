@@ -101,6 +101,22 @@ def _connect_ro(path):
     return db
 
 
+def _compaction_state(db):
+    """#164 P3: the compaction meta row, read-only (None when the home has none)."""
+    from . import compaction
+    try:
+        row = db.execute("SELECT v FROM capture_meta WHERE k=?", (compaction.STATE_KEY,)).fetchone()
+    except sqlite3.OperationalError:
+        return None
+    if row is None:
+        return None
+    try:
+        state = json.loads(row[0])
+    except ValueError:
+        return None
+    return state if isinstance(state, dict) else None
+
+
 def _context_budget_latest(db):
     """#164 P2 D7: the meta row the store keeps; homes without it scan only the newest 50 runs."""
     try:
@@ -453,11 +469,19 @@ def diagnose(home, label=None, compare=None, key_files=(), launchd=_launchd_pid,
                     "cap (over: %s)." % (summary["run"], summary["layered"]["est_tokens"], summary["layered"]["cap"],
                                          ", ".join(summary["layered"]["over_layers"]) or "total"))
             # #164 P2 D5: the dream's views and last consolidation (rule in contextbudget.views_problems)
-            views = contextbudget.views_from(_all(db, "memories"))
+            # P3 D5: view rows by SQL filter, selected IDs by primary key (no full memory scan)
+            views = contextbudget.views_from(contextbudget.view_rows(db), contextbudget.memory_lookup(db))
             consolidation = contextbudget.consolidation_from(_all(db, "works"))
             report["context_budget"].update(views=views, consolidation=consolidation)
             for problem in contextbudget.views_problems(views, consolidation, datetime.now(timezone.utc)):
                 add("warning", "context_budget_views", problem)
+            # #164 P3 D6: the overflow compaction's state, and one line when the last one was ineffective
+            from . import compaction
+            state = _compaction_state(db)
+            report["context_budget"]["compaction"] = compaction.status(state)
+            line = compaction.ineffective_line(state)
+            if line:
+                add("warning", "context_budget_compaction", line)
         except Exception as exc:  # noqa: BLE001 - the rest of the report still matters
             add("warning", "context_budget_unreadable", "context budget check failed: %s" % type(exc).__name__)
 

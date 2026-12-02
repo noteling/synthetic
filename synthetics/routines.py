@@ -12,9 +12,13 @@ import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-KINDS = ("hourly-check", "team-review", "dream")
+KINDS = ("hourly-check", "team-review", "dream", "compact")
 SEED_KINDS = KINDS  # P2: the dream guidance has shipped, so every kind is seedable
-DEFAULT_EVERY = {"hourly-check": 60, "team-review": 60, "dream": 1440}
+DEFAULT_EVERY = {"hourly-check": 60, "team-review": 60, "dream": 1440, "compact": 240}
+# #164 P3 D3: `compact` is dormant (waiting, no wake_at): it never fires on time. The store fires it after a
+# session when the working layer passes its high-water mark (synthetics/compaction.py); routine_rearm returns it to
+# dormant. Its every_minutes is shown only; the cooldown is context_budget.compaction.cooldown_hours.
+DORMANT_KINDS = ("compact",)
 MIN_EVERY = 5
 DEFAULT_DREAM_AT = "01:30"
 FOLD_IN_MINUTES = 15  # a waiting routine due within this window rides along in any session (routines_due)
@@ -39,7 +43,8 @@ def quarantine_key(work_id, cycle):
     return "routine-quarantine-%s-%s" % (work_id, cycle)
 
 
-LABELS = {"hourly-check": "hourly check", "team-review": "team review", "dream": "daily dream"}
+LABELS = {"hourly-check": "hourly check", "team-review": "team review", "dream": "daily dream",
+          "compact": "working-context compaction"}
 
 
 def quarantine_notice(kind, name):
@@ -87,6 +92,8 @@ def check_every(kind, minutes):
 def first_wake(kind, every, now=None, dream_at=DEFAULT_DREAM_AT):
     """Seed's initial wake: now+every, or for dream the next HH:MM UTC (default 01:30Z)."""
     now = now or now_utc()
+    if kind in DORMANT_KINDS:
+        return None
     if kind != "dream":
         return now + timedelta(minutes=every)
     if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", dream_at or ""):
@@ -257,6 +264,8 @@ def flags(works, now=None, running=False):
                             "detail": "fired at %s and no session has picked it up" % r.get("last_fired_at")})
             continue
         wake = work.get("wake_at")
+        if not wake and kind in DORMANT_KINDS:
+            continue  # P3 D3: dormant by design until the store fires it
         if not wake:
             out.append({"code": "routine_unarmed", "severity": "error", "work_id": wid, "kind": kind,
                         "detail": "waiting without a wake_at"})
