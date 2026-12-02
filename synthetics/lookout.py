@@ -583,6 +583,17 @@ def _home_block(member, people, authors, now):
                    "boundary)</span>: %d target%s: loopback %d, LAN %d, public %d.</p>" % (
                        "bad" if net["private"] else "muted", net["total"], "" if net["total"] == 1 else "s",
                        net["loopback"], net["private"], net["public"]))
+    budget = status.get("context_budget")
+    if isinstance(budget, dict):  # #164 P1: the newest session's context size (estimate), mode and over-cap layers
+        out.append("<p id='context-budget' class='%s'><b>Session context</b> <span class='muted'>(%s, R=%s; mode %s, "
+                   "shown %s)</span>: %s</p>" % (
+                       "bad" if _budget_bad(budget) else "muted", _v(budget.get("method")), _v(budget.get("R")),
+                       _v(budget.get("mode")), _v(budget.get("shown")),
+                       "; ".join("%s ~%s of %s est. tokens%s" % (
+                           view, _v(budget[view].get("est_tokens")), _v(budget[view].get("cap")),
+                           (" (over: %s)" % ", ".join(_v(x) for x in budget[view].get("over_layers") or []))
+                           if budget[view].get("over_layers") else "")
+                           for view in ("full", "layered") if isinstance(budget.get(view), dict))))
     relays = _relays(status, now)
     if relays:  # relay-answer G5: answers this employee owes back to an asker, and recently settled links
         lines = []
@@ -751,6 +762,17 @@ def _relays(status, now=None):
         age = max(0, int((now - at).total_seconds() // 60)) if at is not None else None
         rows.append(dict(item, age=age))
     return rows
+
+
+def _budget_bad(budget):
+    """#164 P1: the shown view is over its total cap, or enforce could not build the layered view. Measure mode
+    being over is expected before P2 and is not a problem."""
+    if not isinstance(budget, dict):
+        return False
+    shown = budget.get(budget.get("shown") == "layered" and "layered" or "full")
+    if budget.get("layered_error") and budget.get("mode") == "enforce":
+        return True
+    return budget.get("mode") == "enforce" and isinstance(shown, dict) and bool(shown.get("over"))
 
 
 def _relays_overdue(rows):
@@ -951,6 +973,8 @@ def problems(members, agents):
         net = _shell_net(m["status"])
         if net and net["private"]:  # #141 Q3: LAN only; loopback and public never appear here
             out.append(("%s's shell reached a LAN address today (seen in command text)." % name, href + "#shell-net"))
+        if _budget_bad(m["status"].get("context_budget")):  # #164 P1: enforce only
+            out.append(("%s's last session context was over its budget." % name, href + "#context-budget"))
         overdue = _relays_overdue(_relays(m["status"]))
         if overdue:  # relay-answer G5: same 4 h threshold as doctor's relay_owed warning
             out.append(("%s owes %d relayed answer%s for over 4 h (oldest %s)." % (

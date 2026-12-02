@@ -416,6 +416,27 @@ def diagnose(home, label=None, compare=None, key_files=(), launchd=_launchd_pid,
                 % (len(stalled), _hours(flag_hours), stalled[0]["id"], stalled[0]["to"],
                    stalled[0]["age_minutes"] // 60))
 
+        # #164 P1: context_budget runtime key (bad value → defaults, reported here) and the newest accounting
+        try:
+            from . import contextbudget
+            budget_config = contextbudget.load(home)
+            for problem in budget_config["problems"]:
+                add("warning", "context_budget_config", problem)
+            latest = next((r for r in reversed(_all(db, "runs")) if isinstance(r.get("context_budget"), dict)), None)
+            summary = contextbudget.status_summary(
+                dict(run=latest["id"], at=latest.get("started_at"), record=latest["context_budget"])) if latest else None
+            report["context_budget"] = dict(mode=budget_config["mode"], R=budget_config["R"],
+                                            total=budget_config["total"], caps=budget_config["caps"], latest=summary)
+            if summary and summary.get("layered_error") and summary.get("mode") == "enforce":
+                add("warning", "context_budget_fallback", "run %s: the layered view failed (%s), so the full "
+                    "snapshot was shown." % (summary["run"], summary["layered_error"]))
+            elif summary and summary.get("shown") == "layered" and (summary.get("layered") or {}).get("over"):
+                add("warning", "context_budget_over", "run %s: the layered view was ~%s est. tokens, over its %s "
+                    "cap (over: %s)." % (summary["run"], summary["layered"]["est_tokens"], summary["layered"]["cap"],
+                                         ", ".join(summary["layered"]["over_layers"]) or "total"))
+        except Exception as exc:  # noqa: BLE001 - the rest of the report still matters
+            add("warning", "context_budget_unreadable", "context budget check failed: %s" % type(exc).__name__)
+
         # Docket P1b (Q4): answered relay questions whose carried questions still await my reply
         owed = Store.relay_owed_from(_all(db, "messages"), _all(db, "questions"), now)
         report["outbox"]["relay_owed"] = len(owed)

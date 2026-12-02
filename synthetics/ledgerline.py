@@ -637,6 +637,8 @@ STREAM_ALLOWED = {
     "displayed": frozenset({"tool_use_id", "bytes", "sha256", "shape", "reported_chars", "reported_kb",
                             "saved_outside_home"}),
     "turn": frozenset({"text_blocks", "text_bytes"}),
+    # #164 P1: the first model call's prompt usage, integers only, for calibrating the context estimate (R).
+    "first_call": frozenset({"input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"}),
     # #98 D2: the api error fields (short names/ints) and, only for terminal_reason api_error, the provider's own
     # message bounded to 300 UTF-8 bytes. No other result text enters the stream.
     "result": frozenset({"subtype", "is_error", "num_turns", "total_cost_usd", "duration_ms", "usage",
@@ -853,6 +855,7 @@ class StreamReducer:
         self.handle = None
         self.errors = 0
         self.detached = False
+        self.first_call = False  # #164 P1: the first assistant message's usage was recorded
         self.lock = threading.Lock()  # E4-r2: the reader thread feeds while the worker may detach or close
         try:
             descriptor = os.open(str(self.path), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
@@ -898,6 +901,15 @@ class StreamReducer:
                    "tools": [t for t in (_name(t) for t in data.get("tools") or []) if t],
                    "mcp_servers": servers}
         elif kind == "assistant":
+            usage = (data.get("message") or {}).get("usage")
+            if not self.first_call and isinstance(usage, dict):
+                self.first_call = True
+                fact = {"kind": "first_call"}
+                for key in FIRST_CALL_KEYS:
+                    value = usage.get(key)
+                    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+                        fact[key] = value
+                yield fact
             blocks = (data.get("message") or {}).get("content") or []
             texts = [b.get("text") for b in blocks if isinstance(b, dict) and b.get("type") == "text"
                      and isinstance(b.get("text"), str)]
@@ -1014,6 +1026,18 @@ def stream_shell_net(home, run_id):
         if record and record.get("kind") == "shell_net" and record.get("class") in SHELL_NET_CLASSES:
             out.append({k: record.get(k) for k in ("tool_use_id", "tool", "host", "port", "class")})
     return out
+
+
+FIRST_CALL_KEYS = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
+
+
+def stream_first_call(home, run_id):
+    """#164 P1: {input_tokens, cache_creation_input_tokens, cache_read_input_tokens} of the run's first model call
+    from runs/<run>.stream.jsonl, or None (no stream, or no call recorded)."""
+    for _, _, record in _receipt_lines(Path(home) / "runs" / (run_id + STREAM_SUFFIX)) or ():
+        if record and record.get("kind") == "first_call":
+            return {k: record[k] for k in FIRST_CALL_KEYS if isinstance(record.get(k), int)}
+    return None
 
 
 def stream_displayed(home, run_id):

@@ -33,6 +33,13 @@ def _known_cost(value):
     return float(value)
 
 
+def _without_budget(run):
+    """#164 P1: a run record as snapshots show it: the context_budget accounting stays on the record only."""
+    if "context_budget" not in run:
+        return run
+    return {key: value for key, value in run.items() if key != "context_budget"}
+
+
 def timestamp(value=None):
     """Normalize a timezone-aware timestamp; reject ambiguous local clock values."""
     if value is None:
@@ -3874,12 +3881,41 @@ class Store:
     def run_get(self, id):
         return self._get("runs", id)
 
+    def run_context_budget(self, run_id, record):
+        """#164 P1: keep this run's context accounting (sizes, estimates, flags; no text) on its run record.
+        Left out of every snapshot's recent_runs, so measure mode never changes what a later session sees."""
+        with self._tx():
+            run = self._get("runs", run_id)
+            run["context_budget"] = record
+            return self._save("runs", run, "run.context_budget")
+
+    def _context_budget_first_call(self, run):
+        """#164 P1: the first model call's prompt tokens (integers, from the stream facts) beside the estimate, so
+        R can be calibrated. Never fails a run."""
+        if not isinstance(run.get("context_budget"), dict):
+            return
+        try:
+            usage = ledgerline.stream_first_call(self.home, run["id"])
+        except Exception:  # noqa: BLE001
+            usage = None
+        if usage:
+            run["context_budget"] = dict(run["context_budget"], first_call=usage)
+
+    def context_budget_latest(self):
+        """#164 P1: the newest run record that has context accounting, as {run, at, record}, or None."""
+        for run in reversed(self._all("runs")):
+            if isinstance(run.get("context_budget"), dict):
+                return dict(run=run["id"], at=run.get("started_at") or run.get("created_at"),
+                            record=run["context_budget"])
+        return None
+
     def run_finish(self, run_id, summary, cost=None):
         with self._tx():
             run = self._get("runs", run_id)
             if run["status"] != "running":
                 raise ValueError("Only an active run can finish.")
             run.update(status="finished", summary=summary, cost=cost, finished_at=timestamp())
+            self._context_budget_first_call(run)
             run["receipt_chain"] = self._receipt_chain(run_id)
             self._stream_chain(run, run_id)
             self._shell_net_audit(run_id)
@@ -4251,7 +4287,7 @@ class Store:
                     memory_count=active_count, memory_context_truncated=bool(hidden),
                     memory_index=memory_index, memory_index_truncated=index_truncated,
                     work=work, events=events, threads=threads, questions=questions,
-                    recent_runs=[self._failed_tools(r) for r in self.run_list(5)], usage=self.usage(day=as_of.astimezone(timezone.utc).strftime("%Y-%m-%d") if as_of else None, days=3),
+                    recent_runs=[self._failed_tools(_without_budget(r)) for r in self.run_list(5)], usage=self.usage(day=as_of.astimezone(timezone.utc).strftime("%Y-%m-%d") if as_of else None, days=3),
                     runtime=self.runtime_view(), outbox_stuck=self.outbox_stuck(now=as_of), relay_owed=self.relay_owed(now=as_of),
                     project_bindings=capture.binding_lines(self), project_capture=capture.capture_status(self), publish_failing=board.publish_failing(self),
                     project_uncovered=capture.uncovered_counts(self, capture.home_id(self)),
