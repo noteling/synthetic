@@ -71,8 +71,9 @@ on open published work, newest activity first; lines are current intents, then a
 with its pm- ID), index 1 000 (`memory_index`: one line per hidden memory), memory total 11 000; work 5 000 (every
 open work row stays with its status, waits, links and priority; description over 600 and note over 1 200 characters
 are cut, evidence becomes `evidence_count` + the newest 2 + `evidence_partial`; when the work layer is still over its cap, a second stage cuts every description and note to 200 characters and drops the evidence lists, keeping the counts, and a third leaves descriptions out and cuts notes to 120 characters; each stage is one `cuts` entry pointing to `work_get`), events 6 000 (current inputs are
-never dropped: a body over 8 KB is a head + `body_len` + `body_truncated` + `body_next`; threads keep their newest
-items), runs 1 500 (`summary` head + `summary_len` + event IDs), rest 1 500; total 24 000. The total is the rendered
+never dropped: a body over 8 KB is a head + `body_len` + `body_truncated` + `body_next`; when the inputs at 8 KB heads
+are over the events cap, one common head size is chosen, down to a 1 KB floor, so that all of them fit, and any body
+over it is cut the same way (#164 P3-fix); threads keep their newest items in what the inputs leave), runs 1 500 (`summary` head + `summary_len` + event IDs), rest 1 500; total 24 000. The total is the rendered
 message, so the reference envelope and JSON overhead count.
 
 `context_budget.cuts` lists every shortened field with the tool and arguments that read the rest (`memory_search`,
@@ -85,7 +86,10 @@ Telemetry: the stream reducer records the first model call's `input_tokens`, `ca
 `cache_read_input_tokens` (integers only, `first_call` fact); the run's `context_budget` keeps them beside the
 estimate, so R and the fixed CLI prefix can be fitted later. Status: `status.json` → `context_budget`, Lookout's
 details page `#context-budget`, doctor's `context_budget` report. Lookout's Problems line appears only in enforce mode,
-when the view shown was over its total or the layered view failed.
+when the view shown was over its total or the layered view failed. P3-fix: the run record keeps `events_fit` {inputs,
+cut, head_bytes, at_floor} and, when the layered view is over its total, `overflow_reason` in plain words: "N large
+inputs; heads at floor" when the inputs still don't fit at the floor, and the layers over their own cap, e.g. "work,
+rest over their share"; status.json, Lookout's Problems line and doctor's `context_budget_over` show it.
 
 Rollout and rollback: live homes stay on `measure` until the dream consolidation (P2) has merged and the gate below
 has passed; then `enforce` one home at a time. Rollback is `--set 'context_budget={"mode": "measure"}'` (or `off`) and a

@@ -466,8 +466,10 @@ def diagnose(home, label=None, compare=None, key_files=(), launchd=_launchd_pid,
                     "snapshot was shown." % (summary["run"], summary["layered_error"]))
             elif summary and summary.get("shown") == "layered" and (summary.get("layered") or {}).get("over"):
                 add("warning", "context_budget_over", "run %s: the layered view was ~%s est. tokens, over its %s "
-                    "cap (over: %s)." % (summary["run"], summary["layered"]["est_tokens"], summary["layered"]["cap"],
-                                         ", ".join(summary["layered"]["over_layers"]) or "total"))
+                    "cap (over: %s)%s." % (summary["run"], summary["layered"]["est_tokens"], summary["layered"]["cap"],
+                                           ", ".join(summary["layered"]["over_layers"]) or "total",
+                                           ("; " + summary["overflow_reason"]) if summary.get("overflow_reason")
+                                           else ""))
             # #164 P2 D5: the dream's views and last consolidation (rule in contextbudget.views_problems)
             # P3 D5: view rows by SQL filter, selected IDs by primary key (no full memory scan)
             views = contextbudget.views_from(contextbudget.view_rows(db), contextbudget.memory_lookup(db))

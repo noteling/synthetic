@@ -593,7 +593,8 @@ def _home_block(member, people, authors, now):
                            view, _v(budget[view].get("est_tokens")), _v(budget[view].get("cap")),
                            (" (over: %s)" % ", ".join(_v(x) for x in budget[view].get("over_layers") or []))
                            if budget[view].get("over_layers") else "")
-                           for view in ("full", "layered") if isinstance(budget.get(view), dict))))
+                           for view in ("full", "layered") if isinstance(budget.get(view), dict))
+                       + (" (%s)" % _v(budget["overflow_reason"]) if budget.get("overflow_reason") else "")))
         layers = _budget_views_line(budget)
         if layers:
             out.append(layers)
@@ -1031,7 +1032,9 @@ def problems(members, agents):
         if net and net["private"]:  # #141 Q3: LAN only; loopback and public never appear here
             out.append(("%s's shell reached a LAN address today (seen in command text)." % name, href + "#shell-net"))
         if _budget_bad(m["status"].get("context_budget")):  # #164 P1: enforce only
-            out.append(("%s's last session context was over its budget." % name, href + "#context-budget"))
+            reason = m["status"]["context_budget"].get("overflow_reason")  # #164 P3-fix D3
+            out.append(("%s's last session context was over its budget%s." % (
+                name, (": " + str(reason)) if reason else ""), href + "#context-budget"))
         compaction = _budget_compaction(m["status"].get("context_budget"))
         if compaction and compaction.get("ineffective"):  # #164 P3 D6: a compaction that did not help
             out.append(("%s: %s." % (name, str(compaction.get("ineffective_line") or "compaction did not help")),
