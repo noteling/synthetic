@@ -80,6 +80,22 @@ With Noteling 0.10.15, exit 3 (`status: "no_browser"`, unchanged) also says why:
 - `retried` (only when the retry happened): `{waited_s: 12, first: {reason, heldNow}}`, the first answer. The
   rest of the result is the second answer.
 
+A find can succeed with only hidden copies. Noteling's exit 0 means at least one match in the read, hidden
+included (Quill's ruling on noteling#219), so a hidden carousel copy of "Add to cart" passes while the real
+button lies outside a truncated read. Every find with hits (exit 0) therefore also has:
+- `visible_hits`: how many matches are on screen. It is Noteling's own count `find.visible` when that is a plain
+  integer from 0 to `count` (planned in Noteling, name not final; see Known limits); otherwise the hits whose
+  `visible` is true. With neither (no usable count, `hits` not a list) it is left out and nothing is flagged.
+- When `visible_hits` is 0: `status: "found_hidden_only"` and `ok: false`; `exit` stays 0 as Noteling said. The
+  sentence is "Noteling matched N copies of that name, but none is on screen (all hidden or off-screen), so don't
+  tell the human it's in view." ("1 copy" for one), followed by one of: the read stopped at Noteling's element
+  limit and the one on screen may be in the part not read (`page.truncated`); the page was still loading
+  (`page.loading`); or it may be further down the page, behind a closed menu, or a hidden carousel copy.
+
+For existing callers only finds with at least one hit and none visible change (`ok`/true → `found_hidden_only`/
+false). Exit codes, stored and status.json keys, and `screen_click_request` (which already refuses a hit that
+isn't visible) are unchanged.
+
 A hit's label can carry page words, because an "alike" hit names the control as the page does. Only known
 page-count fields are passed on; Noteling's page text (`text`, only with `--full`) and `contains` never are.
 
@@ -117,6 +133,7 @@ reports counts and doesn't fail.
 | `no_browser` (exit 3), no reason (Noteling ≤ 0.10.14) or `reason: no_browser_window` | There is no browser window with a page in front, so there is nothing to read. Don't retry until the human brings a browser page forward. |
 | `no_browser` (exit 3), `reason: page_not_read`, after the retry | A browser (BUNDLE) is open, but its page couldn't be read yet: a browser that was just opened or just switched on for reading can need several seconds to build it. Synthetics waited 12 s and tried once more. You may try one more glance a minute later; if that also fails, tell the human what you were trying to read. ("(BUNDLE)" is left out when Noteling gave none.) |
 | `no_permission` (exit 4) | Noteling has no Accessibility permission. Don't retry: tell your manager, who can ask the human to grant it. |
+| `found_hidden_only` (exit 0) | Noteling matched N copies of that name, but none is on screen (all hidden or off-screen), so don't tell the human it's in view. + why (element limit, loading, or further down / closed menu / hidden carousel copy). |
 | `partial` (exit 5) | The page was only partly read (still loading, or too large to walk). A later glance may see more. |
 
 Every refusal is a normal tool result with `ok: false` and is recorded like a successful glance.
@@ -136,7 +153,9 @@ checks these behaviours:
 - timeout cleanup;
 - exit 3's reason and the one spaced retry (`tests/test_glance_reason.py`), with fakes built like Noteling
   0.10.15's `HeadlessRead.report()` (`noteling_roles.exit3`, checked against a live 0.10.15 line), including that
-  the lock is free during the wait.
+  the lock is free during the wait;
+- hidden-only finds (`tests/test_glance_hidden.py`): `found_hidden_only`, `visible_hits`, the sentence and which
+  count wins.
 
 ## Known limits
 
@@ -152,6 +171,11 @@ checks these behaviours:
 - Belief, not checked: the Claude CLI's MCP tool-call timeout is well above the ~72 s worst case. Nothing in
   Synthetics' code or docs sets one (searched `synthetics/`, `docs/`, README for MCP_TOOL_TIMEOUT/tool_timeout).
 - The retry itself is untested live: no glance has run on Noteling 0.10.15 through Synthetics yet.
+- `find.visible` is the field name proposed on noteling#219 (issuecomment-7335161487) for Noteling's visible-hit
+  count; it isn't final or shipped. If Noteling ships another name, the per-hit fallback keeps working and the
+  name is a one-line change.
+- A truncated read that has some visible copy is reported `ok`, even when the copy the human sees wasn't read
+  (it lay past the element limit). Only `page.truncated` tells; nothing flags it.
 
 The live path needs a signed Noteling 0.10.5 and the human at an unlocked screen. It is the acceptance kit, not
 the unit suite.
