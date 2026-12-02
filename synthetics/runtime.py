@@ -25,7 +25,10 @@ METADATA = ("version", "written_by", "request_id", "written_at")
 # setting(). stream_output false restores the pre-E4 `--output-format json` session path exactly (Codex C1).
 OPTIONAL = {"stream_output": True, "runs_keep_days": 30.0, "runs_max_mb": 200.0,
             "brain": "claude", "codex": None, "brain_config": None, "brain_config_sha256": None,
-            "stuck_flag_hours": 24.0}
+            "stuck_flag_hours": 24.0, "context_budget": None}
+# #164 P1: context_budget = {mode, R, total, caps} (synthetics/contextbudget.py). Operator/delegated only. Accepted
+# here as any JSON value and judged leniently by contextbudget.parse: a bad value means defaults plus a doctor line,
+# never an invalid runtime config (Codex Q7).
 # #157 Q2: stuck_flag_hours = hours a message may wait on a routed channel before Lookout/doctor/snapshot flag it.
 # Operator/delegated only (never SELF_SERVICE), so an employee cannot silence its own flag.
 OPTIONAL_BOUNDS = {"runs_keep_days": (1.0, 3650.0), "runs_max_mb": (1.0, 100000.0), "stuck_flag_hours": (1.0, 720.0)}
@@ -66,6 +69,8 @@ def _optional(name, value):
     if name == "brain_config_sha256":
         if value is not None and (not isinstance(value, str) or not re.fullmatch(r"[a-f0-9]{64}", value)):
             raise ValueError("brain_config_sha256 must be null or a lowercase SHA256 fingerprint.")
+        return value
+    if name == "context_budget":
         return value
     if name == "stream_output":
         if not isinstance(value, bool):
@@ -336,6 +341,11 @@ def parse_assignments(pairs):
             if flag not in ("true", "false"):
                 raise ValueError("stream_output must be true or false.")
             settings[name] = flag == "true"
+        elif name == "context_budget":
+            try:
+                settings[name] = None if value.strip().lower() in ("", "none", "null") else json.loads(value)
+            except ValueError:
+                raise ValueError("context_budget must be JSON, e.g. {\"mode\": \"enforce\"}.")
         elif name in OPTIONAL_BOUNDS:
             try:
                 settings[name] = float(value)

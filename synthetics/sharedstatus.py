@@ -137,6 +137,11 @@ def build(store, paused=None, now=None):
         relays = [{k: item.get(k) for k in RELAY_KEYS} for item in store.relay_view(now)]
     except Exception:  # noqa: BLE001 - the rest of the export still matters
         relays = []
+    try:  # #164 P1: the newest session's context accounting (numbers and flags only)
+        from . import contextbudget
+        context_budget = contextbudget.status_summary(store.context_budget_latest())
+    except Exception:  # noqa: BLE001 - the rest of the export still matters
+        context_budget = None
     return dict(
         v=VERSION, employee=identity["id"], name=identity.get("name"), role=identity.get("role"),
         written_at=now.strftime("%Y-%m-%dT%H:%M:%S.%fZ"), pid=os.getpid(),
@@ -147,7 +152,7 @@ def build(store, paused=None, now=None):
                           items=[{k: item.get(k) for k in STUCK_KEYS} for item in stuck.get("items") or []],
                           problems=_problems(stuck.get("problems"))),
         glances=glances, clicks=clicks, routine_flags=routines.flags(store.work_list(), now, active is not None),
-        board_busy=board_busy, shell_net=shell_net, relays=relays)
+        board_busy=board_busy, shell_net=shell_net, relays=relays, context_budget=context_budget)
 
 
 def _problems(problems):

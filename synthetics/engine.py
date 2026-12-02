@@ -509,6 +509,20 @@ class Engine:
         except ValueError:
             pass  # Already queued under this key (content differed only in live spend).
 
+    def _context_budget(self, store, run_id, context):
+        """#164 P1: apply the home's context_budget mode (off | measure | enforce) and keep the accounting on the
+        run record. Never blocks a session: any failure leaves the full snapshot and is reported as an update."""
+        try:
+            from . import contextbudget
+            from .promptcontext import render_context
+            shown, record = contextbudget.prepare(store, context, lambda ctx: render_context(ctx, preamble=""))
+            if record is not None:
+                store.run_context_budget(run_id, record)
+            return shown
+        except Exception as exc:  # noqa: BLE001
+            self.on_update({"type": "context_budget_failed", "run_id": run_id, "error": type(exc).__name__})
+            return context
+
     def _retire_stop_notices(self, store, run_id):
         """#140 R4: a session starting means the worker serves again, so its own stop/pause notices that no adapter
         ever claimed are stale. Never blocks the session; a failure stays visible as an update."""
@@ -602,16 +616,17 @@ class Engine:
                     except Exception:  # noqa: BLE001 - best effort
                         pass
                 context = store.context(run_id=run["id"])
+                # Inputs that arrive after this snapshot belong to the next session.
+                events = run["events"]
+                context["events"] = events
+                context["pending_events"] = events
+                context["run"] = run
+                context["workspace"] = str(self.home / "workspace")
+                capabilities = getattr(self.brain, "capabilities", None)
+                if isinstance(capabilities, dict):
+                    context["executor"] = capabilities
+                context = self._context_budget(store, run["id"], context)  # #164 P1: off | measure | enforce
                 sharedstatus.write(store, paused=self._last_pause)  # VIS: session running
-            # Inputs that arrive after this snapshot belong to the next session.
-            events = run["events"]
-            context["events"] = events
-            context["pending_events"] = events
-            context["run"] = run
-            context["workspace"] = str(self.home / "workspace")
-            capabilities = getattr(self.brain, "capabilities", None)
-            if isinstance(capabilities, dict):
-                context["executor"] = capabilities
             self.on_update({"type": "started", "run_id": run["id"]})
             result = self._run_yieldable(run["id"], context, yielded)
             with Store(self.home) as store:
