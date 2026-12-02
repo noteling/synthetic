@@ -26,6 +26,12 @@ Exit 3 says why (Noteling 0.10.15, #181): ``reason`` is "no_browser_window" or "
 ``bundle`` and ``heldNow``. A page that wasn't read yet (a browser just opened, or its page tree just switched on) is
 tried once more after RETRY_WAIT seconds with the same arguments; the second answer is final. The glance lock is
 held per launch only, so it is free during the wait. ``glance.sleep`` is a seam for tests.
+
+A find can succeed (exit 0) with only hidden or off-screen copies: Noteling's exit 0 means "at least one match in
+the read, hidden included" (Quill, noteling#219). Every find with hits gets ``visible_hits``; when it is 0 the
+status is found_hidden_only with ok false (exit unchanged) and a sentence, so an employee doesn't tell the human
+a control is in view. ``visible_hits`` prefers Noteling's own count ``find.visible`` (planned, name not final) when
+it is a plain int within 0..count, else counts the hits whose ``visible`` is true.
 """
 from __future__ import annotations
 
@@ -99,6 +105,13 @@ SENTENCES = {
 NOT_READ = ("A browser%s is open, but its page couldn't be read yet: a browser that was just opened or just switched "
             "on for reading can need several seconds to build it.")
 RETRIED = " Synthetics waited %d s and tried once more."
+HIDDEN_ONLY = "found_hidden_only"
+HIDDEN = ("Noteling matched %s of that name, but none is on screen (all hidden or off-screen), so don't tell the "
+          "human it's in view.")
+HIDDEN_TRUNCATED = (" The read stopped at Noteling's element limit, so the page holds more than was read; the one on "
+                    "screen may be in the part not read.")
+HIDDEN_LOADING = " The page was still loading; a later glance may see more."
+HIDDEN_ELSE = " It may be further down the page, behind a closed menu, or a hidden carousel copy."
 TRY_LATER = (" You may try one more glance a minute later; if that also fails, tell the human what you were trying "
              "to read.")
 
@@ -107,6 +120,42 @@ def not_read_sentence(bundle=None, waited=None):
     """The page_not_read sentence: who acts next, never \"Don't retry\"."""
     return (NOT_READ % (" (%s)" % bundle if bundle else "") + (RETRIED % waited if waited is not None else "")
             + TRY_LATER)
+
+
+def hidden_sentence(copies, page=None):
+    """The found_hidden_only sentence: how many copies, none on screen, and why the one in view may be missing."""
+    page = page if isinstance(page, dict) else {}
+    if page.get("truncated") is True:
+        why = HIDDEN_TRUNCATED
+    elif page.get("loading") is True:
+        why = HIDDEN_LOADING
+    else:
+        why = HIDDEN_ELSE
+    return HIDDEN % ("1 copy" if copies == 1 else "%d copies" % copies) + why
+
+
+def _int(value):
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def visible_hits(found):
+    """(copies, visible) for a find with hits, else None. copies: Noteling's count (or the hits listed when count
+    is missing). visible: Noteling's ``find.visible`` when it is an int in 0..copies, else the hits whose
+    ``visible`` is true; None when hits isn't a list and Noteling gave no usable count (unknown: no flag)."""
+    if not isinstance(found, dict):
+        return None
+    hits = found.get("hits") if isinstance(found.get("hits"), list) else None
+    copies = _int(found.get("count"))
+    if copies is None and hits is not None:
+        copies = len(hits)
+    if not copies or copies < 1:
+        return None
+    count = _int(found.get("visible"))
+    if count is not None and 0 <= count <= copies:
+        return copies, count
+    if hits is None:
+        return copies, None
+    return copies, sum(1 for h in hits if isinstance(h, dict) and h.get("visible") is True)
 
 
 class GlanceError(Exception):
@@ -399,6 +448,11 @@ def answer(report):
         result["page"] = page
     if isinstance(report.get("find"), dict):
         result["find"] = report["find"]
+        seen = visible_hits(report["find"]) if code == 0 else None
+        if seen is not None and seen[1] is not None:
+            result["visible_hits"] = seen[1]
+            if seen[1] == 0:
+                result.update(ok=False, status=HIDDEN_ONLY, explanation=hidden_sentence(seen[0], report.get("page")))
     if code in SENTENCES:
         result["explanation"] = SENTENCES[code]
     if isinstance(report.get("error"), str):
@@ -478,7 +532,9 @@ TOOLS = [{
                    "has (counts, never its text) and, with find, whether a named control is there (exact or "
                    "alike match, unique, visible, enabled). A glance is recorded without labels or page words. "
                    "Browsers only. On no_permission or noteling_missing, tell your manager rather than retrying. A page "
-                   "that wasn't read yet (reason page_not_read) is tried once more after %d s; the result says so."
+                   "that wasn't read yet (reason page_not_read) is tried once more after %d s; the result says so. A find "
+                   "that matches only hidden or off-screen copies returns status found_hidden_only (ok false), not "
+                   "ok; visible_hits counts the copies on screen."
                    % RETRY_WAIT,
     "inputSchema": {"type": "object", "additionalProperties": False, "required": [], "properties": {
         "find": _text("A control's name as a person would say it, e.g. \"Add to cart\"."),
