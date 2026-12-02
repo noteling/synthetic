@@ -510,9 +510,10 @@ class Store:
         views, views_index, views_truncated = self._capped(rendered["views"], self.VIEWS_BYTES, referenced)
         # Only self-subject memories whose ID made it into the rendered self text (≤4 KB) leave memory_index;
         # the rest stay there, so a full self section never hides a memory (found in the N3 measurement).
+        listed = roster.self_index_ids(rendered["self"])  # #164 P2: index lines only, not IDs quoted in a gist
         self_index = [m for m in self._all("memories")
                       if m.get("subject") == identity["id"] and not m.get("superseded_by")
-                      and m["id"] in rendered["self"]]
+                      and m["id"] in listed]
         return {"self": rendered["self"], "people": people, "people_index": people_index,
                 "people_truncated": people_truncated, "views": views, "views_index": views_index,
                 "views_truncated": views_truncated, "views_stale": rendered["stale"],
@@ -652,8 +653,15 @@ class Store:
                 # always applies and the pin can't be dropped by an ordinary memory_put(replaces=...).
                 raise ValueError("%s %s is the dream's working context: only a dream session replaces it, with "
                                  "predicate %s." % (reserved, old["id"], reserved))
+            views = routines_mod().DREAM_VIEWS
+            if old and old.get("predicate") in views and predicate != old.get("predicate"):
+                # #164 P2 D1: the same pin for the dream's selection views.
+                raise ValueError("%s %s is a dream view: only a dream session replaces it, with predicate %s."
+                                 % (old.get("predicate"), old["id"], old.get("predicate")))
             if predicate == reserved:
                 self._check_working_context(subject, value, replaces, kind)
+            elif predicate in views:
+                self._check_dream_selection(predicate, subject, value, replaces, kind)
             same = (lambda x: x == subject or (canonical and roster.fold_alias(x) in self._person_aliases(canonical)))
             if old and (not same(old["subject"]) or old.get("superseded_by")):
                 raise ValueError("Replace an active memory about the same subject.")
@@ -700,6 +708,90 @@ class Store:
         if current and replaces != current["id"]:
             raise ValueError("%s %s is active: pass replaces=%s so only one stays active."
                              % (r.WORKING_CONTEXT, current["id"], current["id"]))
+
+    def dream_view(self, predicate, subject=None):
+        """#164 P2 D1: the active dream view `predicate` about `subject` (default: yourself), or None."""
+        subject = subject or self.identity()["id"]
+        found = [m for m in self._all("memories") if m.get("predicate") == predicate
+                 and m.get("subject") == subject and not m.get("superseded_by")]
+        return found[-1] if found else None
+
+    def dream_views(self):
+        """#164 P2 D5: every active dream view of this home, oldest first."""
+        views = routines_mod().DREAM_VIEWS
+        return [m for m in self._all("memories") if m.get("predicate") in views and not m.get("superseded_by")]
+
+    def _check_dream_selection(self, predicate, subject, value, replaces, kind):
+        """#164 P2 D1 (Codex Q1/Q3): long_term_selection / project_digest are ID selections written only by the
+        employee's own dream session. Refused at write when an ID is unknown, inactive, foreign, a dream view,
+        duplicated, too many, or when the rendered selection is over its room; the old view then stays active."""
+        r = routines_mod()
+        if self.run_id is None:
+            raise ValueError("%s is written only by the employee's own dream session (memory_put with replaces), "
+                             "never from the CLI or another home." % predicate)
+        moment = r.parse(timestamp())
+        if not any(w["routine"]["kind"] == "dream" and r.due_state(w, moment) for w in self._routines()):
+            raise ValueError("%s is written by a dream session: this session has no dream routine in "
+                             "routines_due." % predicate)
+        if kind not in r.SELECTION_KINDS:
+            raise ValueError("%s is a judgement of what matters: kind must be %s, not %s."
+                             % (predicate, " or ".join(r.SELECTION_KINDS), kind))
+        me = self.identity()["id"]
+        if predicate == r.LONG_TERM_SELECTION and subject != me:
+            raise ValueError("%s is about yourself: use your own identity ID as subject." % predicate)
+        try:
+            parsed = json.loads(value) if isinstance(value, str) else None
+        except ValueError:
+            parsed = None
+        ids = parsed.get("ids") if isinstance(parsed, dict) else None
+        if (not isinstance(ids, list) or set(parsed) != {"ids"}
+                or not all(isinstance(i, str) and i for i in ids)):
+            raise ValueError('%s value is JSON {"ids": [...]} with ID strings only, in importance order.' % predicate)
+        if len(ids) > r.SELECTION_MAX_IDS:
+            raise ValueError("%s holds at most %d IDs; this one has %d. Keep the most important."
+                             % (predicate, r.SELECTION_MAX_IDS, len(ids)))
+        if len(set(ids)) != len(ids):
+            raise ValueError("%s lists an ID twice." % predicate)
+        from . import contextbudget
+        if predicate == r.LONG_TERM_SELECTION:
+            for memory_id in ids:
+                memory = self._find("memories", memory_id)
+                if memory is None:
+                    raise ValueError("%s: %s is not one of your memories." % (predicate, memory_id))
+                if memory.get("superseded_by"):
+                    raise ValueError("%s: %s is superseded by %s; select the active memory."
+                                     % (predicate, memory_id, memory["superseded_by"]))
+                if memory.get("predicate") in r.DREAM_VIEWS:
+                    raise ValueError("%s: %s is a dream view, not a memory to select." % (predicate, memory_id))
+        else:
+            from . import board, capture
+            reader = capture.home_id(self)
+            try:
+                with board._default_opener(self)(subject) as ps:
+                    readable = ps.may_read(reader)
+                    records = (ps.state() or {}).get("records") or {} if readable else {}
+            except Exception:  # noqa: BLE001 - an unknown project is refused below
+                readable, records = False, {}
+            if not readable:
+                raise ValueError("%s: subject must be a project you can read now; %s is not." % (predicate, subject))
+            for record_id in ids:
+                record = records.get(record_id)
+                if record is None:
+                    raise ValueError("%s: %s is not a record of project %s." % (predicate, record_id, subject))
+                if not contextbudget.digest_ok(record):
+                    raise ValueError("%s: %s is %s; select current intents and accepted or proposed lessons."
+                                     % (predicate, record_id, record.get("status")))
+        needed, room = contextbudget.selection_room(self, predicate, subject, ids)
+        if needed > room:
+            raise ValueError("%s is over its room: about %d est. tokens rendered, %d left (the old view stays "
+                             "active). Trim it and write again." % (predicate, needed, room))
+        current = self.dream_view(predicate, subject)
+        if replaces and not current:
+            raise ValueError("%s replaces only the active %s; there is none, so leave replaces out."
+                             % (predicate, predicate))
+        if current and replaces != current["id"]:
+            raise ValueError("%s %s is active: pass replaces=%s so only one stays active."
+                             % (predicate, current["id"], current["id"]))
 
     @staticmethod
     def _since_cursor(cursor, tag):
@@ -3281,7 +3373,7 @@ class Store:
                      covered_through=w["routine"].get("covered_through")) for w in works]
         return {"routines": rows, "flags": routines.flags(works, moment, running), "route": self.routine_route()}
 
-    def routine_rearm(self, work_id, review, cycle=None, covered_through=None, omissions=None):
+    def routine_rearm(self, work_id, review, cycle=None, covered_through=None, omissions=None, current=None):
         """The only proof of a routine review (C2): stores the review and re-arms at the next anchor target in one
         transaction. Accepted only while routines_due lists the routine (fired, quarantined or due within 15 min).
         Dream: covered_through T needs previous covered_through <= T <= this run's start (the evidence cutoff, E1)
@@ -3296,6 +3388,11 @@ class Store:
             raise ValueError("review is at most %d characters: goals, blockers and next steps checked, or "
                              "\"no change\" and why." % routines.REVIEW_MAX)
         omitted = routines.check_omissions(omissions)
+        if current is not None:
+            if not isinstance(current, dict) or set(current) - {"through", "omissions"} or "through" not in current:
+                raise ValueError("current is {through, omissions?}: how far this dream read today's material (since "
+                                 "routines_due current_from) and what of it was not read.")
+            current_omitted = routines.check_omissions(current.get("omissions"))
         with self._tx():
             work = self._get("works", work_id)
             routine = work.get("routine")
@@ -3346,6 +3443,22 @@ class Store:
                     routine["covered_through"] = through
                 routine["coverage"] = dict(run=self.run_id, at=stamp, cutoff=cutoff, through=through,
                                            advanced=covered_through is not None, omissions=omitted)
+            if current is not None:
+                # #164 P2 D3 (Codex Q5): today's material, recorded apart from the contiguous history checkpoint;
+                # covered_through is never moved by it.
+                if routine["kind"] != "dream":
+                    raise ValueError("current belongs to the dream routine only.")
+                cutoff = run["started_at"]
+                start = routines.current_from(routine)
+                through = timestamp(current["through"])
+                if through > cutoff:
+                    raise ValueError("current.through %s is after this run's evidence cutoff %s (its start)."
+                                     % (through, cutoff))
+                if start and through < start:
+                    raise ValueError("current.through %s is before current_from %s (the previous dream's cutoff)."
+                                     % (through, start))
+                routine["current"] = dict(run=self.run_id, at=stamp, cutoff=cutoff, through=through,
+                                          omissions=current_omitted, **{"from": start})
             wake = timestamp(routines.rearm_target(routine, moment))
             routine.update(anchor_at=wake, last_rearmed_at=stamp, rearmed_by_run=self.run_id, quarantine=None,
                            last_review=dict(run=self.run_id, at=stamp, state=state, text=review))
@@ -3436,7 +3549,13 @@ class Store:
                 item.update(quarantine=r["quarantine"], failures=len(r.get("failures") or []))
             if r["kind"] == "dream":
                 item.update(covered_through=r.get("covered_through"),
-                            evidence_cutoff=(run or {}).get("started_at") or timestamp(moment))
+                            evidence_cutoff=(run or {}).get("started_at") or timestamp(moment),
+                            current_from=routines.current_from(r))
+                try:  # #164 P2 D4: the layers' state for the dream's "refresh the layers" step, bounded
+                    from . import contextbudget
+                    item["layers"] = contextbudget.dream_layers(self)
+                except Exception as exc:  # noqa: BLE001 - never blocks the dream
+                    item["layers"] = {"error": type(exc).__name__}
             out.append(item)
         return out
 
@@ -3887,6 +4006,7 @@ class Store:
         with self._tx():
             run = self._get("runs", run_id)
             run["context_budget"] = record
+            self._context_budget_latest_save(run)
             return self._save("runs", run, "run.context_budget")
 
     def _context_budget_first_call(self, run):
@@ -3900,10 +4020,34 @@ class Store:
             usage = None
         if usage:
             run["context_budget"] = dict(run["context_budget"], first_call=usage)
+            self._context_budget_latest_save(run)
+
+    CONTEXT_BUDGET_LATEST_KEY = "context_budget_latest"
+    CONTEXT_BUDGET_SCAN_RUNS = 50  # P2 D7: fallback scan bound for homes written before the meta key
+
+    def _context_budget_latest_save(self, run):
+        """P2 D7 (Codex P1 review): keep the newest accounting in one meta row, so status writes (every MCP call)
+        never scan every run. Called inside the caller's transaction."""
+        latest = dict(run=run["id"], at=run.get("started_at") or run.get("created_at"), record=run["context_budget"])
+        self.db.execute("CREATE TABLE IF NOT EXISTS capture_meta (k TEXT PRIMARY KEY, v TEXT NOT NULL)")
+        self.db.execute("INSERT INTO capture_meta(k,v) VALUES (?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v",
+                        (self.CONTEXT_BUDGET_LATEST_KEY, _json(latest)))
 
     def context_budget_latest(self):
-        """#164 P1: the newest run record that has context accounting, as {run, at, record}, or None."""
-        for run in reversed(self._all("runs")):
+        """#164 P1: the newest run record that has context accounting, as {run, at, record}, or None. P2 D7: read
+        from the meta row; a home without it scans only the newest CONTEXT_BUDGET_SCAN_RUNS runs."""
+        self.db.execute("CREATE TABLE IF NOT EXISTS capture_meta (k TEXT PRIMARY KEY, v TEXT NOT NULL)")
+        row = self.db.execute("SELECT v FROM capture_meta WHERE k=?", (self.CONTEXT_BUDGET_LATEST_KEY,)).fetchone()
+        if row is not None:
+            try:
+                latest = json.loads(row["v"])
+            except ValueError:
+                latest = None
+            if isinstance(latest, dict) and isinstance(latest.get("record"), dict):
+                return latest
+        rows = self.db.execute("SELECT data FROM runs ORDER BY rowid DESC LIMIT ?", (self.CONTEXT_BUDGET_SCAN_RUNS,))
+        for row in rows:
+            run = json.loads(row["data"])
             if isinstance(run.get("context_budget"), dict):
                 return dict(run=run["id"], at=run.get("started_at") or run.get("created_at"),
                             record=run["context_budget"])

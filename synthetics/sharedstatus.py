@@ -142,6 +142,14 @@ def build(store, paused=None, now=None):
         context_budget = contextbudget.status_summary(store.context_budget_latest())
     except Exception:  # noqa: BLE001 - the rest of the export still matters
         context_budget = None
+    try:  # #164 P2 D5: the dream's views (IDs and counts) and its last consolidation
+        from . import contextbudget
+        views = contextbudget.views_status(store)
+        consolidation = contextbudget.consolidation_from(store._routines())
+        if context_budget is not None or consolidation or any(views.values()):
+            context_budget = dict(context_budget or {}, views=views, consolidation=consolidation)
+    except Exception:  # noqa: BLE001
+        pass
     return dict(
         v=VERSION, employee=identity["id"], name=identity.get("name"), role=identity.get("role"),
         written_at=now.strftime("%Y-%m-%dT%H:%M:%S.%fZ"), pid=os.getpid(),

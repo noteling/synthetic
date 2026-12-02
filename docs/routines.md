@@ -226,7 +226,7 @@ only when:
 - T ≤ the earliest `from` among the omissions (it never passes unread material).
 
 Each omission needs a reason (truncated, capped, tool limit, or a `since=` search that didn't reach the
-cutoff). The store records `coverage {run, at, cutoff, through, advanced, omissions}`. Leaving out T keeps the
+cutoff). The store records `coverage {run, at, cutoff, through, advanced, omissions}`. #164 P2: an optional `current={through, omissions?}` records today's material apart, as `current {run, at, from, through, cutoff, omissions}` (from = the previous dream's cutoff, shown as routines_due `current_from`; from ≤ through ≤ this run's start); it never moves `covered_through`. The dream's routines_due item also carries `layers` (at most 2 KB) for its "refresh the layers" step; see docs/prompt-context.md, Dream consolidation. Leaving out T keeps the
 checkpoint where it is, as does a failed or interrupted dream, which is also quarantined. A since= search or
 reaching a tool limit alone never justifies advancing it: the store can't see what was read, so that rule
 lives in the guidance and in the `from` bound.

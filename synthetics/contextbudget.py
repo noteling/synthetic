@@ -34,6 +34,9 @@ RUN_SUMMARY_CHARS = 300
 MAX_PROJECTS = 3  # Codex Q6
 PROJECT_LINE_CHARS = 240
 INDEX_PREDICATE_CHARS = 90
+TASK_USE_DAYS = 14  # P2 D2 (Codex Q4): task use = distinct non-dream runs whose lookups returned the ID
+TASK_USE_MAX_RUNS = 300
+RETURNED_IDS_MAX = 50
 CAP_BOUNDS = (100, 200000)
 R_BOUNDS = (1.0, 8.0)
 
@@ -200,10 +203,13 @@ def layered(store, full, config):
         shown_ids.add(working.get("id"))
     room = caps["working"] * r - _size(working)
     since, since_more = [], 0
+    # P2 D1: the dream's selection renders in long_term with its flags, so since_dream leaves those IDs to it.
+    selected, views_state = _selected_memories(store, full)
+    selected_ids = {item["id"] for item in selected}
     for memory in _active_newest(store):
         if since_at is not None and str(memory.get("created_at", "")) <= since_at:
             break
-        if memory["id"] in shown_ids:
+        if memory["id"] in shown_ids or _is_view(memory) or memory["id"] in selected_ids:
             continue
         item = _memory_full(memory)
         cost = _size(item) + 4
@@ -221,15 +227,26 @@ def layered(store, full, config):
         cuts.append(_cut("since_dream", "%d newer memories left out" % since_more,
                          "memory_search", {"since": since_at or "", "limit": 50}))
 
-    # Long-term: self/people/views as rendered today, then procedures and preferences newest first.
+    # Long-term: self/people/views as rendered today, then the dream's long_term_selection in its order (P2 D1),
+    # then procedures and preferences newest first in any room left.
     fixed = sum(_size(full.get(key)) for key in MEMORY_KEYS["long_term"] if key in full and key != "long_term")
     room = caps["long_term"] * r - fixed
     long_term, lt_more = [], 0
     in_self = _self_ids(full)
+    for item in selected:
+        if item["id"] in shown_ids or item["id"] in in_self:
+            continue
+        cost = _size(item) + 4
+        if room - cost < 0:
+            lt_more += 1
+            continue
+        long_term.append(item)
+        shown_ids.add(item["id"])
+        room -= cost
     for memory in _active_newest(store):
         if memory.get("kind") not in ("procedure", "preference") or memory["id"] in shown_ids:
             continue
-        if memory["id"] in in_self:
+        if memory["id"] in in_self or _is_view(memory):
             continue
         item = _memory_full(memory)
         cost = _size(item) + 4
@@ -247,16 +264,24 @@ def layered(store, full, config):
         cuts.append(_cut("long_term", "%d procedures/preferences left out" % lt_more,
                          "memory_search", {"query": "procedure"}))
 
-    # Project knowledge: a deterministic digest per relevant readable project (max 3).
-    view["project_knowledge"], project_cuts = _project_digests(store, full, caps["project"] * r)
+    # Project knowledge: per relevant readable project (max 3), the dream's project_digest IDs looked up in the
+    # current fold (P2 D1), then the deterministic digest in any room left.
+    view["project_knowledge"], project_cuts = _project_digests(store, full, caps["project"] * r, views_state)
     cuts.extend(project_cuts)
 
-    # Retrieval index: compact one-line pointers to active memories not shown, newest first.
+    # Retrieval index: compact one-line pointers to active memories not shown, ranked by task use (P2 D2: distinct
+    # non-dream runs whose lookups returned the ID; display never counts), then newest first.
     index, index_more = [], 0
     room = caps["index"] * r
     hidden = 0
-    for memory in _active_newest(store):
-        if memory["id"] in shown_ids or memory["id"] in in_self:
+    try:
+        use = task_use(store)
+    except Exception:  # noqa: BLE001 - a broken receipt file never blocks a session
+        use = {}
+    newest = _active_newest(store)
+    order = {memory["id"]: n for n, memory in enumerate(newest)}
+    for memory in sorted(newest, key=lambda m: (-use.get(m["id"], 0), order[m["id"]])):
+        if memory["id"] in shown_ids or memory["id"] in in_self or _is_view(memory):
             continue
         hidden += 1
         line = "%s %s %s: %s" % (memory["id"], str(memory.get("created_at", ""))[:10], memory.get("kind"),
@@ -350,6 +375,8 @@ def layered(store, full, config):
                 cuts.append(_cut("threads", "thread %s: newest %d of %d items shown" % (name, len(kept), len(items)),
                                  "thread_history", {"thread": name, "limit": 50}))
         view["threads"] = bounded
+    if views_state["stale"] or views_state["errors"] or views_state["replaced"]:
+        view["dream_views"] = {key: views_state[key] for key in ("stale", "replaced", "errors") if views_state[key]}
     return view, cuts
 
 
@@ -369,11 +396,8 @@ def _identity_id(full):
 
 def _self_ids(full):
     """IDs of self-subject memories already listed (ID + gist) inside the rendered `self` file."""
-    text = full.get("self")
-    if not isinstance(text, str):
-        return set()
-    import re
-    return set(re.findall(r"memory-[0-9a-f]{32}", text))
+    from . import roster
+    return roster.self_index_ids(full.get("self"))
 
 
 def _active_newest(store):
@@ -436,8 +460,9 @@ def relevant_projects(store, full, me):
     return ordered[:MAX_PROJECTS]
 
 
-def _project_digests(store, full, room_bytes):
+def _project_digests(store, full, room_bytes, views_state=None):
     from . import board, capture
+    views_state = views_state if views_state is not None else _views_state()
     cuts = []
     me = capture.home_id(store)
     try:
@@ -457,7 +482,9 @@ def _project_digests(store, full, room_bytes):
                 state = ps.state()
         except Exception:  # noqa: BLE001
             continue
-        lines = _digest_lines(state)
+        picked = _digest_selected(store, name, state, views_state)
+        picked_ids = {line.split(" ", 1)[0] for line in picked}
+        lines = picked + [line for line in _digest_lines(state) if line.split(" ", 1)[0] not in picked_ids]
         kept, used = [], _size({"project": name, "lines": [], "more": 0}) + 40
         for line in lines:
             cost = len(json.dumps(line, ensure_ascii=False).encode("utf-8")) + 6
@@ -473,17 +500,295 @@ def _project_digests(store, full, room_bytes):
     return out, cuts
 
 
+DIGEST_ORDER = (("intent", "current"), ("lesson", "accepted"), ("lesson", "proposed"))
+
+
+def digest_ok(record):
+    """A project record a digest may show: a current intent, an accepted or proposed lesson."""
+    return isinstance(record, dict) and (record.get("kind"), record.get("status")) in DIGEST_ORDER
+
+
+def _digest_line(rec):
+    title = " ".join(str(rec.get("title") or rec.get("statement") or "").split())
+    return "%s %s %s: %s" % (rec.get("id"), rec.get("kind"), rec.get("status"), _clip(title, PROJECT_LINE_CHARS))
+
+
 def _digest_lines(state):
     records = (state or {}).get("records") or {}
-    order = (("intent", "current"), ("lesson", "accepted"), ("lesson", "proposed"))
     lines = []
-    for kind, status in order:
+    for kind, status in DIGEST_ORDER:
         chosen = sorted((rec for rec in records.values() if rec.get("kind") == kind and rec.get("status") == status),
                         key=lambda rec: rec.get("seq", 0), reverse=True)
         for rec in chosen:
-            title = " ".join(str(rec.get("title") or rec.get("statement") or "").split())
-            lines.append("%s %s %s: %s" % (rec.get("id"), kind, status, _clip(title, PROJECT_LINE_CHARS)))
+            lines.append(_digest_line(rec))
     return lines
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# #164 P2: the dream's selection views, rendered verbatim (D1); task use (D2).
+
+def _views_state():
+    return {"stale": [], "replaced": [], "errors": []}
+
+
+def _is_view(memory):
+    from . import routines
+    return memory.get("predicate") in routines.DREAM_VIEWS
+
+
+def _view_ids(memory, views_state):
+    """The ID list of a stored selection view, or [] with the view flagged view_error when malformed (D6)."""
+    if memory is None:
+        return []
+    try:
+        parsed = json.loads(memory.get("value"))
+        ids = parsed.get("ids") if isinstance(parsed, dict) else None
+        if isinstance(ids, list) and all(isinstance(i, str) for i in ids):
+            return ids
+    except (TypeError, ValueError):
+        pass
+    views_state["errors"].append({"view": memory.get("id"), "error": "view_error"})
+    return []
+
+
+def _selected_memories(store, full):
+    """The long_term_selection's memories in order. A selected memory superseded since the dream shows as its
+    active replacement (followed to the end), flagged replaced_since_selection; a gone ID is skipped as stale."""
+    from . import routines
+    views_state = _views_state()
+    me = _identity_id(full)
+    view = store.dream_view(routines.LONG_TERM_SELECTION, me) if me else None
+    out, seen = [], set()
+    for memory_id in _view_ids(view, views_state):
+        memory = store._find("memories", memory_id)
+        hops = 0
+        while memory is not None and memory.get("superseded_by") and hops < 50:
+            memory = store._find("memories", memory["superseded_by"])
+            hops += 1
+        if memory is None or memory.get("superseded_by") or _is_view(memory):
+            views_state["stale"].append(memory_id)
+            continue
+        if memory["id"] in seen:
+            continue
+        seen.add(memory["id"])
+        item = _memory_full(memory)
+        item["selected"] = True
+        if memory["id"] != memory_id:
+            item["replaced_since_selection"] = memory_id
+            views_state["replaced"].append(memory_id)
+        out.append(item)
+    return out, views_state
+
+
+def _digest_selected(store, project, state, views_state):
+    """The project_digest's records, looked up in the current fold now (the caller already checked may_read now);
+    withdrawn/superseded or unknown IDs are skipped and counted as stale."""
+    from . import routines
+    view = store.dream_view(routines.PROJECT_DIGEST, project)
+    records = (state or {}).get("records") or {}
+    lines = []
+    for record_id in _view_ids(view, views_state):
+        rec = records.get(record_id)
+        if not digest_ok(rec):
+            views_state["stale"].append(record_id)
+            continue
+        lines.append(_digest_line(rec))
+    return lines
+
+
+def selection_room(store, predicate, subject, ids):
+    """(needed, room) in est. tokens for a selection about to be written, under the home's caps now. Rendering
+    re-checks, since self/people/views change after the dream."""
+    from . import routines
+    config = load(store.home)
+    r, caps = config["R"], config["caps"]
+    if predicate == routines.LONG_TERM_SELECTION:
+        identity = store.identity()
+        sections = store._roster_sections(identity, [], store.work_list("open"), store.question_list("open"))
+        sections.pop("_self_index", None)
+        fixed = sum(_size(sections.get(key)) for key in MEMORY_KEYS["long_term"] if key in sections)
+        items = []
+        for memory_id in ids:
+            memory = store._find("memories", memory_id)
+            if memory is not None:
+                items.append(dict(_memory_full(memory), selected=True))
+        needed = _size(items) + 4 * len(items)
+        return estimate(needed, r), max(0, int(caps["long_term"] - estimate(fixed, r)))
+    from . import board, capture
+    with board._default_opener(store)(subject) as ps:
+        records = (ps.state() or {}).get("records") or {}
+    lines = [_digest_line(records[i]) for i in ids if i in records]
+    needed = sum(len(json.dumps(line, ensure_ascii=False).encode("utf-8")) + 6 for line in lines) + 80
+    return estimate(needed, r), int(caps["project"] / MAX_PROJECTS)
+
+
+def returned_ids(name, value):
+    """P2 D2 (Codex Q4/Q9): the IDs a lookup returned, in result order, capped. memory_search → memory IDs (a query
+    that is a full memory ID counts like any hit); project_memory_search/get → pm- record IDs. Never values."""
+    if name == "memory_search":
+        prefix, key = "memory-", "memory_ids"
+    elif name in ("project_memory_search", "project_memory_get"):
+        prefix, key = "pm-", "record_ids"
+    else:
+        return None
+    found = []
+
+    def walk(node, depth):
+        if len(found) >= RETURNED_IDS_MAX or depth > 6:
+            return
+        if isinstance(node, dict):
+            ident = node.get("id")
+            if isinstance(ident, str) and ident.startswith(prefix) and ident not in found:
+                found.append(ident)
+            for child in node.values():
+                if isinstance(child, (dict, list)):
+                    walk(child, depth + 1)
+        elif isinstance(node, list):
+            for child in node:
+                walk(child, depth + 1)
+
+    walk(value, 0)
+    return {key: found[:RETURNED_IDS_MAX]}
+
+
+def task_use(store, days=TASK_USE_DAYS, max_runs=TASK_USE_MAX_RUNS, now=None):
+    """Per ID, the number of distinct non-dream runs whose receipts returned it, over the newest ``max_runs``
+    receipt files of the last ``days`` days. A dream run (it re-armed the dream routine or wrote a dream view) is
+    left out, and so is anything only displayed in a snapshot. Belief, untested: a hit is not proof of help."""
+    import os
+    import time
+    from . import routines
+    folder = store.home / "runs"
+    if not folder.is_dir():
+        return {}
+    cutoff = (now if now is not None else time.time()) - days * 86400
+    files = []
+    for entry in os.scandir(str(folder)):
+        if entry.name.endswith(".mcp.jsonl"):
+            try:
+                mtime = entry.stat().st_mtime
+            except OSError:
+                continue
+            if mtime >= cutoff:
+                files.append((mtime, entry.path))
+    files.sort(reverse=True)
+    dream_ids = {w["id"] for w in store._routines() if w["routine"]["kind"] == "dream"}
+    counts = {}
+    for _mtime, path in files[:max_runs]:
+        ids, dream = set(), False
+        try:
+            with open(path, encoding="utf-8") as handle:
+                for line in handle:
+                    try:
+                        rec = json.loads(line)
+                    except ValueError:
+                        continue
+                    args = rec.get("arguments") if isinstance(rec.get("arguments"), dict) else {}
+                    if rec.get("tool") == "routine_rearm" and args.get("id") in dream_ids:
+                        dream = True
+                    if rec.get("tool") == "memory_put" and args.get("predicate") in routines.DREAM_VIEWS:
+                        dream = True
+                    got = rec.get("returned_ids")
+                    if rec.get("success") and isinstance(got, dict):
+                        for key in ("memory_ids", "record_ids"):
+                            if isinstance(got.get(key), list):
+                                ids.update(i for i in got[key] if isinstance(i, str))
+        except OSError:
+            continue
+        if dream:
+            continue
+        for ident in ids:
+            counts[ident] = counts.get(ident, 0) + 1
+    return counts
+
+
+def views_status(store):
+    """P2 D5: the dream views for status.json, IDs and counts only."""
+    return views_from(store._all("memories"))
+
+
+def views_from(memories):
+    """P2 D5 over a list of memory records (doctor reads the database directly): the active dream views with
+    their time, ID count, stale (gone) and replaced (superseded since the selection) counts."""
+    from . import routines
+    by_id = {m.get("id"): m for m in memories}
+    out = {"working_context": None, "long_term_selection": None, "project_digests": []}
+    for memory in memories:
+        predicate = memory.get("predicate")
+        if predicate not in routines.DREAM_VIEWS or memory.get("superseded_by"):
+            continue
+        if predicate == routines.WORKING_CONTEXT:
+            out["working_context"] = {"id": memory["id"], "at": memory.get("created_at")}
+            continue
+        state = _views_state()
+        ids = _view_ids(memory, state)
+        row = {"id": memory["id"], "at": memory.get("created_at"), "n": len(ids), "error": bool(state["errors"])}
+        if predicate == routines.LONG_TERM_SELECTION:
+            stale = replaced = 0
+            for memory_id in ids:
+                found = by_id.get(memory_id)
+                if found is None:
+                    stale += 1
+                elif found.get("superseded_by"):
+                    replaced += 1
+            row["stale"], row["replaced"] = stale, replaced
+            out["long_term_selection"] = row
+        else:
+            row["project"] = memory.get("subject")
+            out["project_digests"].append(row)
+    return out
+
+
+CONSOLIDATION_STALE_HOURS = 48  # Codex flag c: doctor warns when an armed dream has not consolidated for 48 h
+
+
+def consolidation_from(works):
+    """P2 D5: the newest consolidation = the dream routine's last re-arm, which every dream makes, a no-change one
+    included (so a quiet home never warns). Returns {armed, run, at, current, covered_through, omissions} or None
+    when the home has no dream routine."""
+    for work in works:
+        routine = work.get("routine")
+        if not isinstance(routine, dict) or routine.get("kind") != "dream":
+            continue
+        current = routine.get("current") if isinstance(routine.get("current"), dict) else None
+        coverage = routine.get("coverage") if isinstance(routine.get("coverage"), dict) else {}
+        return {"armed": work.get("status") not in ("done", "cancelled"),
+                "run": routine.get("rearmed_by_run"), "at": routine.get("last_rearmed_at"),
+                "current": ({"from": current.get("from"), "through": current.get("through"),
+                             "omissions": len(current.get("omissions") or [])} if current else None),
+                "covered_through": routine.get("covered_through"),
+                "omissions": len(coverage.get("omissions") or [])}
+    return None
+
+
+def views_problems(views, consolidation, now):
+    """P2 D5 doctor rule, exactly: only while a dream routine is armed, warn when (1) its last consolidation (the
+    dream's re-arm) is older than CONSOLIDATION_STALE_HOURS or missing, or (2) a selection view names a gone ID
+    (stale) or is malformed (error). A replaced ID is not a problem: it renders as its replacement."""
+    from datetime import datetime, timezone
+    problems = []
+    if not consolidation or not consolidation.get("armed"):
+        return problems
+    at = consolidation.get("at")
+    if not at:
+        problems.append("the dream has not consolidated yet")
+    else:
+        try:
+            moment = datetime.fromisoformat(str(at).replace("Z", "+00:00"))
+            hours = (now - moment).total_seconds() / 3600.0
+        except ValueError:
+            hours = None
+        if hours is None or hours > CONSOLIDATION_STALE_HOURS:
+            problems.append("the last consolidation (dream re-arm) was %s, over %d h ago"
+                            % (at, CONSOLIDATION_STALE_HOURS))
+    rows = ([views.get("long_term_selection")] if views.get("long_term_selection") else []) + \
+        list(views.get("project_digests") or [])
+    for row in rows:
+        if row.get("error"):
+            problems.append("view %s is malformed; the layer shows the default fill" % row["id"])
+        elif row.get("stale"):
+            problems.append("view %s names %d memories that no longer exist" % (row["id"], row["stale"]))
+    return problems
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -573,4 +878,39 @@ def status_summary(latest):
     first = record.get("first_call")
     if isinstance(first, dict):
         out["first_call_tokens"] = sum(v for v in first.values() if isinstance(v, int) and not isinstance(v, bool))
+    return out
+
+
+LAYERS_INPUT_BYTES = 2048  # Codex flag b: the dream's `layers` input is bounded; it is part of routines_due (rest)
+
+
+def dream_layers(store):
+    """P2 D4: what the dream needs to refresh the layers, at most LAYERS_INPUT_BYTES serialized: the newest
+    accounting per memory layer, the current views (IDs and counts), the most used IDs (D2) and how many memories
+    were written since the working context."""
+    out = {}
+    latest = store.context_budget_latest()
+    record = latest.get("record") if isinstance(latest, dict) else None
+    acc = (record or {}).get("layered") if isinstance(record, dict) else None
+    if isinstance(acc, dict) and isinstance(acc.get("layers"), dict):
+        out["accounting"] = {"run": latest.get("run"), "mode": record.get("mode"),
+                             "layers": {name: [layer.get("est_tokens"), layer.get("cap")]
+                                        for name, layer in acc["layers"].items()
+                                        if name in MEMORY_KEYS or name == "memory"}}
+    else:
+        out["accounting"] = None
+    out["views"] = views_status(store)
+    working = store._working_context()
+    since = working.get("created_at") if working else None
+    out["since_dream"] = sum(1 for m in store._all("memories") if not m.get("superseded_by") and not _is_view(m)
+                             and (since is None or str(m.get("created_at", "")) > since))
+    use = task_use(store)
+    top = sorted(use.items(), key=lambda kv: (-kv[1], kv[0]))[:30]
+    out["task_use"] = [[ident, count] for ident, count in top]
+    out["note"] = "task_use = distinct non-dream runs whose lookups returned the ID (14 d); a hit is not proof of help"
+    while _size(out) > LAYERS_INPUT_BYTES and out["task_use"]:
+        out["task_use"].pop()
+        out["task_use_cut"] = True
+    if _size(out) > LAYERS_INPUT_BYTES:
+        out["views"]["project_digests"] = out["views"]["project_digests"][:3]
     return out
