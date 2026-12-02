@@ -594,6 +594,9 @@ def _home_block(member, people, authors, now):
                            (" (over: %s)" % ", ".join(_v(x) for x in budget[view].get("over_layers") or []))
                            if budget[view].get("over_layers") else "")
                            for view in ("full", "layered") if isinstance(budget.get(view), dict))))
+        layers = _budget_views_line(budget)
+        if layers:
+            out.append(layers)
     relays = _relays(status, now)
     if relays:  # relay-answer G5: answers this employee owes back to an asker, and recently settled links
         lines = []
@@ -762,6 +765,30 @@ def _relays(status, now=None):
         age = max(0, int((now - at).total_seconds() // 60)) if at is not None else None
         rows.append(dict(item, age=age))
     return rows
+
+
+def _budget_views_line(budget):
+    """#164 P2 D5: the dream's selection views (counts) and its last consolidation, IDs as tooltips only."""
+    views = budget.get("views") if isinstance(budget.get("views"), dict) else {}
+    cons = budget.get("consolidation") if isinstance(budget.get("consolidation"), dict) else None
+    parts = []
+    lt = views.get("long_term_selection")
+    if isinstance(lt, dict):
+        parts.append("long-term selection of %s (%s gone, %s replaced since)" % (
+            _v(lt.get("n")), _v(lt.get("stale")), _v(lt.get("replaced"))))
+    digests = [d for d in views.get("project_digests") or [] if isinstance(d, dict)]
+    if digests:
+        parts.append("project digests: %s" % ", ".join("%s (%s)" % (_v(d.get("project")), _v(d.get("n")))
+                                                         for d in digests))
+    if cons:
+        current = cons.get("current") if isinstance(cons.get("current"), dict) else None
+        parts.append("last consolidation %s; today's material read through %s; history contiguous through %s" % (
+            _v(cons.get("at")), ("%s (%s omissions)" % (_v(current.get("through")), _v(current.get("omissions"))))
+            if current else "not recorded", _v(cons.get("covered_through"))))
+    if not parts:
+        return ""
+    bad = isinstance(lt, dict) and (lt.get("stale") or lt.get("error"))
+    return "<p id='context-views' class='%s'><b>Dream views</b>: %s.</p>" % ("bad" if bad else "muted", "; ".join(parts))
 
 
 def _budget_bad(budget):

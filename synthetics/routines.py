@@ -24,6 +24,13 @@ GUIDANCE_FILE = Path(__file__).with_name("prompts") / "routines.md"
 WORKING_CONTEXT = "working_context"  # D3: the memory predicate the dream writes; the snapshot shows it on its own
 WORKING_CONTEXT_MAX = 4000
 WORKING_CONTEXT_KINDS = ("belief", "procedure")  # H3: a derived reflection, never fact
+# #164 P2 D1: two more dream-only views, selections by ID that the layered snapshot renders verbatim. Kind belief
+# only (review flag a: an importance pick is a judgement, not a learned way of working).
+LONG_TERM_SELECTION = "long_term_selection"  # subject: yourself; value JSON {"ids": [memory IDs, importance order]}
+PROJECT_DIGEST = "project_digest"  # subject: the project's entity ID; value JSON {"ids": [pm- IDs, order]}
+DREAM_VIEWS = (WORKING_CONTEXT, LONG_TERM_SELECTION, PROJECT_DIGEST)
+SELECTION_KINDS = ("belief",)
+SELECTION_MAX_IDS = 60
 
 
 def quarantine_key(work_id, cycle):
@@ -141,6 +148,16 @@ def guidance(kind, path=None):
         return ""
     match = re.search(r"^## %s[ \t]*\n(.*?)(?=^## |\Z)" % re.escape(kind), text, re.M | re.S)
     return match.group(1).strip() if match else ""
+
+
+def current_from(routine):
+    """#164 P2 D3: where today's material starts for this dream: the previous dream's evidence cutoff (its
+    current record, else its coverage record), or None before the first recorded dream."""
+    for key in ("current", "coverage"):
+        record = routine.get(key)
+        if isinstance(record, dict) and record.get("cutoff"):
+            return record["cutoff"]
+    return None
 
 
 def check_omissions(omissions):

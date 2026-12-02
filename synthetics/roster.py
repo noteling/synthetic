@@ -625,6 +625,15 @@ def _fit(lines: list[str], budget: int, overflow: list[str] | None = None) -> st
     return out
 
 
+SELF_INDEX_LINE = re.compile(r"^- (memory-[0-9a-f]{32}) \[", re.M)
+
+
+def self_index_ids(text) -> set:
+    """#164 P2: IDs of the memories the rendered self file lists as index lines (`- <id> [kind] ...`). An ID quoted
+    inside a gist (a dream selection's value) is not listed there."""
+    return set(SELF_INDEX_LINE.findall(text)) if isinstance(text, str) else set()
+
+
 def render_self(identity: dict, self_state: dict, self_memories: list[dict]) -> str:
     """C1: identity + explicit self entries + a short index of self-subject memories (IDs and gists only).
 

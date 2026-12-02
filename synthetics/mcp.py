@@ -190,6 +190,9 @@ TOOLS = [
         "omissions": {"type": "array", "description": "Dream only: what you did not read (a truncated, capped or since= retrieval that did not reach the cutoff). Each {reason, from?}; from = the timestamp of the earliest unread material.",
                       "items": {"type": "object", "properties": {"reason": {"type": "string"}, "from": {"type": "string"}},
                                 "required": ["reason"]}},
+        "current": {"type": "object", "description": "Dream only (#164 P2): today's material, recorded apart from covered_through and never moving it. through = how far you read since routines_due current_from (at most evidence_cutoff); omissions = what of it you did not read, each {reason, from?}.",
+                    "properties": {"through": {"type": "string"}, "omissions": {"type": "array", "items": {"type": "object", "properties": {"reason": {"type": "string"}, "from": {"type": "string"}}, "required": ["reason"]}}},
+                    "required": ["through"]},
     }, ["work_id", "review", "cycle"]),
     tool("reminder_set", "Arrange a future wake-up for something you owe. Time must have an explicit timezone. Reminders survive restarts.", {
         "at": text_property(), "reason": text_property(), "work_id": text_property(), "key": KEY,
@@ -443,6 +446,14 @@ class Server:
                 record["result"] = facts
             else:
                 record["result_error"] = problem
+            if success:
+                try:  # #164 P2 D2: returned IDs only (task use), never values; never alters the call
+                    from . import contextbudget
+                    returned = contextbudget.returned_ids(name, value)
+                except Exception:  # noqa: BLE001
+                    returned = None
+                if returned:
+                    record["returned_ids"] = returned
         try:
             folder = self.store.home / "runs"
             folder.mkdir(exist_ok=True, mode=0o700)

@@ -68,7 +68,7 @@ preferences newest first), project 4 000 (`project_knowledge`: up to 3 readable 
 on open published work, newest activity first; lines are current intents, then accepted, then proposed lessons, each
 with its pm- ID), index 1 000 (`memory_index`: one line per hidden memory), memory total 10 000; work 5 000 (every
 open work row stays with its status, waits, links and priority; description over 600 and note over 1 200 characters
-are cut, evidence becomes `evidence_count` + the newest 2 + `evidence_partial`), events 6 000 (current inputs are
+are cut, evidence becomes `evidence_count` + the newest 2 + `evidence_partial`; when the work layer is still over its cap, a second stage cuts every description and note to 200 characters and drops the evidence lists, keeping the counts, and a third leaves descriptions out and cuts notes to 120 characters; each stage is one `cuts` entry pointing to `work_get`), events 6 000 (current inputs are
 never dropped: a body over 8 KB is a head + `body_len` + `body_truncated` + `body_next`; threads keep their newest
 items), runs 1 500 (`summary` head + `summary_len` + event IDs), rest 1 500; total 24 000. The total is the rendered
 message, so the reference envelope and JSON overhead count.
@@ -85,9 +85,58 @@ estimate, so R and the fixed CLI prefix can be fitted later. Status: `status.jso
 details page `#context-budget`, doctor's `context_budget` report. Lookout's Problems line appears only in enforce mode,
 when the view shown was over its total or the layered view failed.
 
-Rollout and rollback: live homes stay on `measure` until the dream consolidation (P2) has merged and its recall tests
-pass; then `enforce` one home at a time. Rollback is `--set 'context_budget={"mode": "measure"}'` (or `off`) and a
+Rollout and rollback: live homes stay on `measure` until the dream consolidation (P2) has merged and the gate below
+has passed; then `enforce` one home at a time. Rollback is `--set 'context_budget={"mode": "measure"}'` (or `off`) and a
 restart; nothing stored changes in any mode.
+
+## Dream consolidation (#164 P2)
+
+The dream chooses what the layers show; it never rewrites what they show. Code: `synthetics/contextbudget.py`,
+`Store.memory_put` guard, `prompts/routines.md` step 3b.
+
+- Views. Besides `working_context`, a dream session may write `long_term_selection` (subject: itself) and one
+  `project_digest` per project (subject: the project's entity ID). Both are kind `belief` (an importance pick is a
+  judgement) and hold JSON `{"ids": [...]}`: memory IDs, or the project's pm- record IDs, at most 60, in order. Only
+  the employee's own dream session writes or replaces them (same guard as `working_context`); a view can only be
+  replaced by the same predicate.
+- Rendering (enforce). `long_term` shows self/people/views, then the selected memories verbatim (kind, value, source,
+  replaces; `selected: true`), then procedures/preferences newest first in any room left. A selected memory that was
+  corrected after the dream is shown as its active replacement with `replaced_since_selection`; a gone ID is skipped.
+  `project_knowledge` looks the digest's IDs up in the project's current fold when the session starts and shows them
+  only while the employee may read that project; withdrawn or superseded records are skipped. Private memory holds IDs,
+  never project text. `memory_index` lists hidden memories by task use, then newest. A snapshot key `dream_views`
+  appears only when a view had gone (`stale`), replaced or malformed (`errors`, `view_error`) IDs; a malformed view
+  renders the P1 fill.
+- Write checks. Refused, keeping the old view: unknown, superseded or dream-view memory IDs; records that are not a
+  current intent or an accepted/proposed lesson of a project the employee can read; duplicates; over 60 IDs; a
+  selection whose rendering is over its room now (long_term: cap minus self/people/views as rendered now; project:
+  cap / 3). Rendering re-checks, since self and people change.
+- Task use. MCP receipts (`runs/<run>.mcp.jsonl`, private) add `returned_ids` for `memory_search` (`memory_ids`) and
+  `project_memory_search`/`project_memory_get` (`record_ids`): IDs only, at most 50, in result order. A search whose
+  query is a full memory ID counts like any hit. Task use per ID = distinct non-dream runs whose receipts returned it,
+  over the newest 300 receipt files of the last 14 days; a dream run (it re-armed the dream routine or wrote a dream
+  view) is left out, and being shown in a snapshot never counts. A hit is not proof the memory helped.
+- Coverage. `routine_rearm(..., current={through, omissions})` records today's material apart from history:
+  `routine.current` {from, through, cutoff, omissions}, from = the previous dream's cutoff (routines_due
+  `current_from`), through at most this run's start. It never moves `covered_through`.
+- Dream input. The dream's `routines_due` item carries `layers`, at most 2 KB (counted in that session's own accounting
+  as part of `routines_due`): the newest layered accounting of the memory layers, the views (IDs and counts), the 30
+  most used IDs and the count of memories after the working context.
+- Visibility. `status.json` `context_budget` gains `views` {working_context {id, at}, long_term_selection {id, at, n,
+  stale, replaced, error}, project_digests [{project, id, at, n, error}]} and `consolidation` {armed, run, at, current
+  {from, through, omissions}, covered_through, omissions}. `consolidation.at` is the dream routine's last re-arm, so
+  every dream refreshes it, one that changed no view included; a view's own `at` changes only when it is rewritten.
+  Lookout's details page shows them under `#context-views`. Doctor `context_budget_views` warns only while a dream
+  routine is armed (not done or cancelled), when the last consolidation is missing or over 48 h old, or when a
+  selection view names a gone ID or is malformed. A replaced ID is not a warning.
+- Interruption. Each view is one `memory_put` in one transaction, so an interrupted dream leaves each layer old or new,
+  never half-written. Work, questions and outbox are records, never views, so no dream can drop an obligation.
+- `Store.context_budget_latest()` reads one meta row (`capture_meta.context_budget_latest`), written with the run's
+  accounting; a home without it scans the newest 50 runs only.
+
+Gate before any live home goes to `enforce` (manager ruling): the P2 tests, plus one scripted real-model recall run on
+an isolated temp home (the #164 P0 recall questions), with usage reported against a `measure` baseline on the same
+fixture.
 
 Ordinary Claude sessions also make the built-in `ToolSearch` available and permit it in headless
 mode. This lets supported Claude Code versions defer Synthetics tool definitions until needed;

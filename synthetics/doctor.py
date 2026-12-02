@@ -101,6 +101,26 @@ def _connect_ro(path):
     return db
 
 
+def _context_budget_latest(db):
+    """#164 P2 D7: the meta row the store keeps; homes without it scan only the newest 50 runs."""
+    try:
+        row = db.execute("SELECT v FROM capture_meta WHERE k='context_budget_latest'").fetchone()
+    except sqlite3.Error:
+        row = None
+    if row is not None:
+        try:
+            latest = json.loads(row[0])
+        except ValueError:
+            latest = None
+        if isinstance(latest, dict) and isinstance(latest.get("record"), dict):
+            return latest
+    for row in db.execute("SELECT data FROM runs ORDER BY rowid DESC LIMIT 50"):
+        run = json.loads(row[0])
+        if isinstance(run.get("context_budget"), dict):
+            return dict(run=run["id"], at=run.get("started_at"), record=run["context_budget"])
+    return None
+
+
 def _all(db, table):
     try:
         return [json.loads(r["data"]) for r in db.execute("SELECT data FROM %s ORDER BY rowid" % table)]
@@ -422,9 +442,7 @@ def diagnose(home, label=None, compare=None, key_files=(), launchd=_launchd_pid,
             budget_config = contextbudget.load(home)
             for problem in budget_config["problems"]:
                 add("warning", "context_budget_config", problem)
-            latest = next((r for r in reversed(_all(db, "runs")) if isinstance(r.get("context_budget"), dict)), None)
-            summary = contextbudget.status_summary(
-                dict(run=latest["id"], at=latest.get("started_at"), record=latest["context_budget"])) if latest else None
+            summary = contextbudget.status_summary(_context_budget_latest(db))
             report["context_budget"] = dict(mode=budget_config["mode"], R=budget_config["R"],
                                             total=budget_config["total"], caps=budget_config["caps"], latest=summary)
             if summary and summary.get("layered_error") and summary.get("mode") == "enforce":
@@ -434,6 +452,12 @@ def diagnose(home, label=None, compare=None, key_files=(), launchd=_launchd_pid,
                 add("warning", "context_budget_over", "run %s: the layered view was ~%s est. tokens, over its %s "
                     "cap (over: %s)." % (summary["run"], summary["layered"]["est_tokens"], summary["layered"]["cap"],
                                          ", ".join(summary["layered"]["over_layers"]) or "total"))
+            # #164 P2 D5: the dream's views and last consolidation (rule in contextbudget.views_problems)
+            views = contextbudget.views_from(_all(db, "memories"))
+            consolidation = contextbudget.consolidation_from(_all(db, "works"))
+            report["context_budget"].update(views=views, consolidation=consolidation)
+            for problem in contextbudget.views_problems(views, consolidation, datetime.now(timezone.utc)):
+                add("warning", "context_budget_views", problem)
         except Exception as exc:  # noqa: BLE001 - the rest of the report still matters
             add("warning", "context_budget_unreadable", "context budget check failed: %s" % type(exc).__name__)
 
