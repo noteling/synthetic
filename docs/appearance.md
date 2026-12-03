@@ -38,6 +38,12 @@ the home path, local assets, a private view, self notes, memories or arbitrary f
 that consume appearance use these drawing parameters; older consumers can ignore the new field. A new Stand
 must also accept an older Floor that sends no appearance and use its own default.
 
+Version 1 is frozen. Stand's decoder is strict: an added key or a different style inside `v: 1` makes the
+whole appearance fall back to Stand's own default, silently rather than as an error. Never add keys or styles
+under `v: 1`; any new field or style means `v: 2`, and an older Stand will then show its default face.
+Stand's default (#8B5CF6) differs from this home's ID-derived default; that difference only shows with an
+older Floor that sends no appearance.
+
 Satchel includes `appearance.json` when present, so extraction and recreation preserve the chosen appearance.
 The face renderer and Mac virtual camera live in Stand; configuring an appearance alone does not install or
 activate a camera, join a meeting, or route meeting audio.
