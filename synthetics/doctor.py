@@ -257,6 +257,13 @@ def diagnose(home, label=None, compare=None, key_files=(), launchd=_launchd_pid,
             add("warning", "floor_json_unreadable", "%s can't be read as a JSON object; floor attach refuses "
                 "(not_enabled) until the owner fixes or removes it." % floor.OPT_IN)
 
+        # Public visual identity. An invalid file uses the stable default, never prevents meeting attendance.
+        if identities:
+            from . import appearance
+            report["appearance"] = appearance.describe(home, identities[0].get("id"))
+            if not report["appearance"]["valid"]:
+                add("warning", "appearance_invalid", report["appearance"]["warning"] + "; using the stable default")
+
         # runtime.json: validate the selected executor (allowlists are the worker's argv; not checked here).
         config, problem = runtime._read(home / runtime.CONFIG_FILE, None, None)
         limit_allow = []
@@ -754,7 +761,7 @@ def render(report):
     lines = ["home %s: %s" % (report["home"], "ok" if report.get("ok") else "PROBLEMS")]
     for f in report["findings"]:
         lines.append("  %-7s %s%s" % (f["level"], f["code"], (": " + f["detail"]) if f.get("detail") else ""))
-    for key in ("identity", "profile", "floor", "runtime", "active_runtime", "executor", "brain_config", "worker", "launch_agent", "relay", "outbox", "capture", "compare_legacy",
+    for key in ("identity", "profile", "floor", "appearance", "runtime", "active_runtime", "executor", "brain_config", "worker", "launch_agent", "relay", "outbox", "capture", "compare_legacy",
                 "roster", "collector"):
         if key in report:
             lines.append("  %s: %s" % (key, json.dumps(report[key], sort_keys=True)))

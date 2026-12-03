@@ -717,6 +717,12 @@ def parser():
     pset = profs.add_parser("set", help="owner-only: write <home>/profile.json naming a shipped profile")
     pset.add_argument("name")
     profs.add_parser("clear", help="owner-only: remove <home>/profile.json (no role defaults)")
+    app = sub.add_parser("appearance", help="public meeting avatar appearance (docs/appearance.md)")
+    apps = app.add_subparsers(dest="appearance_command", required=True)
+    apps.add_parser("show", help="read-only: show the effective appearance and any invalid-file warning")
+    aset = apps.add_parser("set", help="owner-only: save the robot avatar accent in appearance.json")
+    aset.add_argument("--accent", required=True, help="six-digit #RRGGBB color (quote the # in a shell)")
+    apps.add_parser("reset", help="owner-only: remove the override and restore the permanent identity's default")
     byl = sub.add_parser("byline", help="#15 Byline: owner-set attribution (attribution.json) on outbound artifacts "
                          "(docs/byline.md)")
     byls = byl.add_subparsers(dest="byline_command", required=True)
@@ -1358,6 +1364,16 @@ def main(argv=None):
             return _byline(args, home)
         if args.command == "profile":
             return _profile(args, home)
+        if args.command == "appearance":
+            # Public drawing data only; never opens a Store or changes the voice's persona.
+            from . import appearance
+            if args.appearance_command == "show":
+                output(appearance.show(home))
+            elif args.appearance_command == "set":
+                output(appearance.set_config(home, args.accent))
+            else:
+                output(appearance.reset(home))
+            return 0
         if args.command == "init":
             if args.profile is not None:
                 from . import profiles

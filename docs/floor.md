@@ -101,7 +101,7 @@ A `begin` line with `goal` (the human's brief for this meeting) runs the meeting
          {"type": "note", "seq", "text"}              the human's private panel note (a correction)
          {"type": "ask", "id", "rev", "question", "purpose"?}   rev = last seq Stand sent; purpose 1-32 bytes (#132)
          {"type": "cancel", "id"}   {"type": "confirm", "cid", "yes"}   {"type": "end"} or EOF
-    out: {"type": "ready", "meeting", "run", "name", "role", "persona", "aliases", "brief_sha256", ...}
+    out: {"type": "ready", "meeting", "run", "name", "role", "persona", "aliases", "brief_sha256", "appearance", ...}
          {"type": "answer", "id", "rev", "text", "commitments": [{"cid", "text"}]}
          {"type": "stale", "id", "reason"}             a panel note arrived after the ask's rev; not spoken
          {"type": "sheet_withdrawn", "meeting"}         the employee withdrew its sheet (#132, once, see below)
@@ -109,6 +109,12 @@ A `begin` line with `goal` (the human's brief for this meeting) runs the meeting
          {"type": "ended", "meeting", "reason", "head", "wrap_event"}
 
 - **Persona (G3).** `ready` carries only identity and the goal plus the works the goal names by ID.
+- **Appearance.** `ready.appearance` is public drawing data (`{"v": 1, "style": "robot", "accent": "#RRGGBB"}`),
+  separate from the persona. The owner sets `appearance.json`; absent or invalid files use a stable default
+  from the permanent employee ID without creating a file. Invalid overrides are visible in `appearance show`
+  and `doctor`. No path, image bytes or private memory crosses this field. Older Stand consumers may ignore
+  it; a new consumer must accept older Floor without it. Changes apply at the next attach; an active meeting's
+  appearance stays fixed. See [appearance](appearance.md).
 - **Run.** One run row of kind `meeting` (`store.meeting_run_begin`, needs this meeting's hold token), with
   `text_mode`. A worker restart doesn't recover it while its hold is live; it never counts toward failure_streak.
 - **Session.** One persistent `claude --input-format stream-json --output-format stream-json` process

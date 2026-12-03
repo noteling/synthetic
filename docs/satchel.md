@@ -25,7 +25,7 @@ the number of masks per kind (never the values). It is read-only on the home and
 | `manifest.json` | format 1, employee id and name, store `user_version`, hashed host label, code commit, row counts, member sums, excluded list with reasons, re-provision list (channel names, prefixes and routes; grants; worker launchd label), `masks[]`, pre-mask journal heads |
 | `state.sqlite3` | snapshot of the home database, `channels` rows deleted, content masked, compacted |
 | `runs.jsonl` | Ledgerline export of every run (docs/ledgerline.md), raw values scanned |
-| `config/…` | `profile.json`, `attribution.json`, `humans.json`, `floor.json`, `click.json`, `glance.json`, `runtime.json`, `name-choice.json` (how the employee chose its name), `prompt.local.md` when present, masked |
+| `config/…` | `profile.json`, `attribution.json`, `appearance.json`, `humans.json`, `floor.json`, `click.json`, `glance.json`, `runtime.json`, `name-choice.json` (how the employee chose its name), `prompt.local.md` when present, masked |
 | `meetings/<id>/journal.jsonl` | meeting journals, masked line by line |
 | `transcripts/<name>.json` | `handoff-codex --snapshot` exports kept in the home (the employee's own record; a memory cites the path), masked as JSON; restored to the same place |
 | `SHA256SUMS` | sha256 of every member above |
