@@ -307,10 +307,12 @@ class RelayR3ContractTests(unittest.TestCase):
         with Store(self.home) as store:
             self.assertIsNone(store._get("questions", question["id"]).get("to_id"))
             self.assertEqual(store._get("messages", qmid)["channel_states"]["relay"]["state"], "claimed")
-            with self.assertRaises(ChannelError) as caught:   # the store refuses it too, not only the CLI
-                store.channel_ack("r" * 40, qmid, "delivered", receipt="x", routed_to="vesper")
-            self.assertEqual(caught.exception.code, "bad_line")
-            self.assertIn("routed_to", str(caught.exception))
+            for bad in ("vesper", CANON + "x", "x" + CANON):   # the store refuses it too, not only the CLI
+                with self.assertRaises(ChannelError) as caught:
+                    store.channel_ack("r" * 40, qmid, "delivered", receipt="x", routed_to=bad)
+                self.assertEqual(caught.exception.code, "bad_line")
+                self.assertIn("routed_to", str(caught.exception))
+            self.assertIsNone(store._get("questions", question["id"]).get("to_id"))
 
     def test_routed_to_conflict_rolls_back_the_ack(self):
         _, question = self._asked(to="vesper", key="qd")
