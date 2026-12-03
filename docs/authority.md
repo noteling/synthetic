@@ -54,6 +54,7 @@ public in every profile (`roster_get`, people files) and retractable.
 | `adapter.manage` | `labels` (label entries, see below, naming existing labels; start, restart, reinstall with ProgramArguments unchanged) | P1b |
 | `kit.run` | `kits` (absolute paths; a kit file equals or sits under one, after `resolve()`) | P1b |
 | `adapter.install` | `labels` (label entries, see below; the label itself must still be `com.synthetics.adapter.*`), `roots` (absolute paths the adapter's WorkingDirectory and code must sit under, after `resolve()`) | P1c-b |
+| `meeting.import` | `homes` (never the session's own home: `own_home`), `roots` (exact folders: the transcript file must sit strictly under one after `resolve()`, its given path holds no `..`, `*` covers nothing; docs/floor.md Import) | #172 |
 
 Scope semantics (D6):
 - `homes`: identity IDs, `employees` or `*`, always limited to **member homes**: after `resolve()`, the

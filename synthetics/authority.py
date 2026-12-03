@@ -49,6 +49,7 @@ CATALOGUE = {
     "adapter.manage": {"labels": "labels"},                                   # P1b; D19 prefix patterns
     "kit.run": {"kits": "paths"},                                             # P1b
     "adapter.install": {"labels": "labels", "roots": "paths"},               # P1c-b; D19 prefix patterns
+    "meeting.import": {"homes": "homes", "roots": "paths"},                  # #172; roots: exact folders (A2)
     "delegation.grant": {},
 }
 GRANT = "delegation.grant"

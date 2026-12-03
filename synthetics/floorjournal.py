@@ -38,7 +38,10 @@ ROOM_TEXT = {"heard": "text", "ask": "question"}
 ROOM_TEXT_OPS = frozenset(ROOM_TEXT)
 # Fields a caller may pass; everything else is dropped (no free-form keys reach the journal).
 FIELDS = frozenset({"seq", "t", "text", "played", "cut_at", "id", "rev", "cid", "yes", "reason", "question",
-                    "work_id", "due", "goal_sha256", "started_by", "commitments", "purpose"})
+                    "work_id", "due", "goal_sha256", "started_by", "commitments", "purpose",
+                    # #172 Floor import: the `begin` line of an imported transcript (floorimport.py)
+                    "source", "transcript_sha256", "transcript_bytes", "transcript_lines", "title", "held_at",
+                    "handed_by", "by"})
 
 
 class JournalError(ValueError):
@@ -102,6 +105,60 @@ def append(home, meeting_id, op, fields=None, text_mode="full", now=None, guard=
         handle.write(raw + "\n")
         handle.flush()
     return {"line": head["lines"] + 1, "sha256": ledgerline.sha256_text(raw), "speaker": speaker}
+
+
+def _record(op, fields, text_mode):
+    fields = dict(fields or {})
+    speaker = speaker_of(op, fields)
+    record = {k: v for k, v in fields.items() if k in FIELDS and k not in ("text", "question")}
+    record.update(_stored_text(op, "text", fields.get("text"), text_mode))
+    record.update(_stored_text(op, "question", fields.get("question"), text_mode))
+    return speaker, record
+
+
+def write_closed(home, meeting_id, entries, now=None):
+    """#172 Floor import: write a whole, finished journal in one step. entries = [(op, fields), ...] with the same
+    speaker rules and chain as append(). Written to ``journal.jsonl.<pid>.tmp`` (0600, fsynced), hard-linked onto
+    ``journal.jsonl`` (atomic, never overwrites) and the temporary name removed, so a reader never sees half a
+    transcript. Refuses (JournalError) when the journal exists. A failed write removes a meeting directory it
+    created (Satchel refuses a meeting directory without a journal). Returns the chain head {head_sha256, lines}."""
+    target = path(home, meeting_id)
+    created = not target.parent.exists()
+    target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    temporary = target.with_name("%s.%d.tmp" % (target.name, os.getpid()))
+    at = now or _now()
+    previous = None
+    raws = []
+    done = False
+    try:
+        if target.exists():
+            raise JournalError("meeting %s already has a journal" % meeting_id)
+        for op, fields in entries:
+            speaker, record = _record(op, fields, "full")
+            line = dict(at=at, op=op, speaker=speaker, meeting=meeting_id,
+                        prev_sha256=ledgerline.sha256_text(previous) if previous is not None else None, **record)
+            previous = json.dumps(line, sort_keys=True, ensure_ascii=False)
+            raws.append(previous)
+        fd = os.open(str(temporary), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            os.fchmod(handle.fileno(), 0o600)
+            handle.write("".join(raw + "\n" for raw in raws))
+            handle.flush()
+            os.fsync(handle.fileno())
+        try:
+            os.link(str(temporary), str(target))
+        except FileExistsError:
+            raise JournalError("meeting %s already has a journal" % meeting_id)
+        done = True
+    finally:
+        if temporary.exists():
+            temporary.unlink()
+        if not done and created:
+            try:
+                target.parent.rmdir()
+            except OSError:
+                pass
+    return ledgerline.chain_head(target)
 
 
 def ask_state(all_lines, ask_id):

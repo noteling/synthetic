@@ -14,17 +14,28 @@ documented here and in docs/floor.md:
   the journal path segment ``meetings/<id>``, or the wrap event ID (in full, or ``event-`` plus 8 or more of its
   hex characters).
 - The wrap event is the one whose auth stamp names the ``stand`` channel (F3-lows L2): a ``floor:<id>:wrap`` row
-  written by any other channel is ignored, never taken as the wrap.
+  written by any other channel is ignored, never taken as the wrap. #172: or an imported transcript's wrap, source
+  exactly ``import:meeting`` with the engine stamp ``floor-import`` (a reserved channel name no channel can hold).
 - Such a work_put is *attributed* (no violation) when its target work is one floor_accept created or extended for
   this meeting (audit rows ``floor.accepted``), or when its evidence cites a question that is answered (status
   ``answered``, not proxy, not withdrawn), was addressed to this home's default human, and whose answer event has
   a non-null auth (Codex Q2), and that was created at or after the meeting's journal ``begin`` line (F3-lows L1:
   an older answered question is not about this meeting). Any other citing work_put is ``unattributed_meeting_work``.
+  #172 (Q3): for an imported transcript the question must go to whoever handed it over (the wrap stamp's
+  ``actor``); an owner import's confirmer is the default human, as for a live meeting.
+  #172 r1 (c): a work_put whose status is ``waiting`` (given in the call, or set by an earlier work_put on the same
+  work in this run) is also attributed when one of its waiting questions went to that confirmer, is open or
+  answered (not withdrawn, not proxy) and was created at or after the journal ``begin`` line. Its waiting questions
+  are the question IDs (or unique 8+ hex prefixes) in its ``waiting_for``, the work's ``waiting_question_ids`` and
+  the questions asked with the work linked (``work_id``/``work_ids``; the engine clears ``waiting_question_ids``
+  on an answer, so an answered question still counts). A later work_put that sets ``ready`` or ``done`` (or any
+  other status) is not exempt: it must cite the answered question as above.
 - F4 (R4) meeting summary: a successful memory_put receipt whose predicate is ``meeting summary`` (case and
   surrounding space ignored) and whose source or value cites the meeting (as above) is a summary of it. Per meeting
   verify reports ``summary``: ``present`` when exactly one memory is *anchored*, ``missing`` (none), ``duplicate`` (more than
   one; idempotent retries of the same memory count once) or ``unanchored`` (one, but its source does not cite the wrap event ID, or its value lacks the journal path
-  ``meetings/<id>/journal.jsonl`` or the first 12+ hex characters of the wrap head's sha256). Anything but
+  ``meetings/<id>/journal.jsonl`` (a sentence-ending ``.`` right after it is fine; ``.bak`` or ``.x`` is not, #172
+  r1) or the first 12+ hex characters of the wrap head's sha256). Anything but
   ``present`` is a ``summary`` violation. verify only reports it; the wrap is never refused for it.
 - A memory_put receipt with ``replaces`` whose source cites the meeting and names ``line N`` (or ``lines N``,
   ``line #N``) where journal line N is ``room-unidentified`` is ``room_correction_replaces``.
@@ -41,6 +52,8 @@ from . import ledgerline
 ORIGIN = "meeting"
 WRAP_SOURCE_SUFFIX = ":meeting"
 WRAP_CHANNEL = "stand"      # floor.CHANNEL: only the provisioned stand channel writes a meeting's wrap (L2)
+IMPORT_CHANNEL = "floor-import"     # #172 floorimport.CHANNEL: the engine's stamp on an imported transcript's wrap
+IMPORT_SOURCE = "import:meeting"    # floorimport.SOURCE
 CODES = ("unknown_cid", "declined", "meeting_running", "chain_broken", "no_wrap", "unknown_work", "work_closed",
          "bad_meeting")
 _ID_CHARS = "A-Za-z0-9_.:-"
@@ -68,7 +81,9 @@ def wrap_event(rows, meeting):
         if not str(event.get("source") or "").endswith(WRAP_SOURCE_SUFFIX):
             continue
         auth = event.get("auth")
-        if not isinstance(auth, dict) or auth.get("channel") != WRAP_CHANNEL:
+        if not isinstance(auth, dict) or not (
+                auth.get("channel") == WRAP_CHANNEL
+                or auth.get("channel") == IMPORT_CHANNEL and event.get("source") == IMPORT_SOURCE):
             continue
         try:
             body = json.loads(event.get("body") or "")
@@ -157,6 +172,22 @@ def _instant(value):
     return moment if moment.tzinfo is not None else moment.replace(tzinfo=timezone.utc)
 
 
+def is_import(event):
+    """#172: the wrap of an imported transcript (engine stamp floor-import, source import:meeting)."""
+    auth = event.get("auth") if isinstance(event, dict) else None
+    return isinstance(auth, dict) and auth.get("channel") == IMPORT_CHANNEL and event.get("source") == IMPORT_SOURCE
+
+
+def confirmer(event, human):
+    """Q3: who must answer before meeting words become work: the default human for a live meeting or an owner
+    import; the delegate who handed an imported transcript over otherwise (its stamp's actor)."""
+    if is_import(event):
+        actor = (event.get("auth") or {}).get("actor")
+        if isinstance(actor, str) and actor and actor != "owner":
+            return actor
+    return human
+
+
 def begun_at(lines):
     """The meeting's start: the `at` of its journal `begin` line, or None."""
     for _, line in lines:
@@ -183,6 +214,52 @@ def _answered_by_human(conn, ref, human, since=None):
         return False
     answer = conn.execute("SELECT data FROM events WHERE id=?", (question["answer_event_id"],)).fetchone()
     return bool(answer and json.loads(answer["data"]).get("auth"))
+
+
+_QUESTION_REF = re.compile(r"question-[0-9a-f]{8,}")
+WAIT_OK = ("open", "answered")
+
+
+def _waiting_questions(conn, work_id, waiting_for):
+    """#172 r1 (c): the questions a work_put waits on: each question ID (or unique 8+ hex prefix) in its
+    waiting_for, the work's waiting_question_ids, and the questions asked with this work linked (question work_id /
+    work_ids: the same link waiting_question_ids is built from, kept after the engine clears that list on an
+    answer, so an already answered question still counts as answered)."""
+    out = []
+    for match in _QUESTION_REF.finditer(waiting_for if isinstance(waiting_for, str) else ""):
+        rows = conn.execute("SELECT id FROM questions WHERE id LIKE ?", (match.group(0) + "%",)).fetchall()
+        if len(rows) == 1:
+            out.append(rows[0]["id"])
+    if isinstance(work_id, str) and work_id:
+        row = conn.execute("SELECT data FROM works WHERE id=?", (work_id,)).fetchone()
+        if row is not None:
+            out += [q for q in json.loads(row["data"]).get("waiting_question_ids") or [] if isinstance(q, str)]
+        for qrow in conn.execute("SELECT id, data FROM questions"):
+            question = json.loads(qrow["data"])
+            if question.get("work_id") == work_id or work_id in (question.get("work_ids") or []):
+                out.append(qrow["id"])
+    return list(dict.fromkeys(out))
+
+
+def _waits_on_confirmer(conn, work_id, waiting_for, who, since):
+    """#172 r1 (c), Codex option 2 kept narrow: a waiting work_put is attributed when one of its waiting questions
+    (_waiting_questions) went to the confirmer, is open or answered (not withdrawn, not proxy), and was asked at or
+    after the meeting's begin. The caller checks the status is waiting; setting ready or done later must still cite
+    the answered question (_answered_by_human)."""
+    start = _instant(since)
+    if not who or start is None:
+        return False
+    for ref in _waiting_questions(conn, work_id, waiting_for):
+        row = conn.execute("SELECT data FROM questions WHERE id=?", (ref,)).fetchone()
+        if row is None:
+            continue
+        question = json.loads(row["data"])
+        if question.get("status") not in WAIT_OK or (question.get("to_id") or question.get("to")) != who:
+            continue
+        created = _instant(question.get("created_at"))
+        if created is not None and created >= start:
+            return True
+    return False
 
 
 SUMMARY_PREDICATE = "meeting summary"
@@ -221,7 +298,8 @@ def _summary_state(meeting, wrap_id, head, cites, records):
     cites_wrap = wrap_hex is not None and any(
         wrap_hex.startswith(m.group(1)) for m in re.finditer(r"event-([0-9a-f]{8,})", source))
     journal = re.escape("meetings/%s/journal.jsonl" % meeting)
-    has_path = re.search(r"(?<![A-Za-z0-9_.:-])" + journal + r"(?![A-Za-z0-9_./:-])", value) is not None
+    # #172 r1 (b): a sentence-ending "." right after the path still anchors; ".bak" or ".x" does not.
+    has_path = re.search(r"(?<![A-Za-z0-9_.:-])" + journal + r"(?![A-Za-z0-9_/:-]|\.[A-Za-z0-9_])", value) is not None
     has_head = bool(sha) and any(sha.startswith(m.group(0)) for m in _HEX.finditer(value))
     return ("present" if cites_wrap and has_path and has_head else "unanchored"), lines
 
@@ -261,7 +339,8 @@ def verify(home, run_id):
                     wraps.append((event, body))
         receipts = ledgerline._receipt_lines(Path(str(home)) / "runs" / (run_id + ".mcp.jsonl"))
         if not wraps:
-            return dict(run=run_id, verdict="no_evidence", reason="the run's inputs hold no stand:meeting wrap event")
+            return dict(run=run_id, verdict="no_evidence", reason="the run's inputs hold no meeting wrap event "
+                                                                  "(stand:meeting or import:meeting)")
         if receipts is None:
             return dict(run=run_id, verdict="no_evidence", reason="the run has no MCP receipts",
                         meetings=[b["meeting"] for _, b in wraps])
@@ -279,13 +358,23 @@ def verify(home, run_id):
             declined = {c for c in {l.get("cid") for _, l in lines if l.get("op") == "confirm"}
                         if latest_confirm(lines, c)[1] is False}
             issued = [l.get("cid") for _, l in lines if l.get("op") == "commit"]
+            status_of = {}      # r1 (c): each work's status as set by this run's earlier work_put receipts
             for number, record in records:
                 args = record.get("arguments") if isinstance(record.get("arguments"), dict) else {}
+                if record.get("tool") == "work_put":
+                    result = record.get("result") if isinstance(record.get("result"), dict) else {}
+                    work_id = args.get("id") or result.get("id")
+                    status = args.get("status") or status_of.get(work_id)
+                    if isinstance(work_id, str) and args.get("status"):
+                        status_of[work_id] = args.get("status")
                 if record.get("tool") == "work_put" and any(cites(t) for t in _work_texts(args)):
                     if args.get("id") in accepted_works:
                         continue
                     refs = [i.get("ref") for i in args.get("evidence") or [] if isinstance(i, dict)]
-                    if any(_answered_by_human(conn, ref, human, begun) for ref in refs):
+                    if any(_answered_by_human(conn, ref, confirmer(event, human), begun) for ref in refs):
+                        continue
+                    if status == "waiting" and _waits_on_confirmer(conn, work_id, args.get("waiting_for"),
+                                                                   confirmer(event, human), begun):
                         continue
                     violations.append(dict(kind="unattributed_meeting_work", meeting=meeting, receipt_line=number,
                                            work=args.get("id")))
@@ -300,6 +389,7 @@ def verify(home, run_id):
             if summary != "present":
                 violations.append(dict(kind="summary", meeting=meeting, summary=summary, receipt_lines=summary_lines))
             meetings.append(dict(meeting=meeting, wrap_event=event["id"], chain=chain, summary=summary,
+                                 source="import" if is_import(event) else "live",
                                  accepted=sorted(c for c in accepted if c in issued),
                                  declined=sorted(c for c in declined if c in issued and c not in accepted),
                                  unaccepted=sorted(c for c in issued if c not in accepted and c not in declined)))
