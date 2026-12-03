@@ -43,10 +43,11 @@ class AppearanceTests(unittest.TestCase):
 
     def test_default_survives_restart_rename_and_home_relocation_without_writes(self):
         expected = appearance.default(self.identity["id"])
-        before = sorted(p.name for p in self.home.iterdir())
+        files = lambda: sorted(p.name for p in self.home.iterdir() if not p.name.endswith(("-shm", "-wal")))
+        before = files()  # SQLite side files of a read-only WAL reader hold no data (as in test_doctor)
         first = appearance.show(self.home)
         self.assertEqual(first, {"configured": False, "valid": True, "source": "default", "appearance": expected})
-        self.assertEqual(sorted(p.name for p in self.home.iterdir()), before)
+        self.assertEqual(files(), before)
         self.assertFalse(appearance.path(self.home).exists())
         with Store(self.home) as store:
             store.db.execute("UPDATE identity SET data=?", (json.dumps(dict(self.identity, name="Renamed")),))
