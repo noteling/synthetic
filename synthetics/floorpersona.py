@@ -2,6 +2,7 @@
 
 What a voice in a room of non-employees may repeat aloud (P0 §1, Rowan's consumer read G3):
 - identity: name, role, purpose; company aliases (for name-mishearing rules);
+- public appearance: a validated robot style and accent color, or the permanent identity's default;
 - the human's `goal` (≤ GOAL_MAX bytes, the human's own brief);
 - ONLY the works the goal names by ID (full ID or a unique 8+ hex prefix): title, status, waiting_for.
 The meeting session's own brief (never sent to Stand) adds those named works' notes: the human chose to bring them.
@@ -16,13 +17,13 @@ from __future__ import annotations
 import hashlib
 import re
 
-from . import roster
+from . import appearance, roster
 
 GOAL_MAX = 4096
 PERSONA_MAX = 3072
 IDENTITY_KEYS = ("name", "role", "purpose")
 WORK_KEYS = ("id", "title", "status", "waiting_for", "note")
-READY_KEYS = ("name", "role", "persona", "aliases", "brief_sha256")   # to Stand's voice: never a work note
+READY_KEYS = ("name", "role", "persona", "aliases", "brief_sha256", "appearance")  # public only; never a work note
 BRIEF_MAX = 8192
 STORE_CALLS = ("identity", "work_get", "home")   # the only Store attributes this module touches
 WORK_REF = re.compile(r"\bwork-[0-9a-f]{8,32}\b")
@@ -79,7 +80,8 @@ def build(store, goal):
                                           ", waiting for %s" % work["waiting_for"] if work.get("waiting_for") else ""))
     persona = _cut("\n".join(lines), PERSONA_MAX)
     ready = dict(name=who["name"], role=who["role"], persona=persona, aliases=_aliases(store, identity),
-                 brief_sha256=hashlib.sha256(goal.encode("utf-8")).hexdigest())
+                 brief_sha256=hashlib.sha256(goal.encode("utf-8")).hexdigest(),
+                 appearance=appearance.effective(store.home, identity["id"]))
     notes = ["## %s note\n%s" % (w["id"], w["note"]) for w in works if w.get("note")]
     brief = _cut("\n\n".join([persona] + notes), BRIEF_MAX)
     return dict(ready=ready, brief=brief, work_ids=[w["id"] for w in works])

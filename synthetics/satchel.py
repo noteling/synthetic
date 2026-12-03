@@ -45,7 +45,7 @@ KNOWN_TABLES = frozenset(DATA_TABLES + OTHER_TABLES)
 
 # #114: name-choice.json is the employee's own record of how it chose its name (name, reason, cost); it is archived
 # masked like the other config files so a recreated employee keeps it.
-CONFIG_JSON = ("profile.json", "attribution.json", "humans.json", "floor.json", "click.json", "glance.json",
+CONFIG_JSON = ("profile.json", "attribution.json", "appearance.json", "humans.json", "floor.json", "click.json", "glance.json",
                "runtime.json", "name-choice.json")
 CONFIG_TEXT = ("prompt.local.md",)
 EXCLUDED_FILES = {
