@@ -23,14 +23,17 @@ DEFAULT_R = 3.0
 # Starting targets in est. tokens (#164 issue table; Codex Q1 event-f7216409). Tunable, not owner tradeoffs.
 DEFAULT_CAPS = {
     "working": 3000, "long_term": 2000, "selection": 1000, "project": 4000, "index": 1000, "memory": 11000,
-    "work": 5000, "events": 6000, "runs": 1500, "rest": 1500,
+    "work": 5000, "events": 6000, "runs": 1500, "routines": 4000, "rest": 4000,
 }
+# #164 follow-up D2 (Codex GO event-62d9a09b): routines_due swings 0 -> ~3.8k by session kind (the dream's guidance and
+# layers input) while the other rest fields stay level, so it has its own layer; rest is sized to the measured static
+# rest (max ~3.9k over 55 enforce runs, reviews/i164/digest-rest/P0.md M3).
 # P2-fix A (Codex event-3d2e9b0d): `selection` is the room of the dream's long_term_selection, apart from the self
 # file; it renders inside the long_term layer, so it is a cap but not a layer of its own (accounting reports the
 # long_term layer against long_term + selection).
 NOT_LAYERS = ("selection",)
 COST_LIST_MAX = 10
-DEFAULT_TOTAL = 24000
+DEFAULT_TOTAL = 28000  # #164 follow-up Q1 (Codex event-62d9a09b): room for the write-grant digest
 EVENT_BODY_BYTES = 8 * 1024  # Codex Q2: per-event body cap; the input is never dropped
 # #164 P3-fix D2 (Codex Q1 event-3f50e5fb): when current inputs at 8 KB heads are over caps.events, one common head n
 # in [EVENT_HEAD_FLOOR_BYTES, EVENT_BODY_BYTES] is chosen so they fit; at the floor they may still go over (reason).
@@ -59,6 +62,7 @@ MEMORY_KEYS = {
 WORK_KEYS = ("work", "questions")
 EVENT_KEYS = ("events", "pending_events", "threads", "run")
 RUN_KEYS = ("recent_runs",)
+ROUTINE_KEYS = ("routines_due",)
 
 
 def _size(value):
@@ -196,6 +200,8 @@ def _layer_of(key):
         return "events"
     if key in RUN_KEYS:
         return "runs"
+    if key in ROUTINE_KEYS:
+        return "routines"
     return "rest"
 
 
@@ -590,7 +596,16 @@ def overflow_reason(accounting, fit):
 
 
 def relevant_projects(store, full, me):
-    """Projects tagged on current events or on open published work, newest activity first, readable only, max 3."""
+    """The projects whose digest this session gets, max MAX_PROJECTS (see _relevant)."""
+    return _relevant(store, full, me)[0]
+
+
+def _relevant(store, full, me):
+    """(names, left_out). #164 follow-up D1 (Codex event-62d9a09b): first every project whose grants are enforced and
+    where ``me`` holds an explicit write row, then projects tagged on current events, on open published work or in
+    project_bindings (readable only); each group newest activity first, ties by name. A write project's activity is
+    its newest entry or its newest tag, whichever is later. Q2: with more than MAX_PROJECTS write projects, the newest
+    win and ``left_out`` names the rest (one cuts entry)."""
     from . import board
     readable = set(board.readable_projects(store, me))
     seen = {}
@@ -606,8 +621,13 @@ def relevant_projects(store, full, me):
         project = line.get("project") if isinstance(line, dict) else None
         if isinstance(project, str) and project:
             seen.setdefault(project, "")
-    ordered = sorted((p for p in seen if p in readable), key=lambda p: (seen[p], p), reverse=True)
-    return ordered[:MAX_PROJECTS]
+    writes = board.write_projects(store, me)
+    for name, at in writes.items():
+        writes[name] = max(at, seen.get(name, ""))
+    first = sorted(writes, key=lambda p: (writes[p], p), reverse=True)
+    rest = sorted((p for p in seen if p in readable and p not in writes), key=lambda p: (seen[p], p), reverse=True)
+    ordered = first + rest
+    return ordered[:MAX_PROJECTS], first[MAX_PROJECTS:]
 
 
 def _project_digests(store, full, room_bytes, views_state=None, need=None):
@@ -616,9 +636,12 @@ def _project_digests(store, full, room_bytes, views_state=None, need=None):
     cuts = []
     me = capture.home_id(store)
     try:
-        names = relevant_projects(store, full, me)
+        names, left_out = _relevant(store, full, me)
     except Exception:  # noqa: BLE001 - a broken project never blocks a session
         return [], cuts
+    what = "write-grant projects not shown (only the newest %d are): %s" % (MAX_PROJECTS, ", ".join(left_out))
+    for name in left_out:  # grouped() makes these one entry: this what first, one args object per project
+        cuts.append(_cut("project_knowledge", what, "project_memory_search", {"project": name, "query": ""}))
     if not names:
         return [], cuts
     opener = board._default_opener(store)
@@ -1128,7 +1151,7 @@ def status_summary(latest):
     return out
 
 
-LAYERS_INPUT_BYTES = 2048  # Codex flag b: the dream's `layers` input is bounded; it is part of routines_due (rest)
+LAYERS_INPUT_BYTES = 2048  # Codex flag b: the dream's `layers` input is bounded; it is part of routines_due (routines)
 
 
 def dream_layers(store):
