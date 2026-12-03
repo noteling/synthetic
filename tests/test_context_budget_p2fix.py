@@ -242,7 +242,7 @@ class T5Render(Base):
 class T6Config(Base):
     def test_defaults_and_bad_selection_cap(self):
         c = contextbudget.parse(None)
-        self.assertEqual((c["caps"]["selection"], c["caps"]["memory"], c["total"]), (1000, 11000, 24000))
+        self.assertEqual((c["caps"]["selection"], c["caps"]["memory"], c["total"]), (1000, 11000, 28000))  # #164 follow-up Q1
         bad = contextbudget.parse({"caps": {"selection": "lots"}})
         self.assertEqual(bad["caps"]["selection"], 1000)
         self.assertTrue(any("caps.selection" in p for p in bad["problems"]))

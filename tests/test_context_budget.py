@@ -50,7 +50,7 @@ class Config(Base):
         c = contextbudget.parse(None)
         self.assertEqual(c["mode"], "measure")
         self.assertEqual(c["R"], 3.0)
-        self.assertEqual(c["total"], 24000)
+        self.assertEqual(c["total"], 28000)  # #164 follow-up Q1
         self.assertEqual(c["caps"]["memory"], 11000)  # P2-fix A: + selection 1000
         self.assertEqual(c["problems"], [])
 
@@ -58,7 +58,7 @@ class Config(Base):
         c = contextbudget.parse({"mode": "loud", "R": 0, "total": True, "caps": {"work": -1, "nope": 5}, "x": 1})
         self.assertEqual(c["mode"], "measure")
         self.assertEqual(c["R"], 3.0)
-        self.assertEqual(c["total"], 24000)
+        self.assertEqual(c["total"], 28000)  # #164 follow-up Q1
         self.assertEqual(c["caps"]["work"], 5000)
         self.assertEqual(len(c["problems"]), 6)
         self.assertEqual(contextbudget.parse("enforce")["mode"], "measure")

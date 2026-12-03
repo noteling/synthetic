@@ -199,6 +199,32 @@ def readable_projects(store, me: str, opener=None):
     return out
 
 
+def write_projects(store, me: str, opener=None) -> dict:
+    """#164 follow-up D1: {project: newest entry time ('' when empty)} for every project whose grants are enforced
+    and where ``me`` holds an explicit write row. Read/post rows and unenforced projects don't count. Never raises:
+    a broken project is skipped, as in readable_projects."""
+    opener = opener or _default_opener(store)
+    root = capture.projects_root(store)
+    if not root.exists():
+        return {}
+    out = {}
+    for d in sorted(root.iterdir()):
+        if d.name in capture.RESERVED_PROJECTS or not (d / "memory.sqlite3").exists():
+            continue
+        try:
+            with opener(d.name) as ps:
+                if not ps.grants_enforced():
+                    continue
+                row = ps.db.execute("SELECT mode FROM grants WHERE employee=?", (me,)).fetchone()
+                if row is None or row[0] != "write":
+                    continue
+                last = ps.db.execute("SELECT at FROM entries ORDER BY seq DESC LIMIT 1").fetchone()
+                out[d.name] = str(last[0]) if last else ""
+        except Exception:  # noqa: BLE001 - an unreadable project is not the reader's problem here
+            continue
+    return out
+
+
 def _meta(store, k):
     row = store.db.execute("SELECT v FROM capture_meta WHERE k=?", (k,)).fetchone()
     return row[0] if row else None

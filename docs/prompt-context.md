@@ -93,8 +93,11 @@ estimate, never called exact): working 3 000 (the dream's `working_context` + `s
 after it, newest first), long-term 2 000 (`self`, `people`, `views` as rendered today + `long_term`: procedures and
 preferences newest first) plus selection 1 000 (the dream's `long_term_selection`, rendered first in `long_term` in a
 room of its own, so a large self file never squeezes it; cap key `selection`, accounted inside the long-term layer,
-whose reported cap is long-term + selection), project 4 000 (`project_knowledge`: up to 3 readable projects tagged on current events or
-on open published work, newest activity first; lines are current intents, then accepted, then proposed lessons, each
+whose reported cap is long-term + selection), project 4 000 (`project_knowledge`: up to 3 projects; first every project whose grants are enforced and
+where the home holds an explicit write grant (read and post grants don't count), so a clock session still gets its
+standing project's digest, then readable projects tagged on current events, on open published work or in
+`project_bindings`; each group newest activity first (a write project's activity is its newest entry or tag). With
+more than 3 write grants the newest 3 are shown and one `cuts` entry names the rest (#164 follow-up); lines are current intents, then accepted, then proposed lessons, each
 with its pm- ID), index 1 000 (`memory_index`: one line per hidden memory), memory total 11 000; work 5 000 (every
 open work row stays with its status, waits, links and priority; description over 600 and note over 1 200 characters
 are cut, evidence becomes `evidence_count` + the newest 2 + `evidence_partial`; when the work layer is still over its cap, a second stage cuts every description and note to 200 characters and drops the evidence lists, keeping the counts, and a third leaves descriptions out and cuts notes to 120 characters; each stage is one `cuts` entry pointing to `work_get`), events 6 000 (current inputs are
@@ -102,7 +105,9 @@ never dropped: a body over 8 KB is a head + `body_len` + `body_truncated` + `bod
 are over the events cap, one common head size is chosen, down to a 1 KB floor, so that all of them fit, and any body
 over it is cut the same way (#164 P3-fix); when the inputs carry message levels (#170 Q3), background bodies go to
 the floor first, then normal bodies share the common head, and urgent bodies are cut last, and `events_fit` gains
-`heads` per level; threads keep their newest items in what the inputs leave), runs 1 500 (`summary` head + `summary_len` + event IDs), rest 1 500; total 24 000. The total is the rendered
+`heads` per level; threads keep their newest items in what the inputs leave), runs 1 500 (`summary` head + `summary_len` + event IDs), routines 4 000 (`routines_due`: a dream's guidance and
+`layers` input reach ~3.8k, a plain clock session has none), rest 4 000 (every other key, measured steady at
+~2.9k median, 3.9k max); total 28 000 (#164 follow-up). The total is the rendered
 message, so the reference envelope and JSON overhead count.
 
 `context_budget.cuts` lists every shortened field with the tool and arguments that read the rest (`memory_search`,
@@ -163,7 +168,7 @@ The dream chooses what the layers show; it never rewrites what they show. Code: 
   `routine.current` {from, through, cutoff, omissions}, from = the previous dream's cutoff (routines_due
   `current_from`), through at most this run's start. It never moves `covered_through`.
 - Dream input. The dream's `routines_due` item carries `layers`, at most 2 KB (counted in that session's own accounting
-  as part of `routines_due`): the newest layered accounting of the memory layers, the views (IDs and counts), the 30
+  as part of `routines_due`, the `routines` layer): the newest layered accounting of the memory layers, the views (IDs and counts), the 30
   most used IDs and the count of memories after the working context.
 - Visibility. `status.json` `context_budget` gains `views` {working_context {id, at}, long_term_selection {id, at, n,
   stale, replaced, error}, project_digests [{project, id, at, n, error}] (newest 5, P3) + project_digests_total} and `consolidation` {armed, run, at, current
