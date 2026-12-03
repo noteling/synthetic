@@ -15,15 +15,18 @@ import sys
 
 from . import __version__
 from .capture import humans
-from .store import SESSION_ENV, ChannelError, Store, read_credential_file
+from .store import SESSION_ENV, ChannelError, Store, read_credential_file, timestamp
 
 VERSION = 1
 SUPPORTED = (1,)
 INBOUND_FIELDS = ("external_id", "occurred_at", "sender", "body", "source", "thread", "reply_to", "in_reply_to",
-                  "question_id", "recipient_work_id", "project", "kind", "routed", "provider")
+                  "question_id", "recipient_work_id", "project", "kind", "routed", "provider", "level")
 # v1 additive features (#100 P1). An adapter sends `provider` or calls `identity` only when `channel version` lists
 # the feature, so it keeps working unchanged against an older Synthetics.
-FEATURES = ("inbound.provider", "identity")
+# Relay R3 (synthetics-relay P0-r3.1 G1/G2/G4): `level` on inbound lines, `channel hop`, `routed_to` on a delivered
+# ack. The pending view's `level` key is additive and needs no feature check.
+FEATURES = ("inbound.provider", "identity", "inbound.level", "hop", "ack.routed_to")
+LEVELS = ("urgent", "normal", "background")
 PROVIDER_MAX_BYTES = 256
 PROVIDER_MAX_KEYS = 8
 PROVIDER_TEXT_MAX = 64
@@ -110,6 +113,10 @@ def _inbound_one(store, channel, credential, item):
     for field in ("occurred_at", "thread", "reply_to", "in_reply_to", "question_id", "recipient_work_id", "project"):
         _opt_text(item, field)
     provider = _provider(item)
+    level = item.get("level")
+    if level is not None and level not in LEVELS:
+        # Relay R3 G1: the sender's level (#170). Unknown values are refused, never read as normal.
+        raise ChannelError("bad_line", "level must be one of %s or null" % ", ".join(LEVELS))
     kind = item.get("kind") or "message"
     if kind != "message":
         raise ChannelError("bad_line", "kind must be \"message\" in contract v1")
@@ -147,7 +154,7 @@ def _inbound_one(store, channel, credential, item):
                            source=item["source"], external_id=item["external_id"],
                            occurred_at=item.get("occurred_at"), in_reply_to=in_reply_to, credential=credential,
                            recipient_work_id=item.get("recipient_work_id"), project=item.get("project"),
-                           route=route, provider=provider)
+                           route=route, provider=provider, level=level)
     except ChannelError:
         raise
     except ValueError as exc:
@@ -170,9 +177,42 @@ def _ack_one(store, credential, item, instance):
     retryable = item.get("retryable", False)
     if not isinstance(retryable, bool):
         raise ChannelError("bad_line", "retryable must be true or false")
+    routed_to = item.get("routed_to")
+    if routed_to is not None and (not isinstance(routed_to, str) or not routed_to.strip()):
+        raise ChannelError("bad_line", "routed_to must be nonempty text or absent")
     result, state = store.channel_ack(credential, message_id, item.get("outcome"), receipt=item.get("receipt"),
-                                      retryable=retryable, detail=item.get("detail"), instance=instance)
+                                      retryable=retryable, detail=item.get("detail"), instance=instance,
+                                      routed_to=routed_to)
     return dict(v=VERSION, message_id=message_id, result=result, state=state, error=None)
+
+
+HOP_FIELDS = ("question_id", "hop", "since", "via", "sender")
+
+
+def _hop_one(store, item):
+    """Relay R3 G2: one hop notice for a question this home asked (contract §4.1), into Store.question_hop.
+    Never an event, never wakes work, never answers. Result recorded | duplicate | stale."""
+    for field in HOP_FIELDS:
+        if not isinstance(item.get(field), str) or not item[field].strip():
+            raise ChannelError("bad_line", "%s is required nonempty text" % field)
+    if item["hop"] not in Store.HOPS:
+        raise ChannelError("bad_line", "hop must be one of %s" % ", ".join(Store.HOPS))
+    person = _opt_text(item, "person")
+    if (item["hop"] == "with-person") != bool(person):
+        raise ChannelError("bad_line", "person is required for with-person and only for it")
+    try:
+        since = timestamp(item["since"])
+    except ValueError as exc:
+        raise ChannelError("bad_line", "since: %s" % exc)
+    if store._find("questions", item["question_id"]) is None:
+        raise ChannelError("unknown_message", "No question %s in this home." % item["question_id"])
+    try:
+        question = store.question_hop(item["question_id"], item["hop"], since, item["via"], item["sender"],
+                                      person=person)
+    except ValueError as exc:
+        raise ChannelError("invalid_state", str(exc))
+    result = "duplicate" if question.get("already") else "stale" if question.get("stale") else "recorded"
+    return dict(v=VERSION, question_id=item["question_id"], result=result, error=None)
 
 
 def run(args, home, stdin=None, stdout=None):
@@ -210,6 +250,17 @@ def run(args, home, stdin=None, stdout=None):
                             error = _err(exc.code, exc)
                     _emit(stdout, dict(v=VERSION, external_id=external_id, result="rejected", event_id=None,
                                        error=error))
+                return 0
+            if command == "hop":
+                for item, error in _lines(stdin):
+                    question_id = item.get("question_id") if isinstance(item, dict) else None
+                    if error is None:
+                        try:
+                            _emit(stdout, _hop_one(store, item))
+                            continue
+                        except ChannelError as exc:
+                            error = _err(exc.code, exc)
+                    _emit(stdout, dict(v=VERSION, question_id=question_id, result="rejected", error=error))
                 return 0
             if command == "ack":
                 for item, error in _lines(stdin):
@@ -292,7 +343,8 @@ def add_parsers(channel_sub):
     pending.add_argument("--limit", type=int, default=50)
     claim = keyed("claim", "claim a pending message before any external side effect")
     claim.add_argument("--message", required=True)
-    keyed("ack", "stdin JSONL outcomes for claimed messages")
+    keyed("ack", "stdin JSONL outcomes for claimed messages (a delivered question may carry routed_to)")
+    keyed("hop", "stdin JSONL hop notices for questions this home asked → Store.question_hop (relay R3 G2)")
     reconcile = keyed("reconcile", "the only exit from uncertain; failed returns the message to pending")
     reconcile.add_argument("--message", required=True)
     reconcile.add_argument("--outcome", required=True, choices=("delivered", "failed"))

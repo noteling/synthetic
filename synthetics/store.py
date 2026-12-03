@@ -2492,7 +2492,8 @@ class Store:
                     question_id=message.get("question_id"), to=message["to"], body=message["body"],
                     thread=message.get("thread"), in_reply_to=message.get("in_reply_to"),
                     recipient_work_id=message.get("recipient_work_id"), project=message.get("project"),
-                    sender=message["sender"], created_at=message["created_at"], attempt=entry.get("attempt", 0))
+                    sender=message["sender"], created_at=message["created_at"], attempt=entry.get("attempt", 0),
+                    level=message.get("level") or "normal")  # relay R3 G1 (#170): normal is never stored
         if message.get("kind") == "hop":
             view["hop"] = message.get("hop")  # Docket P1b: structured; an adapter that doesn't know it acks failed
         if state is not None:
@@ -2559,10 +2560,20 @@ class Store:
             self._save("messages", message, "message.delivery_claimed")
             return self._contract_view(message, channel["id"], "claimed")
 
-    def channel_ack(self, credential, message_id, outcome, receipt=None, retryable=False, detail=None, instance=None):
-        """Record the adapter's outcome for a claimed message. Returns (result, state)."""
+    def channel_ack(self, credential, message_id, outcome, receipt=None, retryable=False, detail=None, instance=None,
+                    routed_to=None):
+        """Record the adapter's outcome for a claimed message. Returns (result, state).
+
+        routed_to (relay R3 G4, feature ack.routed_to): on a delivered question, the canonical employee ID the
+        adapter delivered it to. It is stamped with question_routed (routed_by channel:<id>) in the ack's own
+        transaction, so a question addressed by alias accepts that ID's reply; a refused ack leaves no stamp."""
         if outcome not in ("delivered", "failed", "uncertain"):
             raise ChannelError("bad_line", "outcome must be delivered, failed or uncertain.")
+        if routed_to is not None:
+            if not isinstance(routed_to, str) or not routed_to.strip():
+                raise ChannelError("bad_line", "routed_to must be nonempty text or null.")
+            if outcome != "delivered":
+                raise ChannelError("bad_line", "routed_to goes only with outcome delivered.")
         if receipt is not None and (not isinstance(receipt, str) or not receipt.strip()):
             raise ChannelError("bad_line", "receipt must be nonempty text or null.")
         if detail is not None and not isinstance(detail, dict):
@@ -2571,6 +2582,15 @@ class Store:
             channel, now = self._begin(credential, instance)
             message = self._routed_message(channel, message_id)
             state = self._chan_state(message, channel["id"])
+            question = None
+            if routed_to is not None:
+                if message.get("kind") != "question" or not message.get("question_id"):
+                    raise ChannelError("bad_line", "routed_to applies to a question; message %s is a %s."
+                                       % (message["id"], message.get("kind", "message")))
+                question = self._get("questions", message["question_id"])
+                if question.get("to_id") not in (None, routed_to):
+                    raise ChannelError("conflict", "Question %s is already routed to %s; refusing to re-stamp it as "
+                                       "%s." % (question["id"], question["to_id"], routed_to))
             deliveries = message.setdefault("deliveries", [])
             # Issue #1: a repeat counts as duplicate only while no new claim is open. An ack always closes its
             # claim, so while the message is claimed every earlier delivery belongs to an older attempt, and the
@@ -2587,6 +2607,8 @@ class Store:
                 raise ChannelError("invalid_state", "Message %s is %s on channel %s; claim before ack%s." % (
                     message["id"], state["state"], channel["id"],
                     ", or reconcile an uncertain message" if state["state"] == "uncertain" else ""))
+            if question is not None:
+                self._question_routed(question["id"], routed_to, "channel:%s" % channel["id"])
             deliveries.append(dict(channel=channel["id"], status=outcome, receipt=receipt, retryable=bool(retryable),
                                    detail=detail or {}, at=now, instance=instance))
             if outcome == "failed" and retryable:

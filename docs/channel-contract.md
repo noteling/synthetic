@@ -100,7 +100,9 @@ an employee session.
   prints `{"v":1,"supported":[1],"synthetics":"…","features":[…]}`. A future v2 adds
   commands or fields; v1 lines keep working while `supported` lists 1.
 - `features` lists additive v1 pieces (#100 P1): `inbound.provider` (the inbound
-  `provider` field, §3) and `identity` (§3.3). An adapter uses one only when it is
+  `provider` field, §3), `identity` (§3.3), and, for remote relays (relay R3),
+  `inbound.level` (the inbound `level` field, §3), `hop` (`channel hop`, §4.1)
+  and `ack.routed_to` (`routed_to` on a delivered question's ack, §4). An adapter uses one only when it is
   listed, so the same adapter keeps working against an older Synthetics, whose
   version line has no `features` at all.
 - Every other command needs `--key-file`. The key selects the channel record.
@@ -156,6 +158,7 @@ One request line per message:
 | `recipient_work_id` | no | the receiving employee's work this concerns (M23) |
 | `project` | no | single-project tag for unbound channels (M21) |
 | `provider` | no | provider message references, e.g. `{"message_id": 41, "reply_to_message_id": 40, "chat_id": 7}` (#100 P1, feature `inbound.provider`) |
+| `level` | no | the sender's message level `urgent`, `normal` or `background` (#170); absent or null is normal, anything else `bad_line`. Part of the idempotency payload, like `provider`. An answer is stored urgent whatever its level (#170 U1). Feature `inbound.level` |
 | `kind` | no | `"message"` (the only v1 kind) |
 
 One response line per request line, in order:
@@ -288,7 +291,9 @@ pending | uncertain | failed | expired claim → (operator drop) failed, never s
 - `channel pending [--limit N]` (default 50, max 200) lists messages routed to
   this channel that are pending on it and not delivered by any channel:
   `{"v":1,"message_id","kind","question_id","to","body","thread","in_reply_to",
-  "recipient_work_id","project","sender","created_at","attempt"}`.
+  "recipient_work_id","project","sender","created_at","attempt","level"}`.
+  `level` is the message's level (`urgent|normal|background`, #170; questions
+  are `normal`); an adapter that doesn't carry levels ignores it.
 - `channel claim --message ID` must succeed **before** any external side
   effect. It leases the message to this instance for 600 s and returns the same
   view with `"state":"claimed"`. A second claim gets `conflict`.
@@ -300,6 +305,14 @@ pending | uncertain | failed | expired claim → (operator drop) failed, never s
   claim (a second retryable failure with no receipt, say) is that attempt's
   own outcome and is `recorded`. A different outcome after a final one is
   `conflict`.
+- `routed_to` (feature `ack.routed_to`, relay R3): on a `delivered` ack of a
+  `kind: "question"` message, the canonical employee ID the adapter delivered
+  it to (a question addressed by alias, say `codex-manager`). It is stamped with
+  `question_routed` (audited `question.routed`, `routed_by: channel:<id>`) in
+  the ack's own transaction, so that ID's reply is accepted as the answer. Only
+  with `delivered` and only on a question, else `bad_line`; a question already
+  routed to another ID is `conflict` and the ack is not recorded. Fieldpost
+  makes the same stamp in-process.
 - **No blind resend.** An expired lease, or a claim left by a replaced
   instance, becomes `uncertain`, never `pending`. `channel uncertain` lists
   them; `channel reconcile --message ID --outcome delivered|failed [--receipt R]
@@ -339,7 +352,15 @@ structured `"hop": {"question_id": <asker's question>, "hop":
 <the onward question>}`; `body` is only a fixed rendering of those fields.
 Deliver it only into the asker's store with `Store.question_hop` after checking
 that the asker asked `question_id` of this sender (Fieldpost: its correlation
-table). It is never an inbox event, never wakes work and never answers. An
+table). An adapter that can't call the store (a remote relay client) uses
+`channel hop` on the asker's home (feature `hop`, relay R3): stdin lines
+`{"v":1,"question_id","hop","person","since","via","sender"}` (`person` only and
+always for `with-person`; `since` an ISO time with a timezone), answered
+`{"v":1,"question_id","result":"recorded|duplicate|stale|rejected","error"}`.
+`duplicate` is the same `via` and `hop` again, `stale` a notice older than the
+current one. Shape errors are `bad_line`, an unknown question
+`unknown_message`, a sender who is not the question's recipient or a question
+that is not open `invalid_state`; none of them changes anything. It is never an inbox event, never wakes work and never answers. An
 adapter that does not support hops acks `failed` (non-retryable); it must not
 deliver one as a message.
 
@@ -370,6 +391,10 @@ file. It exits `0` when it found no `error`-level finding, even if it printed
 warnings such as `outbox_stuck`, and `1` when there is at least one error
 (`--json` prints the findings with their `level`); `doctor --compare-legacy FILE` checks that a migrated home behaves as the
 legacy configuration did.
+A human, operator or limit-bypass prefix that matches `relay:` sources (for
+example `relay:`, `relay:acme` or `rel`) is the error `relay_prefix_as_human`
+(relay R3): messages from a remote relay are colleague text, never a human's
+words, an operator's relay or a limit bypass.
 
 Stuck delivery (M27). A channel record's routes say which addresses it may
 deliver, but a relay that moves messages between homes keeps its own route
