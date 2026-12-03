@@ -3549,6 +3549,9 @@ class Store:
                                  % (routine["kind"], work.get("wake_at"), routines.FOLD_IN_MINUTES))
             run = self._get("runs", self.run_id)
             routine = dict(routine)
+            # Where today's material starts: the previous dream's cutoff, read before this run's own coverage
+            # record replaces it below (else a first `current` would start at this run's own cutoff).
+            current_start = routines.current_from(routine)
             if covered_through is not None or omitted:
                 if routine["kind"] != "dream":
                     raise ValueError("covered_through and omissions belong to the dream routine only.")
@@ -3579,7 +3582,7 @@ class Store:
                 if routine["kind"] != "dream":
                     raise ValueError("current belongs to the dream routine only.")
                 cutoff = run["started_at"]
-                start = routines.current_from(routine)
+                start = current_start
                 through = timestamp(current["through"])
                 if through > cutoff:
                     raise ValueError("current.through %s is after this run's evidence cutoff %s (its start)."
