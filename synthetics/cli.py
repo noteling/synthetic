@@ -629,6 +629,8 @@ def parser():
     add_doctor_command(sub)
     from .postern import add_parser as add_postern_parser
     add_postern_parser(sub)
+    from .lantern import add_parser as add_lantern_parser
+    add_lantern_parser(sub)
     init = sub.add_parser("init", help="provision one employee and private workspace")
     init.add_argument("--name", required=True)
     init.add_argument("--role", required=True)
@@ -1092,6 +1094,10 @@ def main(argv=None):
             _refuse_in_session("postern run")
             from . import postern
             return postern.run(args.config, once=args.once, interval=args.interval)
+        if args.command == "lantern":
+            # #177 (2): a company process; it never opens a Store. once/run refuse real homes in a session (F3).
+            from . import lantern
+            return lantern.cli(args, home)
         if args.command == "system-prompt":
             # Read-only, never opens a Store: reads only the company log and the home's prompt.local.md.
             from .brain import system_prompt
