@@ -578,6 +578,7 @@ def diagnose(home, label=None, compare=None, key_files=(), launchd=_launchd_pid,
     finally:
         db.close()
     collector_checks(home, collector_plists, collector_dirs, add, report)
+    lantern_checks(home, report, add, now)
     report["ok"] = not any(f["level"] == "error" for f in findings)
     return report
 
@@ -730,6 +731,18 @@ def _plist_source_dirs(plist_path):
     with open(plist_path, "rb") as fh:
         args = plistlib.load(fh).get("ProgramArguments", [])
     return [args[i + 1] for i, a in enumerate(args[:-1]) if a == "--source-dir"]
+
+
+def lantern_checks(home, report, add, now):
+    """#177 (2) D7: one line when this home's Lantern export is paused or failing for over 10 min. Reads only
+    <company root>/lantern/state.json; never the token or another home."""
+    employee = (report.get("identity") or {}).get("id")
+    if not employee:
+        return
+    from . import lantern
+    line = lantern.home_problem(home, employee, now)
+    if line:
+        add("warning", "lantern_export", line)
 
 
 def collector_checks(home, plists, dirs, add, report):
