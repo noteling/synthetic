@@ -31,7 +31,10 @@ on stderr as before. At run end (`run_finish`, `run_fail`, `recover_runs`) the r
 Writes JSON lines (stdout, or `--out` with mode 0600). It opens `state.sqlite3` read-only (`sqlro`), never a
 Store, and writes nothing in the home. Lines:
 
-- `kind: run`: `{run_id, status, started_at, finished_at, cost, event_ids, receipt_chain}`.
+- `kind: run`: `{run_id, status, started_at, finished_at, cost, event_ids, receipt_chain}`. A run recorded since
+  #177 also carries `work_ids` and `attribution {recorded: true, how: {work_id: [woke|wrote|sent]}}`: the works the
+  run touched, recorded at write time in the home's `run_works` table and folded onto the run at its end (woke
+  first). `work_ids: []` means recorded, none touched; a run from before #177 has neither field.
 - `kind: mcp.call`: `{run_id, seq (line number), at, tool, success, args, args_sha256, line_sha256, prev_sha256,
   result, error_code | error}`. `args` is an **allow-list**: IDs, references, enums, numbers, timestamps and `key`
   (`ledgerline.ARG_KEEP`) are kept; free text (`body`, `value`, `note`, `description`, `text`, `reason`, `review`,

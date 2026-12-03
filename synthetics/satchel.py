@@ -40,7 +40,7 @@ DEFAULT_TIMEOUT = 600.0
 DATA_TABLES = ("identity", "entities", "memories", "works", "questions", "messages", "reminders", "runs",
                "access_grants", "thread_records", "runtime_requests", "channels", "launch_ops", "glances", "clicks")
 OTHER_TABLES = ("events", "idempotency", "audit", "roster_log", "project_bindings", "capture_outbox",
-                "coverage_marks", "capture_meta", "sqlite_sequence")
+                "coverage_marks", "capture_meta", "sqlite_sequence", "run_works")  # #177: IDs only; restore folds them
 KNOWN_TABLES = frozenset(DATA_TABLES + OTHER_TABLES)
 
 # #114: name-choice.json is the employee's own record of how it chose its name (name, reason, cost); it is archived
@@ -1115,6 +1115,7 @@ def _restore_store(store, kind, created, attest, archive_name, report):
                 run.update(status="interrupted", finished_at=now,
                            error="restored: interrupted at extract (%s); inspect existing effects before retrying."
                                  % created)
+                store._run_works_fold(run)  # #177 D3: same fold as every other run end
                 store._save("runs", run, "run.interrupted")
                 out["interrupted_runs"].append(run["id"])
         for grant in store._all("access_grants"):

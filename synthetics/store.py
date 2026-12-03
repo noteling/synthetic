@@ -52,7 +52,7 @@ def _known_cost(value):
     return float(value)
 
 
-RECORD_ONLY_RUN_KEYS = ("context_budget", "compaction", "compaction_check")
+RECORD_ONLY_RUN_KEYS = ("context_budget", "compaction", "compaction_check", "work_ids", "attribution")  # #177 D4
 
 
 def _without_budget(run):
@@ -202,6 +202,10 @@ class Store:
                 seq INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL,
                 action TEXT NOT NULL, record_id TEXT NOT NULL, data TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS run_works (
+                run_id TEXT NOT NULL, work_id TEXT NOT NULL, how TEXT NOT NULL, first_at TEXT NOT NULL,
+                PRIMARY KEY(run_id, work_id, how)
+            );
         """)
         self.db.executescript(capture.SCHEMA)
         self.db.executescript(ROSTER_SCHEMA)
@@ -338,6 +342,8 @@ class Store:
         self.db.execute("INSERT INTO %s(id,data) VALUES (?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data" % table,
                         (record["id"], data))
         self._audit(action, record["id"], record)
+        if table == "works":
+            self._run_work(record["id"], "wrote")  # #177 D2: any works save made by this session's run
         if self._touches_board(table, record, action):
             # Docket P1b: blocked_by follows question hops and delivery, and asking/answering changes a work's
             # status without work_put; board.publish_drain reconciles on the engine's next step.
@@ -356,6 +362,33 @@ class Store:
     def _audit(self, action, record_id, data):
         self.db.execute("INSERT INTO audit(at,action,record_id,data) VALUES (?,?,?,?)",
                         (timestamp(), action, record_id, _json(data)))
+
+    # -- #177 (1): which works a run touched, recorded at write time ---------------------------------------
+    RUN_WORK_HOWS = ("woke", "wrote", "sent")
+
+    def _run_work(self, work_id, how, run_id=None):
+        """#177 D1: note that a run touched one of this home's works. Called inside the caller's transaction, so the
+        row commits or rolls back with the write it describes. Only a session's Store (run_id set) records; the
+        worker and the operator CLI (run_id None) never do, except run_begin, which names its new run."""
+        run_id = run_id or self.run_id
+        if run_id is None or not isinstance(work_id, str) or not work_id:
+            return
+        self.db.execute("INSERT OR IGNORE INTO run_works(run_id,work_id,how,first_at) VALUES (?,?,?,?)",
+                        (run_id, work_id, how, timestamp()))
+
+    def _run_works_fold(self, run):
+        """#177 D3: at run end, copy the recorded rows onto the run record: work_ids (works the run woke for first,
+        then the rest in the order first touched) and attribution {recorded: true, how: {work_id: [hows]}}. A run
+        that touched nothing gets work_ids [] with recorded true; a run from before #177 has neither field."""
+        rows = self.db.execute("SELECT work_id, how FROM run_works WHERE run_id=? ORDER BY rowid",
+                               (run["id"],)).fetchall()
+        how = {}
+        for row in rows:
+            how.setdefault(row["work_id"], set()).add(row["how"])
+        order = list(how)  # rowid order: woke rows are written in run_begin, before any session write
+        run["work_ids"] = order
+        run["attribution"] = dict(recorded=True, how={w: [h for h in self.RUN_WORK_HOWS if h in how[w]]
+                                                       for w in order})
 
     def _once(self, namespace, key, payload):
         if key is None:
@@ -1307,6 +1340,7 @@ class Store:
         with self._tx():
             previous = self._once("work", key, payload)
             if previous:
+                self._run_work(previous, "wrote")  # #177 D2: a keyed replay still acted on this work
                 return self._get("works", previous)
             now = timestamp()
             old = self._get("works", id) if id is not None else None
@@ -1552,6 +1586,9 @@ class Store:
         with self._tx():
             old = self._once(namespace, key, payload)
             if old:
+                for item in dict.fromkeys([payload.get("work_id")] + list(payload.get("work_ids") or [])):
+                    if item and self._find("works", item):
+                        self._run_work(item, "sent")  # #177 D2: a keyed replay still sent about this work
                 return self._get("questions" if question else "messages", old)
             if recipient_work_id is not None and self._find("works", recipient_work_id):
                 raise ValueError("recipient_work_id %s is your own work; use work_id for your own work and "
@@ -1566,6 +1603,8 @@ class Store:
                 if question and self._is_routine(item):
                     raise ValueError(self.ROUTINE_LINK % (item["id"], item["routine"].get("kind"), "a question",
                                                           "question"))
+            for item in works:
+                self._run_work(item["id"], "sent")  # #177 D2: work_id/work_ids only; recipient_work_id never
             links = [self._relay_source(item) for item in payload.get("relays") or []]
             # VIS G3 delta: with no explicit project (and no "" opt-out), a message linked to the sender's own
             # work published to P is tagged P, by "work". Never refuses the send: when P is gone or the sender
@@ -4186,6 +4225,16 @@ class Store:
                 record["executor"] = executor
             if executor_config is not None:
                 record["executor_config"] = dict(executor_config)
+            # #177 D2 woke: the works the captured inputs name (a clock/reminder work_id, or a found and valid
+            # work_ref). Ready works with no input of their own are not counted (Codex Q2).
+            for e in events:
+                ref = e.get("work_ref") if isinstance(e.get("work_ref"), dict) else {}
+                named = [e.get("work_id")]
+                if ref.get("found") and ref.get("valid"):
+                    named.append(ref.get("id"))
+                for work_id in named:
+                    if isinstance(work_id, str) and work_id:  # found refs and clock work_ids name this home's works
+                        self._run_work(work_id, "woke", record["id"])
             return self._save("runs", record, "run.started")
 
     def run_get(self, id):
@@ -4258,6 +4307,7 @@ class Store:
                 self.db.execute("UPDATE events SET processed_run=? WHERE id=? AND processed_run IS NULL", (run_id, event_id))
             self._quarantine_left_ready(run, "finished")
             self._compaction_check(run)
+            self._run_works_fold(run)
             return self._save("runs", run, "run.finished")
 
     # -- #164 P3 overflow compaction (synthetics/compaction.py) ---------------------------------------------
@@ -4375,6 +4425,7 @@ class Store:
             self._shell_net_audit(run_id)
             if yielded is None and provider is None:
                 self._quarantine_left_ready(run, "failed")
+            self._run_works_fold(run)
             return self._save("runs", run, "run.failed")
 
     def run_cost_backfill(self):
@@ -4624,6 +4675,7 @@ class Store:
                     self._stream_chain(run, run["id"])
                     self._shell_net_audit(run["id"])
                     self._quarantine_left_ready(run, "interrupted")
+                    self._run_works_fold(run)
                     self._save("runs", run, "run.interrupted")
                     count += 1
         return count
