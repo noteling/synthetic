@@ -1223,6 +1223,16 @@ def main(argv=None):
             from . import flooraccept
             output(flooraccept.verify(home, args.run))
             return 0
+        if args.command == "floor" and args.floor_command == "import":
+            # #172 Floor import: owner, or a session holding meeting.import (never its own home). Exit 2 on refusal.
+            from . import authority, floorimport
+            try:
+                output(floorimport.import_transcript(home, args.file, args.meeting, title=args.title,
+                                                     held_at=args.held_at, by=args.by))
+            except (floorimport.ImportRefused, authority.AuthorityError) as error:
+                print("synthetics: %s" % error, file=sys.stderr)
+                return 2
+            return 0
         if args.command == "floor":
             from . import floor as floor_cli
             return floor_cli.attach(home, args.key_file)

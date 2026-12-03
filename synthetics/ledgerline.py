@@ -95,6 +95,13 @@ def result_facts(tool, value, text):
                      body_len=value.get("body_len", len(body) if isinstance(body, str) else None),
                      body_offset=value.get("body_offset", 0),
                      returned_chars=len(body) if isinstance(body, str) else 0)
+    elif tool == "meeting_read" and isinstance(value, dict):
+        # #172: the per-run cap is counted from these facts (meetingread.used); line numbers, never words.
+        lines = value.get("lines") or []
+        facts.update(meeting=value.get("meeting"), meeting_chars=value.get("chars"),
+                     meeting_first=lines[0].get("line") if lines else None,
+                     meeting_last=lines[-1].get("line") if lines else None,
+                     cap_reached=bool(value.get("cap_reached")))
     elif tool != "employee_context" and isinstance(value, dict) and isinstance(value.get("id"), str):
         facts["id"] = value["id"]
     return facts

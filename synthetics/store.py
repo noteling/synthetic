@@ -140,6 +140,11 @@ CLAIM_LEASE_SECONDS = 600
 SEALED_FILE = "SEALED.json"  # Satchel P2: written by `home extract --move`; engine.WorkerLock refuses it too
 RETRY_AFTER_SECONDS = 60
 FINAL_STATES = ("delivered", "failed")
+# #172 A1 (Codex event-48705181): channel names whose auth stamp only the engine itself writes. `floor-import` is the
+# stamp of an imported meeting transcript's wrap event (floorimport.py); no adapter or channel ingest may produce
+# it: channel_register refuses the name and a channel record with it (registered before this rule) stamps nothing.
+RESERVED_CHANNELS = frozenset({"floor-import", "board"})   # engine-only auth stamps: floor_import_wrap, board_feed
+IMPORT_CHANNEL = "floor-import"
 
 SESSION_ENV = "SYNTHETICS_SESSION_RUN"
 DEFAULT_CHANNEL_DIR = "~/.config/synthetics-channels"
@@ -2202,6 +2207,28 @@ class Store:
             self._key("feed:" + source, external_id, payload, event["id"])
         return event
 
+    def floor_import_wrap(self, meeting, sender, body, auth):
+        """#172 Floor import: the wrap event of an imported transcript. Engine-written only (floorimport.py): source
+        ``import:meeting``, external_id ``floor:<meeting>:wrap``, auth stamp channel ``floor-import`` (a reserved
+        name no channel can register or stamp, RESERVED_CHANNELS). Not a model tool; no question answer, no
+        work_ref, never captured into a project (the body holds pointer facts only). Dedup on (source, external_id)."""
+        if self.run_id is not None:
+            raise ValueError("The import wrap is written by `floor import`, not a model tool.")
+        self._refuse_sealed()
+        if not isinstance(auth, dict) or auth.get("channel") != IMPORT_CHANNEL:
+            raise ValueError("auth must be the engine's floor-import stamp.")
+        source = "import:meeting"
+        external_id = "floor:%s:wrap" % _text(meeting, "meeting")
+        payload = dict(sender=_text(sender, "sender"), body=_text(body, "body"), kind="message", thread=None,
+                       reply_to=None, source=source, external_id=external_id, occurred_at=None)
+        with self._tx():
+            previous = self._once("feed:" + source, external_id, payload)
+            if previous:
+                return self._get("events", previous)
+            event = self._event(dict(payload, auth=dict(auth, at=timestamp())))
+            self._key("feed:" + source, external_id, payload, event["id"])
+        return event
+
     def _work_ref(self, raw, event, channel):
         """M23: interpret a sender's reference to this employee's work.
 
@@ -2269,6 +2296,8 @@ class Store:
         if self.run_id is not None:
             raise ValueError("Channel registration is an operator operation, not a model tool.")
         name, registered_by = _text(name, "name"), _text(registered_by, "registered_by")
+        if name in RESERVED_CHANNELS:
+            raise ValueError("%s is a reserved channel name: only the engine writes that auth stamp (#172)." % name)
         if not re.fullmatch(r"[a-f0-9]{64}", key_sha256 or ""):
             raise ValueError("key_sha256 must be a sha256 hex digest.")
         prefixes = sorted({_text(p, "source prefix") for p in source_prefixes or []})
@@ -2311,6 +2340,8 @@ class Store:
         digest = self.credential_hash(credential)
         for channel in self._all("channels"):
             if channel["key_sha256"] == digest:
+                if channel["id"] in RESERVED_CHANNELS:
+                    raise ValueError("Channel %s has a reserved name and may not stamp events (#172)." % channel["id"])
                 if not any(source.startswith(prefix) for prefix in channel["source_prefixes"]):
                     raise ValueError("Channel %s may not write source %s." % (channel["id"], source))
                 return channel
@@ -2352,6 +2383,8 @@ class Store:
         channel = next((c for c in self._all("channels") if c["key_sha256"] == digest), None)
         if channel is None:
             raise ChannelError("auth_failed", "The credential does not match a registered channel.")
+        if channel["id"] in RESERVED_CHANNELS:
+            raise ChannelError("auth_failed", "Channel %s has a reserved name (#172)." % channel["id"])
         return channel
 
     def _routed_message(self, channel, message_id):

@@ -196,6 +196,14 @@ For each `stand:meeting` wrap event among the run's inputs it reads the run's MC
   withdrawn), was addressed to the default human, whose answer event has a non-null auth (Codex Q2), and that was
   created at or after the meeting's journal `begin` line (F3-lows L1; compared as instants). The run's wrap events
   are only those stamped by the `stand` channel (L2).
+  #172 r1 (Codex option 2, kept narrow): also not a violation when the work_put's status is `waiting` (given in
+  the call, or set by an earlier work_put on the same work in this run) and one of its waiting questions went to
+  the confirmer, is `open` or `answered` (not withdrawn, not proxy) and was created at or after the `begin` line.
+  Its waiting questions are the question IDs (or unique 8+ hex prefixes) in its `waiting_for`, the work's
+  `waiting_question_ids`, and the questions asked with that work linked (`work_id`/`work_ids`: the engine clears
+  `waiting_question_ids` on an answer, so an answered question still counts). This is the "confirm the proposals
+  with the confirmer" tracking work every wrap session makes. A later work_put that sets `ready` or `done` (or any
+  other status) is not exempt: it must cite the answered question as above.
 - `room_correction_replaces` (violation): a successful `memory_put` with `replaces` whose `source` cites the meeting
   and names `line N` / `lines N` / `line #N` where journal line N is `room-unidentified`.
 - Per meeting: `accepted`, `declined` and `unaccepted` cids (info).
@@ -243,7 +251,8 @@ number) and open items. No new tool: the link fields are copied from the wrap ev
   count once; separate memories count separately.
 - `present`: exactly one, and it is anchored: its source cites the wrap event ID (`event-` + 8 or more of its hex),
   and its value holds `meetings/<id>/journal.jsonl` (a relative or absolute path, with no filename suffix or extra
-  path component) and at least the first 12 hex characters of the wrap head's sha256.
+  path component; a sentence-ending `.` right after it is fine, `journal.jsonl.bak` or `.x` is not, #172 r1) and
+  at least the first 12 hex characters of the wrap head's sha256.
 - `missing` (none), `duplicate` (more than one), `unanchored` (one, not anchored). Each is a `summary` violation
   with the receipt lines. verify only reports it; the wrap is never refused for it.
 - A wrap run with no MCP receipts at all stays `no_evidence`, as before.
@@ -253,3 +262,89 @@ number) and open items. No new tool: the link fields are copied from the wrap ev
 The journal has no automatic expiry: nothing outside the floor modules touches `meetings/`, and the E4 runs
 prune never does (guard test). The full transcript stays in the journal and never goes into project logs or
 messages; durable memory holds only the summary, corrections and promises, each pointing at journal lines.
+
+## Import: the cheap tier (#172)
+
+David (codex-desktop event-7ebf0a91, 12-02): employees "either get after meeting transcript as context or join
+meeting which later one is like 'premium service'". Live attendance (F1-F4) is the premium tier. Import is the
+cheap tier: an employee is handed a plain transcript after the meeting. Design reviews/i172/P0.md r0, Codex GO and
+rulings Q1-Q6, A1-A6 (event-48705181).
+
+### The command
+
+    synthetics --home HOME floor import --file PATH --meeting ID [--title TEXT] [--held-at ISO] [--by LABEL]
+
+- Reads PATH once and writes a **closed** journal `HOME/meetings/<ID>/journal.jsonl` (0600 in a 0700 directory),
+  written to a temporary name and linked into place, so no reader sees half of it:
+  1. `begin` (speaker `floor`): `source: "import"`, `transcript_sha256`, `transcript_bytes`, `transcript_lines`
+     (non-empty lines), `handed_by` (`owner`, or the delegate's ID), `by` (display label), optional `title` and
+     `held_at` (as given, unverified);
+  2. one `heard` line per non-empty transcript line, in order, `t` = the source line number. Speaker class
+     `room-unidentified`, as every `heard` line. A `David:` prefix stays inside `text`; it is never parsed into a
+     speaker. A line over 2,000 characters becomes consecutive `heard` lines with the same `t`;
+  3. `end` with `reason: "import"`.
+- Then one wrap event: source `import:meeting`, external_id `floor:<ID>:wrap`, sender = `handed_by`, body = pointer
+  facts only (`meeting`, `head`, `issued: []`, `confirmed: []`, `corrections: []`, `source: "import"`, `lines`
+  [first, last heard line], `transcript_sha256`, `title`). No transcript text. It wakes the employee as an
+  ordinary input: one session per transcript. Nothing runs live: no hold, no yield, no meeting run, no Stand, no
+  model call during the import. No `floor.json` opt-in is needed (Q2): the owner or delegate picks the home.
+- Auth stamp `{channel: "floor-import", actor, delegation, at}`, written by the engine only. `floor-import` is a
+  **reserved channel name** (A1): `channel register`/`provision` refuse it, and a channel record with that name
+  (registered before the rule) can neither feed, ingest nor backfill a stamp. `board` (the engine's Board-post
+  stamp, written by board_feed) is reserved the same way (#172 r1), and the import wrap accepts only the
+  `floor-import` stamp.
+- Refusals (exit 2, audited `floor.refused {command: import, code}` in the target home, never text):
+  `not_delegated`, `own_home`, `exists` (the ID already has a journal, or a `floor:<ID>:wrap` event, or another
+  transcript), `bad_transcript` (not UTF-8, a NUL byte, empty), `too_large` (over 512 KiB or 20,000 non-empty
+  lines: refused, never cut, Q5), `bad_meeting_id`, `bad_home`, `unreadable`.
+- Rerun: the same ID and the same transcript (sha256) writes only what is missing (the wrap, after a crash between
+  journal and wrap) and is otherwise a no-op; a different transcript is `exists`.
+- The original file is only read: never moved, copied elsewhere or deleted.
+
+### Who may hand a transcript over
+
+- The owner (no session): any home.
+- A session holding `meeting.import` (docs/authority.md): `homes` cover the target (member homes, D6) and `roots`
+  hold the file. Roots are **exact folders** (A2): the given path must be absolute without a `..` part; the file
+  and the folder are resolved (symlinks followed) and the file must sit strictly under the folder, so a link in
+  the folder pointing outside it is refused; `*` covers nothing. Never the session's own home (A4): `own_home` by
+  resolved path or by the home's identity, whatever the delegation's `homes` name.
+- No other path: no MCP tool, no channel line, no message trigger. Owner-message attachments are deferred (Q1): no
+  adapter carries files (docs/human-channel.md), and message text must never pick a host path.
+
+### The gate without a panel (Q3)
+
+An import has no cids, so floor_accept never applies (`unknown_cid`). To-dos, promises and decisions in the
+transcript are proposals in the summary's open items. A work may come from one only after **whoever handed the
+transcript over** answers a question about it: the delegate (the wrap stamp's `actor`), or the default human for
+an owner import. `floor verify RUN` covers `import:meeting` wraps stamped `floor-import`:
+`unattributed_meeting_work` with that confirmer (including the waiting-tracker rule above),
+`room_correction_replaces` and `summary` unchanged. A
+`floor:<ID>:wrap` from any other channel or source is ignored. verify only reports.
+
+### meeting_read (bounded reader)
+
+Read-only MCP tool for ordinary runs (not in a meeting run's tool set): `meeting_read(meeting, from_line=1,
+max_chars=24000)` returns numbered lines (op, speaker, `t`, text) and stops before `max_chars` characters of text,
+with `next_line` (null at the end) and `lines_total`. A run reads at most **120,000 characters** of meeting text in
+total, counted in code from its own MCP receipts (`meeting_chars`, line numbers, never words). At the cap the
+result has `cap_reached`, `read_through: N` and `cut`: "read lines A-N of M; the rest was not read in this
+session". The summary names the range actually read; a later session can continue from N+1. It works on live
+journals too (a hash-mode journal returns `text_sha256`, no words).
+
+### Privacy and cost (A5, A6)
+
+- Transcript words reach the session's model input and the run's own logs (unavoidable: the employee must read
+  them). The import writes them into the journal only, never into memory, project logs or messages: audit rows,
+  the wrap event, MCP receipts and the import's output carry sizes, hashes and line numbers. The wrap session's one
+  `meeting summary` memory is the employee's own summary, pointing at journal lines.
+- Import itself costs nothing (no model call). The wrap session is one ordinary session; the freeze of #172
+  reports one measured fixture run.
+
+### Honest limits
+
+- Speaker names in a transcript are unverified text, whoever typed them.
+- The file's contents are what the hander-over gave; `transcript_sha256` lets anyone compare the journal with the
+  original, nothing proves the transcript is a true record of the meeting.
+- A `meeting.import` root needs an owner-written delegation citing a human's words (D1); until then imports are
+  owner-only.

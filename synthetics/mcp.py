@@ -224,6 +224,9 @@ TOOLS.extend(click.TOOLS)
 from . import spyglass  # noqa: E402  (P100 see: page_read, opt-in page.json)
 
 TOOLS.extend(spyglass.TOOLS)
+from . import meetingread  # noqa: E402  (#172: bounded journal reader; ordinary runs, not in MEETING_TOOLS)
+
+TOOLS.extend(meetingread.TOOLS)
 from . import floortools  # noqa: E402  (MTG F2: meeting runs only)
 
 METHODS = {entry["name"]: entry for entry in TOOLS + floortools.TOOLS}
@@ -341,6 +344,8 @@ class Server:
                 value = click.call(self.store, name, arguments)
             elif name in spyglass.NAMES:
                 value = spyglass.call(self.store, name, arguments)
+            elif name in meetingread.NAMES:
+                value = meetingread.call(self.store, self.run_id, name, arguments)
             elif name in floortools.NAMES:
                 value = floortools.call(self.store.home, self.meeting, name, arguments, text_mode=self.text_mode)
             elif name in boundedreads.NAMES:

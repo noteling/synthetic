@@ -417,4 +417,14 @@ def add_parsers(sub):
     verify_parser = floor_sub.add_parser("verify", help="F3: what a wrap session recorded about its meeting: journal "
                                                          "chain, unattributed meeting work, room corrections that "
                                                          "replaced memories, unaccepted promises (read-only)")
-    verify_parser.add_argument("run", help="the run whose inputs hold the stand:meeting wrap event")
+    verify_parser.add_argument("run", help="the run whose inputs hold the meeting wrap event (stand:meeting or "
+                                           "import:meeting)")
+    import_parser = floor_sub.add_parser("import", help="#172 cheap tier: hand this home a meeting transcript after "
+                                                         "the meeting (closed journal + one wrap event; owner, or a "
+                                                         "session holding meeting.import; never its own home)")
+    import_parser.add_argument("--file", required=True, help="plain UTF-8 transcript (read only; at most 512 KiB, "
+                                                              "20,000 non-empty lines)")
+    import_parser.add_argument("--meeting", required=True, help="new meeting ID (letters, digits, _.:-)")
+    import_parser.add_argument("--title", help="optional title")
+    import_parser.add_argument("--held-at", dest="held_at", help="when it was held, as given (unverified)")
+    import_parser.add_argument("--by", help="display label of who hands it over (a session: its own ID or alias)")
