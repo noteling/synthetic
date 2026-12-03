@@ -310,7 +310,8 @@ pending | uncertain | failed | expired claim → (operator drop) failed, never s
   it to (a question addressed by alias, say `codex-manager`). It is stamped with
   `question_routed` (audited `question.routed`, `routed_by: channel:<id>`) in
   the ack's own transaction, so that ID's reply is accepted as the answer. Only
-  with `delivered` and only on a question, else `bad_line`; a question already
+  an employee ID (`employee-<32 hex>`), only with `delivered` and only on a
+  question, else `bad_line`; a question already
   routed to another ID is `conflict` and the ack is not recorded. Fieldpost
   makes the same stamp in-process.
 - **No blind resend.** An expired lease, or a claim left by a replaced
@@ -358,9 +359,11 @@ table). An adapter that can't call the store (a remote relay client) uses
 always for `with-person`; `since` an ISO time with a timezone), answered
 `{"v":1,"question_id","result":"recorded|duplicate|stale|rejected","error"}`.
 `duplicate` is the same `via` and `hop` again, `stale` a notice older than the
-current one. Shape errors are `bad_line`, an unknown question
-`unknown_message`, a sender who is not the question's recipient or a question
-that is not open `invalid_state`; none of them changes anything. It is never an inbox event, never wakes work and never answers. An
+current one. A notice is accepted only from the channel that delivered the
+question's message (an ack `delivered`, or `reconcile --outcome delivered`).
+Shape errors are `bad_line`, an unknown question `unknown_message`; a sender
+who is not the question's recipient, a question that is not open, or a channel
+that did not deliver the question is `invalid_state`; none of them changes anything. It is never an inbox event, never wakes work and never answers. An
 adapter that does not support hops acks `failed` (non-retryable); it must not
 deliver one as a message.
 
@@ -391,7 +394,7 @@ file. It exits `0` when it found no `error`-level finding, even if it printed
 warnings such as `outbox_stuck`, and `1` when there is at least one error
 (`--json` prints the findings with their `level`); `doctor --compare-legacy FILE` checks that a migrated home behaves as the
 legacy configuration did.
-A human, operator or limit-bypass prefix that matches `relay:` sources (for
+A human, secretary, operator or limit-bypass prefix that matches `relay:` sources (for
 example `relay:`, `relay:acme` or `rel`) is the error `relay_prefix_as_human`
 (relay R3): messages from a remote relay are colleague text, never a human's
 words, an operator's relay or a limit bypass.

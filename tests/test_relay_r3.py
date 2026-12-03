@@ -15,7 +15,7 @@ from pathlib import Path
 
 from tests.humans_fixture import HOST_HUMANS
 from synthetics import doctor
-from synthetics.store import Store
+from synthetics.store import ChannelError, Store
 
 ROOT = Path(__file__).resolve().parents[1]
 CANON = "employee-0dd65b419de4483a8cefd6899bea5fa8"
@@ -122,11 +122,14 @@ class RelayR3ContractTests(unittest.TestCase):
 
     # -- G2 -----------------------------------------------------------------------------------------------
 
-    def _asked(self, to=CANON, key="qh"):
+    def _asked(self, to=CANON, key="qh", deliver=False):
         with Store(self.home) as store:
             work = store.work_put(title="needs an answer", key="w-" + key)
             question = store.question_ask(to, "ok?", work_id=work["id"], key=key)
             work = store.work_put(id=work["id"], status="waiting", waiting_for="answer")
+        if deliver:  # lows L2: a hop is accepted only on a channel that delivered the question
+            rows = self._deliver(question["message_id"])
+            self.assertEqual(rows[0]["result"], "recorded", rows)
         return work, question
 
     def hop(self, question_id, **fields):
@@ -134,7 +137,7 @@ class RelayR3ContractTests(unittest.TestCase):
                      "via": "question-onward1", "sender": CANON}, **fields)
 
     def test_hop_recorded_once_and_never_an_event(self):
-        work, question = self._asked()
+        work, question = self._asked(deliver=True)
         with Store(self.home) as store:
             before = store.db.execute("SELECT COUNT(*) FROM events").fetchone()[0]
         notice = self.hop(question["id"])
@@ -152,7 +155,7 @@ class RelayR3ContractTests(unittest.TestCase):
         self.assertEqual(actions.count("question.hop"), 1)
 
     def test_hop_older_notice_is_stale(self):
-        _, question = self._asked()
+        _, question = self._asked(deliver=True)
         code, rows = self.contract("hop", lines=[
             self.hop(question["id"], hop="with-person", person="david", via="question-onward2"),
             self.hop(question["id"], since="2026-12-03T21:00:00Z", via="question-onward3")])
@@ -161,7 +164,7 @@ class RelayR3ContractTests(unittest.TestCase):
             self.assertEqual(store._get("questions", question["id"])["hop_person"], "david")
 
     def test_hop_rejections(self):
-        _, question = self._asked()
+        _, question = self._asked(deliver=True)
         qid = question["id"]
         code, rows = self.contract("hop", lines=[
             self.hop(qid, sender="mallory"),                     # not the recipient
@@ -183,15 +186,58 @@ class RelayR3ContractTests(unittest.TestCase):
         self.assertNotIn("question.hop", actions)
 
     def test_hop_on_answered_question_rejected(self):
-        _, question = self._asked()
+        _, question = self._asked(deliver=True)
         code, rows = self.contract("inbound", lines=[line(external_id="a1", sender=CANON, body="yes",
                                                           source="relay:t", question_id=question["id"])])
         self.assertEqual(rows[0]["result"], "accepted", rows)
         code, rows = self.contract("hop", lines=[self.hop(question["id"])])
         self.assertEqual((rows[0]["result"], rows[0]["error"]["code"]), ("rejected", "invalid_state"), rows)
 
+    def test_hop_bound_to_the_channel_that_delivered_the_question(self):
+        # Vesper R3 L2: a keyed channel records a hop only for a question whose message it delivered.
+        other = Path(self.tmp.name) / "other.key"
+        other.write_text("o" * 40 + "\n")
+        other.chmod(0o600)
+        out = self.cli("channel", "register", "other", "--source-prefix", "other:", "--key-file", str(other),
+                       "--route", CANON)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        _, question = self._asked(key="qbind")
+        qid, mid = question["id"], question["message_id"]
+        code, rows = self.contract("hop", lines=[self.hop(qid)])                  # nobody delivered it yet
+        self.assertEqual((rows[0]["result"], rows[0]["error"]["code"]), ("rejected", "invalid_state"), rows)
+        self.contract("claim", "--message", mid)
+        code, rows = self.contract("ack", lines=[{"v": 1, "message_id": mid, "outcome": "failed",
+                                                  "retryable": True}])
+        self.assertEqual(rows[0]["result"], "recorded", rows)
+        code, rows = self.contract("hop", lines=[self.hop(qid)])                  # a failed attempt isn't delivery
+        self.assertEqual((rows[0]["result"], rows[0]["error"]["code"]), ("rejected", "invalid_state"), rows)
+        out = self.cli("channel", "claim", "--key-file", str(other), "--message", mid)
+        self.assertEqual(json.loads(out.stdout)["state"], "claimed", out.stdout)
+        out = self.cli("channel", "ack", "--key-file", str(other),
+                       stdin=json.dumps({"v": 1, "message_id": mid, "outcome": "delivered", "receipt": "o:1"}) + "\n")
+        self.assertEqual(json.loads(out.stdout)["result"], "recorded", out.stdout)
+        code, rows = self.contract("hop", lines=[self.hop(qid)])                  # delivered elsewhere, not here
+        self.assertEqual((rows[0]["result"], rows[0]["error"]["code"]), ("rejected", "invalid_state"), rows)
+        with Store(self.home) as store:
+            self.assertIsNone(store._get("questions", qid).get("hop"))
+        out = self.cli("channel", "hop", "--key-file", str(other), stdin=json.dumps(self.hop(qid)) + "\n")
+        self.assertEqual(json.loads(out.stdout)["result"], "recorded", out.stdout)
+
+    def test_hop_accepted_after_reconciled_delivery(self):
+        _, question = self._asked(key="qrec")
+        mid = question["message_id"]
+        self.contract("claim", "--message", mid)
+        code, rows = self.contract("ack", lines=[{"v": 1, "message_id": mid, "outcome": "uncertain"}])
+        self.assertEqual(rows[0]["state"], "uncertain", rows)
+        code, rows = self.contract("hop", lines=[self.hop(question["id"])])
+        self.assertEqual((rows[0]["result"], rows[0]["error"]["code"]), ("rejected", "invalid_state"), rows)
+        code, rows = self.contract("reconcile", "--message", mid, "--outcome", "delivered")
+        self.assertEqual(code, 0, rows)
+        code, rows = self.contract("hop", lines=[self.hop(question["id"])])
+        self.assertEqual(rows[0]["result"], "recorded", rows)
+
     def test_hop_refused_in_session(self):
-        _, question = self._asked()
+        _, question = self._asked(deliver=True)
         code, rows = self.contract("hop", lines=[self.hop(question["id"])],
                                    env=dict(self.env, SYNTHETICS_SESSION_RUN="run-x"))
         self.assertEqual((code, rows[0]["error"]["code"]), (2, "in_session"))
@@ -248,6 +294,24 @@ class RelayR3ContractTests(unittest.TestCase):
             states = [store._get("messages", x)["channel_states"]["relay"]["state"] for x in (mid, qmid)]
         self.assertEqual(states, ["claimed", "claimed"])
 
+    def test_routed_to_must_be_an_employee_id(self):
+        # Vesper R3 n1: routed_to names the canonical employee, never an alias or free text.
+        _, question = self._asked(to="vesper", key="qn1")
+        qmid = question["message_id"]
+        self.contract("claim", "--message", qmid)
+        base = {"v": 1, "message_id": qmid, "outcome": "delivered", "receipt": "relay:t:ev3"}
+        code, rows = self.contract("ack", lines=[dict(base, routed_to=bad) for bad in (
+            "vesper", "employee-" + "A" * 32, "employee-" + "1" * 31, CANON + "x", " " + CANON, "david")])
+        self.assertEqual({r["result"] for r in rows}, {"rejected"}, rows)
+        self.assertEqual({r["error"]["code"] for r in rows}, {"bad_line"}, rows)
+        with Store(self.home) as store:
+            self.assertIsNone(store._get("questions", question["id"]).get("to_id"))
+            self.assertEqual(store._get("messages", qmid)["channel_states"]["relay"]["state"], "claimed")
+            with self.assertRaises(ChannelError) as caught:   # the store refuses it too, not only the CLI
+                store.channel_ack("r" * 40, qmid, "delivered", receipt="x", routed_to="vesper")
+            self.assertEqual(caught.exception.code, "bad_line")
+            self.assertIn("routed_to", str(caught.exception))
+
     def test_routed_to_conflict_rolls_back_the_ack(self):
         _, question = self._asked(to="vesper", key="qd")
         with Store(self.home) as store:
@@ -294,7 +358,8 @@ class RelayR3DoctorTests(unittest.TestCase):
 
     def test_relay_prefix_as_human_is_an_error(self):
         cases = (("channel_prefixes", "relay:"), ("channel_prefixes", "relay:acme"), ("channel_prefixes", "rel"),
-                 ("limit_bypass", "relay:"), ("operators", "relay:acme"))
+                 ("limit_bypass", "relay:"), ("operators", "relay:acme"),
+                 ("secretary_prefixes", "relay:"), ("secretary_prefixes", "relay:acme"))  # Vesper R3 L1
         for where, prefix in cases:
             cfg = copy.deepcopy(HOST_HUMANS)
             if where == "limit_bypass":

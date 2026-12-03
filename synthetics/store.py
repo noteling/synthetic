@@ -20,6 +20,7 @@ from . import roster
 
 UNSET = object()
 WORK_ID = re.compile(r"^work-[0-9a-f]{32}$")
+EMPLOYEE_ID = re.compile(r"employee-[0-9a-f]{32}")
 # #170 (Codex event-23178683): message levels. normal is the default and is never stored.
 LEVELS = ("urgent", "normal", "background")
 # #170 Q1/R6: a background input starts a session of its own once it is this old (team-chosen; module constant).
@@ -1944,11 +1945,15 @@ class Store:
             question["relays"] = links
             return self._save("questions", question, "question.relays_settled")
 
-    def question_hop(self, question_id, hop, since, via, sender, person=None):
+    def question_hop(self, question_id, hop, since, via, sender, person=None, channel_id=None):
         """Adapter/CLI only (like question_routed): record where my open question now is, as reported by its
         recipient. Never wakes work, never answers, never changes status (C4). Idempotent on (via, hop); a
         notice older than the current hop is ignored. A notice from anyone but the recipient, or for a question
-        that is not open, is hop_rejected and changes nothing (C2). Audited as question.hop."""
+        that is not open, is hop_rejected and changes nothing (C2). Audited as question.hop.
+
+        channel_id (`channel hop`, Vesper R3 L2): the keyed channel reporting it must have delivered the
+        question's message (delivered, or reconciled delivered); otherwise hop_rejected. In-process callers
+        (Fieldpost) check their own correlation table and pass none."""
         if self.run_id is not None:
             raise ValueError("Hop notices are adapter operations, not model tools.")
         question_id, sender = _text(question_id, "question_id"), _text(sender, "sender")
@@ -1965,6 +1970,11 @@ class Store:
                 raise ValueError("hop_rejected: %s is not the recipient of %s." % (sender, question_id))
             if question["status"] != "open":
                 raise ValueError("hop_rejected: question %s is %s." % (question_id, question["status"]))
+            if channel_id is not None:
+                asked = self._find("messages", question.get("message_id") or "") or {}
+                if not any(d.get("channel") == channel_id and d.get("status") in ("delivered", "reconciled:delivered")
+                           for d in asked.get("deliveries") or []):
+                    raise ValueError("hop_rejected: channel %s did not deliver question %s." % (channel_id, question_id))
             history = list(question.get("hop_history") or [])
             if any(h.get("via") == via and h.get("hop") == hop for h in history):
                 return dict(question, already=True)
@@ -2570,8 +2580,9 @@ class Store:
         if outcome not in ("delivered", "failed", "uncertain"):
             raise ChannelError("bad_line", "outcome must be delivered, failed or uncertain.")
         if routed_to is not None:
-            if not isinstance(routed_to, str) or not routed_to.strip():
-                raise ChannelError("bad_line", "routed_to must be nonempty text or null.")
+            if not isinstance(routed_to, str) or not EMPLOYEE_ID.fullmatch(routed_to):
+                # Vesper R3 n1: the canonical employee ID (employee-<32 hex>), never an alias or free text.
+                raise ChannelError("bad_line", "routed_to must be an employee ID (employee-<32 hex>) or null.")
             if outcome != "delivered":
                 raise ChannelError("bad_line", "routed_to goes only with outcome delivered.")
         if receipt is not None and (not isinstance(receipt, str) or not receipt.strip()):

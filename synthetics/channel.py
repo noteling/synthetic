@@ -15,7 +15,7 @@ import sys
 
 from . import __version__
 from .capture import humans
-from .store import SESSION_ENV, ChannelError, Store, read_credential_file, timestamp
+from .store import EMPLOYEE_ID, SESSION_ENV, ChannelError, Store, read_credential_file, timestamp
 
 VERSION = 1
 SUPPORTED = (1,)
@@ -178,8 +178,8 @@ def _ack_one(store, credential, item, instance):
     if not isinstance(retryable, bool):
         raise ChannelError("bad_line", "retryable must be true or false")
     routed_to = item.get("routed_to")
-    if routed_to is not None and (not isinstance(routed_to, str) or not routed_to.strip()):
-        raise ChannelError("bad_line", "routed_to must be nonempty text or absent")
+    if routed_to is not None and (not isinstance(routed_to, str) or not EMPLOYEE_ID.fullmatch(routed_to)):
+        raise ChannelError("bad_line", "routed_to must be an employee ID (employee-<32 hex>) or absent")
     result, state = store.channel_ack(credential, message_id, item.get("outcome"), receipt=item.get("receipt"),
                                       retryable=retryable, detail=item.get("detail"), instance=instance,
                                       routed_to=routed_to)
@@ -189,7 +189,7 @@ def _ack_one(store, credential, item, instance):
 HOP_FIELDS = ("question_id", "hop", "since", "via", "sender")
 
 
-def _hop_one(store, item):
+def _hop_one(store, channel, item):
     """Relay R3 G2: one hop notice for a question this home asked (contract §4.1), into Store.question_hop.
     Never an event, never wakes work, never answers. Result recorded | duplicate | stale."""
     for field in HOP_FIELDS:
@@ -208,7 +208,7 @@ def _hop_one(store, item):
         raise ChannelError("unknown_message", "No question %s in this home." % item["question_id"])
     try:
         question = store.question_hop(item["question_id"], item["hop"], since, item["via"], item["sender"],
-                                      person=person)
+                                      person=person, channel_id=channel["id"])
     except ValueError as exc:
         raise ChannelError("invalid_state", str(exc))
     result = "duplicate" if question.get("already") else "stale" if question.get("stale") else "recorded"
@@ -256,7 +256,7 @@ def run(args, home, stdin=None, stdout=None):
                     question_id = item.get("question_id") if isinstance(item, dict) else None
                     if error is None:
                         try:
-                            _emit(stdout, _hop_one(store, item))
+                            _emit(stdout, _hop_one(store, channel, item))
                             continue
                         except ChannelError as exc:
                             error = _err(exc.code, exc)
