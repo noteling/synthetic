@@ -190,7 +190,8 @@ ARG_TEXT = frozenset({
 AUDIT_FIELDS = (
     ("authority.", ("actor", "run", "delegation", "chain", "action", "code", "stage", "outcome", "op_id", "label",
                     "target", "what", "self_raise")),
-    ("run.", ("id", "status", "started_at", "finished_at", "cost", "event_ids", "receipt_chain", "profile")),
+    ("run.", ("id", "status", "started_at", "finished_at", "cost", "event_ids", "receipt_chain", "profile",
+              "work_ids", "attribution.recorded")),
     ("event.received", ("id", "kind", "sender", "source", "seq", "auth.channel")),
     ("work.", ("id", "status", "priority", "wake_at", "waiting_question_ids")),
     ("roster.view", ("person", "section", "seq")),
@@ -368,6 +369,10 @@ def export_runs(home, run=None, since=None, audit=False):
                     "receipt_chain": record.get("receipt_chain")}
             if record.get("profile") is not None:  # role profile the session started under; none → export as before
                 line["profile"] = profile_fact(record["profile"])
+            if isinstance(record.get("attribution"), dict):  # #177 D3: recorded runs only; older runs export as before
+                line["work_ids"] = record.get("work_ids")
+                line["attribution"] = {"recorded": bool(record["attribution"].get("recorded")),
+                                       "how": record["attribution"].get("how")}
             yield line
             if not isinstance(run_id, str) or not RUN_ID.fullmatch(run_id):
                 continue
