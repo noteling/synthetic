@@ -188,6 +188,23 @@ class OutsideTests(GrantBase):
         self.assertEqual((second["state"], second["reason"]), ("refused", "request_open"))
         self.assertEqual(self.fire(first["request"])["state"], "done")
 
+    def test_g7_request_opened_during_the_ask_refuses_the_grant(self):
+        # Force the race the in-transaction re-check guards: another request opens after the first
+        # request_open check but before the grant is taken. The grant must not approve a second request.
+        from synthetics.store import timestamp
+        self.grants(grant())
+        real = click.countersign.grant_for
+
+        def racing(store, *args):
+            click._save(store, {"id": "click-racer", "state": "asked", "asked_at": timestamp()}, "click.asked")
+            return real(store, *args)
+
+        with mock.patch.object(click.countersign, "grant_for", racing):
+            refused = self.ask()
+        self.assertEqual((refused["state"], refused["reason"]), ("refused", "request_open"))
+        self.assertEqual(self.store.db.execute("SELECT COUNT(*) FROM approvals").fetchone()[0], 0)
+        self.assertEqual(self.outbox(), 0)
+
 
 class CliTests(GrantBase):
     def cli(self, *argv, session=False):
