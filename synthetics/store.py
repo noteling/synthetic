@@ -3561,12 +3561,13 @@ class Store:
         """Inside due_events' transaction: an exit record settles a running job; a wrapper that is gone (or whose
         pid now belongs to another process) with no exit record is lost. Each emits one private job_exit event
         (made with _event: never project-captured, never published) and wakes the work like a reminder."""
+        running = [job for job in self._all("jobs") if job["status"] == "running"]
+        if not running:
+            return 0
         from .jobs import TAIL_BYTES, tail
         from .jobrun import proc_lstart
         count = 0
-        for job in self._all("jobs"):
-            if job["status"] != "running":
-                continue
+        for job in running:
             exit_file = Path(job["dir"]) / "exit.json"
             outcome = None
             if not exit_file.exists() and proc_lstart(job["pid"]) != job["pid_started"]:
