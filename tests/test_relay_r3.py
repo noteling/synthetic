@@ -77,7 +77,10 @@ class RelayR3ContractTests(unittest.TestCase):
         self.assertEqual([r["error"]["code"] for r in rows[3:]], ["bad_line", "bad_line"])
         with Store(self.home) as store:
             levels = [store._get("events", r["event_id"]).get("level") for r in rows[:3]]
-            count = store.db.execute("SELECT COUNT(*) FROM events WHERE data LIKE '%bad%'").fetchone()[0]
+            # Match the rejected lines exactly (#193): a LIKE over the whole row also matched a random event id
+            # whose uuid4 hex contained "bad".
+            count = store.db.execute("SELECT COUNT(*) FROM events WHERE json_extract(data, '$.external_id') IN "
+                                     "('l4', 'l5') OR json_extract(data, '$.body') = 'bad'").fetchone()[0]
         self.assertEqual(levels, ["background", "urgent", None])  # normal is never stored (#170)
         self.assertEqual(count, 0)
 
