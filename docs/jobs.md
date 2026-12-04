@@ -52,4 +52,10 @@ it is made directly by the store, so it is never project-captured, never publish
 ## Snapshot
 
 `jobs` (left out when the home has none): running jobs, then the latest settled ones, at most 10 rows
-`{job_id, work_id, label, status, started_at, ended_at, log, outcome, rc}`. A Lookout row comes in a second PR (F3).
+`{job_id, work_id, label, status, started_at, ended_at, log, outcome, rc}`.
+
+## Lookout (F3)
+
+`<home>/shared/status.json` carries the same rows without `log` (`jobs`, keys `sharedstatus.JOB_KEYS`), and the
+employee's detail page shows a **Jobs** table: one row per job with its status (`lost` in red), label, work, start
+and end, outcome and job ID. The command line, cwd and log never leave the home.

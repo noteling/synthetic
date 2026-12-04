@@ -506,6 +506,27 @@ def _home_block(member, people, authors, now):
                                                   _v(f.get("detail") or "%s all time, %s in 7 days"
                                                      % (f.get("total"), f.get("last_7_days"))))
                 for f in rflags) + "</ul>")
+    jobs = [j for j in status.get("jobs") or [] if isinstance(j, dict)]
+    if jobs:  # #180 slice 3 F3: one row per job (running first), label and work as the employee set them
+        titles = {w.get("id"): w.get("title") for w in works if isinstance(w, dict)}
+        out.append("<p id='jobs'><b>Jobs</b> <span class='muted'>(detached runs; docs/jobs.md)</span></p>"
+                   "<table><tr><th>status</th><th>label</th><th>work</th><th>started</th><th>ended</th>"
+                   "<th>outcome</th><th>job</th></tr>")
+        for j in jobs:
+            state = j.get("status")
+            state_text = ("<span class='bad'>lost</span>" if state == "lost" else
+                          "<span class='ok'>running</span>" if state == "running" else _v(state))
+            outcome = j.get("outcome")
+            if outcome is not None and j.get("rc") is not None:
+                outcome = "%s, rc %s" % (outcome, j.get("rc"))
+            work = titles.get(j.get("work_id"))
+            out.append("<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td><code>%s</code></td>"
+                       "</tr>" % (state_text, _v(j.get("label")),
+                                  ("%s <code>%s</code>" % (E(work), _v(j.get("work_id")))) if work
+                                  else "<code>%s</code>" % _v(j.get("work_id")),
+                                  _rel(j.get("started_at"), now), _rel(j.get("ended_at"), now), _v(outcome),
+                                  _v(j.get("job_id"))))
+        out.append("</table>")
     dock = status.get("docket")
     if dock:
         out.append("<p id='docket'><b>Waiting on %s</b> (%d open)</p>" % (E(_name(people, dock.get("person"))), dock.get("count", 0)))
