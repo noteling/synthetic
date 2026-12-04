@@ -45,11 +45,11 @@ import unicodedata
 import uuid
 from datetime import datetime, timedelta, timezone
 
-from . import capture, glance
+from . import capture, countersign, glance
 
 OPT_IN = "click.json"
-ASK_WINDOW = timedelta(minutes=30)   # ask -> answer
-FIRE_WINDOW = timedelta(minutes=10)  # answer -> fire
+ASK_WINDOW = countersign.CLICK_ANSWER_WINDOW  # ask -> answer (#181 b: 4 h; was 30 min)
+FIRE_WINDOW = countersign.CLICK_USE_WINDOW    # answer -> fire (10 min)
 FIRE_STALE = timedelta(minutes=2)    # a `firing` record older than this is a crash: becomes `unknown`, never retried
 MIN_VERSION = (0, 10, 6)             # the Noteling release that brings --click (P2)
 WHY_MAX = 200
@@ -83,13 +83,15 @@ SENTENCES = {
     "disabled_control": "The control is disabled, so nothing was asked.",
     "sheet_open": "A sheet or dialog is open over the page, so nothing was asked.",
     "guard": "Noteling classes that control as irreversible or forbidden, so it is refused in this version.",
-    "no_human": "This home has no default human (humans.json), so there is nobody who can approve a click.",
+    "no_human": "This home has no default human (humans.json), or that ID isn't configured as a human sender, so "
+                "there is nobody who can approve a click.",
     "request_open": "Another click request of this home is still open; finish or let it expire first.",
     "bad_report": "Noteling's answer was incomplete, so nothing was asked.",
     "waiting": "The human hasn't answered yet. Nothing was pressed; call screen_click again after the answer.",
     "declined": "The human didn't approve this exact control. The request is closed; nothing was pressed.",
     "not_approved": "The answer doesn't count as the human's own approval. The request is closed; nothing was pressed.",
-    "expired": "The approval window passed (30 min to answer, then 10 min to click). Nothing was pressed.",
+    "expired": "The approval window passed (4 hours to answer, then 10 minutes to click). Nothing was pressed.",
+    "args_changed": "The request no longer matches what the human approved, so nothing was pressed.",
     "already_used": "This request was already used. A new click needs a new request and a new answer.",
     "unknown": "A fire started but its outcome was never recorded (crash or timeout). It is never retried; tell the "
                "human and glance at the page to see what happened.",
@@ -243,10 +245,23 @@ def question_body(identity, record):
     role = glance.kind_word(record.get("role")) or "control"
     return ("%s asks to press the %s \"%s\" on %s, once.\nWhy: %s\n"
             "To allow it, reply: yes %s\n"
-            "Anything else declines. The ask expires %d minutes after it was sent, and an approval is good for %d "
-            "minutes after your answer. Only this one press is allowed."
+            "Anything else declines. The ask expires %s after it was sent, and an approval is good for %s "
+            "after your answer. Only this one press is allowed."
             % (identity.get("name") or identity["id"], role, record["name"], record.get("host") or "an unknown site",
-               record["why"], record["name"], ASK_WINDOW.seconds // 60, FIRE_WINDOW.seconds // 60))
+               record["why"], record["name"], _span(ASK_WINDOW), _span(FIRE_WINDOW)))
+
+
+def _span(delta):
+    minutes = int(delta.total_seconds()) // 60
+    if minutes % 60 == 0:
+        return "%d hour%s" % (minutes // 60, "" if minutes == 60 else "s")
+    return "%d minutes" % minutes
+
+
+def action_line(record):
+    """The one line the human reads (#181 approvals.action), from checked values only."""
+    role = glance.kind_word(record.get("role")) or "control"
+    return "press the %s \"%s\" on %s" % (role, record["name"], record.get("host") or "an unknown site")
 
 
 def _open_request(store, now=None):
@@ -309,7 +324,7 @@ def expire_stale(store, now=None):
             except Exception:  # noqa: BLE001 - one unreadable row never stops the others from settling
                 skipped += 1
                 continue
-            if verdict == "final" and (detail[0] == "expired" or past):
+            if verdict == "final" and (detail[0] == "expired" or past or record.get("approval_id")):
                 _finish(store, record, *detail)
                 done.append(record["id"])
         if skipped:
@@ -334,7 +349,10 @@ def screen_click_request(store, name, why, role=None, app=None, work_id=None):
     from .store import timestamp
     record = dict(id="click-" + uuid.uuid4().hex, run_id=store.run_id, name=name, role=role, browser=app,
                   why=why, state="refused", reason=None, created_at=timestamp())
-    human = capture.default_human(store)
+    try:
+        human = countersign.approver(store)   # #181 F1: default_human, configured as a human sender
+    except countersign.NoApprover:
+        human = None
     reason = None
     if denied(name):
         reason = "denied_word"
@@ -385,9 +403,16 @@ def screen_click_request(store, name, why, role=None, app=None, work_id=None):
         return _result(record)
     record.update(token=token, page_token=tokens[0], hit_token=tokens[1], state="asked", human=human)
     body = question_body(store.identity(), record)
-    question = store._with_route(store._send(human, body, work_id, "click-question-" + record["id"], True,
-                                             marks={"click_id": record["id"]}))
-    record.update(question_id=question["id"], asked_at=question["created_at"])
+    try:
+        approval_record, question = countersign.ask(store, "click", record["id"], action_line(record),
+                                                    fire_arguments(record), body, "click-question-" + record["id"],
+                                                    work_id, marks={"click_id": record["id"]})
+    except countersign.NoApprover:              # humans.json changed since the check above: nothing was asked
+        record.update(state="refused", reason="no_human")
+        with store._tx():
+            _save(store, record, "click.refused")
+        return _result(record)
+    record.update(question_id=question["id"], asked_at=question["created_at"], approval_id=approval_record["id"])
     with store._tx():
         if _open_request(store) is not None:
             # A concurrent request won the race: withdraw ours (never approvable) and refuse.
@@ -397,13 +422,37 @@ def screen_click_request(store, name, why, role=None, app=None, work_id=None):
             record.update(state="refused", reason="request_open")
             _save(store, record, "click.refused")
             return _result(record)
+        countersign.save(store, approval_record, "approval.asked")
         _save(store, record, "click.asked")
     return _result(record, host=record["host"], guard=record["guard"], routed_by=question.get("routed_by"),
                    warning=question.get("warning"))
 
 
+# Countersign reason -> the click's own (state, reason). The click keeps its documented reasons; the approval record
+# (and its countersign event) carries the finer one (not_an_answer, withdrawn).
+DECLINED = {"declined": "declined", "not_an_answer": "declined"}
+
+
 def approval(store, record, now):
-    """(verdict, reason) from records only. verdict: approved | waiting | final (state, reason)."""
+    """(verdict, reason). verdict: approved | waiting | final (state, reason). A record asked under Countersign
+    reads its approval, decided once (#181); an older record keeps the rules below, from records only."""
+    if record.get("approval_id"):
+        decided = countersign.get(store, record["approval_id"])
+        if decided is None:
+            return "final", ("refused", "not_approved")
+        decided = countersign.decide(store, decided, now)
+        state = decided.get("state")
+        if state == "asked":
+            return "waiting", "waiting"
+        if state == "approved":
+            if now > countersign._parse(decided["use_by"]):
+                return "final", ("expired", "expired")
+            return "approved", None
+        if state == "declined":
+            return "final", ("declined", DECLINED.get(decided.get("reason"), "not_approved"))
+        if state in ("expired", "lapsed"):
+            return "final", ("expired", "expired")
+        return "final", ("declined", "not_approved")   # used: the click's own state says already_used first
     question = store._find("questions", record.get("question_id") or "")
     asked = _parse(record["asked_at"])
     if question is None or question.get("click_id") != record["id"]:
@@ -465,6 +514,12 @@ def screen_click(store, request):
             # A record asked before the role map (e.g. "push") is never sent raw to Noteling.
             _finish(store, record, "failed", "bad_role")
             return _result(record)
+        if record.get("approval_id"):
+            # #181: the approval moves to used (args digest re-checked) in this same transaction as the CAS below.
+            ok, why = countersign.use(store, countersign.get(store, record["approval_id"]), fire_arguments(record), now)
+            if not ok:
+                _finish(store, record, *(("expired", "expired") if why == "expired" else ("refused", why)))
+                return _result(record)
         # Compare-and-set asked -> firing inside this BEGIN IMMEDIATE transaction: exactly one caller gets here.
         record.update(state="firing", reason=None, firing_at=timestamp(), firing_run=store.run_id)
         changed = store.db.execute(
