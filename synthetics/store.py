@@ -25,6 +25,7 @@ EMPLOYEE_ID = re.compile(r"employee-[0-9a-f]{32}")
 LEVELS = ("urgent", "normal", "background")
 # #170 Q1/R6: a background input starts a session of its own once it is this old (team-chosen; module constant).
 BACKGROUND_MAX_DELAY_SECONDS = 4 * 3600
+RUN_FAILURE_KINDS = ("timeout",)  # Now v2: run.failure_kind, set by the engine from BrainError.failure_kind
 
 
 def _level(value):
@@ -4434,11 +4435,13 @@ class Store:
         self._routine_save(work, routine, stamp, "routine.fired", status="ready", waiting_for="",
                            waiting_question_id=None, waiting_question_ids=[], wake_at=None)
 
-    def run_fail(self, run_id, error, cost=None, yielded=None, provider=None):
+    def run_fail(self, run_id, error, cost=None, yielded=None, provider=None, failure_kind=None):
         """Record a failed run. cost is the session's reported cost when known. yielded (MTG F1): the meeting this
         run was stopped for; such a run is no failure verdict and quarantines no routine (its inputs stay pending).
         provider (#98 D2/D3): {kind, status, api_error, reset_at} when the provider refused the session (quota,
-        outage, auth; #142 slept adds slept_s); likewise no failure verdict and no routine quarantine."""
+        outage, auth; #142 slept adds slept_s); likewise no failure verdict and no routine quarantine.
+        failure_kind (Now v2): a value of RUN_FAILURE_KINDS (brain.BrainError.failure_kind) is stored on the run as
+        failure_kind; anything else is not stored. It changes no verdict."""
         if not isinstance(cost, (int, float)) or isinstance(cost, bool):
             cost = None
         with self._tx():
@@ -4448,6 +4451,8 @@ class Store:
             run.update(status="failed", error=str(error), cost=cost, finished_at=timestamp())
             if yielded is not None:
                 run["yielded"] = str(yielded)
+            if isinstance(failure_kind, str) and failure_kind in RUN_FAILURE_KINDS:
+                run["failure_kind"] = failure_kind
             if provider is not None:
                 run["provider"] = {k: provider.get(k) for k in ("kind", "status", "api_error", "reset_at")}
                 slept_s = provider.get("slept_s")  # #142 R3: measured host sleep, slept refusals only

@@ -75,11 +75,15 @@ class BrainError(RuntimeError):
 
     cost: the session's reported total_cost_usd when the CLI wrote one before
     failing (for example on its budget cap); None when unknown.
+    failure_kind (Now v2, telemetry S6b): a closed class of the failure the engine stores on the run
+    (store.RUN_FAILURE_KINDS: "timeout" when the session exceeded its time limit); None for any other failure.
+    Readers use this field, never the error text.
     """
 
-    def __init__(self, message="", cost=None):
+    def __init__(self, message="", cost=None, failure_kind=None):
         super().__init__(message)
         self.cost = cost
+        self.failure_kind = failure_kind
 
 
 class ProviderUnavailable(BrainError):
@@ -585,7 +589,8 @@ class ClaudeBrain:
                 os.chmod(output_path, 0o600)
                 output.write(reducer.output_text())
         if timed_out is not None:
-            raise BrainError("Claude session exceeded %.1f seconds; work and tool effects remain recorded." % self.timeout) from timed_out
+            raise BrainError("Claude session exceeded %.1f seconds; work and tool effects remain recorded." % self.timeout,
+                             failure_kind="timeout") from timed_out
         return process
 
     def _run_json(self, command, workspace, environment, user_message, output_path, error_path):
@@ -608,7 +613,8 @@ class ClaudeBrain:
                 process.communicate(user_message, timeout=self.timeout)
             except subprocess.TimeoutExpired as exc:
                 self._stop_group(process)
-                raise BrainError("Claude session exceeded %.1f seconds; work and tool effects remain recorded." % self.timeout) from exc
+                raise BrainError("Claude session exceeded %.1f seconds; work and tool effects remain recorded." % self.timeout,
+                                 failure_kind="timeout") from exc
             except BaseException:
                 self._stop_group(process)
                 raise

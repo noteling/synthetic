@@ -668,7 +668,8 @@ class Engine:
                 return self._provider_run(run["id"], error)
             # Tool effects may already exist. Failed input is retained for reconciliation.
             with Store(self.home) as store:
-                store.run_fail(run["id"], str(error) or type(error).__name__, cost=getattr(error, "cost", None))
+                store.run_fail(run["id"], str(error) or type(error).__name__, cost=getattr(error, "cost", None),
+                               failure_kind=getattr(error, "failure_kind", None))
                 # a stop (KeyboardInterrupt) is no sign the provider is back; nor is a refused sign-in (R5)
                 if isinstance(error, Exception) and not auth_probation:
                     self._provider_resumed(store, run["id"], "failed")

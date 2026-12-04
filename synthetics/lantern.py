@@ -11,6 +11,13 @@ Design: reviews/i177-2/P0.md r0 (Vesper), Codex GO with F1-F3 (event-f1253958): 
 paths; F2 a ``start: now`` cursor and its open-work snapshot come from one read transaction; F3 inside an employee
 session only ``status``, ``check`` and runs on temp homes (tests) are allowed.
 
+Now v2 (telemetry S6b; reviews/telemetry/nowv2/P0.md, Codex GO event-5c1f82b1): with ``"contract": 2`` in the config
+every line is a contract v2 envelope, run.ended carries a closed ``failure`` class, and each pass may add one
+``employee.health`` observation per home: worker liveness from the pid in ``worker.lock`` (read as text, then
+``kill(pid, 0)`` and a ``ps`` command check; Lantern never locks), the pause reason/kind/next_try_at from
+``shared/status.json``, and the count and oldest time of pending waking inputs. Counts, enums and times only.
+The default is contract 1 (nothing new is sent): a v1 server rejects v2 lines and the cursor moves past them.
+
 Privacy rule: every SELECT below names only allowlisted columns or JSON paths, so descriptions, notes, run summaries,
 event, message and question bodies, memories and evidence ``check`` blobs never reach this process. Output keys are
 checked against OUTPUT_ALLOWLIST before a line is sent.
@@ -34,7 +41,8 @@ from pathlib import Path
 
 from . import roster, sqlro
 
-VERSION = 1
+VERSION = 1                     # the config and state file format
+CONTRACTS = (1, 2)              # ingest contract versions Lantern can send; config "contract", default 1
 SESSION_ENV = "SYNTHETICS_SESSION_RUN"
 DIR = "lantern"
 CONFIG = "config.json"
@@ -51,6 +59,8 @@ MAX_BYTES = 512 * 1024          # ... and 512 KiB per batch
 READ_ROWS = 2000                # audit rows read per query
 DEFAULT_INTERVAL = 30
 SEEN_EVERY = timedelta(minutes=15)
+HEALTH_EVERY = timedelta(minutes=2)  # contract 2: employee.health on change, and at least this often
+PS_TIMEOUT = 5
 HTTP_TIMEOUT = 20
 BACKOFF_FIRST, BACKOFF_MAX = 30, 900
 RETRY_AFTER_DEFAULT, RETRY_AFTER_MAX = 30, 300
@@ -58,7 +68,7 @@ PAUSE_CODES = (401, 403, 411, 413, 415)
 LAG_PROBLEM = timedelta(minutes=10)
 REJECTS_KEPT = 20
 
-CONFIG_KEYS = {"v", "url", "interval_s", "homes"}
+CONFIG_KEYS = {"v", "url", "interval_s", "homes", "contract"}
 HOME_KEYS = {"home", "token_file", "start"}
 
 WORK_ACTIONS = "work.%"
@@ -83,7 +93,8 @@ QUERIES = {
         "json_extract(data, '$.work_ids'), json_extract(data, '$.attribution.recorded'), "
         "json_extract(data, '$.event_ids'), json_extract(data, '$.to_id'), json_extract(data, '$.to'), "
         "json_extract(data, '$.work_id'), json_extract(data, '$.created_at'), json_extract(data, '$.answered_at'), "
-        "json_extract(data, '$.withdrawn_at') "
+        "json_extract(data, '$.withdrawn_at'), json_extract(data, '$.provider.kind'), "
+        "json_extract(data, '$.failure_kind') "
         "FROM audit WHERE seq > ? AND seq <= ? AND (action LIKE 'work.%%' OR action IN (%s)) ORDER BY seq LIMIT ?"
         % ",".join("'%s'" % a for a in EXPORTED_ACTIONS)),
     "open_works": (
@@ -109,6 +120,15 @@ QUERIES = {
         "AND json_extract(data, '$.work_id') IS NOT NULL AND json_extract(data, '$.created_at') >= ? "
         "AND json_extract(data, '$.created_at') <= ?"),
     "company": "SELECT seq, id, batch, kind, author, run, at, body FROM entries ORDER BY seq",
+    # contract 2: pending inputs that would wake a session: not background, not a held routine work_due
+    # (store.admission_held: the routine is quarantined or not ready). Count and oldest time only.
+    "inbox": (
+        "SELECT COUNT(*), MIN(json_extract(e.data, '$.created_at')) FROM events AS e "
+        "WHERE e.processed_run IS NULL AND json_extract(e.data, '$.level') IS NOT 'background' "
+        "AND NOT (json_extract(e.data, '$.kind') = 'work_due' AND EXISTS (SELECT 1 FROM works AS w "
+        "WHERE w.id = json_extract(e.data, '$.work_id') AND json_type(w.data, '$.routine') = 'object' "
+        "AND (COALESCE(json_type(w.data, '$.routine.quarantine'), 'null') NOT IN ('null', 'false') "
+        "OR json_extract(w.data, '$.status') IS NOT 'ready')))"),
 }
 
 ENVELOPE_KEYS = {"v", "id", "type", "occurred_at", "source", "seq", "employee", "data"}
@@ -123,6 +143,21 @@ OUTPUT_ALLOWLIST = {
     "question.opened": {"question_id", "to", "to_kind", "work_id", "asked_at"},
     "question.closed": {"question_id", "outcome", "closed_at"},
 }
+# contract 2 = contract 1 + run.ended "failure" + the type employee.health (telemetry docs/contract.md v2)
+OUTPUT_ALLOWLIST_V2 = dict(OUTPUT_ALLOWLIST)
+OUTPUT_ALLOWLIST_V2["run.ended"] = OUTPUT_ALLOWLIST["run.ended"] | {"failure"}
+OUTPUT_ALLOWLIST_V2["employee.health"] = {"alive", "alive_how", "paused", "inbox_pending", "inbox_oldest_at",
+                                          "observed_at"}
+ALLOWLISTS = {1: OUTPUT_ALLOWLIST, 2: OUTPUT_ALLOWLIST_V2}
+PAUSED_KEYS = {"reason", "kind", "until"}
+# run.provider.kind (#98/#138/#142) -> failure class; run.failure_kind (store.RUN_FAILURE_KINDS) -> failure class
+PROVIDER_FAILURES = {"quota": "provider_quota", "outage": "provider_outage", "auth": "provider_auth",
+                     "slept": "host_slept"}
+RUN_FAILURES = {"timeout": "timeout"}
+# shared/status.json session.paused.reason (engine) -> contract reason; anything else -> "other"
+PAUSE_REASONS = {"daily_limit": "daily_limit", "provider_unavailable": "provider",
+                 "recent_failures": "recent_failures", "host_slept": "host_slept"}
+PAUSE_KINDS = ("quota", "outage", "auth", "slept")
 EVIDENCE_LEVELS = {"attempted": "attempted", "observed": "observed", "verified": "verified",
                    "operator-override": "override"}
 _PR_URL = re.compile(r"\Ahttps://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/\d+(?:[/?#]\S*)?\Z")
@@ -192,7 +227,12 @@ def load_config(root, insecure_dev=False):
         if start not in ("now", "all"):
             raise LanternError("config_invalid", '%s: home %s: start must be "now" or "all"' % (path, emp))
         out[emp] = {"home": os.path.normpath(home), "token_file": token_file, "start": start}
-    return {"url": url, "interval_s": interval, "homes": out, "sig": hashlib.sha256(raw).hexdigest()}
+    contract = cfg.get("contract", 1)
+    if isinstance(contract, bool) or contract not in CONTRACTS:
+        raise LanternError("config_invalid", '%s: contract must be 1 or 2 (send 2 only once the server accepts v2)'
+                           % path)
+    return {"url": url, "interval_s": interval, "homes": out, "contract": contract,
+            "sig": hashlib.sha256(raw).hexdigest()}
 
 
 def read_token(path):
@@ -236,7 +276,7 @@ def _new_home_state():
     return {"cursor": None, "started_seq": None, "started_at": None, "last_ok_at": None, "last_error_code": None,
             "last_error_at": None, "last_batch": None, "sent_total": 0, "rejected_total": 0, "last_rejects": [],
             "paused": None, "paused_sig": None, "retry_at": None, "backoff_s": 0, "last_seen_at": None,
-            "clipped": {}, "masked": 0}
+            "clipped": {}, "masked": 0, "last_health": None}
 
 
 def load_state(root):
@@ -430,7 +470,7 @@ def company_people(root):
 def check_keys(event):
     if set(event) - ENVELOPE_KEYS:
         raise AssertionError("envelope keys outside the allowlist: %s" % sorted(set(event) - ENVELOPE_KEYS))
-    allowed = OUTPUT_ALLOWLIST[event["type"]]
+    allowed = ALLOWLISTS[event["v"]][event["type"]]
     if set(event["data"]) != allowed:
         raise AssertionError("%s data keys %s != allowlist %s" % (event["type"], sorted(event["data"]),
                                                                    sorted(allowed)))
@@ -438,6 +478,84 @@ def check_keys(event):
         for item in event["data"]["items"]:
             if set(item) != EVIDENCE_KEYS:
                 raise AssertionError("evidence item keys %s != %s" % (sorted(item), sorted(EVIDENCE_KEYS)))
+    if event["type"] == "employee.health" and event["data"]["paused"] is not None:
+        if set(event["data"]["paused"]) != PAUSED_KEYS:
+            raise AssertionError("paused keys %s != %s" % (sorted(event["data"]["paused"]), sorted(PAUSED_KEYS)))
+
+
+# ---------------------------------------------------------------------------------------------------------
+# contract 2: health observations (read-only; never a lock, never a write)
+
+def _ps_command(pid):
+    import subprocess
+    result = subprocess.run(["ps", "-o", "command=", "-p", str(pid)], stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL, timeout=PS_TIMEOUT, check=False)
+    return result.stdout.decode("utf-8", "replace").strip() if result.returncode == 0 else ""
+
+
+def _is_worker_command(command, home):
+    """The ps command line of `synthetics --home HOME serve` (guards against a reused pid after a crash)."""
+    padded = " %s " % command
+    homes = {os.path.normpath(str(home)), os.path.realpath(str(home))}
+    return (" -m synthetics " in padded and " serve " in padded
+            and any(" --home %s " % h in padded for h in homes))
+
+
+def liveness(home, kill=os.kill, ps=_ps_command):
+    """(alive, alive_how) of HOME's worker. worker.lock is read as plain text, never locked (a flock probe can make
+    a starting worker fail with WorkerBusy). No lock file, a dead pid or another program -> False; an empty or
+    non-numeric pid (a worker between open and write), EPERM or a failed ps -> None (could not tell)."""
+    try:
+        with open(os.path.join(str(home), "worker.lock"), "rb") as handle:
+            text = handle.read(64).decode("ascii", "replace").strip()
+    except FileNotFoundError:
+        return False, "none"
+    except OSError:
+        return None, "none"
+    if not text.isdigit() or not 0 < int(text) < 1 << 31:
+        return None, "none"
+    pid = int(text)
+    try:
+        kill(pid, 0)
+    except ProcessLookupError:
+        return False, "pid"
+    except PermissionError:
+        return None, "pid"
+    except OSError:
+        return None, "pid"
+    try:
+        command = ps(pid)
+    except Exception:  # noqa: BLE001 - ps missing or timed out: could not tell
+        return None, "pid"
+    if not command:
+        return False, "pid"  # the pid ended between kill and ps
+    return _is_worker_command(command, home), "pid"
+
+
+def paused_of(home):
+    """session.paused of HOME's shared/status.json as {reason, kind, until}; None without a pause or a file."""
+    try:
+        with open(os.path.join(str(home), "shared", "status.json"), "rb") as handle:
+            value = json.loads(handle.read(1 << 20).decode("utf-8"))
+    except (OSError, ValueError):
+        return None
+    session = value.get("session") if isinstance(value, dict) else None
+    paused = session.get("paused") if isinstance(session, dict) else None
+    if not isinstance(paused, dict) or not paused.get("reason"):
+        return None
+    kind = paused.get("kind")
+    return {"reason": PAUSE_REASONS.get(paused.get("reason"), "other"),
+            "kind": kind if kind in PAUSE_KINDS else None, "until": _ts(paused.get("next_try_at"))}
+
+
+def failure_class(outcome, provider_kind, failure_kind):
+    """run.ended data.failure (contract 2): None unless the run failed; provider refusals first, then the engine's
+    failure_kind; a failed run with neither (older rows included) is "error"."""
+    if outcome != "failed":
+        return None
+    if provider_kind is not None:
+        return PROVIDER_FAILURES.get(provider_kind, "error")
+    return RUN_FAILURES.get(failure_kind, "error")
 
 
 def encode(event):
@@ -448,8 +566,9 @@ def encode(event):
 class Exporter:
     """Maps one home's audit rows to envelopes. Holds a read-only connection; never writes."""
 
-    def __init__(self, conn, employee, root, company=None):
+    def __init__(self, conn, employee, root, company=None, contract=1):
         self.conn = conn
+        self.contract = contract
         self.employee = employee
         self.root = root
         self.company = company if company is not None else roster.company_fold([])
@@ -463,7 +582,7 @@ class Exporter:
         self.skipped[why] = self.skipped.get(why, 0) + 1
 
     def _env(self, eid, etype, at, data, seq=None):
-        e = {"v": VERSION, "id": eid, "type": etype, "occurred_at": at, "source": self.employee,
+        e = {"v": self.contract, "id": eid, "type": etype, "occurred_at": at, "source": self.employee,
              "employee": self.employee, "data": data}
         if seq is not None:
             e["seq"] = seq
@@ -484,6 +603,17 @@ class Exporter:
         return self._env("%s:seen:%sZ" % (self.employee, minute), "employee.seen", minute + ":00Z", {
             "name": self.text(name or self.employee, NAME_MAX, "name") or self.employee,
             "role": self.text(role, NAME_MAX, "role"), "kind": "employee"})
+
+    def health(self, home, now, live=None):
+        """contract 2: one employee.health observation; its id is per minute, so a resend is a duplicate."""
+        alive, how = (live or liveness)(home)
+        count, oldest = self.conn.execute(QUERIES["inbox"]).fetchone()
+        minute = now.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M")
+        at = minute + ":00Z"
+        return self._env("%s:health:%sZ" % (self.employee, minute), "employee.health", at, {
+            "alive": alive, "alive_how": how, "paused": paused_of(home),
+            "inbox_pending": count if _is_int(count) and count >= 0 else 0,
+            "inbox_oldest_at": _ts(oldest) if count else None, "observed_at": at})
 
     # -- works ---------------------------------------------------------------------------------------
     def _work_data(self, wid, title, status, prio, waiting_for, wake_at, wq_ids, wq_id, updated_at, routine, at):
@@ -527,7 +657,7 @@ class Exporter:
         """Envelopes for one audit row."""
         (seq, at, action, rid, title, status, prio, waiting_for, wake_at, wq_ids, wq_id, updated_at, routine,
          ev_len, started, finished, cost, work_ids, recorded, event_ids, to_id, to_alias, work_id, created,
-         answered_at, withdrawn_at) = row
+         answered_at, withdrawn_at, provider_kind, failure_kind) = row
         at = _ts(at)
         if at is None:
             self._skip("bad_at")
@@ -569,9 +699,11 @@ class Exporter:
                 how = "none"
             if isinstance(cost, bool) or not isinstance(cost, (int, float)) or not math.isfinite(cost) or cost < 0:
                 cost = None
-            return [self._env("%s:%d" % (self.employee, seq), "run.ended", finished, {
-                "run_id": rid, "started_at": started, "ended_at": finished, "outcome": status, "cost_usd": cost,
-                "work_ids": works, "attribution": how}, seq)]
+            data = {"run_id": rid, "started_at": started, "ended_at": finished, "outcome": status,
+                    "cost_usd": cost, "work_ids": works, "attribution": how}
+            if self.contract >= 2:
+                data["failure"] = failure_class(status, provider_kind, failure_kind)
+            return [self._env("%s:%d" % (self.employee, seq), "run.ended", finished, data, seq)]
         if action in QUESTION_OPENED:
             target = _id(to_id) or _id(to_alias)
             if not (_id(rid) and target and _ts(created)):
@@ -727,7 +859,23 @@ def _chunks(lines):
         yield batch
 
 
-def export_home(root, cfg, emp, hs, now, opener=None, between=None):
+def _health_due(hs, event, now):
+    """contract 2 cadence: a new minute, and either a changed observation or HEALTH_EVERY since the last one sent."""
+    last = hs.get("last_health") or {}
+    minute = event["id"].rsplit(":health:", 1)[1]
+    if last.get("minute") == minute:
+        return False
+    sig = hashlib.sha256(json.dumps(dict(event["data"], observed_at=None), sort_keys=True).encode()).hexdigest()
+    sent_at = _parse(last.get("at"))
+    return last.get("sig") != sig or sent_at is None or sent_at + HEALTH_EVERY <= now
+
+
+def _health_sent(hs, event, now):
+    sig = hashlib.sha256(json.dumps(dict(event["data"], observed_at=None), sort_keys=True).encode()).hexdigest()
+    hs["last_health"] = {"minute": event["id"].rsplit(":health:", 1)[1], "sig": sig, "at": _iso(now)}
+
+
+def export_home(root, cfg, emp, hs, now, opener=None, between=None, live=None):
     """One pass for one home. Updates hs in place; returns a short report."""
     home_cfg = cfg["homes"][emp]
     sig = _pause_sig(cfg, home_cfg)
@@ -746,10 +894,21 @@ def export_home(root, cfg, emp, hs, now, opener=None, between=None):
     conn.isolation_level = None
     sent = 0
     try:
-        exporter = Exporter(conn, emp, root, company_people(root))
+        exporter = Exporter(conn, emp, root, company_people(root), cfg.get("contract", 1))
         exporter.identity()
         seen_due = hs["last_seen_at"] is None or (_parse(hs["last_seen_at"]) or now) + SEEN_EVERY <= now
         head = [encode(exporter.seen(now))] if seen_due else []
+        health = exporter.health(home_cfg["home"], now, live) if exporter.contract >= 2 else None
+        if health is not None and _health_due(hs, health, now):
+            head.append(encode(health))
+        else:
+            health = None
+
+        def head_sent():
+            if seen_due:
+                hs["last_seen_at"] = _iso(now)
+            if health is not None:
+                _health_sent(hs, health, now)
         if hs["cursor"] is None:
             if home_cfg["start"] == "all":
                 cursor = 0
@@ -760,9 +919,9 @@ def export_home(root, cfg, emp, hs, now, opener=None, between=None):
                     if not _send(hs, cfg["url"], token, chunk, now, sig, opener):
                         return {"sent": sent, "error": hs["last_error_code"]}
                     sent += len(chunk)
+                if head:
+                    head_sent()
                 head = []
-                if seen_due:
-                    hs["last_seen_at"] = _iso(now)
             hs.update(cursor=cursor, started_seq=cursor, started_at=_iso(now))
         while True:
             lines, new_cursor, more = exporter.batch(
@@ -773,7 +932,7 @@ def export_home(root, cfg, emp, hs, now, opener=None, between=None):
                     return {"sent": sent, "error": hs["last_error_code"]}
                 sent += len(lines)
                 if head:
-                    hs["last_seen_at"] = _iso(now)
+                    head_sent()
                 head = []
             hs["cursor"] = new_cursor
             if not more:
