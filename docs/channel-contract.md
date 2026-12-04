@@ -247,8 +247,12 @@ home's human, so an answer surface (docs/answer-desk.md) can show what is
 being answered; `status.json` carries only the first line.
 
 ```json
-{"v": 1, "question_id": "question-…", "to": "david", "body": "…", "work_ids": ["work-…"], "created_at": "…", "thread": null, "error": null}
+{"v": 1, "question_id": "question-…", "to": "david", "body": "…", "work_ids": ["work-…"], "created_at": "…", "thread": null, "approval": null, "error": null}
 ```
+
+- `approval` (#181 s2, additive) is `null` unless the question is a Countersign request still waiting for its
+  answer; then it is `{"id", "kind", "action", "answer_by", "approve_text"}`, where `approve_text` is the exact
+  reply that approves it (docs/countersign.md). The answer desk's Approve button sends that text.
 
 - It returns the body only when the question is `open`, its `to` is the
   home's `humans.json` `default_human`, it has not been routed to anyone else

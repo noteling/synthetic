@@ -106,6 +106,15 @@ Both lines use `external_id` `desk:<question>:<form nonce>`, `sender` = the ques
 `channel question` returned it (the home's `default_human`; a form `sender` field is ignored),
 `source` `lookout:desk` and the question's `thread`. `routed` is never set.
 
+### Approval questions: Approve or Decline (#181 s2)
+
+For a question that `channel question` returns with `approval` (a Countersign request still waiting), the page
+shows the action, its answer-by time and two buttons, **Approve** and **Decline**, and below them only the context
+button. The reply text is not typed: Approve sends the record's `approve_text`, Decline sends `no`, as the answer
+line above. A typed "answer" to an approval question is refused (409) and sends nothing. A form already on record is
+not sent again; it goes to its status page, and the other button on that form is refused. See
+docs/countersign.md. The buttons work only at this Mac: the desk is local.
+
 ### Retry and the desk journal (P2 §3)
 
 `answer-desk/submissions.json` (0600, written under the desk lock) records each form sent: home,
