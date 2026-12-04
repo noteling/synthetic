@@ -2,7 +2,7 @@
 
 What a voice in a room of non-employees may repeat aloud (P0 §1, Rowan's consumer read G3):
 - identity: name, role, purpose; company aliases (for name-mishearing rules);
-- public appearance: a validated robot style and accent color, or the permanent identity's default;
+- public appearance: a validated illustrated human preset or legacy robot style and accent color;
 - the human's `goal` (≤ GOAL_MAX bytes, the human's own brief);
 - ONLY the works the goal names by ID (full ID or a unique 8+ hex prefix): title, status, waiting_for.
 The meeting session's own brief (never sent to Stand) adds those named works' notes: the human chose to bring them.

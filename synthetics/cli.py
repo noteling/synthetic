@@ -754,8 +754,11 @@ def parser():
     app = sub.add_parser("appearance", help="public meeting avatar appearance (docs/appearance.md)")
     apps = app.add_subparsers(dest="appearance_command", required=True)
     apps.add_parser("show", help="read-only: show the effective appearance and any invalid-file warning")
-    aset = apps.add_parser("set", help="owner-only: save the robot avatar accent in appearance.json")
-    aset.add_argument("--accent", required=True, help="six-digit #RRGGBB color (quote the # in a shell)")
+    aset = apps.add_parser("set", help="owner-only: save the public avatar style, portrait preset or accent")
+    aset.add_argument("--style", choices=("human", "robot"), help="illustrated human or legacy robot")
+    aset.add_argument("--preset", choices=("portrait-01", "portrait-02", "portrait-03"),
+                      help="illustrated human preset (selects human style when --style is omitted)")
+    aset.add_argument("--accent", help="six-digit #RRGGBB color (quote the # in a shell)")
     apps.add_parser("reset", help="owner-only: remove the override and restore the permanent identity's default")
     byl = sub.add_parser("byline", help="#15 Byline: owner-set attribution (attribution.json) on outbound artifacts "
                          "(docs/byline.md)")
@@ -1424,7 +1427,7 @@ def main(argv=None):
             if args.appearance_command == "show":
                 output(appearance.show(home))
             elif args.appearance_command == "set":
-                output(appearance.set_config(home, args.accent))
+                output(appearance.set_config(home, args.accent, style=args.style, preset=args.preset))
             else:
                 output(appearance.reset(home))
             return 0
