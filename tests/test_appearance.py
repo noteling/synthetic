@@ -1,6 +1,7 @@
 """Public avatar appearance: permanent identity, owner controls, bounded export; temporary homes only."""
 
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -43,6 +44,10 @@ class AppearanceTests(unittest.TestCase):
 
     def test_default_survives_restart_rename_and_home_relocation_without_writes(self):
         expected = appearance.default(self.identity["id"])
+        digest = hashlib.sha256(self.identity["id"].encode("utf-8")).digest()
+        self.assertEqual(expected, {"v": 2, "style": "human",
+                                   "preset": ("portrait-01", "portrait-02", "portrait-03")[digest[1] % 3],
+                                   "accent": appearance.PALETTE[digest[0] % len(appearance.PALETTE)]})
         files = lambda: sorted(p.name for p in self.home.iterdir() if not p.name.endswith(("-shm", "-wal")))
         before = files()  # SQLite side files of a read-only WAL reader hold no data (as in test_doctor)
         first = appearance.show(self.home)
@@ -59,7 +64,7 @@ class AppearanceTests(unittest.TestCase):
     def test_set_normalizes_color_and_persists_private_file_then_reset(self):
         code, out, err = self.command("set", "--accent", "#a1b2c3")
         self.assertEqual((code, err), (0, ""))
-        expected = {"v": 1, "style": "robot", "accent": "#A1B2C3"}
+        expected = dict(appearance.default(self.identity["id"]), accent="#A1B2C3")
         self.assertEqual(json.loads(out)["appearance"], expected)
         self.assertEqual(stat.S_IMODE(appearance.path(self.home).stat().st_mode), 0o600)
         self.assertEqual(json.loads(appearance.path(self.home).read_text()), expected)
@@ -89,10 +94,74 @@ class AppearanceTests(unittest.TestCase):
         for value in bad:
             with self.subTest(value=str(value)[:60]), self.assertRaises(appearance.AppearanceError):
                 appearance.validate(value)
+        human = {"v": 2, "style": "human", "preset": "portrait-01", "accent": "#123456"}
+        invalid_humans = (dict(human, v=True), dict(human, v=2.0), dict(human, v=3),
+                          dict(human, style="robot"), dict(human, preset="portrait-04"),
+                          dict(human, preset="PORTRAIT-01"), dict(human, preset={}),
+                          dict(human, image="PRIVATE-PATH"), dict(human, skin="#FFEEDD"),
+                          {key: value for key, value in human.items() if key != "preset"})
+        for value in invalid_humans:
+            with self.subTest(value=str(value)[:60]), self.assertRaises(appearance.AppearanceError):
+                appearance.validate(value)
+        for preset in appearance.PRESETS:
+            self.assertEqual(appearance.validate(dict(human, preset=preset, accent="#a1b2c3")),
+                             dict(human, preset=preset, accent="#A1B2C3"))
+
+    def test_saved_v1_robot_is_preserved_on_read_without_migration(self):
+        raw = b'{"v": 1, "style": "robot", "accent": "#ABCDEF"}\n'
+        appearance.path(self.home).write_bytes(raw)
+        expected = {"v": 1, "style": "robot", "accent": "#ABCDEF"}
+        self.assertEqual(appearance.show(self.home)["appearance"], expected)
+        with Store(self.home) as store:
+            self.assertEqual(floorpersona.build(store, "Join the discussion")["ready"]["appearance"], expected)
+        self.assertEqual(appearance.path(self.home).read_bytes(), raw)
+
+    def test_accent_only_preserves_human_preset_and_saved_robot_style(self):
+        appearance.set_config(self.home, "#123456", style="human", preset="portrait-03")
+        code, out, _ = self.command("set", "--accent", "#abcdef")
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)["appearance"],
+                         {"v": 2, "style": "human", "preset": "portrait-03", "accent": "#ABCDEF"})
+        appearance.set_config(self.home, "#123456", style="robot")
+        code, out, _ = self.command("set", "--accent", "#abcdef")
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)["appearance"], {"v": 1, "style": "robot", "accent": "#ABCDEF"})
+
+    def test_style_switches_keep_accent_and_choose_or_preserve_human_preset(self):
+        appearance.set_config(self.home, "#123456", style="robot")
+        code, out, _ = self.command("set", "--style", "human")
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)["appearance"],
+                         dict(appearance.default(self.identity["id"]), accent="#123456"))
+        code, out, _ = self.command("set", "--preset", "portrait-02")
+        self.assertEqual(code, 0)
+        expected = {"v": 2, "style": "human", "preset": "portrait-02", "accent": "#123456"}
+        self.assertEqual(json.loads(out)["appearance"], expected)
+        self.assertEqual(appearance.set_config(self.home, style="human")["appearance"], expected)
+        code, out, _ = self.command("set", "--style", "robot")
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)["appearance"], {"v": 1, "style": "robot", "accent": "#123456"})
+        # Selecting a portrait alone is a human-style choice, including from a saved robot.
+        code, out, _ = self.command("set", "--preset", "portrait-01")
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)["appearance"], dict(expected, preset="portrait-01"))
+
+    def test_set_needs_a_change_and_robot_rejects_portrait_without_writing(self):
+        code, _, err = self.command("set")
+        self.assertEqual(code, 1)
+        self.assertIn("at least one", err)
+        self.assertFalse(appearance.path(self.home).exists())
+        appearance.set_config(self.home, style="human", preset="portrait-03")
+        before = appearance.path(self.home).read_bytes()
+        code, _, err = self.command("set", "--style", "robot", "--preset", "portrait-01")
+        self.assertEqual(code, 1)
+        self.assertIn("--preset", err)
+        self.assertEqual(appearance.path(self.home).read_bytes(), before)
 
     def test_invalid_files_fall_back_with_safe_visible_diagnostic(self):
         expected = appearance.default(self.identity["id"])
         for bad in (b'{"v": 1, "style": "robot", "accent": "SECRET-INVALID-COLOR"}',
+                    b'{"v":2,"style":"human","preset":"SECRET-PRIVATE-PRESET","accent":"#123456"}',
                     b'{"SECRET-PRIVATE-KEY": "SECRET-PRIVATE-VALUE"}', b'not json SECRET-PAYLOAD',
                     b' ' * (appearance.MAX_BYTES + 1), b'[' * appearance.MAX_BYTES, b'\xff'):
             with self.subTest(bad=bad[:30]):
@@ -138,7 +207,8 @@ class AppearanceTests(unittest.TestCase):
     def test_owner_only_cli_mutations_before_config_write(self):
         appearance.set_config(self.home, "#123456")
         previous = appearance.path(self.home).read_bytes()
-        for args in (("set", "--accent", "#ABCDEF"), ("reset",)):
+        for args in (("set", "--accent", "#ABCDEF"), ("set", "--style", "human"),
+                     ("set", "--preset", "portrait-01"), ("set", "--style", "robot"), ("reset",)):
             code, _, err = self.command(*args, session=True)
             self.assertEqual(code, 1)
             self.assertIn("owner_only", err)
@@ -160,7 +230,7 @@ class AppearanceTests(unittest.TestCase):
             self.assertFalse(appearance.path(self.home).exists())
             appearance.set_config(self.home, "#ABCDEF")
             after = floorpersona.build(store, "Join the discussion")
-            self.assertEqual(after["ready"]["appearance"], {"v": 1, "style": "robot", "accent": "#ABCDEF"})
+            self.assertEqual(after["ready"]["appearance"], dict(expected, accent="#ABCDEF"))
             self.assertEqual(before["ready"]["persona"], after["ready"]["persona"])
             self.assertEqual(before["brief"], after["brief"])
             appearance.path(self.home).write_text('{"v":1,"style":"robot","accent":"#123456",'

@@ -1,7 +1,8 @@
 """Owner-set public meeting appearance, separate from persona and private employee memory.
 
 Only a small versioned drawing configuration crosses Floor. Reads are bounded and never create a file;
-an absent or invalid configuration uses a deterministic color based on the permanent employee ID.
+an absent or invalid configuration uses a deterministic illustrated human preset and accent based on the
+permanent employee ID. Explicit version-1 robot configurations remain unchanged.
 """
 
 import hashlib
@@ -12,9 +13,12 @@ import stat
 from pathlib import Path
 
 FILE = "appearance.json"
-VERSION = 1
+VERSION = 2
+ROBOT_VERSION = 1
 MAX_BYTES = 1024
-KEYS = frozenset(("v", "style", "accent"))
+ROBOT_KEYS = frozenset(("v", "style", "accent"))
+HUMAN_KEYS = frozenset(("v", "style", "preset", "accent"))
+PRESETS = ("portrait-01", "portrait-02", "portrait-03")
 # All defaults remain visible against the renderer's dark background. Persisted IDs, not names, choose them.
 PALETTE = ("#8B5CF6", "#0EA5E9", "#14B8A6", "#F59E0B", "#EC4899", "#6366F1", "#22C55E", "#F97316")
 
@@ -29,22 +33,29 @@ def path(home):
 
 def validate(data):
     """Validate the public wire schema and return its canonical form; unknown fields are refused."""
-    if not isinstance(data, dict) or set(data) != KEYS:
-        raise AppearanceError("appearance.json must contain only v, style and accent")
-    if type(data["v"]) is not int or data["v"] != VERSION:
-        raise AppearanceError("appearance.json v must be 1")
-    if data["style"] != "robot":
-        raise AppearanceError("appearance.json style must be robot")
+    if not isinstance(data, dict):
+        raise AppearanceError("appearance.json must be a versioned public appearance object")
+    version = data.get("v")
+    if type(version) is not int or version not in (ROBOT_VERSION, VERSION):
+        raise AppearanceError("appearance.json v must be 1 (robot) or 2 (human)")
+    if version == ROBOT_VERSION:
+        if set(data) != ROBOT_KEYS or data["style"] != "robot":
+            raise AppearanceError("version-1 appearance must contain only v, style robot and accent")
+    elif set(data) != HUMAN_KEYS or data["style"] != "human" or data["preset"] not in PRESETS:
+        raise AppearanceError("version-2 appearance must contain only v, style human, a supported portrait preset and accent")
     accent = data["accent"]
     if not isinstance(accent, str) or not re.fullmatch(r"#[0-9A-Fa-f]{6}", accent):
         raise AppearanceError("appearance.json accent must be a six-digit #RRGGBB color")
-    return {"v": VERSION, "style": "robot", "accent": accent.upper()}
+    if version == ROBOT_VERSION:
+        return {"v": ROBOT_VERSION, "style": "robot", "accent": accent.upper()}
+    return {"v": VERSION, "style": "human", "preset": data["preset"], "accent": accent.upper()}
 
 
 def default(employee_id):
     """The same permanent identity has the same default through rename, restart, and home relocation."""
-    index = hashlib.sha256(str(employee_id).encode("utf-8")).digest()[0] % len(PALETTE)
-    return {"v": VERSION, "style": "robot", "accent": PALETTE[index]}
+    digest = hashlib.sha256(str(employee_id).encode("utf-8")).digest()
+    return {"v": VERSION, "style": "human", "preset": PRESETS[digest[1] % len(PRESETS)],
+            "accent": PALETTE[digest[0] % len(PALETTE)]}
 
 
 def load(home):
@@ -88,7 +99,7 @@ def describe(home, employee_id):
 
 
 def effective(home, employee_id):
-    """The only appearance object sent to Stand: three validated public fields, never the diagnostic."""
+    """The only appearance object sent to Stand: validated versioned public fields, never the diagnostic."""
     return describe(home, employee_id)["appearance"]
 
 
@@ -106,12 +117,23 @@ def show(home):
     return describe(home, _identity_id(home))
 
 
-def set_config(home, accent):
+def set_config(home, accent=None, style=None, preset=None):
     from . import authority
     from .byline import _atomic_write
     authority.owner_only("appearance set")
     employee_id = _identity_id(home)
-    config = validate({"v": VERSION, "style": "robot", "accent": accent})
+    if accent is None and style is None and preset is None:
+        raise AppearanceError("appearance set needs at least one of --style, --preset or --accent")
+    if style == "robot" and preset is not None:
+        raise AppearanceError("--preset is only for a human appearance; omit it with --style robot")
+    current = effective(home, employee_id)
+    chosen_style = style if style is not None else ("human" if preset is not None else current["style"])
+    chosen_accent = current["accent"] if accent is None else accent
+    if chosen_style == "robot":
+        config = validate({"v": ROBOT_VERSION, "style": "robot", "accent": chosen_accent})
+    else:
+        chosen_preset = preset if preset is not None else current.get("preset", default(employee_id)["preset"])
+        config = validate({"v": VERSION, "style": chosen_style, "preset": chosen_preset, "accent": chosen_accent})
     _atomic_write(path(home), json.dumps(config, sort_keys=True) + "\n", 0o600)
     authority.audit(str(home), "appearance.set", {"what": "appearance set", "actor": "owner",
                                                 "appearance": config})

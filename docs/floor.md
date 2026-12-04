@@ -109,11 +109,14 @@ A `begin` line with `goal` (the human's brief for this meeting) runs the meeting
          {"type": "ended", "meeting", "reason", "head", "wrap_event"}
 
 - **Persona (G3).** `ready` carries only identity and the goal plus the works the goal names by ID.
-- **Appearance.** `ready.appearance` is public drawing data (`{"v": 1, "style": "robot", "accent": "#RRGGBB"}`),
-  separate from the persona. The owner sets `appearance.json`; absent or invalid files use a stable default
-  from the permanent employee ID without creating a file. Invalid overrides are visible in `appearance show`
+- **Appearance.** `ready.appearance` is public drawing data, separate from the persona. Version 2 is
+  `{"v": 2, "style": "human", "preset": "portrait-01", "accent": "#RRGGBB"}` (one of three bundled portrait
+  presets); the frozen version-1 robot schema is `{"v": 1, "style": "robot", "accent": "#RRGGBB"}`.
+  The owner sets `appearance.json`; absent or invalid files use a stable human preset and accent from the
+  permanent employee ID without creating a file. An explicitly saved robot is never migrated. Invalid overrides are visible in `appearance show`
   and `doctor`. No path, image bytes or private memory crosses this field. Older Stand consumers may ignore
-  it; a new consumer must accept older Floor without it. Changes apply at the next attach; an active meeting's
+  it or use their built-in robot for an unsupported v2; a new consumer must accept both schemas and older Floor
+  without appearance. Changes apply at the next attach; an active meeting's
   appearance stays fixed. See [appearance](appearance.md).
 - **Run.** One run row of kind `meeting` (`store.meeting_run_begin`, needs this meeting's hold token), with
   `text_mode`. A worker restart doesn't recover it while its hold is live; it never counts toward failure_streak.

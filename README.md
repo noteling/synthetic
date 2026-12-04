@@ -187,7 +187,8 @@ or graph database. The snapshot pins self memories and makes truncation visible.
 
 The employee's [public meeting appearance](docs/appearance.md) is configured separately from memory and voice:
 `python3 -m synthetics --home EMPLOYEE_HOME appearance show` reports its stable default or the owner's saved
-accent color. Floor passes only those bounded drawing parameters to Stand.
+illustrated human preset, legacy robot style and accent color. Floor passes only those bounded drawing
+parameters to Stand; saved robot appearances are preserved without migration.
 
 Work can be `ready`, `waiting`, `done`, or `cancelled`. A note carries progress,
 evidence, uncertainty, and what comes next. Questions and messages use stable operation
