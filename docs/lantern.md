@@ -57,9 +57,11 @@ With `"contract": 2` in the config, every line is a contract v2 envelope
     outage, auth, slept) and `next_try_at` as `until`. Null without a pause or
     without the file.
   - `inbox_pending` and `inbox_oldest_at`: the count and oldest receipt time of
-    pending inputs that would wake a session. Background inputs, and the
-    `work_due` inputs of a routine that is quarantined or not ready
-    (`Store.admission_held`), are left out.
+    pending inputs that would wake a session (the engine's start gate,
+    `Store.event_waking`). Left out: a background input younger than
+    `BACKGROUND_MAX_DELAY_SECONDS` (4 h; an older one wakes a session, so it
+    counts, as does one without a stamp), and the `work_due` inputs of a
+    routine that is quarantined or not ready (`Store.admission_held`).
   - `observed_at`: the UTC minute.
 
 These are counts, enums, booleans and times only; no text field is added.

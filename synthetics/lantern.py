@@ -40,6 +40,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from . import roster, sqlro
+from .store import BACKGROUND_MAX_DELAY_SECONDS
 
 VERSION = 1                     # the config and state file format
 CONTRACTS = (1, 2)              # ingest contract versions Lantern can send; config "contract", default 1
@@ -120,11 +121,14 @@ QUERIES = {
         "AND json_extract(data, '$.work_id') IS NOT NULL AND json_extract(data, '$.created_at') >= ? "
         "AND json_extract(data, '$.created_at') <= ?"),
     "company": "SELECT seq, id, batch, kind, author, run, at, body FROM entries ORDER BY seq",
-    # contract 2: pending inputs that would wake a session: not background, not a held routine work_due
-    # (store.admission_held: the routine is quarantined or not ready). Count and oldest time only.
+    # contract 2: pending inputs that would wake a session (store.event_waking): not a held routine work_due
+    # (store.admission_held: the routine is quarantined or not ready), and not a background input younger than
+    # BACKGROUND_MAX_DELAY_SECONDS (store.event_wakes; the parameter is the cutoff stamp, now minus that delay,
+    # in store.timestamp's format; a background input without a stamp wakes, as there). Count and oldest only.
     "inbox": (
         "SELECT COUNT(*), MIN(json_extract(e.data, '$.created_at')) FROM events AS e "
-        "WHERE e.processed_run IS NULL AND json_extract(e.data, '$.level') IS NOT 'background' "
+        "WHERE e.processed_run IS NULL AND (json_extract(e.data, '$.level') IS NOT 'background' "
+        "OR json_extract(e.data, '$.created_at') IS NULL OR json_extract(e.data, '$.created_at') <= ?) "
         "AND NOT (json_extract(e.data, '$.kind') = 'work_due' AND EXISTS (SELECT 1 FROM works AS w "
         "WHERE w.id = json_extract(e.data, '$.work_id') AND json_type(w.data, '$.routine') = 'object' "
         "AND (COALESCE(json_type(w.data, '$.routine.quarantine'), 'null') NOT IN ('null', 'false') "
@@ -163,6 +167,13 @@ EVIDENCE_LEVELS = {"attempted": "attempted", "observed": "observed", "verified":
 _PR_URL = re.compile(r"\Ahttps://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/\d+(?:[/?#]\S*)?\Z")
 _COMMIT = re.compile(r"\A[0-9a-f]{40}\Z")
 _HOME_DIR = re.compile(r"/(?:Users|home)/[^/\s]+")
+
+
+def background_cutoff(now):
+    """contract 2 inbox: a background input created at or before this stamp wakes a session
+    (store.event_wakes: age >= BACKGROUND_MAX_DELAY_SECONDS), so it counts as pending."""
+    cut = now.astimezone(timezone.utc) - timedelta(seconds=BACKGROUND_MAX_DELAY_SECONDS)
+    return cut.isoformat(timespec="microseconds").replace("+00:00", "Z")
 
 
 class LanternError(ValueError):
@@ -607,7 +618,7 @@ class Exporter:
     def health(self, home, now, live=None):
         """contract 2: one employee.health observation; its id is per minute, so a resend is a duplicate."""
         alive, how = (live or liveness)(home)
-        count, oldest = self.conn.execute(QUERIES["inbox"]).fetchone()
+        count, oldest = self.conn.execute(QUERIES["inbox"], (background_cutoff(now),)).fetchone()
         minute = now.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M")
         at = minute + ":00Z"
         return self._env("%s:health:%sZ" % (self.employee, minute), "employee.health", at, {

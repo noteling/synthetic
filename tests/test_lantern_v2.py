@@ -238,15 +238,64 @@ class L2Liveness(unittest.TestCase):
 
 
 class L3Inbox(V2):
-    def pending(self, store):
+    def pending(self, store, now=NOW):
+        # parity with the engine's start gate (store.event_waking): admissible and waking at ``now``
         rows = [json.loads(r[0]) for r in store.db.execute("SELECT data FROM events WHERE processed_run IS NULL")]
-        return [e for e in rows if not store.admission_held(e) and e.get("level") != "background"]
+        return [e for e in rows if not store.admission_held(e) and store.event_wakes(e, now)]
+
+    def inbox_sql(self, emp, now=NOW):
+        conn = lantern.sqlro.connect_ro(Path(self.homes[emp]["home"]) / "state.sqlite3")
+        self.addCleanup(conn.close)
+        return conn.execute(lantern.QUERIES["inbox"], (lantern.background_cutoff(now),)).fetchone()
+
+    def background_at(self, store, eid, created):
+        store.db.execute("INSERT INTO events(id, data) VALUES (?, ?)", (eid, json.dumps({
+            "id": eid, "kind": "message", "level": "background", "created_at": store_module.timestamp(created)})))
+        store.db.commit()
+
+    def test_l3_aged_background_counts_past_the_delay(self):
+        # Codex flag c ruling (12-04): a background input older than BACKGROUND_MAX_DELAY_SECONDS wakes a
+        # session, so it is pending; one younger than that is not.
+        delay = timedelta(seconds=store_module.BACKGROUND_MAX_DELAY_SECONDS)
+        self.assertEqual(lantern.BACKGROUND_MAX_DELAY_SECONDS, store_module.BACKGROUND_MAX_DELAY_SECONDS)
+        store, emp = self.make_home()
+        old = NOW - delay - timedelta(minutes=1)
+        self.background_at(store, "event-bg-old", old)
+        self.background_at(store, "event-bg-young", NOW - delay + timedelta(minutes=1))
+        expected = self.pending(store)
+        self.assertEqual([e["id"] for e in expected], ["event-bg-old"])
+        count, oldest = self.inbox_sql(emp)
+        self.assertEqual((count, oldest), (1, store_module.timestamp(old)))
+        self.config2()
+        self.once()
+        data = self.health()[0]["data"]
+        self.assertEqual((data["inbox_pending"], data["inbox_oldest_at"]), (1, lantern._ts(oldest)))
+
+    def test_l3_background_without_stamp_counts(self):
+        # store.event_wakes: an unreadable stamp never parks an input
+        store, emp = self.make_home()
+        store.db.execute("INSERT INTO events(id, data) VALUES (?, ?)", ("event-bg-nostamp", json.dumps({
+            "id": "event-bg-nostamp", "kind": "message", "level": "background"})))
+        store.db.commit()
+        self.assertEqual([e["id"] for e in self.pending(store)], ["event-bg-nostamp"])
+        self.assertEqual(self.inbox_sql(emp), (1, None))
+
+    def test_l3_background_boundary_matches_event_wakes(self):
+        # exactly at the delay the engine wakes (age >= delay); a microsecond younger it does not
+        delay = timedelta(seconds=store_module.BACKGROUND_MAX_DELAY_SECONDS)
+        store, emp = self.make_home()
+        self.background_at(store, "event-bg-edge", NOW - delay)
+        self.background_at(store, "event-bg-under", NOW - delay + timedelta(microseconds=1))
+        self.assertEqual([e["id"] for e in self.pending(store)], ["event-bg-edge"])
+        self.assertEqual(self.inbox_sql(emp)[0], 1)
 
     def test_l3_counts_waking_inputs_only(self):
         store, emp = self.make_home()
         store.feed(CODEX, "normal one", external_id="n1")
         store.feed(CODEX, "urgent one", external_id="u1", level="urgent")
-        store.feed(CODEX, "background one", external_id="b1", level="background")
+        # a fresh background input (younger than the delay at NOW) is not pending; store.feed would stamp the
+        # wall clock, so the stamp is set relative to the test's NOW
+        self.background_at(store, "event-bg-fresh", NOW - timedelta(minutes=1))
         # a routine that is quarantined and one that is waiting: their work_due inputs are held
         for wid, status, quarantine in (("work-held1", "ready", {"at": TS}), ("work-held2", "waiting", None),
                                         ("work-live", "ready", None)):
@@ -259,9 +308,7 @@ class L3Inbox(V2):
         store.db.commit()
         expected = self.pending(store)
         self.assertEqual(len(expected), 3)  # normal, urgent, work-live's work_due
-        conn = lantern.sqlro.connect_ro(Path(self.homes[emp]["home"]) / "state.sqlite3")
-        self.addCleanup(conn.close)
-        count, oldest = conn.execute(lantern.QUERIES["inbox"]).fetchone()
+        count, oldest = self.inbox_sql(emp)
         self.assertEqual(count, 3)
         self.assertEqual(oldest, min(e["created_at"] for e in expected))
         self.config2()
