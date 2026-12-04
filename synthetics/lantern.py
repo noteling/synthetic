@@ -608,8 +608,17 @@ class Exporter:
                                % (self.employee, row[0]))
         return row
 
+    def official(self, name, role):
+        """S6c: the company roster's name and role (the official profile) win over the home's identity row, which
+        can be stale; each field falls back on its own, and a retired roster entry is ignored."""
+        person = (self.company.get("people") or {}).get(self.employee)
+        if not isinstance(person, dict) or person.get("retired"):
+            return name, role
+        return (person.get("name") or name), (person.get("role") or role)
+
     def seen(self, now):
         _, name, role = self.identity()
+        name, role = self.official(name, role)
         minute = now.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M")
         return self._env("%s:seen:%sZ" % (self.employee, minute), "employee.seen", minute + ":00Z", {
             "name": self.text(name or self.employee, NAME_MAX, "name") or self.employee,
