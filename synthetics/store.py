@@ -6,6 +6,7 @@ import json
 import math
 import os
 import re
+import signal
 import sqlite3
 import uuid
 from contextlib import contextmanager
@@ -174,7 +175,7 @@ CREATE TABLE IF NOT EXISTS roster_log (
 
 class Store:
     TABLES = ("identity", "entities", "memories", "works", "questions", "messages", "reminders", "runs", "access_grants",
-              "thread_records", "runtime_requests", "channels", "launch_ops", "glances", "clicks")
+              "thread_records", "runtime_requests", "channels", "launch_ops", "glances", "clicks", "jobs")
 
     def __init__(self, employee_home, run_id=None):
         self.home = Path(employee_home).expanduser().resolve()
@@ -1188,7 +1189,7 @@ class Store:
     EVIDENCE_LEVELS = ("attempted", "observed", "verified")
     # Inputs from the runtime itself, not from a colleague or operator.
     SYSTEM_SENDERS = ("clock", "runtime", "source-watcher")
-    SYSTEM_EVENT_KINDS = ("reminder", "work_due", "wake", "source_update")
+    SYSTEM_EVENT_KINDS = ("reminder", "work_due", "wake", "source_update", "job_exit")
 
     def _evidence_item(self, item, work_id):
         """Check one evidence reference and return the stored form.
@@ -3496,6 +3497,8 @@ class Store:
             return False
         if any((self._find("questions", qid) or {}).get("status") == "open" for qid in self._linked_ids(work)):
             return False
+        if any(j["work_id"] == work_id and j["status"] == "running" for j in self._all("jobs")):
+            return False  # #180 s3: a running job wakes the work when it exits
         return not any(r["work_id"] == work_id for r in self.reminders_list())
 
     def due_events(self, now=None):
@@ -3529,7 +3532,108 @@ class Store:
                 work.update(status="ready", waiting_for="", waiting_question_id=None, waiting_question_ids=[], wake_at=None, updated_at=now)
                 self._save("works", work, "work.awakened")
                 count += 1
+            count += self._settle_jobs(now)
         return count
+
+    # -- #180 slice 3: detached jobs (synthetics/jobs.py, docs/jobs.md) ---------------------------------------
+
+    def job_record(self, job_id, work_id, label, argv, dir, log, pid, pid_started, max_seconds, wait=False,
+                   child_pid=None, child_started=None):
+        """Record a job whose wrapper already wrote started.json; with wait, the work waits on it (no wake_at)."""
+        now = timestamp()
+        with self._tx():
+            work = self._get("works", work_id)
+            if work["status"] not in ("ready", "waiting") or self._is_routine(work):
+                raise ValueError("job: work %s is no longer open." % work_id)
+            record = dict(id=job_id, work_id=work_id, run_id=self.run_id, label=label, argv=argv, dir=dir, log=log,
+                          pid=pid, pid_started=pid_started, child_pid=child_pid, child_started=child_started,
+                          max_seconds=max_seconds, status="running",
+                          outcome=None, started_at=now, ended_at=None, event_id=None)
+            self._save("jobs", record, "job.started")
+            if wait:
+                work = self._work_view(work)
+                work.update(status="waiting", waiting_for="job %s" % job_id,
+                            waiting_job_ids=list(work.get("waiting_job_ids") or []) + [job_id], updated_at=now)
+                self._save("works", work, "work.updated")
+        return record
+
+    def _settle_jobs(self, now):
+        """Inside due_events' transaction: an exit record settles a running job; a wrapper that is gone (or whose
+        pid now belongs to another process) with no exit record is lost. Each emits one private job_exit event
+        (made with _event: never project-captured, never published) and wakes the work like a reminder."""
+        from .jobs import TAIL_BYTES, tail
+        from .jobrun import proc_lstart
+        count = 0
+        for job in self._all("jobs"):
+            if job["status"] != "running":
+                continue
+            exit_file = Path(job["dir"]) / "exit.json"
+            outcome = None
+            if not exit_file.exists() and proc_lstart(job["pid"]) != job["pid_started"]:
+                if not exit_file.exists():  # it may have finished between the two checks
+                    outcome = {"reason": "lost", "rc": None, "signal": None}
+            if outcome is None:
+                if not exit_file.exists():
+                    continue
+                try:
+                    outcome = json.loads(exit_file.read_text())
+                except (OSError, ValueError):
+                    continue  # written atomically; a partial read is retried on the next pass
+            reason = outcome.get("reason") or "exited"
+            status = {"exited": "exited", "timeout": "exited", "stopped": "stopped"}.get(reason, "lost")
+            what = ("rc=%s" % outcome.get("rc") if outcome.get("rc") is not None
+                    else "signal=%s" % outcome.get("signal") if outcome.get("signal") is not None else "no exit code")
+            head = "Job %s (%s) %s: %s, %s; log %s" % (job["id"], job["label"],
+                                                      "lost" if status == "lost" else reason, what,
+                                                      "started %s" % job["started_at"], job["log"])
+            if status == "lost":
+                head += ". The wrapper is gone and left no exit record (killed, host reboot, or pid reused)."
+                # Bounded even when lost: the command's own group dies with the record, checked by pid + start
+                # time (never by pattern), so a job outlives neither its wrapper nor its max_seconds.
+                if job.get("child_pid") and job.get("child_started") \
+                        and proc_lstart(job["child_pid"]) == job["child_started"]:
+                    try:
+                        os.killpg(job["child_pid"], signal.SIGKILL)
+                        head += " Its command group (pid %s) was still running and was killed." % job["child_pid"]
+                    except (ProcessLookupError, PermissionError):
+                        pass
+            log_tail = tail(job["log"])
+            body = head + ("\n--- last lines (at most %d bytes) ---\n%s" % (TAIL_BYTES, log_tail) if log_tail else "")
+            event = self._event(dict(sender="runtime", body=body, kind="job_exit", source="runtime",
+                                     external_id=job["id"], work_id=job["work_id"], thread=None, reply_to=None))
+            job.update(status=status, outcome=dict(outcome, reason=reason if status != "lost" else "lost"),
+                       ended_at=now, event_id=event["id"])
+            self._save("jobs", job, "job.exited" if status != "lost" else "job.lost")
+            work = self._find("works", job["work_id"])
+            if work is not None:
+                work = self._work_view(work)
+                ids = [j for j in (work.get("waiting_job_ids") or []) if j != job["id"]]
+                if work["status"] == "waiting" and not self._is_routine(work):
+                    work.update(status="ready", waiting_for="", waiting_question_id=None, waiting_question_ids=[],
+                                wake_at=None, waiting_job_ids=ids, updated_at=now)
+                    self._save("works", work, "work.awakened")
+                elif work.get("waiting_job_ids"):
+                    work.update(waiting_job_ids=ids)
+                    self._save("works", work, "work.updated")
+            count += 1
+        return count
+
+    def jobs_view(self, limit=10):
+        """Snapshot `jobs`: running jobs and the latest settled ones, newest first, at most limit rows."""
+        rows = sorted(self._all("jobs"), key=lambda j: (j["status"] != "running", j.get("ended_at") or "",
+                                                         j["started_at"]), reverse=False)
+        running = [j for j in rows if j["status"] == "running"]
+        settled = sorted([j for j in rows if j["status"] != "running"], key=lambda j: j.get("ended_at") or "",
+                         reverse=True)
+        return [dict(job_id=j["id"], work_id=j["work_id"], label=j["label"], status=j["status"],
+                     started_at=j["started_at"], ended_at=j.get("ended_at"), log=j["log"],
+                     outcome=(j.get("outcome") or {}).get("reason"), rc=(j.get("outcome") or {}).get("rc"))
+                for j in (running + settled)[:limit]]
+
+    def _jobs_line(self):
+        """Left out (zero bytes) when this home has no job."""
+        view = self.jobs_view()
+        return {"jobs": view} if view else {}
 
     # -- RTN P1 routines (docs/routines.md) -----------------------------------------------------------
     # A routine is a work record with work["routine"]. Only these methods and due_events write that field.
@@ -4893,7 +4997,8 @@ class Store:
                     project_bindings=capture.binding_lines(self), project_capture=capture.capture_status(self), publish_failing=board.publish_failing(self),
                     project_uncovered=capture.uncovered_counts(self, capture.home_id(self)),
                     routines_due=self.routines_due(run, now=as_of),
-                    **self._reminder_line(), **self._board_section(run_id), **self._background_line(events))
+                    **self._reminder_line(), **self._board_section(run_id), **self._background_line(events),
+                    **self._jobs_line())
 
     def _background_line(self, events):
         """#170 R5: {background: {in_this_session, still_pending, oldest_pending_at, max_delay_minutes}}; left out

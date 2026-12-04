@@ -631,6 +631,8 @@ def parser():
     add_postern_parser(sub)
     from .lantern import add_parser as add_lantern_parser
     add_lantern_parser(sub)
+    from .jobs import add_parser as add_jobs_parser
+    add_jobs_parser(sub)
     init = sub.add_parser("init", help="provision one employee and private workspace")
     init.add_argument("--name", required=True)
     init.add_argument("--role", required=True)
@@ -1094,6 +1096,11 @@ def main(argv=None):
             _refuse_in_session("postern run")
             from . import postern
             return postern.run(args.config, once=args.once, interval=args.interval)
+        if args.command == "job":
+            # #180 s3: session-only (jobs._session); it opens the Store with the session's run id itself.
+            from . import jobs
+            output(jobs.cli(args, home))
+            return 0
         if args.command == "lantern":
             # #177 (2): a company process; it never opens a Store. once/run refuse real homes in a session (F3).
             from . import lantern
