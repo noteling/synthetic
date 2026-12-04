@@ -9,7 +9,8 @@ the config; it never writes to a home. The worker is untouched.
 
 Design: reviews/i177-2/P0.md r0 (Vesper), Codex GO with F1-F3 (event-f1253958): F1 local paths never leave as host
 paths; F2 a ``start: now`` cursor and its open-work snapshot come from one read transaction; F3 inside an employee
-session only ``status``, ``check`` and runs on temp homes (tests) are allowed.
+session only ``status``, ``check`` and runs on temp homes (tests) are allowed. F4 (Codex event-68fd914a): the start
+snapshot also carries every open question, and a home started before that gets one catch-up snapshot of them.
 
 Now v2 (telemetry S6b; reviews/telemetry/nowv2/P0.md, Codex GO event-5c1f82b1): with ``"contract": 2`` in the config
 every line is a contract v2 envelope, run.ended carries a closed ``failure`` class, and each pass may add one
@@ -104,6 +105,11 @@ QUERIES = {
         "json_extract(data, '$.waiting_question_ids'), json_extract(data, '$.waiting_question_id'), "
         "json_extract(data, '$.updated_at'), json_type(data, '$.routine') "
         "FROM works WHERE json_extract(data, '$.status') IN ('ready', 'waiting') ORDER BY id"),
+    # F4: questions still open at a snapshot (never the body)
+    "open_questions": (
+        "SELECT json_extract(data, '$.id'), json_extract(data, '$.to_id'), json_extract(data, '$.to'), "
+        "json_extract(data, '$.work_id'), json_extract(data, '$.created_at') "
+        "FROM questions WHERE json_extract(data, '$.status') = 'open' ORDER BY id"),
     "prev_evidence": (
         "SELECT json_array_length(data, '$.evidence') FROM audit WHERE record_id = ? AND action LIKE 'work.%' "
         "AND seq < ? ORDER BY seq DESC LIMIT 1"),
@@ -287,7 +293,7 @@ def _new_home_state():
     return {"cursor": None, "started_seq": None, "started_at": None, "last_ok_at": None, "last_error_code": None,
             "last_error_at": None, "last_batch": None, "sent_total": 0, "rejected_total": 0, "last_rejects": [],
             "paused": None, "paused_sig": None, "retry_at": None, "backoff_s": 0, "last_seen_at": None,
-            "clipped": {}, "masked": 0, "last_health": None}
+            "clipped": {}, "masked": 0, "last_health": None, "questions_snapshot_seq": None}
 
 
 def load_state(root):
@@ -725,19 +731,7 @@ class Exporter:
                 data["failure"] = failure_class(status, provider_kind, failure_kind)
             return [self._env("%s:%d" % (self.employee, seq), "run.ended", finished, data, seq)]
         if action in QUESTION_OPENED:
-            target = _id(to_id) or _id(to_alias)
-            if not (_id(rid) and target and _ts(created)):
-                self._skip("question_row")
-                return []
-            hit = roster.resolve(self.company, target)
-            person = self.company.get("people", {}).get(hit["id"]) if hit["id"] else None
-            if person and person.get("kind") in ("human", "employee", "system"):
-                target, kind = _id(hit["id"]) or target, person["kind"]
-            else:
-                kind = "employee" if target.startswith("employee-") else "system"
-            return [self._env("%s:%d" % (self.employee, seq), "question.opened", created, {
-                "question_id": rid, "to": target, "to_kind": kind, "work_id": _id(work_id), "asked_at": created},
-                seq)]
+            return self._question_opened("%s:%d" % (self.employee, seq), rid, to_id, to_alias, work_id, created, seq)
         if action in QUESTION_CLOSED:
             outcome = QUESTION_CLOSED[action]
             closed = _ts(withdrawn_at if outcome == "withdrawn" else answered_at) or at
@@ -747,6 +741,41 @@ class Exporter:
             return [self._env("%s:%d" % (self.employee, seq), "question.closed", closed, {
                 "question_id": rid, "outcome": outcome, "closed_at": closed}, seq)]
         return []
+
+    def _question_opened(self, eid, rid, to_id, to_alias, work_id, created, seq=None):
+        target = _id(to_id) or _id(to_alias)
+        if not (_id(rid) and target and _ts(created)):
+            self._skip("question_row")
+            return []
+        hit = roster.resolve(self.company, target)
+        person = self.company.get("people", {}).get(hit["id"]) if hit["id"] else None
+        if person and person.get("kind") in ("human", "employee", "system"):
+            target, kind = _id(hit["id"]) or target, person["kind"]
+        else:
+            kind = "employee" if target.startswith("employee-") else "system"
+        return [self._env(eid, "question.opened", created, {
+            "question_id": rid, "to": target, "to_kind": kind, "work_id": _id(work_id), "asked_at": created}, seq)]
+
+    def open_questions(self, cursor):
+        """F4: question.opened for every question open now, ids ``<emp>:snap:<cursor>:<question id>``. The caller
+        holds the read transaction (the start snapshot) or passes the max audit seq read in this one (catch-up)."""
+        out = []
+        for rid, to_id, to_alias, work_id, created in self.conn.execute(QUERIES["open_questions"]).fetchall():
+            out += self._question_opened("%s:snap:%d:%s" % (self.employee, cursor, rid), rid, to_id, to_alias,
+                                         work_id, created)
+        return out
+
+    def question_snapshot(self):
+        """F4 catch-up for a home that started before open questions were snapshotted: (max audit seq, envelopes),
+        read in one transaction. A question opened after the home's cursor may also come again from its audit row;
+        the server keeps one row per question id, so that repeat changes nothing."""
+        self.conn.execute("BEGIN")
+        try:
+            cursor = self.conn.execute(QUERIES["max_seq"]).fetchone()[0]
+            out = self.open_questions(cursor)
+        finally:
+            self.conn.execute("COMMIT")
+        return cursor, out
 
     def rows(self, cursor, limit=READ_ROWS):
         """(max audit seq, exported-action rows after cursor up to it), read in one transaction."""
@@ -783,6 +812,7 @@ class Exporter:
             if between is not None:
                 between()  # tests: another connection writes here
             works = self.conn.execute(QUERIES["open_works"]).fetchall()
+            questions = self.open_questions(cursor)
         finally:
             self.conn.execute("COMMIT")
         out = []
@@ -793,7 +823,7 @@ class Exporter:
                 continue
             out.append(self._env("%s:snap:%d:%s" % (self.employee, cursor, wid), "work.upsert", at, self._work_data(
                 wid, title, status, prio, waiting_for, wake_at, wq_ids, wq_id, updated_at, routine, at)))
-        return cursor, out
+        return cursor, out + questions
 
 
 # ---------------------------------------------------------------------------------------------------------
@@ -931,7 +961,7 @@ def export_home(root, cfg, emp, hs, now, opener=None, between=None, live=None):
                 _health_sent(hs, health, now)
         if hs["cursor"] is None:
             if home_cfg["start"] == "all":
-                cursor = 0
+                cursor = 0  # every question comes from its own audit rows
             else:
                 cursor, snap = exporter.snapshot(between)
                 head += [encode(e) for e in snap]
@@ -942,7 +972,19 @@ def export_home(root, cfg, emp, hs, now, opener=None, between=None, live=None):
                 if head:
                     head_sent()
                 head = []
-            hs.update(cursor=cursor, started_seq=cursor, started_at=_iso(now))
+            hs.update(cursor=cursor, started_seq=cursor, started_at=_iso(now), questions_snapshot_seq=cursor)
+        elif hs["questions_snapshot_seq"] is None:
+            # F4: this home started before the start snapshot carried open questions; send them once.
+            qseq, qsnap = exporter.question_snapshot()
+            head += [encode(e) for e in qsnap]
+            for chunk in _chunks(head):
+                if not _send(hs, cfg["url"], token, chunk, now, sig, opener):
+                    return {"sent": sent, "error": hs["last_error_code"]}
+                sent += len(chunk)
+            if head:
+                head_sent()
+            head = []
+            hs["questions_snapshot_seq"] = qseq
         while True:
             lines, new_cursor, more = exporter.batch(
                 hs["cursor"], MAX_LINES - len(head), MAX_BYTES - sum(len(b) for b in head))
