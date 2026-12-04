@@ -43,6 +43,14 @@ WORK_NOTE_CHARS = 1200
 WORK_EVIDENCE_SHOWN = 2
 RUN_SUMMARY_CHARS = 300
 MAX_PROJECTS = 3  # Codex Q6
+# #164 total refit (Codex GO event-4b2054cd): the layer caps add up to more than the total, so an enforce view can be
+# over the total while every elastic layer is within its own cap. Such a view is rebuilt once with these layers'
+# caps lowered, in this order, by the overflow + REFIT_MARGIN, never below REFIT_FLOOR of the cap. Both can be read
+# again by search; work, rest, routines and events are what the employee has to act on, so they never yield.
+REFIT_ORDER = ("project", "index")
+REFIT_FLOOR = 0.5
+REFIT_MARGIN = 0.02
+REFIT_RESERVE = 100  # est. tokens for what the refit itself adds: the section's refit block and the cut notes
 PROJECT_LINE_CHARS = 240
 INDEX_PREDICATE_CHARS = 90
 TASK_USE_DAYS = 14  # P2 D2 (Codex Q4): task use = distinct non-dream runs whose lookups returned the ID
@@ -311,7 +319,9 @@ def layered(store, full, config, demand=None, fit=None):
 
     # Project knowledge: per relevant readable project (max 3), the dream's project_digest IDs looked up in the
     # current fold (P2 D1), then the deterministic digest in any room left.
-    view["project_knowledge"], project_cuts = _project_digests(store, full, caps["project"] * r, views_state, need)
+    refit = config.get("refit") or {}
+    view["project_knowledge"], project_cuts = _project_digests(store, full, caps["project"] * r, views_state, need,
+                                                               note=_refit_note(refit, "project"))
     cuts.extend(project_cuts)
 
     # Retrieval index: compact one-line pointers to active memories not shown, ranked by task use (P2 D2: distinct
@@ -344,7 +354,8 @@ def layered(store, full, config, demand=None, fit=None):
     view["memory_index_truncated"] = bool(index_more)
     view["memory_context_truncated"] = bool(hidden)
     if index_more:
-        cuts.append(_cut("memory_index", "%d of %d hidden memories not listed" % (index_more, hidden),
+        cuts.append(_cut("memory_index", "%d of %d hidden memories not listed%s" % (index_more, hidden,
+                                                                                  _refit_note(refit, "index")),
                          "memory_search", {"since": "1970-01-01T00:00:00Z", "limit": 50}))
 
     # Work: every open work row stays, with its status, waits and links; long text and evidence are cut.
@@ -437,6 +448,32 @@ def layered(store, full, config, demand=None, fit=None):
                        "long_term": [estimate(need["long_term"], r), caps["long_term"] + caps["selection"]],
                        "project": [estimate(need["project"], r), caps["project"]]})
     return view, cuts
+
+
+def _refit_note(refit, layer):
+    """The words a second-pass cut carries: which layer gave way and to what cap (empty on a first pass)."""
+    if layer not in refit:
+        return ""
+    return " (refit to fit the total: %s cap %d)" % (layer, refit[layer])
+
+
+def refit_caps(caps, accounting):
+    """The lowered caps for one rebuild of an over-total view, or None when the total is not over. Each layer in
+    REFIT_ORDER gives up to (what it uses, at most its cap) - (its floor); the need is the overflow + REFIT_MARGIN
+    + REFIT_RESERVE.
+    A layer that gives nothing keeps its cap. Returns {layer: cap} for every layer in REFIT_ORDER."""
+    total = (accounting or {}).get("total") or {}
+    if not total.get("over"):
+        return None
+    need = int(math.ceil((total["est_tokens"] - total["cap"]) * (1 + REFIT_MARGIN))) + REFIT_RESERVE
+    out = {}
+    for name in REFIT_ORDER:
+        cap = caps[name]
+        used = min(cap, ((accounting.get("layers") or {}).get(name) or {}).get("est_tokens", cap))
+        give = min(need, max(0, used - int(cap * REFIT_FLOOR)))
+        out[name] = used - give if give > 0 else cap
+        need -= give
+    return out
 
 
 def _cut(field, what, tool, args):
@@ -630,7 +667,7 @@ def _relevant(store, full, me):
     return ordered[:MAX_PROJECTS], first[MAX_PROJECTS:]
 
 
-def _project_digests(store, full, room_bytes, views_state=None, need=None):
+def _project_digests(store, full, room_bytes, views_state=None, need=None, note=""):
     from . import board, capture
     views_state = views_state if views_state is not None else _views_state()
     cuts = []
@@ -671,7 +708,7 @@ def _project_digests(store, full, room_bytes, views_state=None, need=None):
         more = len(lines) - len(kept)
         out.append({"project": name, "lines": kept, "more": more})
         if more:
-            cuts.append(_cut("project_knowledge", "%s: %d of %d digest lines left out" % (name, more, len(lines)),
+            cuts.append(_cut("project_knowledge", "%s: %d of %d digest lines left out%s" % (name, more, len(lines), note),
                              "project_memory_search", {"project": name, "query": ""}))
     return out, cuts
 
@@ -1063,15 +1100,28 @@ def grouped(cuts):
     return out
 
 
-def section(config, accounting, cuts):
-    """The `context_budget` snapshot section (enforce only)."""
-    return {"mode": config["mode"], "method": accounting["method"], "R": accounting["R"],
-            "layers": {name: {k: v for k, v in layer.items() if k != "bytes"}
-                       for name, layer in accounting["layers"].items()},
-            "total": {k: v for k, v in accounting["total"].items() if k != "bytes"},
-            "cuts": grouped(cuts),
-            "full_snapshot": {"continue_with": "employee_context", "args": {"section": "<key>"}},
-            "problems": list(config["problems"])}
+def section(config, accounting, cuts, refit=None):
+    """The `context_budget` snapshot section (enforce only). ``refit`` (a second pass happened): {from_est, caps}."""
+    out = {"mode": config["mode"], "method": accounting["method"], "R": accounting["R"],
+           "layers": {name: {k: v for k, v in layer.items() if k != "bytes"}
+                      for name, layer in accounting["layers"].items()},
+           "total": {k: v for k, v in accounting["total"].items() if k != "bytes"}}
+    if refit:
+        out["refit"] = {"from_est": refit["from_est"], "caps": dict(refit["caps"])}
+    out.update({"cuts": grouped(cuts),
+                "full_snapshot": {"continue_with": "employee_context", "args": {"section": "<key>"}},
+                "problems": list(config["problems"])})
+    return out
+
+
+def _enforced(view, config, cuts, render, refit=None):
+    """Add the context_budget section to an enforce view and account it as rendered (the section counts itself)."""
+    view["context_budget"] = None  # placeholder so its own size is counted below
+    view_bytes = len(render(view).encode("utf-8"))
+    view_acc = account(view, config, rendered_bytes=view_bytes)
+    view["context_budget"] = section(config, view_acc, cuts, refit)
+    view_bytes = len(render(view).encode("utf-8"))
+    return view, account(view, config, rendered_bytes=view_bytes)
 
 
 def prepare(store, context, render):
@@ -1083,16 +1133,17 @@ def prepare(store, context, render):
         return context, None
     full_bytes = len(render(context).encode("utf-8"))
     full_acc = account(context, config, rendered_bytes=full_bytes)
-    demand, fit = {}, {}
+    demand, fit, refit = {}, {}, None
     try:
         view, cuts = layered(store, context, config, demand, fit)
         if config["mode"] == "enforce":
-            view["context_budget"] = None  # placeholder so its own size is counted below
-            view_bytes = len(render(view).encode("utf-8"))
-            view_acc = account(view, config, rendered_bytes=view_bytes)
-            view["context_budget"] = section(config, view_acc, cuts)
-            view_bytes = len(render(view).encode("utf-8"))
-            view_acc = account(view, config, rendered_bytes=view_bytes)
+            view, view_acc = _enforced(view, config, cuts, render)
+            lowered = refit_caps(config["caps"], view_acc)
+            if lowered is not None:  # #164 total refit: one rebuild, then the result stands (over or not)
+                refit = {"from_est": view_acc["total"]["est_tokens"], "caps": lowered}
+                second = dict(config, caps=dict(config["caps"], **lowered), refit=lowered)
+                view, cuts = layered(store, context, second, {}, {})
+                view, view_acc = _enforced(view, config, cuts, render, refit)
         else:
             view_bytes = len(render(view).encode("utf-8"))
             view_acc = account(view, config, rendered_bytes=view_bytes)
@@ -1102,6 +1153,8 @@ def prepare(store, context, render):
     record = {"mode": config["mode"], "method": METHOD, "R": config["R"],
               "shown": "layered" if config["mode"] == "enforce" and view is not None else "full",
               "full": full_acc, "layered": view_acc, "cuts": len(cuts), "problems": list(config["problems"])}
+    if refit and view is not None:  # countable over runs.context_budget: how often the second pass fires
+        record.update(refit=True, refit_from=refit["from_est"], refit_caps=refit["caps"])
     if demand:
         record["demand"] = demand  # #164 P3 D1: uncut need per memory layer, [est, cap], numbers only
     if fit:
