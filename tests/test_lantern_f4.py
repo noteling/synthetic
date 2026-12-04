@@ -109,6 +109,24 @@ class OpenQuestions(Base):
         self.once(now=NOW + timedelta(minutes=5))
         self.assertEqual(self.open_ids(), {q["id"]})
 
+    def test_catch_up_pass_records_the_seen_line_it_carried(self):
+        store, emp = self.make_home()
+        self.homes[emp]["start"] = "now"
+        self.write_config()
+        self.once()
+        store.question_ask("david", "q", key="q7")
+        path = self.root / "lantern" / "state.json"
+        state = json.loads(path.read_text())
+        state["homes"][emp]["cursor"] = store.db.execute("SELECT MAX(seq) FROM audit").fetchone()[0]
+        state["homes"][emp].pop("questions_snapshot_seq", None)
+        path.write_text(json.dumps(state))
+        later = NOW + timedelta(minutes=20)  # employee.seen is due again (SEEN_EVERY) on the catch-up pass
+        self.once(now=later)
+        self.assertEqual(self.state(emp)["last_seen_at"], lantern._iso(later))
+        seen = [e for e in self.ingest.of_type("employee.seen")]
+        self.once(now=later + timedelta(minutes=1))
+        self.assertEqual(len(self.ingest.of_type("employee.seen")), len(seen))
+
     def test_start_all_replays_questions_without_a_snapshot(self):
         store, emp = self.make_home()
         q = store.question_ask("david", "q", key="q5")
