@@ -96,6 +96,39 @@ Lookout shows an approval ask as one: the Docket item carries `approval` (`kind`
 arguments or digests, F4), Needs-you reads "asks you to approve: <action> … answer by …" with an "Approve or
 decline here" desk link, and the employee page's Docket table marks it **approval**.
 
+## Standing grants for fixture clicks (s3)
+
+So that a fixture run on this Mac doesn't page the human for every press, the owner can approve some clicks in
+advance. `synthetics countersign grants set --file F` (owner-only: a session is refused `owner_only` and audited)
+validates `F` and writes `<home>/countersign.json` at 0600:
+
+```json
+{"grants": [{"id": "fixture-local", "kind": "click", "host": "127.0.0.1", "names": ["Add to cart"],
+             "until": "2026-12-04T18:00:00Z", "max_uses": 20}]}
+```
+
+Every key is required and nothing else is allowed. `kind` is `click`; `host` is a loopback host (`127.0.0.1`,
+`localhost` or `[::1]`) in v1; `names` are control names, compared after the same normalization as `yes <name>`;
+`until` is an ISO time with a timezone, at most 7 days ahead; `max_uses` is 1 to 100; ids are unique.
+`countersign grants show` (read-only, sessions too) says whether the file is valid and lists each grant with its
+uses so far; `countersign grants clear` (owner-only) removes it. Both owner writes are audited
+(`countersign.grants_set` with the ids, `countersign.grants_cleared`).
+
+When a `screen_click_request` passes every check that would otherwise lead to a question (not a `DENY_WORDS` name,
+Noteling's guard `safe`, one exact match, a `default_human` configured, no other open request) and a grant covers
+it (same kind, the page's host equal to the grant's loopback host, the name listed, before `until`, uses left), the
+approval is written already `approved`, with `decided_by_event` `grant:<id>` and `granted` `<id>`. No question, no
+message and no `countersign` event are made; the tool result says `granted: <id>`, and the click row in Lookout
+carries `granted`. The match and the count happen in the transaction that saves the approval, so two asks can't
+both take the last use. A granted approval counts as a use whether or not it is pressed, and is then used or
+lapses (10 minutes, with its `countersign` event) exactly like an answered one; the act still re-checks the
+argument digest, the page and the front app.
+
+Anything a grant doesn't cover asks as before. A missing, unreadable or invalid file grants nothing (fails closed).
+A grant never covers a `DENY_WORDS` name or a guard other than `safe`, because those are refused before any grant
+is read. Honest limit, as above: the file is the owner's, but a process of the same OS user could write it; the
+boundary is the session's rule (and the owner-only CLI), not the filesystem.
+
 ## Out of v1
 
 Harness permission prompts, `authority.owner_only` paths, outbound message holds (#14), purchase/send kinds
