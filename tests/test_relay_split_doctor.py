@@ -90,6 +90,9 @@ class RelaySplitDoctor(unittest.TestCase):
         self.assertEqual(report["relay"]["double_carried"], [PEER])
         self.assertFalse(report["ok"])
         self.assertNotIn("route_on_both_channels", _codes(report))
+        # One finding per pair: the local record routes it too, so it is not "remote only".
+        self.assertNotIn("remote_route_is_local", _codes(report))
+        self.assertEqual(report["relay"]["remote_route_is_local"], [])
 
     def test_alias_in_fieldpost_channel_is_resolved_too(self):
         self._home(["peer"], relay=[PEER])
