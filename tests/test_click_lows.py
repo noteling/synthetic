@@ -20,7 +20,7 @@ class ExpiryWithdrawsQuestion(ClickBase):
 
     def test_fire_after_ask_window_withdraws_open_question(self):
         asked = self.ask()
-        self.shift(asked["request"], "asked_at", 31)
+        self.shift(asked["request"], "asked_at", 241)
         out = self.fire(asked["request"])
         self.assertEqual((out["state"], out["reason"]), ("expired", "expired"))
         self.assertEqual(self.status(asked["question_id"]), "withdrawn")
@@ -28,7 +28,7 @@ class ExpiryWithdrawsQuestion(ClickBase):
 
     def test_abandoned_request_is_settled_by_the_next_request(self):
         first = self.ask()
-        self.shift(first["request"], "asked_at", 41)        # never fired; past both windows
+        self.shift(first["request"], "asked_at", 251)        # never fired; past both windows
         second = self.ask("Save for later")
         self.assertEqual(second["state"], "asked")
         self.assertEqual(self.record(first["request"])["state"], "expired")
@@ -38,14 +38,14 @@ class ExpiryWithdrawsQuestion(ClickBase):
 
     def test_open_question_past_ask_window_is_settled_before_the_next_request(self):
         first = self.ask()
-        self.shift(first["request"], "asked_at", 31)        # unanswered past 30 min: can never be approved
+        self.shift(first["request"], "asked_at", 241)        # unanswered past 4 h: can never be approved
         self.ask("Save for later")
         self.assertEqual(self.record(first["request"])["state"], "expired")
         self.assertEqual(self.status(first["question_id"]), "withdrawn")
 
     def test_session_start_settles_an_abandoned_request(self):
         asked = self.ask()
-        self.shift(asked["request"], "asked_at", 41)
+        self.shift(asked["request"], "asked_at", 251)
         self.bound.close()
         self.store.run_finish(self.run, "done")
         self.store.feed("david", "anything new?", external_id="wake-1")
@@ -64,7 +64,7 @@ class ExpiryWithdrawsQuestion(ClickBase):
         work = self.bound.work_put("Add the lamp to the cart", key="lamp")
         asked = self.ask(work_id=work["id"])
         self.assertIn(asked["question_id"], self.store._get("works", work["id"])["waiting_question_ids"])
-        self.shift(asked["request"], "asked_at", 31)
+        self.shift(asked["request"], "asked_at", 241)
         self.fire(asked["request"])
         self.assertNotIn(asked["question_id"], self.store._get("works", work["id"])["waiting_question_ids"])
 

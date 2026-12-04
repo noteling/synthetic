@@ -175,7 +175,8 @@ CREATE TABLE IF NOT EXISTS roster_log (
 
 class Store:
     TABLES = ("identity", "entities", "memories", "works", "questions", "messages", "reminders", "runs", "access_grants",
-              "thread_records", "runtime_requests", "channels", "launch_ops", "glances", "clicks", "jobs")
+              "thread_records", "runtime_requests", "channels", "launch_ops", "glances", "clicks", "jobs",
+              "approvals")  # #181 Countersign
 
     def __init__(self, employee_home, run_id=None):
         self.home = Path(employee_home).expanduser().resolve()
@@ -1189,7 +1190,7 @@ class Store:
     EVIDENCE_LEVELS = ("attempted", "observed", "verified")
     # Inputs from the runtime itself, not from a colleague or operator.
     SYSTEM_SENDERS = ("clock", "runtime", "source-watcher")
-    SYSTEM_EVENT_KINDS = ("reminder", "work_due", "wake", "source_update", "job_exit")
+    SYSTEM_EVENT_KINDS = ("reminder", "work_due", "wake", "source_update", "job_exit", "countersign")
 
     def _evidence_item(self, item, work_id):
         """Check one evidence reference and return the stored form.
@@ -1524,7 +1525,7 @@ class Store:
     def _send(self, to, body, work_id, key, question, thread=None, in_reply_to=None, recipient_work_id=None,
               project=None, work_ids=None, relays=None, marks=None, level=None):
         """marks: engine-only fields stored on the question record (never a model tool argument), e.g. the
-        click_id of an engine-created click approval question (synthetics/click.py).
+        click_id and approval_id of an engine-created approval question (synthetics/click.py, countersign.py).
         level (#170): messages only; stored on the outbox row and in the idempotency payload when not normal."""
         to, body, key = _text(to, "to"), _text(body, "body"), _text(key, "key")
         level = _level(level)
@@ -3041,10 +3042,16 @@ class Store:
                 work["waiting_question_id"] = linked[-1] if linked else None
                 work["waiting_question_ids"] = linked
                 self._save("works", work, "work.question_link_recovered")
+        if question.get("approval_id") and status == "answered":
+            # #181: decided once, at answer time; after the answer wake above, so a work woken by the answer is
+            # not woken twice (its countersign event still records the decision).
+            from . import countersign
+            countersign.on_answer(self, question, event)
 
-    CLICK_ONLY_CORRELATED = ("%s is a click approval question: only the human's own reply to it (correlated by "
-                             "its question ID) can answer it, so it can't be resolved or closed with another "
-                             "message. Withdraw it with question_close and no event_id if it is obsolete.")
+    CLICK_ONLY_CORRELATED = ("%s is an approval question (Countersign, e.g. a click approval question): only the "
+                             "human's own reply to it (correlated by its question ID) can answer it, so it can't be "
+                             "resolved or closed with another message. Withdraw it with question_close and no "
+                             "event_id if it is obsolete.")
 
     def question_resolve(self, question_id, event_id):
         """The asker records that an already received message answers its open question.
@@ -3064,7 +3071,7 @@ class Store:
                 return dict(question, already=True)
             if event.get("kind") != "message":
                 raise ValueError("Only a received message can answer a question.")
-            if question.get("click_id"):
+            if question.get("click_id") or question.get("approval_id"):
                 raise ValueError(self.CLICK_ONLY_CORRELATED % question_id)
             if question["status"] != "open":
                 raise ValueError("Question %s is already %s (answer %s)." % (
@@ -3102,7 +3109,7 @@ class Store:
                 raise ValueError("Question %s is already %s." % (question_id, question["status"]))
             now = timestamp()
             if event_id is not None:
-                if question.get("click_id"):
+                if question.get("click_id") or question.get("approval_id"):
                     raise ValueError(self.CLICK_ONLY_CORRELATED % question_id)
                 event_id = _text(event_id, "event_id")
                 event = self._get("events", event_id)
@@ -3533,6 +3540,8 @@ class Store:
                 self._save("works", work, "work.awakened")
                 count += 1
             count += self._settle_jobs(now)
+            from . import countersign
+            count += countersign.settle(self, now)  # #181: unanswered asks expire, unused approvals lapse
         return count
 
     # -- #180 slice 3: detached jobs (synthetics/jobs.py, docs/jobs.md) ---------------------------------------
@@ -4999,7 +5008,13 @@ class Store:
                     project_uncovered=capture.uncovered_counts(self, capture.home_id(self)),
                     routines_due=self.routines_due(run, now=as_of),
                     **self._reminder_line(), **self._board_section(run_id), **self._background_line(events),
-                    **self._jobs_line())
+                    **self._jobs_line(), **self._approvals_line())
+
+    def _approvals_line(self):
+        """#181 F4: open approval requests (kind, action, state, answer_by); left out when there are none."""
+        from . import countersign
+        view = countersign.line(self)
+        return {"approvals": view} if view else {}
 
     def _background_line(self, events):
         """#170 R5: {background: {in_this_session, still_pending, oldest_pending_at, max_delay_minutes}}; left out

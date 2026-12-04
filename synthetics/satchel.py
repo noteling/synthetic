@@ -39,7 +39,7 @@ DEFAULT_TIMEOUT = 600.0
 # only once someone has decided it belongs in an archive.
 DATA_TABLES = ("identity", "entities", "memories", "works", "questions", "messages", "reminders", "runs",
                "access_grants", "thread_records", "runtime_requests", "channels", "launch_ops", "glances", "clicks",
-               "jobs")  # #180 s3: a restored running job has no live wrapper there, so it settles as lost
+               "jobs", "approvals")  # #180 s3: a restored running job has no live wrapper there, so it settles as lost
 OTHER_TABLES = ("events", "idempotency", "audit", "roster_log", "project_bindings", "capture_outbox",
                 "coverage_marks", "capture_meta", "sqlite_sequence", "run_works")  # #177: IDs only; restore folds them
 KNOWN_TABLES = frozenset(DATA_TABLES + OTHER_TABLES)
