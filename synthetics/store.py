@@ -2468,6 +2468,8 @@ class Store:
             return "delivered"
         if message.get("dropped"):
             return "failed"
+        if message.get("cancelled") and not any(s in ("claimed", "uncertain") for s in states):
+            return "failed"  # #182: a closed question's message; claimed/uncertain stay explicit until settled
         if "uncertain" in states:
             return "uncertain"
         if states and all(s == "failed" for s in states):
@@ -2536,7 +2538,7 @@ class Store:
             for message in self._all("messages"):
                 if message["to"] not in routes or self.delivery_summary(message) == "delivered":
                     continue
-                if message.get("held") or message.get("dropped"):
+                if message.get("held") or message.get("dropped") or message.get("cancelled"):
                     continue  # Satchel P2: held after a backup restore until the operator releases it
                 state = self._chan_state(dict(message), channel["id"])
                 if state["state"] == "pending" and state.get("retry_after", "") <= now:
@@ -2557,6 +2559,9 @@ class Store:
                                    % (message["id"], message["held"].get("reason")))
             if message.get("dropped"):
                 raise ChannelError("invalid_state", "Message %s was dropped by the operator." % message["id"])
+            if message.get("cancelled"):
+                raise ChannelError("invalid_state", "Message %s was cancelled: %s." % (
+                    message["id"], message["cancelled"].get("reason")))
             if self.delivery_summary(message) == "delivered" or state["state"] != "pending":
                 raise ChannelError("invalid_state", "Message %s is %s on channel %s, not pending." % (
                     message["id"], "delivered" if self.delivery_summary(message) == "delivered" else state["state"],
@@ -2623,7 +2628,10 @@ class Store:
                 self._question_routed(question["id"], routed_to, "channel:%s" % channel["id"])
             deliveries.append(dict(channel=channel["id"], status=outcome, receipt=receipt, retryable=bool(retryable),
                                    detail=detail or {}, at=now, instance=instance))
-            if outcome == "failed" and retryable:
+            if outcome == "failed" and retryable and message.get("cancelled"):
+                # #182: the claim was live when the question closed; a retryable failure ends it, never pending.
+                state.update(state="failed", reason="cancelled: %s" % message["cancelled"].get("reason"))
+            elif outcome == "failed" and retryable:
                 retry = datetime.fromisoformat(now.replace("Z", "+00:00")).timestamp() + RETRY_AFTER_SECONDS
                 state.update(state="pending", attempt=state.get("attempt", 0) + 1,
                              retry_after=timestamp(datetime.fromtimestamp(retry, timezone.utc)))
@@ -2665,12 +2673,13 @@ class Store:
                 if question.get("to_id") not in (None, routed_to):
                     raise ChannelError("conflict", "Question %s is already routed to %s; refusing to re-stamp it as "
                                        "%s." % (question["id"], question["to_id"], routed_to))
+            cancelled = message.get("cancelled")
             last = state.get("reconciled") or {}
-            expected = "delivered" if outcome == "delivered" else "pending"
+            expected = "delivered" if outcome == "delivered" else ("failed" if cancelled else "pending")
             if (last.get("outcome"), last.get("receipt"), last.get("routed_to")) == (outcome, receipt, routed_to) \
                     and state["state"] == expected:
                 return "duplicate", state["state"]
-            allowed = ("uncertain",) if outcome == "delivered" else ("uncertain", "failed")
+            allowed = ("uncertain",) if outcome == "delivered" or cancelled else ("uncertain", "failed")
             if state["state"] not in allowed:
                 raise ChannelError("invalid_state", "Message %s is %s on channel %s; reconcile %s needs %s." % (
                     message["id"], state["state"], channel["id"], outcome, " or ".join(allowed)))
@@ -2680,6 +2689,8 @@ class Store:
                           from_state=state["state"], routed_to=routed_to)
             if outcome == "delivered":
                 state.update(state="delivered", receipt=receipt)
+            elif cancelled:  # #182: settle an uncertain claim of a closed question's message as final failed
+                state.update(state="failed", reason="cancelled: %s" % cancelled.get("reason"))
             else:
                 state.update(state="pending", attempt=state.get("attempt", 0) + 1)
                 state.pop("retry_after", None)
@@ -2762,6 +2773,11 @@ class Store:
         states = message.get("channel_states") or {}
         if message.get("dropped"):
             raise ValueError("Message %s is already dropped." % message["id"])
+        if message.get("cancelled") and not any(state.get("state") in ("claimed", "uncertain")
+                                                for state in states.values()):
+            raise ValueError("Message %s is already cancelled: %s (%s); nothing is left to send, so there is "
+                             "nothing to drop." % (message["id"], message["cancelled"].get("reason"),
+                                                   message["cancelled"].get("at")))
         delivered = sorted(name for name, state in states.items() if state.get("state") == "delivered")
         if delivered or self.delivery_summary(message) == "delivered":
             raise ValueError("Message %s was delivered on channel %s; it cannot be dropped."
@@ -2998,6 +3014,9 @@ class Store:
 
     def _answer(self, question, event, waiting, action, answered_at, status="answered", **extra):
         question.update(status=status, answer_event_id=event["id"], answered_at=answered_at, **extra)
+        why = "question %s %s" % (question["id"], "answered" if status == "answered" else
+                                  "answered by proxy: %s" % extra.get("close_reason"))
+        question["outbox"] = self._cancel_question_message(question, why, answered_at)  # #182 flag (a)
         self._save("questions", question, action)
         self._queue_hops(question, "answered-pending-relay", answered_at)  # Docket P1b: tell each original asker
         for work, linked in waiting:
@@ -3108,6 +3127,8 @@ class Store:
         click engine when a request expires: #73 L1). Unlinks it from waiting works; never wakes them."""
         question_id = question["id"]
         question.update(status="withdrawn", withdrawn_at=now, close_reason=reason, closed_by_run=self.run_id)
+        question["outbox"] = self._cancel_question_message(question, "question %s withdrawn: %s" % (
+            question_id, reason), now)  # #182
         self._save("questions", question, "question.withdrawn")
         self._queue_hops(question, "with-manager", now)  # Docket P1b: back with me, never "answered"
         unlinked, unlinked_from = [], []
@@ -3122,6 +3143,47 @@ class Store:
             if not rest:
                 unlinked.append(work["id"])
         return dict(question, work_unlinked=unlinked, unlinked_from=unlinked_from)
+
+    def _cancel_question_message(self, question, why, now):
+        """#182: a closed question (withdrawn, answered, answered by proxy) must not still reach its recipient.
+        Runs inside the caller's transaction (_tx is BEGIN IMMEDIATE, so no adapter claim lands in between).
+        Every channel still pending on the question's message (or routing it without a state yet) becomes final
+        failed; a live or expired claim and an uncertain outcome are left alone and reported, never dropped.
+        message.cancelled {by, at, reason, question_id, from_states} keeps later exits from reviving it: a
+        retryable failed ack or a reconcile to failed ends final failed. Returns {message_id, outcome, channels}
+        with outcome delivered|in_flight|uncertain|cancelled|already_failed|none."""
+        message = self._find("messages", question.get("message_id") or "")
+        if message is None:
+            return dict(message_id=question.get("message_id"), outcome="none", channels={})
+        if message.get("dropped") or message.get("cancelled"):
+            return dict(message_id=message["id"], outcome="already_failed",
+                        channels={n: s.get("state") for n, s in (message.get("channel_states") or {}).items()})
+        for channel in self._all("channels"):
+            if message["to"] in (channel.get("routes") or []) and channel["id"] not in RESERVED_CHANNELS:
+                self._chan_state(message, channel["id"])  # a route that hasn't seen it yet is cancelled too
+        states = message.setdefault("channel_states", {})
+        from_states = {name: state.get("state") for name, state in states.items()}
+        seen = set()
+        for state in states.values():
+            if state.get("state") == "pending":
+                state.update(state="failed", updated_at=now, reason="cancelled: " + why)
+                state.pop("retry_after", None)
+                seen.add("cancelled")
+            elif state.get("state") == "claimed":
+                seen.add("in_flight" if state.get("lease_until", "") > now else "uncertain")
+            elif state.get("state") in ("uncertain", "delivered"):
+                seen.add(state["state"])
+        delivered = "delivered" in seen or self.delivery_summary(message) == "delivered"
+        outcome = next((o for o in ("delivered", "in_flight", "uncertain", "cancelled") if o in seen),
+                       "delivered" if delivered else ("cancelled" if not states else "already_failed"))
+        result = dict(message_id=message["id"], outcome=outcome,
+                      channels={name: state.get("state") for name, state in states.items()})
+        if delivered and not seen - {"delivered"}:
+            return result  # delivered everywhere: nothing to cancel, no record
+        message["cancelled"] = dict(by=self.run_id, at=now, reason=why, question_id=question["id"],
+                                    from_states=from_states)
+        self._save("messages", message, "message.cancelled")
+        return result
 
     def event_pending(self, limit=50):
         if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 10000:
