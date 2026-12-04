@@ -397,10 +397,11 @@ def diagnose(home, label=None, compare=None, key_files=(), launchd=_launchd_pid,
             # Relay R3 G3 (P0-r3.1 T5): relayed messages arrive with source relay:<tenant>. They are colleague
             # text and never a human's words, an operator's relay or a limit bypass.
             relay_prefixes = [x for x in list(cfg.get("channel_prefixes") or []) + list(lb.get("channel_prefixes") or [])
+                              + list(cfg.get("secretary_prefixes") or [])  # Vesper R3 L1: secondhand human words
                               + list((cfg.get("operators") or {}).get("source_prefixes") or [])
                               if str(x) and (RELAY_SOURCE.startswith(str(x)) or str(x).startswith(RELAY_SOURCE))]
             if relay_prefixes:
-                add("error", "relay_prefix_as_human", "humans.json human, operator or limit-bypass prefixes match "
+                add("error", "relay_prefix_as_human", "humans.json human, secretary, operator or limit-bypass prefixes match "
                     "relay sources (%s<tenant>; relayed messages are never a human's words): %s"
                     % (RELAY_SOURCE, ", ".join(map(str, dict.fromkeys(relay_prefixes)))))
             if board_prefixes:
