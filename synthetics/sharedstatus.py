@@ -38,6 +38,9 @@ Fields (v1; add, never rename):
            Store.relay_view: every relay this employee owes (state "owed", age_minutes since the onward question was
            answered), then the newest few settled links (state "settled", settled_at). IDs and times only, never a
            body or a settle reason)
+  jobs [{job_id, work_id, label, status, started_at, ended_at, outcome, rc}]   (#180 slice 3 F3, Store.jobs_view:
+           running jobs, then the newest settled ones, at most 10. Never the command line, its cwd or the log path
+           and its text: those stay in the home's workspace)
 """
 
 from __future__ import annotations
@@ -54,6 +57,7 @@ RUNS = 10
 FILENAME = "status.json"
 PAUSE_KEYS = ("reason", "day", "limit_usd", "cost_usd", "run_id", "kind", "next_try_at", "attempts")  # #98: provider pause
 KEEP = object()
+JOB_KEYS = ("job_id", "work_id", "label", "status", "started_at", "ended_at", "outcome", "rc")  # F3: never argv/log
 RELAY_KEYS = ("question_id", "asker", "via", "answered_at", "age_minutes", "state", "settled_at")  # G5
 STUCK_KEYS = ("id", "to", "kind", "question_id", "state", "age_minutes", "routed_by", "problem")  # VIS G8: never the body
 PROBLEM_KEYS = ("no_route", "uncertain", "stalled", "stalled_after_hours", "oldest_minutes")  # #157
@@ -137,6 +141,10 @@ def build(store, paused=None, now=None):
         relays = [{k: item.get(k) for k in RELAY_KEYS} for item in store.relay_view(now)]
     except Exception:  # noqa: BLE001 - the rest of the export still matters
         relays = []
+    try:  # #180 slice 3 F3: detached jobs, whitelisted (no argv, cwd or log path)
+        jobs = [{k: job.get(k) for k in JOB_KEYS} for job in store.jobs_view()]
+    except Exception:  # noqa: BLE001 - an older home without the table; the rest of the export still matters
+        jobs = []
     try:  # #164 P1: the newest session's context accounting (numbers and flags only)
         from . import contextbudget
         context_budget = contextbudget.status_summary(store.context_budget_latest())
@@ -172,7 +180,7 @@ def build(store, paused=None, now=None):
                           problems=_problems(stuck.get("problems"))),
         glances=glances, clicks=clicks, routine_flags=routines.flags(store.work_list(), now, active is not None),
         board_busy=board_busy, shell_net=shell_net, relays=relays, context_budget=context_budget,
-        background_pending=background)
+        background_pending=background, jobs=jobs)
 
 
 def _problems(problems):

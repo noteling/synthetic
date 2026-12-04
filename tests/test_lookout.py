@@ -99,7 +99,7 @@ class StatusExportTests(_Root):
         self.assertEqual(set(value), {"v", "employee", "name", "role", "written_at", "pid", "session", "works",
                                       "docket", "docket_error", "questions_open", "runs", "outbox_stuck", "glances",
                                       "routine_flags", "clicks", "board_busy", "shell_net", "relays",
-                                      "context_budget", "background_pending"})  # RTN P1; stage 2 clicks; #151; #141; G5; #164; #170
+                                      "context_budget", "background_pending", "jobs"})  # RTN P1; clicks; #151; #141; G5; #164; #170; #180 F3
         self.assertEqual(value["session"], {"state": "idle", "run": None, "started_at": None, "paused": None})
         self.assertEqual([x["id"] for x in value["works"]], [w["id"]])
         self.assertEqual(set(value["works"][0]), {"id", "title", "status", "priority", "waiting_for", "wake_at",
@@ -580,3 +580,51 @@ class ServerTests(_Root):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class JobRowTests(_Root):
+    """#180 slice 3 F3: status.json exports jobs whitelisted; Lookout shows one row per job."""
+
+    def jobs_fixture(self):
+        w = self.store.work_put("Run the long suite")
+        self.store.job_record("job-run1", w["id"], "suite <py3.9>", ["python3", "SENTINEL-ARGV"],
+                              "/x/workspace/SENTINEL-DIR", "/x/workspace/SENTINEL-LOG/log.txt", 111, "lstart", 7200)
+        self.store.job_record("job-lost1", w["id"], "mutants", ["sh", "SENTINEL-ARGV"],
+                              "/x/workspace/SENTINEL-DIR", "/x/workspace/SENTINEL-LOG/log2.txt", 112, "lstart", 7200)
+        with self.store._tx():
+            job = self.store._get("jobs", "job-lost1")
+            job.update(status="lost", outcome={"reason": "lost", "rc": None}, ended_at="2026-12-04T06:00:00Z")
+            self.store._save("jobs", job, "job.lost")
+        return w
+
+    def test_export_whitelists_job_fields(self):
+        w = self.jobs_fixture()
+        self.assertTrue(sharedstatus.write(self.store, paused=None))
+        text = sharedstatus.path(self.home).read_text()
+        self.assertNotIn("SENTINEL", text)
+        jobs = json.loads(text)["jobs"]
+        self.assertEqual([(j["job_id"], j["status"]) for j in jobs], [("job-run1", "running"), ("job-lost1", "lost")])
+        self.assertEqual(set(jobs[0]), set(sharedstatus.JOB_KEYS))
+        self.assertEqual(jobs[1]["work_id"], w["id"])
+
+    def test_export_without_jobs_is_empty_list(self):
+        sharedstatus.write(self.store, paused=None)
+        self.assertEqual(sharedstatus.read(self.home)["jobs"], [])
+
+    def test_detail_page_row_per_job_escaped_lost_flagged(self):
+        w = self.jobs_fixture()
+        sharedstatus.write(self.store, paused=None)
+        html = lookout.employee_page(self.root, "vesper", agents={})
+        self.assertIn("id='jobs'", html)
+        self.assertIn("suite &lt;py3.9&gt;", html)
+        self.assertNotIn("suite <py3.9>", html)
+        self.assertIn("<span class='bad'>lost</span>", html)
+        self.assertIn("<span class='ok'>running</span>", html)
+        self.assertIn("job-run1", html)
+        self.assertIn("Run the long suite <code>%s</code>" % w["id"], html)
+        self.assertNotIn("SENTINEL", html)
+
+    def test_detail_page_without_jobs_has_no_block(self):
+        self.store.work_put("Something")
+        sharedstatus.write(self.store, paused=None)
+        self.assertNotIn("id='jobs'", lookout.employee_page(self.root, "vesper", agents={}))
