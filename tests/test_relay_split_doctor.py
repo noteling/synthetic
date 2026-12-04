@@ -78,8 +78,8 @@ class RelaySplitDoctor(unittest.TestCase):
         self.assertTrue(report["ok"])
 
     def test_both_channels_and_fieldpost_route_is_an_error(self):
-        # Fieldpost routes the id, the relay channel the alias: still the same recipient.
-        self._home([PEER], relay=["peer"])
+        # Both records route the same literal address: each channel claims the message (routed_by matches "to").
+        self._home([PEER], relay=[PEER])
         self._file([PEER])
         report = self._diagnose()
         f = _finding(report, "route_double_carried")
@@ -94,10 +94,62 @@ class RelaySplitDoctor(unittest.TestCase):
         self.assertNotIn("remote_route_is_local", _codes(report))
         self.assertEqual(report["relay"]["remote_route_is_local"], [])
 
-    def test_alias_in_fieldpost_channel_is_resolved_too(self):
-        self._home(["peer"], relay=[PEER])
+    def test_literal_alias_on_both_is_an_error(self):
+        self._home(["peer"], relay=["peer"])
         self._file([PEER])
-        self.assertEqual(self._diagnose()["relay"]["double_carried"], [PEER])
+        report = self._diagnose()
+        self.assertEqual(report["relay"]["double_carried"], [PEER])
+        self.assertIn("route_double_carried", _codes(report, "error"))
+
+    def test_alias_only_overlap_on_a_carried_pair_is_a_warning(self):
+        # Vesper l1 (PR #195): routes match the literal address, so a message to "peer" goes out on Fieldpost
+        # and one to PEER on the relay; each once. A mis-split, not a double delivery.
+        for local, remote in ((["peer"], [PEER]), ([PEER], ["peer"])):
+            with self.subTest(local=local, remote=remote):
+                self.tearDown(); self.setUp()
+                self._home(local, relay=remote)
+                self._file([PEER])
+                report = self._diagnose()
+                self.assertEqual(report["relay"]["double_carried"], [])
+                self.assertNotIn("route_double_carried", _codes(report))
+                f = _finding(report, "remote_route_is_local")
+                self.assertIsNotNone(f, report["findings"])
+                self.assertEqual(f["level"], "warning")
+                self.assertEqual(report["relay"]["remote_route_is_local"], [PEER])
+                self.assertNotIn("route_on_both_channels", _codes(report))
+                self.assertTrue(report["ok"])
+
+    def test_alias_only_overlap_on_a_remote_pair_is_on_both(self):
+        self._home(["remote"], relay=[REMOTE])
+        self._file([PEER])
+        report = self._diagnose()
+        self.assertEqual(report["relay"]["on_both_channels"], [REMOTE])
+        self.assertNotIn("route_double_carried", _codes(report))
+        self.assertTrue(report["ok"])
+
+    def test_remote_channel_equal_to_local_is_not_a_second_record(self):
+        # Vesper n1 (mutant m2): naming the Fieldpost record as the remote one must not flag every route.
+        self._home([PEER, REMOTE])
+        self._file([PEER])
+        report = self._diagnose(remote_channel="fieldpost")
+        self.assertFalse(_codes(report) & {c for c, _ in NEW}, report["findings"])
+        self.assertIsNone(report["relay"]["remote_channel"])
+        self.assertEqual(report["relay"]["double_carried"], [])
+
+    def test_remote_route_is_local_without_a_local_record(self):
+        # Vesper n2: no Fieldpost record at all still reports a relay route for a same-host pair.
+        store = Store(self.home)
+        self.me = store.initialize("Me", "tester")["id"]
+        store.channel_register("relay", Store.credential_hash("r" * 40), ["relay:"], "test", routes=[PEER, REMOTE])
+        store.close()
+        self._file([PEER])
+        report = self._diagnose()
+        self.assertIn("relay_channel_unregistered", _codes(report, "info"))
+        f = _finding(report, "remote_route_is_local")
+        self.assertIsNotNone(f, report["findings"])
+        self.assertIn(PEER, f["detail"])
+        self.assertNotIn(REMOTE, f["detail"])
+        self.assertEqual(report["relay"]["remote_route_is_local"], [PEER])
 
     def test_both_channels_without_fieldpost_route_is_a_warning(self):
         self._home([PEER, REMOTE], relay=[REMOTE])

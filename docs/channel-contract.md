@@ -428,12 +428,16 @@ channel record named by `--remote-channel` (default `relay`, the relay-client).
 Delivery state is kept per channel, so an address that both records route can
 be claimed and delivered twice. With `--relay-routes`, doctor resolves both
 records' routes through the file's aliases and reports
-`route_double_carried` (error: both records route it and the file carries this
-home to it, so both would deliver), `route_on_both_channels` (warning: both
-records route it but only the remote channel carries it today; no
-`route_without_relay` for it) and `remote_route_is_local` (warning: the remote
-channel routes a recipient the file carries on this host while the local record
-does not; it replaces `relay_without_channel_route` for it). A pair routed by
+`route_double_carried` (error: both records list the same literal address and
+the file carries this home to it, so both would deliver; claims match the
+message's `to` literally, as `routed_by` does), `route_on_both_channels`
+(warning: both records route the recipient, under any alias, but only the
+remote channel carries it today; no `route_without_relay` for it) and
+`remote_route_is_local` (warning: the remote channel routes a recipient the
+file carries on this host, while the local record does not route it or routes
+it only under another alias, so each message still goes out once; it replaces
+`relay_without_channel_route` for it, and is reported even when the local
+record is missing). A pair routed by
 neither is still `route_without_relay`, `relay_without_channel_route` or
 `outbox_unroutable`. A home without the remote channel record gets no new
 finding. Every doctor run also warns `outbox_stuck` for this

@@ -194,18 +194,30 @@ def relay_cross_check(home, identity_id, channels, relay_file, relay_channel="fi
         else None
     remote_routes = list(remote.get("routes") or []) if remote is not None else []
     remote_targets = {aliases.get(route, route) for route in remote_routes} - {identity_id}
+
+    def remote_is_local(targets):
+        if targets:
+            findings.append(("warning", "remote_route_is_local",
+                             "Channel %s routes %s, but the relay file carries this home to them on this host; "
+                             "same-host pairs stay with %s." % (remote_channel, ", ".join(targets), relay_channel)))
+
     if channel is None:
         findings.append(("info", "relay_channel_unregistered", "No channel record %s in this home." % relay_channel))
+        local_on_remote = sorted(t for t in remote_targets if t in outgoing)  # Vesper n2 (PR #195)
+        remote_is_local(local_on_remote)
         return {"channel": relay_channel, "relay_recipients": sorted(outgoing),
                 "remote_channel": remote_channel if remote is not None else None,
-                "remote_routes": remote_routes}, findings
+                "remote_routes": remote_routes, "remote_route_is_local": local_on_remote}, findings
     routes = list(channel.get("routes") or [])
     resolved = {route: aliases.get(route, route) for route in routes}
     covered = set(resolved.values())
     both = covered & remote_targets
-    double = sorted(t for t in both if t in outgoing)
+    # Claims match message["to"] literally (Store.routed_by), so only an address both records list is
+    # delivered twice; an alias on one and the canonical ID on the other is a mis-split (Vesper l1, PR #195).
+    literal = {aliases.get(a, a) for a in set(routes) & set(remote_routes)}
+    double = sorted(t for t in both if t in outgoing and t in literal)
     on_both = sorted(t for t in both if t not in outgoing)
-    local_on_remote = sorted(t for t in remote_targets if t in outgoing and t not in covered)
+    local_on_remote = sorted(t for t in remote_targets if t in outgoing and t not in double)
     missing = sorted(r for r, target in resolved.items()
                      if target != identity_id and target not in outgoing and target not in remote_targets)
     unrouted = sorted(t for t in outgoing if t not in covered and t not in remote_targets)
@@ -227,11 +239,7 @@ def relay_cross_check(home, identity_id, channels, relay_file, relay_channel="fi
                          "Channels %s and %s both route %s; only %s carries them today, but a route added to "
                          "the relay file would deliver twice. Remove them from %s."
                          % (relay_channel, remote_channel, ", ".join(on_both), remote_channel, relay_channel)))
-    if local_on_remote:
-        findings.append(("warning", "remote_route_is_local",
-                         "Channel %s routes %s, but the relay file carries this home to them on this host; "
-                         "same-host pairs stay with %s." % (remote_channel, ", ".join(local_on_remote),
-                                                              relay_channel)))
+    remote_is_local(local_on_remote)
     return {"channel": relay_channel, "routes": routes, "relay_recipients": sorted(outgoing),
             "route_without_relay": missing, "relay_without_channel_route": unrouted,
             "remote_channel": remote_channel if remote is not None else None, "remote_routes": remote_routes,
