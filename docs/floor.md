@@ -289,6 +289,20 @@ rulings Q1-Q6, A1-A6 (event-48705181).
      `room-unidentified`, as every `heard` line. A `David:` prefix stays inside `text`; it is never parsed into a
      speaker. A line over 2,000 characters becomes consecutive `heard` lines with the same `t`;
   3. `end` with `reason: "import"`.
+- Caption files (#172 slice 2, Codex rulings event-ffbd4b78): a `.vtt` (WebVTT: Zoom, Teams) or `.srt` (SubRip)
+  file becomes speech lines only (synthetics/transcripts.py). The extension picks the parser and the content must
+  agree (a `WEBVTT` first line; a cue number then an SRT timing line); when they disagree the file is refused
+  `format_mismatch` with both, never guessed, and any other extension is plain text as above. The header, `NOTE`,
+  `STYLE` and `REGION` blocks, cue numbers, timing lines and inline tags (`<c>`, `<i>`, `<b>`, `<font>`,
+  timestamps) are dropped; character references (`&amp;`) are decoded. A cue's text lines become **one** `heard`
+  line with `t` = the source line number of its first text line. A Teams voice tag `<v Ann Lee>` becomes the text
+  prefix `Ann Lee: ` (a later different voice in the same cue gets its own prefix); a Zoom `Ann Lee: ` cue stays as
+  it is. Either way the name is unverified text inside `text`, as above. Empty cues are skipped. A block that is
+  not a well-formed cue (no timing line, a timing line that does not parse) refuses the whole file
+  `bad_transcript` with its line number; a file with no spoken cue is `bad_transcript` too. `begin` gains
+  `format` (`vtt` or `srt`; absent for plain text, whose journal is unchanged byte for byte), as do the
+  `floor.imported` audit row and the result. `transcript_lines` and the 20,000-line cap still count the file's
+  non-empty lines. Cue timing is not carried. Otter, JSON and `.sbv` are out of scope.
 - Then one wrap event: source `import:meeting`, external_id `floor:<ID>:wrap`, sender = `handed_by`, body = pointer
   facts only (`meeting`, `head`, `issued: []`, `confirmed: []`, `corrections: []`, `source: "import"`, `lines`
   [first, last heard line], `transcript_sha256`, `title`). No transcript text. It wakes the employee as an
@@ -301,7 +315,8 @@ rulings Q1-Q6, A1-A6 (event-48705181).
   `floor-import` stamp.
 - Refusals (exit 2, audited `floor.refused {command: import, code}` in the target home, never text):
   `not_delegated`, `own_home`, `exists` (the ID already has a journal, or a `floor:<ID>:wrap` event, or another
-  transcript), `bad_transcript` (not UTF-8, a NUL byte, empty), `too_large` (over 512 KiB or 20,000 non-empty
+  transcript), `bad_transcript` (not UTF-8, a NUL byte, empty, a malformed or no spoken cue), `format_mismatch`
+  (extension and content name different formats), `too_large` (over 512 KiB or 20,000 non-empty
   lines: refused, never cut, Q5), `bad_meeting_id`, `bad_home`, `unreadable`.
 - Rerun: the same ID and the same transcript (sha256) writes only what is missing (the wrap, after a crash between
   journal and wrap) and is otherwise a no-op; a different transcript is `exists`.
