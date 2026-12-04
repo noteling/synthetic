@@ -120,10 +120,18 @@ holds the employee homes and `company/`.
   (`chmod 600`). The token is read at send time and is never logged, printed
   or written to the state file. The server's token label must be the employee
   id: each envelope's `source` is the employee id.
-- `start`: `now` (default) sends the current state of every open work and then
-  only what happens next. The cursor and that snapshot come from **one read
-  transaction (F2)**, so no update can fall between them. `all` replays the whole
-  audit history (a deliberate backfill, set per home).
+- `start`: `now` (default) sends the current state of every open work and every
+  open question (`question.opened`, contract fields only, ids
+  `<employee>:snap:<cursor>:<question id>`) and then only what happens next.
+  The cursor and that snapshot come from **one read transaction (F2)**, so no
+  update can fall between them. `all` replays the whole audit history (a
+  deliberate backfill, set per home).
+- F4: a home whose state has no `questions_snapshot_seq` (it started before
+  open questions were snapshotted) gets one catch-up: every question open at
+  that pass is sent as above, and the seq is recorded once the server took it.
+  A question asked after the home's cursor may arrive twice (snapshot and its
+  own row); the server keeps one row per question id, so the repeat changes
+  nothing.
 - `contract`: 1 (default) or 2; see Contract 2 above. Any other value is
   refused.
 - The config is re-read every pass, so edits apply without a restart.
@@ -134,7 +142,8 @@ holds the employee homes and `company/`.
 cursor (last audit seq sent), started_seq, last_ok_at, last_error_code,
 last_batch counts, rejected_total and the last 20 rejects (id and error only),
 paused, retry_at, backoff_s, last_seen_at, last_health (minute, payload hash
-and time of the last health line sent), clipped and masked counts. Delete a
+and time of the last health line sent), questions_snapshot_seq (the audit
+seq of the open-question snapshot, 0 for `start: all`), clipped and masked counts. Delete a
 home's entry (or the file) to start that home again from its `start` setting.
 
 ## Sending
