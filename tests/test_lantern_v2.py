@@ -220,6 +220,8 @@ class L2Liveness(unittest.TestCase):
         self.assertEqual(lantern.liveness(self.home, kill=mock.Mock(side_effect=PermissionError())), (None, "pid"))
         boom = mock.Mock(side_effect=subprocess.TimeoutExpired("ps", 5))
         self.assertEqual(lantern.liveness(self.home, kill=mock.Mock(), ps=boom), (None, "pid"))
+        # the pid ended between kill(0) and ps: no command line -> not alive
+        self.assertEqual(lantern.liveness(self.home, kill=mock.Mock(), ps=lambda pid: ""), (False, "pid"))
 
     def test_l2_probe_never_locks(self):
         self.lock(str(os.getpid()))
