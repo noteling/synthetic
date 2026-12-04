@@ -402,6 +402,22 @@ def screen_click_request(store, name, why, role=None, app=None, work_id=None):
             _save(store, record, "click.refused")
         return _result(record)
     record.update(token=token, page_token=tokens[0], hit_token=tokens[1], state="asked", human=human)
+    with store._tx():
+        # #181 s3: an owner-written standing grant approves a loopback fixture click at ask time (no question, no
+        # message). Matched and counted inside this transaction, so two asks can't both take a grant's last use.
+        grant = countersign.grant_for(store, "click", record["host"], name)
+        if grant is not None:
+            if _open_request(store) is not None:
+                record.update(state="refused", reason="request_open")
+                _save(store, record, "click.refused")
+                return _result(record)
+            owned = work_id if store._find("works", work_id or "") else None
+            approval_record = countersign.granted(store, "click", record["id"], action_line(record),
+                                                  fire_arguments(record), grant, owned)
+            record.update(question_id=None, asked_at=approval_record["asked_at"], approval_id=approval_record["id"],
+                          granted=grant["id"])
+            _save(store, record, "click.asked")
+            return _result(record, host=record["host"], guard=record["guard"], granted=grant["id"])
     body = question_body(store.identity(), record)
     try:
         approval_record, question = countersign.ask(store, "click", record["id"], action_line(record),
@@ -552,7 +568,7 @@ def screen_click(store, request):
 
 
 STATUS_KEYS = ("id", "run_id", "created_at", "updated_at", "name", "role", "browser", "host", "state", "reason",
-               "question_id", "guard", "find", "result")
+               "question_id", "guard", "find", "result", "granted")
 
 
 def recent(store, limit=RECENT):
@@ -570,7 +586,9 @@ TOOLS = [{
     "description": "Ask to press ONE named control on the human's front browser page. Noteling checks it is the "
                    "only exact, visible, enabled match; then the engine asks the human, in a fixed form, to reply "
                    "\"yes <name>\". Nothing is pressed now. Irreversible-looking controls (buy, order, pay, send, "
-                   "delete, ...) are refused. Returns a request ID for screen_click.",
+                   "delete, ...) are refused. Returns a request ID for screen_click. On a page of this Mac itself "
+                   "(127.0.0.1, localhost) the owner may have granted the control in advance: the result then says "
+                   "granted and no question is sent.",
     "inputSchema": {"type": "object", "additionalProperties": False, "required": ["name", "why"], "properties": {
         "name": _text("The control's name as a person would say it, e.g. \"Add to cart\"."),
         "why": _text("One line (≤200 chars) the human sees: why you want to press it."),
@@ -581,7 +599,8 @@ TOOLS = [{
 }, {
     "name": "screen_click",
     "description": "Press the control of an approved screen_click_request, at most once. Fires only if the human "
-                   "answered that request's own question with \"yes <name>\" within the windows; otherwise says "
+                   "answered that request's own question with \"yes <name>\" (or an owner grant approved it) within the "
+                   "windows; otherwise says "
                    "waiting, declined, expired or not_approved. Never retried after a fire started.",
     "inputSchema": {"type": "object", "additionalProperties": False, "required": ["request"], "properties": {
         "request": _text("The click request ID from screen_click_request."),

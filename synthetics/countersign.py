@@ -45,6 +45,18 @@ REFUSED_NO_HUMAN = ("Nobody can approve this: the home has no default_human (hum
                     "configured as a human sender. Nothing was asked.")
 
 
+GRANTS_FILE = "countersign.json"            # s3 (ruling e): owner-written standing grants, owner-only CLI
+GRANT_KINDS = ("click",)
+LOOPBACK = ("127.0.0.1", "localhost", "[::1]")   # v1: a grant covers a page on this Mac only
+GRANT_MAX_USES = 100
+GRANT_MAX_SPAN = timedelta(days=7)           # a grant is written per sitting; `until` at most a week ahead
+GRANT_KEYS = ("id", "kind", "host", "names", "until", "max_uses")
+
+
+class GrantError(ValueError):
+    """countersign.json is not a valid grants file. At ask time an invalid file grants nothing (fails closed)."""
+
+
 class NoApprover(ValueError):
     """F1: no default_human, or that ID's role isn't human. No record and no question are made."""
 
@@ -105,6 +117,133 @@ def ask(store, kind, subject_id, action, args, body, key, work_id=None, marks=No
                   state="asked", reason=None, decided_at=None, decided_by_event=None, event_id=None,
                   run_id=store.run_id)
     return record, question
+
+
+# --- s3 standing grants (ruling e) ---------------------------------------------------------------------------
+
+def validate_grants(data, now=None):
+    """The grant list from a parsed countersign.json, or GrantError. Every rule is checked; nothing is coerced."""
+    now = now or _now()
+    if not isinstance(data, dict) or set(data) != {"grants"} or not isinstance(data["grants"], list):
+        raise GrantError('countersign.json must be {"grants": [...]}.')
+    seen, out = set(), []
+    for entry in data["grants"]:
+        if not isinstance(entry, dict) or set(entry) != set(GRANT_KEYS):
+            raise GrantError("each grant has exactly the keys %s." % ", ".join(GRANT_KEYS))
+        gid = entry["id"]
+        if not isinstance(gid, str) or not gid or len(gid) > 64 or not all(c.isalnum() or c in "-_." for c in gid):
+            raise GrantError("grant id must be 1-64 letters, digits, '-', '_' or '.'.")
+        if gid in seen:
+            raise GrantError("grant id %s appears twice." % gid)
+        seen.add(gid)
+        if entry["kind"] not in GRANT_KINDS:
+            raise GrantError("grant %s: kind must be one of %s." % (gid, ", ".join(GRANT_KINDS)))
+        if entry["host"] not in LOOPBACK:
+            raise GrantError("grant %s: host must be a loopback host (%s) in v1." % (gid, ", ".join(LOOPBACK)))
+        names = entry["names"]
+        if (not isinstance(names, list) or not names
+                or not all(isinstance(n, str) and n.strip() and len(n) <= 200 for n in names)):
+            raise GrantError("grant %s: names is a non-empty list of control names." % gid)
+        uses = entry["max_uses"]
+        if isinstance(uses, bool) or not isinstance(uses, int) or not 1 <= uses <= GRANT_MAX_USES:
+            raise GrantError("grant %s: max_uses is a whole number from 1 to %d." % (gid, GRANT_MAX_USES))
+        until = entry["until"]
+        try:
+            moment = _parse(until) if isinstance(until, str) else None
+        except ValueError:
+            moment = None
+        if moment is None or moment.tzinfo is None:
+            raise GrantError("grant %s: until is an ISO time with a timezone." % gid)
+        if moment > now + GRANT_MAX_SPAN:
+            raise GrantError("grant %s: until is at most %d days ahead." % (gid, GRANT_MAX_SPAN.days))
+        out.append(dict(entry, until_at=moment))
+    return out
+
+
+def read_grants(home, now=None):
+    """(grants, error). No file: ([], None). An unreadable or invalid file: ([], reason), so nothing is granted."""
+    import os
+    path = os.path.join(str(home), GRANTS_FILE)
+    try:
+        with open(path, encoding="utf-8") as handle:
+            data = json.load(handle)
+    except FileNotFoundError:
+        return [], None
+    except (OSError, ValueError) as exc:
+        return [], "unreadable: %s" % type(exc).__name__
+    try:
+        return validate_grants(data, now), None
+    except GrantError as exc:
+        return [], str(exc)
+
+
+def grant_uses(store, grant_id):
+    """Approvals this grant has given (any later state): the count that max_uses bounds."""
+    return store.db.execute("SELECT COUNT(*) FROM %s WHERE json_extract(data,'$.granted')=?" % TABLE,
+                            (grant_id,)).fetchone()[0]
+
+
+def grant_for(store, kind, host, name, now=None):
+    """The first grant covering this request (kind, loopback host, normalized name, until, uses left), or None.
+    Call it inside the transaction that saves the approval so two asks can't both take the last use."""
+    from .click import norm
+    now = now or _now()
+    if host not in LOOPBACK:
+        return None
+    grants, _ = read_grants(store.home, now)
+    for entry in grants:
+        if (entry["kind"] == kind and entry["host"] == host and now < entry["until_at"]
+                and norm(name) in [norm(n) for n in entry["names"]]
+                and grant_uses(store, entry["id"]) < entry["max_uses"]):
+            return entry
+    return None
+
+
+def granted(store, kind, subject_id, action, args, grant, work_id=None):
+    """An approval decided at ask time by a standing grant: no question, no message, no event (the asker is told
+    in the tool result). Saved and audited inside the caller's transaction; it counts as one of the grant's uses
+    whether or not it is then used. It is used or lapses exactly like an answered approval."""
+    from .store import timestamp
+    if kind not in KINDS:
+        raise ValueError("Unknown guarded kind %r." % kind)
+    human = approver(store)
+    now = timestamp()
+    record = dict(id="approval-" + uuid.uuid4().hex, kind=kind, subject_id=subject_id, action=action,
+                  args_digest=digest(args), approver=human, work_id=work_id, question_id=None, asked_at=now,
+                  answer_by=now, use_by=_stamp(_parse(now) + windows(kind)[1]), state="approved", reason=None,
+                  decided_at=now, decided_by_event="grant:" + grant["id"], granted=grant["id"], event_id=None,
+                  run_id=store.run_id)
+    save(store, record, "approval.granted")
+    return record
+
+
+def grants_view(store):
+    """`countersign grants show`: the file's validity, and each grant with its uses so far (no secrets)."""
+    import os
+    path = os.path.join(str(store.home), GRANTS_FILE)
+    grants, error = read_grants(store.home)
+    return dict(file=path, configured=os.path.exists(path), valid=error is None, error=error,
+                grants=[dict({k: g[k] for k in GRANT_KEYS}, used=grant_uses(store, g["id"])) for g in grants])
+
+
+def set_grants(home, data):
+    """Owner-only (the CLI calls authority.owner_only first). Validates, then writes 0600 atomically."""
+    import os
+    from pathlib import Path
+    from .byline import _atomic_write
+    validate_grants(data)
+    target = Path(os.path.join(str(home), GRANTS_FILE))
+    _atomic_write(target, json.dumps(data, indent=2, sort_keys=True) + "\n", 0o600)
+    return dict(written=str(target), grants=len(data["grants"]))
+
+
+def clear_grants(home):
+    import os
+    path = os.path.join(str(home), GRANTS_FILE)
+    existed = os.path.exists(path)
+    if existed:
+        os.unlink(path)
+    return dict(removed=path if existed else None)
 
 
 def save(store, record, action):

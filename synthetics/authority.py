@@ -91,6 +91,10 @@ OWNER_ONLY = {
     "byline clear": "attribution.json is the owner's statement of how this employee is attributed (#15 Byline)",
     "appearance set": "appearance.json is the owner's choice of this employee's public meeting appearance",
     "appearance reset": "appearance.json is the owner's choice of this employee's public meeting appearance",
+    "countersign grants set": "countersign.json approves fixture clicks without asking: the owner's standing "
+                              "consent (#181 s3)",
+    "countersign grants clear": "countersign.json approves fixture clicks without asking: the owner's standing "
+                                "consent (#181 s3)",
     "roster delegate (root)": "the owner's judgement that a human's words authorize this scope (D1)",
 }
 CREDENTIAL = ("channel provision", "channel register", "feed --credential-file", "ingest --credential-file",
