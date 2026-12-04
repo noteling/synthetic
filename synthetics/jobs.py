@@ -86,12 +86,29 @@ def start(home, work_id, argv, label=None, max_seconds=None, wait=False, env=Non
             detail = exit_file.read_text()[:300] if exit_file.exists() else "no started marker in %ds" % START_TIMEOUT
             raise ValueError("job: the wrapper did not start (%s); see %s." % (detail, job_dir))
         started = json.loads(started_file.read_text())
-        record = store.job_record(job_id, work_id=work_id, label=label, argv=argv, dir=str(job_dir),
-                                  log=str(job_dir / "log.txt"), pid=started["pid"], pid_started=started["lstart"],
-                                  child_pid=started.get("child_pid"), child_started=started.get("child_lstart"),
-                                  max_seconds=max_seconds, wait=bool(wait))
+        try:
+            record = store.job_record(job_id, work_id=work_id, label=label, argv=argv, dir=str(job_dir),
+                                      log=str(job_dir / "log.txt"), pid=started["pid"], pid_started=started["lstart"],
+                                      child_pid=started.get("child_pid"), child_started=started.get("child_lstart"),
+                                      max_seconds=max_seconds, wait=bool(wait))
+        except ValueError:
+            # The work closed (or became a routine) after the check above: no record will ever settle this
+            # job, so it must not keep running. Kill the command group, then the wrapper, each only while it
+            # is still the process the wrapper recorded (pid + start time).
+            _abandon(started)
+            raise
     return {"job_id": record["id"], "pid": record["pid"], "dir": record["dir"], "log": record["log"],
             "work_id": work_id, "max_seconds": max_seconds, "waiting": bool(wait)}
+
+
+def _abandon(started):
+    for pid, lstart, group in ((started.get("child_pid"), started.get("child_lstart"), True),
+                               (started.get("pid"), started.get("lstart"), False)):
+        if pid and lstart and proc_lstart(pid) == lstart:
+            try:
+                (os.killpg if group else os.kill)(pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
 
 
 def stop(home, job_id, env=None):

@@ -10,6 +10,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 from pathlib import Path
 
 from synthetics import jobs
@@ -255,6 +256,31 @@ class T7Refusals(Base):
         with self.assertRaises(ValueError):
             self.start(["true"])
 
+    def test_refused_work_starts_nothing(self):
+        # The check runs before the wrapper starts: a refused start leaves no job dir and runs no command.
+        self.store.work_put("x", id=self.work["id"], status="cancelled", cancel_reason="test")
+        with self.assertRaises(ValueError):
+            self.start(["true"])
+        jobs_dir = self.home / "workspace" / "jobs"
+        self.assertEqual(list(jobs_dir.iterdir()) if jobs_dir.exists() else [], [])
+
+    def test_work_closed_during_start_kills_the_job(self):
+        original = Store.job_record
+
+        def closing(store, job_id, **kw):
+            store.work_put("x", id=kw["work_id"], status="cancelled", cancel_reason="test")
+            return original(store, job_id, **kw)
+
+        with mock.patch.object(Store, "job_record", closing):
+            with self.assertRaises(ValueError):
+                self.start(["sleep", "30"])
+        dirs = list((self.home / "workspace" / "jobs").iterdir())
+        self.assertEqual(len(dirs), 1)
+        started = json.loads((dirs[0] / "started.json").read_text())
+        self.assertTrue(wait_for(lambda: not alive(started["child_pid"]), timeout=10))
+        self.assertTrue(wait_for(lambda: not alive(started["pid"]), timeout=10))
+        self.assertEqual(self.store._all("jobs"), [])
+
     def test_cli_refuses_outside_session(self):
         env = {k: v for k, v in self.env.items() if k != "SYNTHETICS_SESSION_RUN"}
         result = self.cli("job", "start", "--work", self.work["id"], "--", "true", env=env)
@@ -312,6 +338,29 @@ class T10Tail(Base):
         self.assertNotIn("line-079", body)
         self.assertLessEqual(len(body.encode()), jobs.TAIL_BYTES + 512)
         self.assertIn(job["log"], body)
+
+
+    def test_tail_keeps_only_the_last_lines(self):
+        job = self.start([sys.executable, "-c", "print('\\n'.join('line-%03d' % i for i in range(100)))"])
+        self.exited(job)
+        body = self.settle()[0]["body"]
+        self.assertIn("line-099", body)
+        self.assertIn("line-%03d" % (100 - jobs.TAIL_LINES), body)
+        self.assertNotIn("line-%03d" % (99 - jobs.TAIL_LINES), body)
+
+    def test_wrapper_never_overwrites_an_existing_log(self):
+        job_dir = self.home / "workspace" / "jobs" / "job-manual"
+        job_dir.mkdir(parents=True)
+        marker = self.home / "ran"
+        (job_dir / "cmd.json").write_text(json.dumps({"argv": ["touch", str(marker)], "cwd": str(self.home),
+                                                      "max_seconds": 60, "label": None,
+                                                      "work_id": self.work["id"]}))
+        (job_dir / "log.txt").write_text("earlier log\n")
+        subprocess.run([sys.executable, "-m", "synthetics.jobrun", str(job_dir)], env=self.env, cwd=str(ROOT),
+                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
+        wait_for(marker.exists, timeout=3)
+        self.assertFalse(marker.exists())
+        self.assertEqual((job_dir / "log.txt").read_text(), "earlier log\n")
 
 
 class T11Private(Base):
