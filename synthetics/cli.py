@@ -180,6 +180,34 @@ DOCTOR_HOST_FLAGS = (("key_file", "--key-file"), ("collector_plist", "--collecto
                      ("collector_dir", "--collector-dir"), ("label", "--label"))
 
 
+def _countersign(args, home):
+    """#181 s3 standing grants. set/clear are owner-only (a session cannot grant itself approvals); show is
+    read-only."""
+    from . import authority, countersign
+    op = args.grants_command
+    if op in ("set", "clear"):
+        authority.owner_only("countersign grants " + op)
+        if op == "clear":
+            result = countersign.clear_grants(home)
+            authority.audit(str(home), "countersign.grants_cleared", {"what": "countersign grants clear",
+                                                                      "actor": "owner",
+                                                                      "removed": bool(result["removed"])})
+            output(result)
+            return 0
+        try:
+            data = json.loads(Path(args.file).expanduser().read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise ValueError("--file unreadable: %s" % exc)
+        result = countersign.set_grants(home, data)
+        authority.audit(str(home), "countersign.grants_set", {"what": "countersign grants set", "actor": "owner",
+                                                              "ids": [g["id"] for g in data["grants"]]})
+        output(result)
+        return 0
+    with Store(home) as store:
+        output(countersign.grants_view(store))
+    return 0
+
+
 def _byline(args, home):
     """#15 Byline. set/clear are owner-only (a session cannot write attribution.json); show and trailer are
     read-only; hook install is the owner's, or a session's for a repo inside its own home."""
@@ -742,6 +770,16 @@ def parser():
     bhooks = bhook.add_subparsers(dest="hook_command", required=True)
     bhi = bhooks.add_parser("install", help="owner, or a session for a repo inside its own home")
     bhi.add_argument("--repo", required=True)
+    csg = sub.add_parser("countersign", help="#181 Countersign: owner-written standing grants (countersign.json) "
+                         "that approve loopback fixture clicks without a question (docs/countersign.md)")
+    csgs = csg.add_subparsers(dest="countersign_command", required=True)
+    cgr = csgs.add_parser("grants", help="standing grants")
+    cgrs = cgr.add_subparsers(dest="grants_command", required=True)
+    cgrs.add_parser("show", help="read-only: whether countersign.json is valid, each grant and its uses so far")
+    cgset = cgrs.add_parser("set", help="owner-only: validate and write <home>/countersign.json (0600)")
+    cgset.add_argument("--file", required=True, help='JSON file {"grants": [{id, kind, host, names, until, '
+                       'max_uses}]}; host loopback only, until at most 7 days ahead')
+    cgrs.add_parser("clear", help="owner-only: remove <home>/countersign.json (every click asks again)")
     send = sub.add_parser("send", help="queue an outgoing message for a configured delivery adapter")
     send.add_argument("to")
     send.add_argument("body")
@@ -1390,6 +1428,8 @@ def main(argv=None):
             else:
                 output(appearance.reset(home))
             return 0
+        if args.command == "countersign":
+            return _countersign(args, home)
         if args.command == "init":
             if args.profile is not None:
                 from . import profiles
