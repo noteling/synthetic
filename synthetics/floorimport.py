@@ -29,6 +29,7 @@ from pathlib import Path
 
 from . import authority
 from . import floorjournal as fj
+from . import transcripts
 
 ACTION = "meeting.import"
 CHANNEL = "floor-import"        # store.RESERVED_CHANNELS
@@ -37,7 +38,7 @@ MAX_BYTES = 512 * 1024          # P0 §4 / Q5: over either limit the file is ref
 MAX_LINES = 20000               # non-empty transcript lines
 SPLIT_CHARS = 2000              # a longer line becomes consecutive `heard` lines with the same `t`
 CODES = ("not_delegated", "own_home", "exists", "bad_transcript", "too_large", "bad_meeting_id", "bad_home",
-         "unreadable")
+         "unreadable", "format_mismatch")
 
 
 class ImportRefused(ValueError):
@@ -99,6 +100,12 @@ def read_transcript(file):
         raise ImportRefused("bad_transcript", "the transcript is not UTF-8 text")
     if text.startswith("﻿"):
         text = text[1:]
+    try:
+        fmt = transcripts.choose(file, text)
+    except transcripts.TranscriptError as exc:
+        raise ImportRefused(exc.code, str(exc).split(": ", 1)[-1])
+    if fmt != transcripts.TXT:
+        return (data,) + _read_captions(text, fmt) + (fmt,)
     out = []
     count = 0
     for number, line in enumerate(text.split("\n"), 1):
@@ -112,7 +119,23 @@ def read_transcript(file):
             out.append((number, line[start:start + SPLIT_CHARS]))
     if not out:
         raise ImportRefused("bad_transcript", "the transcript is empty")
-    return data, out, count
+    return data, out, count, fmt
+
+
+def _read_captions(text, fmt):
+    """#172 slice 2: (speech lines, non-empty source lines) for a .vtt or .srt file. The same caps as plain text
+    (MAX_LINES counts the file's non-empty lines); one line per cue, t = the line number of its first text line."""
+    count = sum(1 for line in text.split("\n") if line.rstrip("\r").strip())
+    if count > MAX_LINES:
+        raise ImportRefused("too_large", "the transcript has over %d non-empty lines" % MAX_LINES)
+    try:
+        cues = transcripts.PARSERS[fmt](text)
+    except transcripts.TranscriptError as exc:
+        raise ImportRefused(exc.code, str(exc).split(": ", 1)[-1])
+    out = [(t, line[start:start + SPLIT_CHARS]) for t, line in cues for start in range(0, len(line), SPLIT_CHARS)]
+    if not out:
+        raise ImportRefused("bad_transcript", "the %s file holds no spoken cue" % fmt)
+    return out, count
 
 
 def _begin_of(home, meeting):
@@ -177,12 +200,14 @@ def import_transcript(home, file, meeting, title=None, held_at=None, by=None, en
         except Exception:  # noqa: BLE001 - an unreadable humans.json leaves the generic name
             handed_by = "owner"
     try:
-        data, heard, count = read_transcript(file)
+        data, heard, count, fmt = read_transcript(file)
     except ImportRefused as exc:
         refuse(exc.code, str(exc).split(": ", 1)[-1], actor=a.get("id"))
     sha = hashlib.sha256(data).hexdigest()
     begin = dict(source="import", transcript_sha256=sha, transcript_bytes=len(data), transcript_lines=count,
                  handed_by=handed_by, by=label)
+    if fmt != transcripts.TXT:
+        begin["format"] = fmt     # slice 2: vtt or srt; plain text keeps the slice-1 begin line unchanged
     if isinstance(title, str) and title.strip():
         begin["title"] = title.strip()[:200]
     if isinstance(held_at, str) and held_at.strip():
@@ -220,7 +245,8 @@ def import_transcript(home, file, meeting, title=None, held_at=None, by=None, en
                 store.audit_note("floor.imported", meeting, dict(
                     meeting=meeting, transcript_sha256=sha, transcript_bytes=len(data), lines=head["lines"],
                     handed_by=handed_by, by=label, delegation=delegation, wrap_event=event["id"], resumed=resumed,
-                    receipt=authority.receipt(warrant, key=sha) if warrant else None))
+                    receipt=authority.receipt(warrant, key=sha) if warrant else None,
+                    **({"format": fmt} if fmt != transcripts.TXT else {})))
         return head, event
 
     try:
@@ -229,4 +255,5 @@ def import_transcript(home, file, meeting, title=None, held_at=None, by=None, en
         refuse("exists", str(exc), actor=a.get("id"))
     return dict(meeting=meeting, journal=str(journal), head=head, heard_lines=len(heard), transcript_lines=count,
                 transcript_sha256=sha, handed_by=handed_by, delegation=delegation, wrap_event=event["id"],
-                resumed=resumed, already_done=bool(resumed and wrapped))
+                resumed=resumed, already_done=bool(resumed and wrapped),
+                **({"format": fmt} if fmt != transcripts.TXT else {}))

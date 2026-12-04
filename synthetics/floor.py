@@ -422,8 +422,8 @@ def add_parsers(sub):
     import_parser = floor_sub.add_parser("import", help="#172 cheap tier: hand this home a meeting transcript after "
                                                          "the meeting (closed journal + one wrap event; owner, or a "
                                                          "session holding meeting.import; never its own home)")
-    import_parser.add_argument("--file", required=True, help="plain UTF-8 transcript (read only; at most 512 KiB, "
-                                                              "20,000 non-empty lines)")
+    import_parser.add_argument("--file", required=True, help="UTF-8 transcript: plain text, or .vtt/.srt captions "
+                                                              "(read only; at most 512 KiB, 20,000 non-empty lines)")
     import_parser.add_argument("--meeting", required=True, help="new meeting ID (letters, digits, _.:-)")
     import_parser.add_argument("--title", help="optional title")
     import_parser.add_argument("--held-at", dest="held_at", help="when it was held, as given (unverified)")

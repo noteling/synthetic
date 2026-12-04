@@ -41,7 +41,9 @@ FIELDS = frozenset({"seq", "t", "text", "played", "cut_at", "id", "rev", "cid", 
                     "work_id", "due", "goal_sha256", "started_by", "commitments", "purpose",
                     # #172 Floor import: the `begin` line of an imported transcript (floorimport.py)
                     "source", "transcript_sha256", "transcript_bytes", "transcript_lines", "title", "held_at",
-                    "handed_by", "by"})
+                    "handed_by", "by",
+                    # #172 slice 2: the caption format of an imported .vtt/.srt (absent for plain text)
+                    "format"})
 
 
 class JournalError(ValueError):
