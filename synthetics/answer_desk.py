@@ -58,6 +58,10 @@ EID = re.compile(r"^event-[0-9a-f]{32}$")
 NONCE = re.compile(r"^[0-9a-f]{32}$")
 SLUG = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 KINDS = ("answer", "context")
+# #181 s2: the two buttons of an approval question. The desk sends the record's exact approving reply or "no"; the
+# human's typing never becomes the reply, and the store decides exactly as for a typed one (docs/countersign.md).
+APPROVAL_KINDS = ("approve", "decline")
+DECLINE_TEXT = "no"
 JOURNAL_DAYS = 7
 JOURNAL_MAX = 200
 CONTRACT_TIMEOUT = 60
@@ -435,6 +439,23 @@ def answer_form(slug, qid, cookie, nonce=None, text="", kinds=KINDS):
                                        E(text), buttons)
 
 
+APPROVAL_BUTTONS = {
+    "approve": ("Approve", "Allows this one action. The employee can act for a short time after this."),
+    "decline": ("Decline", "Refuses it. The employee is told at once."),
+}
+
+
+def approval_form(slug, qid, cookie, nonce=None):
+    """#181 s2: Approve / Decline for an approval question. No text field: the reply comes from the record. A
+    re-rendered form keeps its nonce, so pressing again can't count twice or switch the decision."""
+    nonce = nonce or secrets.token_hex(16)
+    buttons = "".join("<p><button name='kind' value='%s'>%s</button> <span class='muted'>%s</span></p>"
+                      % (kind, E(APPROVAL_BUTTONS[kind][0]), E(APPROVAL_BUTTONS[kind][1])) for kind in APPROVAL_KINDS)
+    return ("<form method='post' action='/a/%s/%s'><input type='hidden' name='nonce' value='%s'>"
+            "<input type='hidden' name='csrf' value='%s'>%s</form>") % (quote(slug), quote(qid), nonce,
+                                                                     csrf(cookie, qid, nonce), buttons)
+
+
 def context_rows(root, slug, question):
     """P2 §1: only what status.json already exports (Lookout shows it) plus the desk's own journal. Never thread
     messages, other questions' bodies, work notes or memories."""
@@ -472,6 +493,17 @@ def context_rows(root, slug, question):
 
 def question_page(root, slug, question, cookie):
     rows = "".join("<li>%s</li>" % E(text) for text in context_rows(root, slug, question))
+    approval = question.get("approval")
+    if isinstance(approval, dict):
+        return page("Approve or decline: %s" % slug, (
+            "<p class='muted'>Asked %s</p><ul class='muted'>%s</ul><p><b>%s</b></p><p class='muted'>Answer by "
+            "%s. Approve or Decline is final; the first answer anywhere counts. These buttons work only on this "
+            "Mac (the desk is local); elsewhere, reply to the message.</p>%s<pre>%s</pre><h2>Ask back instead"
+            "</h2><p class='muted'>Your text goes to the employee as context; the request stays open.</p>%s") % (
+                E(str(question.get("created_at") or "")), rows, E(str(approval.get("action") or "")),
+                E(str(approval.get("answer_by") or "")), approval_form(slug, question["question_id"], cookie),
+                E(question.get("body") or ""), answer_form(slug, question["question_id"], cookie,
+                                                          kinds=("context",))))
     return page("Answer %s" % slug, (
         "<p class='muted'>Asked %s</p><ul class='muted'>%s</ul><pre>%s</pre>%s") % (
             E(str(question.get("created_at") or "")), rows, E(question.get("body") or ""),
@@ -697,6 +729,8 @@ def make_handler(root, key_file):
             if not NONCE.match(nonce) or not hmac.compare_digest(csrf(cookie, qid, nonce), fields.get("csrf") or ""):
                 raise Refused(403, "Bad form token.")
             kind = fields.get("kind") or "answer"
+            if kind in APPROVAL_KINDS:
+                return self._post_approval(cookie, slug, qid, nonce, kind)
             if kind not in KINDS:
                 raise Refused(400, "Unknown button.")
             answer = (fields.get("answer") or "").strip()
@@ -746,6 +780,9 @@ def make_handler(root, key_file):
                                                               kinds=(kind,))))
                     if not (isinstance(found, str) and EID.match(found)):
                         raise Refused(409, "That question is not open for you any more.")
+                elif kind == "answer" and isinstance(question.get("approval"), dict):
+                    raise Refused(409, "This is an approval request: use Approve or Decline, or send your text as "
+                                  "context.")
                 else:
                     # C1: the sender is the question's recipient as the contract returned it (the home's
                     # default_human). The journal keeps it so the same form sent again is the same line (P2 §3).
@@ -778,6 +815,55 @@ def make_handler(root, key_file):
                 "<p>Not confirmed (%s). Your text is kept below. Send again: the same form can't be counted "
                 "twice.</p>%s") % (E(code), answer_form(slug, qid, cookie, nonce=nonce, text=answer,
                                                          kinds=(kind,)))))
+
+        def _post_approval(self, cookie, slug, qid, nonce, kind):
+            """#181 s2: Approve / Decline. The reply text is the record's approve_text (from `channel question`
+            now) or "no", sent as the correlated answer. A form already on record is never sent again: it goes to
+            its status page, so it can't switch (approve then decline) or carry a text the record no longer has."""
+            def again(code_text, status=503):
+                return self._send(status, page("Not confirmed", "<p>%s</p>%s" % (
+                    E(code_text), approval_form(slug, qid, cookie, nonce=nonce))))
+            home = home_of(root, slug)
+            if not home:
+                raise Refused(409, "That question is not open for you any more.")
+            entry = journal_find(root, slug, qid, nonce)
+            if entry is not None and entry.get("kind") != kind:
+                raise Refused(409, "This form was already sent as %s; that answer stands." % entry.get("kind"))
+            if entry is not None:
+                found = entry.get("event_id") or lookup(home, key_file, qid, nonce)
+                if found == "no_response":
+                    return again("The desk could not check whether this was received (no response). Press "
+                                 "again: it can't count twice.")
+                if isinstance(found, str) and EID.match(found):
+                    if not entry.get("event_id"):
+                        journal_settle(root, slug, qid, nonce, "accepted", event_id=found)
+                    return self._redirect("/s/%s/%s" % (quote(slug), quote(found)))
+            question = contract(home, key_file, "question", "--id", qid)
+            if (question.get("error") or {}).get("code") == "no_response":
+                return again("The desk could not check the request (no response). Nothing was sent.")
+            if not question or question.get("error"):
+                raise Refused(409, "That question is not open for you any more.")
+            approval = question.get("approval")
+            if not isinstance(approval, dict) or not approval.get("approve_text"):
+                raise Refused(409, "This question is not an approval request waiting for an answer. Nothing was "
+                              "sent.")
+            if entry is None:
+                entry = journal_claim(root, slug, qid, nonce, kind, question["to"], question.get("thread"),
+                                      question.get("work_ids"))
+            body = approval["approve_text"] if kind == "approve" else DECLINE_TEXT
+            line = dict(v=1, kind="message", external_id=external_id(qid, nonce), sender=entry["sender"],
+                        body=body, source=SOURCE, thread=entry.get("thread"), question_id=qid)
+            row = contract(home, key_file, "inbound", lines=[line])
+            if row.get("result") in ("accepted", "duplicate") and EID.match(str(row.get("event_id") or "")):
+                journal_settle(root, slug, qid, nonce, "accepted", event_id=row["event_id"])
+                return self._redirect("/s/%s/%s" % (quote(slug), quote(row["event_id"])))
+            code = (row.get("error") or {}).get("code") or "rejected"
+            if code in FINAL_CODES:
+                if entry.get("state") == "pending":
+                    journal_settle(root, slug, qid, nonce, "refused", error_code=code)
+                return self._send(409, page("Not recorded", "<p>The request was answered elsewhere first, so "
+                                            "this was not recorded.</p><p><a href='/'>All questions</a></p>"))
+            return again("Not confirmed (%s). Press again: it can't count twice." % code)
 
         def _guard(self, fn, *args):
             try:

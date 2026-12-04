@@ -2977,10 +2977,13 @@ class Store:
                         dict(channel=channel["id"], result="returned" if visible else "refused"))
         if not visible:
             raise ChannelError("unknown_message", self.QUESTION_HIDDEN)
+        from . import countersign
         return dict(v=1, question_id=question["id"], to=question["to"], body=question["body"],
                     work_ids=list(question.get("work_ids") or ([question["work_id"]] if question.get("work_id")
                                                                 else [])),
-                    created_at=question["created_at"], thread=question.get("thread"), error=None)
+                    created_at=question["created_at"], thread=question.get("thread"),
+                    # #181 s2: an approval still waiting for its answer; the desk shows Approve/Decline for it.
+                    approval=countersign.desk_view(self, question), error=None)
 
     def event_auth_backfill(self, event_id, credential, basis):
         """Operator/adapter only: stamp a legacy event whose delivery the channel's own

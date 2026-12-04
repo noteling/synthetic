@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from . import capture, roster
+from . import capture, countersign, roster
 
 VERSION = 1
 SUMMARY_CHARS = 60  # Q5: first line of my own question, at most 60 characters
@@ -132,7 +132,9 @@ def build(store, person=None, now=None):
                           link_auth=(link.get("link_auth") or {}).get("channel")) for link in question.get("relays") or []],
             hop=store.hop_label(question), hop_since=question.get("hop_since"),
             # Docket links (additive): the onward question the hop went via, so Lookout can link it.
-            hop_via=question.get("hop_via")))
+            hop_via=question.get("hop_via"),
+            # #181 s2 (additive): an approval ask still waiting, so Lookout can show it as one.
+            approval=countersign.docket_view(store, question)))
     items.sort(key=lambda item: (item["asked_at"] or "", item["question_id"]))
     return dict(v=VERSION, person=pid, addresses=names, home=store.identity()["id"],
                 generated_at=now.strftime("%Y-%m-%dT%H:%M:%SZ"), count=len(items), items=items,
