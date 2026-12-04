@@ -40,9 +40,13 @@ from the human through a registered channel key the session doesn't hold.
 5. The **engine** asks the home's `default_human` (humans.json) one tracked question in a fixed form, naming the
    employee, the kind of control (always the kind word, e.g. "button", even when the employee asked with
    `AXButton`) and name asked, the site's host, the why, the reply that allows it (`yes <name>`), and the
-   windows. The question is marked `click_id`. An employee's own `question_ask` never creates one.
+   windows. The question is marked `click_id` and `approval_id`: since #181 the request is a Countersign
+   approval (docs/countersign.md), decided once when the answer arrives. An employee's own `question_ask` never
+   creates one.
 
-`screen_click {request}` reads the answer from records only and fires only when **all** of these hold:
+`screen_click {request}` reads the decided approval and fires only when **all** of these hold (Countersign
+applies the first three when the correlated answer is recorded, from records only, and never changes the decision
+afterwards):
 
 - The request's own question has status `answered` through a **correlated** reply: the answer event's `reply_to`
   is that question (Telegram reply or the answer desk). `question_resolve` and `question_close` with an `event_id`
@@ -55,9 +59,11 @@ from the human through a registered channel key the session doesn't hold.
   cart!`), but every punctuation mark or symbol **in the name** must be typed, in order (`yes C` doesn't approve
   `C++`; curly and straight quotes count as the same). Anything else (`no`, a bare `yes`, another name)
   **declines, finally**. A new click needs a new request.
-- **Limits:** the answer came within **30 minutes** of the ask, and the fire starts within **10 minutes** of the
-  answer. Most asks made while the human is away will therefore expire; v1 is meant for a human who is at the
-  screen.
+- **Limits:** the answer came within **4 hours** of the ask (#181 ruling b; was 30 minutes), and the fire starts
+  within **10 minutes** of the answer. The fire still re-checks the page and the front app, so a late answer can't
+  press a changed page.
+- The arguments that will run hash to the approval's `args_digest`; otherwise the request ends `refused` with
+  reason `args_changed` and nothing is launched.
 - Compare-and-set `asked → firing` inside one write transaction. Exactly one caller gets past it. Then Noteling
   `--click NAME --fire --json --token T --expect PAGE,HIT --named-approval NAME --require-front` presses at most
   once: it refuses when the page or control changed (`page_changed`) or the browser isn't frontmost (`not_front`).
@@ -69,10 +75,10 @@ from the human through a registered channel key the session doesn't hold.
 
 | state | meaning |
 |---|---|
-| `refused` | checked and refused before any question (reason says why) |
+| `refused` | checked and refused before any question (reason says why; `no_human` when the home has no default human or it isn't configured as a human sender), or at the fire when the arguments changed (`args_changed`) |
 | `asked` | the question is out; `screen_click` says `waiting` until it is answered |
-| `declined` | answered with anything but `yes <name>` (`declined`), or the answer doesn't count (`not_approved`) |
-| `expired` | outside the 30/10-minute windows. If its question is still open, it is withdrawn in the same transaction, so it leaves the human's Docket. An abandoned request (never fired) is settled the same way before the next request and at the start of every session. A work the withdrawal leaves with no linked question gets `wake_at` = now, so the next clock tick makes it ready for a re-check (never an answer wake), and `screen_click` lists it in `work_unlinked`. An asked request that can never be approved for another reason (its question is gone) is settled once both windows have passed. A clicks row that can't be read is skipped and counted (audit `click.expire_skipped`); if settling fails at session start, the session still runs and the engine writes `click.expire_failed` {error class} |
+| `declined` | answered with anything but `yes <name>` (`declined`), or the answer doesn't count (`not_approved`). The approval record (and its `countersign` event) says which: a clear `no`/`decline`/`deny` is `declined`, any other reply `not_an_answer`, and a withdrawn question `withdrawn` |
+| `expired` | outside the 4-hour/10-minute windows. The clock tick settles it (Countersign `expired` or `lapsed`): an open question is withdrawn in the same transaction, so it leaves the human's Docket and its undelivered message is cancelled (#182), and a `countersign` event wakes the linked work at once, even while it waits on other questions (`woken_by_countersign` keeps the prior wait). An abandoned request is also settled before the next request and at the start of every session. A request whose approval is already decided (its question is gone or withdrawn) is settled at once. Requests asked before #181 (no `approval_id`) keep the older rules. A clicks row that can't be read is skipped and counted (audit `click.expire_skipped`); if settling fails at session start, the session still runs and the engine writes `click.expire_failed` {error class} |
 | `firing` | the one fire is in progress |
 | `done` | pressed (`result.pressed`, `result.changed` as Noteling saw it) |
 | `failed` | Noteling refused or couldn't start, or the stored role is no longer accepted (`bad_role`); nothing was pressed (`page_changed`, `not_front`, `busy`, ...) |

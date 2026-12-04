@@ -65,6 +65,7 @@ Review evidence for each milestone lives outside source control, under
 | RW-1 | Glance (Noteling screen read) | `glance.md` | `test_glance.py` | Not yet: live P3 waits on a sitting with Noteling 0.10.5 |
 | P100 | Spyglass (`page_read`, headless page read) | `spyglass.md` | `test_spyglass.py` | Not yet: live demo kit (Codex) |
 | Click P1 | One approved, named click (engine slice) | `click.md` | `test_click.py` | Not yet: needs Noteling `--click` (P2) and a live sitting (P3) |
+| #181 s1 | Countersign: guarded actions wait for human approval, decided once; every outcome wakes the work | `countersign.md` | `test_countersign.py` | Not yet: the first live click (click-live) exercises it |
 
 SG-01 to SG-09 are the standing gaps in `openclaw-gap-review.md`, not milestones; MG-xx are
 manager-loop gaps. GitHub issue fixes carry their own modules (`test_issue<N>_*.py`).

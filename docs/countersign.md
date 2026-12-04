@@ -1,0 +1,87 @@
+# Countersign: guarded actions wait for human approval (#181)
+
+A guarded action (v1: a click, docs/click.md) happens only after the home's human countersigns that one action.
+Countersign is the general form of the click's request → answer → act flow. It doesn't add a new authority: it
+adds one record per request, a decision written once, an event for every outcome, and (in later slices) cheaper
+ways to give the same authenticated answer. Module `synthetics/countersign.py`.
+
+## The record
+
+Store table `approvals`, written only by engine code (no model tool writes it):
+
+| field | meaning |
+|---|---|
+| `id` | `approval-<32 hex>` |
+| `kind` | the guarded kind; v1 `click` only. A new kind is its own reviewed change |
+| `subject_id` | the kind's own record (`click-…`) |
+| `action` | the one line the human reads, built from checked values (`press the button "Add to cart" on shop.example`) |
+| `args_digest` | sha256 of the canonical JSON of the exact arguments the act will run. The act re-computes it and refuses on a mismatch (`args_changed`) |
+| `approver` | the home's `default_human` at ask time |
+| `work_id`, `question_id` | the work it blocks (optional) and the engine-made question (mark `approval_id`) |
+| `asked_at`, `answer_by`, `use_by` | `answer_by` = ask + answer window; `use_by` = decision + use window (set on approval) |
+| `state`, `reason` | `asked` → `approved` / `declined` / `expired` → `used` or `lapsed` |
+| `decided_at`, `decided_by_event`, `event_id` | the answer event that decided it (`clock` for a timeout), and the `countersign` event |
+
+Windows: a click has **4 hours** to answer and **10 minutes** from approval to fire (the fire re-checks the page and
+the front app). Future kinds default to 24 hours and 30 minutes.
+
+## Decided once
+
+The decision is written when it can first be made, and never changed afterwards:
+
+- **A correlated answer arrives** (the human's reply to that question, Telegram reply or the answer desk). The same
+  rules as before apply (C1: the event's `reply_to` is the question; C2: `auth` set, sender is the approver and the
+  default human, role `human`; operator and secretary channels never count). Then the kind's text rule: a click
+  needs `yes <name>`.
+  - An approving reply → `approved`.
+  - A clear no (trimmed, case-insensitive `no`, `decline` or `deny`) → `declined`, reason `declined`.
+  - Any other correlated reply → `declined`, reason `not_an_answer` ("Can you do it yourself? I am afk"). It is
+    final too, but the employee can tell "the human is away" from "no" and decide whether to ask again later.
+  - A reply that doesn't count (C1/C2) → `declined`, reason `not_approved`.
+- **The question leaves `open` without such an answer** (withdrawn → `declined`/`withdrawn`; any record that says
+  answered without a correlated answer → `not_approved`).
+- **Nobody answers by `answer_by`** → `expired`: the clock tick (`due_events`) withdraws the question in the same
+  transaction, which cancels its undelivered outbox message (#182), so a late ask never reaches the human.
+- **An approval isn't used by `use_by`** → `lapsed`.
+
+Two answers racing can't both decide: only the first reply answers the open question, and a record that is no
+longer `asked` is never decided again.
+
+## Waking
+
+Every decision (`approved`, `declined`, `expired`, `lapsed`) writes one private event, kind `countersign`, sender
+`runtime`, with a fixed-template body and no human text:
+
+    approval-… for click-…: approved | declined | declined (not_an_answer) | expired | lapsed
+
+Like `job_exit`, it wakes the linked work even while that work waits on other questions; `woken_by_countersign`
+keeps the prior wait (`prior_waiting_for`, `prior_wake_at`, `prior_waiting_question_ids`) for a cheap re-wait. The
+other questions stay open. `used` is recorded but not announced: the act's own result says what happened.
+
+## Authority: who approves, and no self-yes
+
+- v1: only the home's `default_human`, and only if that ID is configured as a human sender in humans.json (not an
+  operator). Otherwise the ask is refused with a clear error, and no record or question is made.
+- The employee can't approve its own request. Approval needs an inbound, correlated, key-authenticated event from
+  that human. `question_resolve` and `question_close(event_id)` refuse any question with an `approval_id`; no model
+  tool writes `approvals`; `question_ask` can't set `approval_id`; the employee's own messages are outbound and
+  never answer a question.
+- Honest limit (as docs/click.md): every home runs as one OS user. The boundary is the channel key not being in the
+  session, not the filesystem.
+
+## The snapshot
+
+`approvals` lists open requests (`asked` or `approved`) with `id`, `kind`, `action`, `state` and `answer_by` only.
+No arguments, tokens or digests. It is left out when there are none.
+
+## Answering from the answer desk (later slice)
+
+The planned Approve/Decline buttons are on the answer desk, which is a local page: they help only at the Mac where
+the desk runs. They are not a phone one-tap. From a phone, the human replies on Telegram with `yes <name>` (v1
+keeps the named form for clicks) or `no`.
+
+## Out of v1
+
+Harness permission prompts, `authority.owner_only` paths, outbound message holds (#14), purchase/send kinds
+(`DENY_WORDS` stay refused whatever the answer), Telegram inline buttons, editing arguments at approval time (a
+changed action is a new request), per-kind approvers and two-person approval.
