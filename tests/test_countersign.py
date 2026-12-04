@@ -58,7 +58,10 @@ class DecideTests(CountersignBase):
         [signed] = self.events()
         self.assertEqual((signed["sender"], signed["work_id"]), ("runtime", work["id"]))
         self.assertEqual(signed["body"], "%s for %s: approved" % (approval["id"], asked["request"]))
-        self.assertEqual(self.store._get("works", work["id"])["status"], "ready")
+        woke = self.store._get("works", work["id"])
+        self.assertEqual(woke["status"], "ready")
+        self.assertEqual(woke["woken_by_answer"]["question"], asked["question_id"])   # the answer woke it first
+        self.assertNotIn("woken_by_countersign", woke)                             # and only once
         self.assertEqual(self.fire(asked["request"])["state"], "done")
         self.assertEqual(self.approval(asked["request"])["state"], "used")
         self.assertEqual(len(self.events()), 1)               # used is recorded, not announced

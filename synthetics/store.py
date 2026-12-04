@@ -3020,9 +3020,6 @@ class Store:
                                   "answered by proxy: %s" % extra.get("close_reason"))
         question["outbox"] = self._cancel_question_message(question, why, answered_at)  # #182 flag (a)
         self._save("questions", question, action)
-        if question.get("approval_id") and status == "answered":
-            from . import countersign
-            countersign.on_answer(self, question, event)  # #181: decided once, at answer time
         self._queue_hops(question, "answered-pending-relay", answered_at)  # Docket P1b: tell each original asker
         for work, linked in waiting:
             if question["id"] in linked and self._is_routine(work):
@@ -3045,10 +3042,16 @@ class Store:
                 work["waiting_question_id"] = linked[-1] if linked else None
                 work["waiting_question_ids"] = linked
                 self._save("works", work, "work.question_link_recovered")
+        if question.get("approval_id") and status == "answered":
+            # #181: decided once, at answer time; after the answer wake above, so a work woken by the answer is
+            # not woken twice (its countersign event still records the decision).
+            from . import countersign
+            countersign.on_answer(self, question, event)
 
     CLICK_ONLY_CORRELATED = ("%s is an approval question (Countersign, e.g. a click approval question): only the "
-                             "human's own reply to it (correlated by its question ID) can answer it, so it can't be resolved or closed with another "
-                             "message. Withdraw it with question_close and no event_id if it is obsolete.")
+                             "human's own reply to it (correlated by its question ID) can answer it, so it can't be "
+                             "resolved or closed with another message. Withdraw it with question_close and no "
+                             "event_id if it is obsolete.")
 
     def question_resolve(self, question_id, event_id):
         """The asker records that an already received message answers its open question.
