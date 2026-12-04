@@ -26,7 +26,9 @@ them through a closed allowlist:
 | everything else (`memory.*`, `event.*`, `outbox.*`, `authority.*`, …) | nothing; the cursor still moves past it | |
 
 Plus `employee.seen` (name, role) at most once per 15 minutes per home, id
-`<employee>:seen:<UTC minute>`.
+`<employee>:seen:<UTC minute>`. Name and role come from the company roster
+(the official profile) when it has a non-retired entry for the employee, each
+field falling back on its own to the home's identity row, which can be stale.
 
 ## Contract 2 (Now v2)
 
