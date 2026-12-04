@@ -266,6 +266,35 @@ def settle(store, now):
     return count
 
 
+def approve_text(store, record):
+    """The exact reply that approves this record (s2 desk button), or None when the kind has none."""
+    if record.get("kind") == "click":
+        name = (store._find("clicks", record.get("subject_id") or "") or {}).get("name")
+        return "yes " + name if name else None
+    return None
+
+
+def docket_view(store, question):
+    """s2: what Lookout shows for an approval ask: kind, the action line and answer_by (F4: no args or digests).
+    None unless the question is an approval question whose record still waits for an answer."""
+    record = get(store, (question or {}).get("approval_id"))
+    if not record or record.get("state") != "asked":
+        return None
+    return dict(kind=record["kind"], action=record["action"], answer_by=record["answer_by"])
+
+
+def desk_view(store, question):
+    """s2: docket_view plus the record ID and the exact approving reply, for the keyed answer desk only
+    (``channel question``). The desk sends approve_text or ``no``, never the human's typing, so the C1/C2 checks
+    and the kind's text rule decide exactly as for a typed reply. None when there is no approving text."""
+    view = docket_view(store, question)
+    text = approve_text(store, get(store, question.get("approval_id"))) if view else None
+    if not text:
+        return None
+    return dict(id=question["approval_id"], kind=view["kind"], action=view["action"], answer_by=view["answer_by"],
+                approve_text=text)
+
+
 def line(store, limit=10):
     """Snapshot `approvals` (F4): open requests only, kind, action, state and answer_by. No args, tokens or digests."""
     rows = [r for r in store._all(TABLE) if r.get("state") in STATES_OPEN]

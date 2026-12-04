@@ -16,6 +16,8 @@ pages need no JavaScript, and a Content-Security-Policy forbids scripts.
 Lookout never takes answers. `web --desk-port PORT` names a running answer desk
 (docs/answer-desk.md, a separate keyed process); then each Needs-you line on `/` also links
 "Answer here" to `http://127.0.0.1:PORT/q/<home>/<question>`. Without it no link is rendered.
+An approval ask (#181 Countersign, Docket `approval`) reads "asks you to approve: <action>" with its answer-by
+time, and its link reads "Approve or decline here" (docs/countersign.md).
 
 ## Pages
 

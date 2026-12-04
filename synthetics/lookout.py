@@ -536,7 +536,11 @@ def _home_block(member, people, authors, now):
                 # Docket links: the question links to its open-question anchor in this block, and "now" shows
                 # the hop with the onward question it went via and the carried questions, linked like G3.
                 out.append("<tr><td>%s %s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>" % (
-                    _qlink(item.get("question_id")), _v(item.get("summary")), _rel(item.get("asked_at"), now),
+                    _qlink(item.get("question_id")),
+                    # #181 s2: an approval ask says so, with its answer-by time.
+                    ("<b>approval</b>, answer by %s: " % _rel(item["approval"].get("answer_by"), now)
+                     if isinstance(item.get("approval"), dict) else "") + _v(item.get("summary")),
+                    _rel(item.get("asked_at"), now),
                     _v(item.get("ack")),
                     "; ".join(_relay_parts(people, item)),
                     E("; ".join(w.get("title") or w.get("id") for w in item.get("works") or []))))
@@ -1085,12 +1089,13 @@ def problems(members, agents):
     return out
 
 
-def _desk_link(desk, member, item):
+def _desk_link(desk, member, item, label="Answer here"):
     """#25 D3: an "answer here" link to the separate answer desk, only when one is configured."""
     qid = str(item.get("question_id") or "")
     if not desk or not re.match(r"^question-[0-9a-f]{32}$", qid):
         return ""
-    return " <a href='http://%s:%d/q/%s/%s'>Answer here</a>." % (BIND, int(desk), quote(member["slug"]), quote(qid))
+    return " <a href='http://%s:%d/q/%s/%s'>%s</a>." % (BIND, int(desk), quote(member["slug"]), quote(qid),
+                                                       E(label))
 
 
 def overview_page(root, agents=None, now=None, desk=None):
@@ -1118,6 +1123,17 @@ def overview_page(root, agents=None, now=None, desk=None):
         rows = []
         for m, item in asks:
             holds = [w.get("title") for w in item.get("works") or [] if isinstance(w, dict) and w.get("title")]
+            approval = item.get("approval")
+            if isinstance(approval, dict):
+                # #181 s2: an approval ask is shown as one: the action, the answer-by time, and the desk link
+                # says what its buttons do. The question ID stays in the title like any other ask.
+                rows.append("<li><b>%s</b> asks you to approve: <span title='%s'>%s</span> — asked %s, answer by "
+                            "%s%s. <span class='muted'>How to answer: %s.</span>%s</li>" % (
+                                E(m["name"]), E(str(item.get("question_id") or "")), _v(approval.get("action")),
+                                _rel(item.get("asked_at"), now), _rel(approval.get("answer_by"), now),
+                                " — holds up: " + E("; ".join(holds)) if holds else "", E(_how_to_answer(item)),
+                                _desk_link(desk, m, item, "Approve or decline here")))
+                continue
             rows.append("<li><b>%s</b> asks: <span title='%s'>%s</span> — asked %s%s. <span class='muted'>"
                         "How to answer: %s.</span>%s</li>" % (
                             E(m["name"]), E(str(item.get("question_id") or "")), _v(item.get("summary")),

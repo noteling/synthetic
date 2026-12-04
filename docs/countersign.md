@@ -74,11 +74,27 @@ other questions stay open. `used` is recorded but not announced: the act's own r
 `approvals` lists open requests (`asked` or `approved`) with `id`, `kind`, `action`, `state` and `answer_by` only.
 No arguments, tokens or digests. It is left out when there are none.
 
-## Answering from the answer desk (later slice)
+## Answering from the answer desk (s2)
 
-The planned Approve/Decline buttons are on the answer desk, which is a local page: they help only at the Mac where
-the desk runs. They are not a phone one-tap. From a phone, the human replies on Telegram with `yes <name>` (v1
-keeps the named form for clicks) or `no`.
+`channel question` (the desk's keyed read) carries `approval` for an approval question whose record is still
+`asked`: `id`, `kind`, `action`, `answer_by` and `approve_text`, the exact reply that approves it (`yes <name>` for
+a click). Any other question has `approval: null`. The desk page for it shows the action, the answer-by time and two
+buttons, **Approve** and **Decline**, plus a context box ("ask back", the question stays open). It has no "send as
+the answer" box, so typed text can't decline by accident; the desk refuses a typed answer to an approval question.
+
+Approve sends `approve_text` and Decline sends `no`, read from `channel question` at the press, as the correlated
+answer (`question_id`, `source` `lookout:desk`, sender the question's `to`). The form's own fields never become
+the reply. Countersign then decides exactly as for a typed reply: C1/C2 and the kind's text rule are unchanged, and
+the desk decides nothing. A form already on record (same nonce) is never sent again: pressing it again goes to its
+status page, and pressing the other button on it is refused, so an answer can't be switched.
+
+**The buttons help only at the Mac where the desk runs (F3).** The desk is a local page on `127.0.0.1`; it is not
+a phone one-tap. From a phone, the human replies on Telegram with `yes <name>` (v1 keeps the named form for clicks,
+ruling c) or `no`.
+
+Lookout shows an approval ask as one: the Docket item carries `approval` (`kind`, `action`, `answer_by`; no
+arguments or digests, F4), Needs-you reads "asks you to approve: <action> … answer by …" with an "Approve or
+decline here" desk link, and the employee page's Docket table marks it **approval**.
 
 ## Out of v1
 
