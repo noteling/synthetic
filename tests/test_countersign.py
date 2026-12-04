@@ -173,6 +173,19 @@ class DecideTests(CountersignBase):
             countersign.decide(self.store, record)
         self.assertEqual(len(self.events()), 1)
 
+    def test_t8_the_one_write_point_never_redecides(self):
+        # Defence in depth at the only place a decision is written: a decided record keeps its first decision.
+        from synthetics import countersign
+        asked = self.ask()
+        event = self.answer(asked["question_id"])
+        for state in ("approved", "declined", "expired"):
+            with self.subTest(state=state):
+                with self.store._tx():
+                    countersign._decide(self.store, self.approval(asked["request"]), state, "x", "late", timestamp())
+                approval = self.approval(asked["request"])
+                self.assertEqual((approval["state"], approval["decided_by_event"]), ("approved", event["id"]))
+        self.assertEqual(len(self.events()), 1)
+
     def test_withdrawn_question_declines_withdrawn_and_frees_the_slot(self):
         asked = self.ask()
         self.server.call("question_close", {"question_id": asked["question_id"], "reason": "not needed"})

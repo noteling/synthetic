@@ -7,7 +7,7 @@ from unittest import mock
 
 from synthetics import click
 from synthetics.engine import Engine
-from synthetics.store import Store, timestamp
+from synthetics.store import Store
 
 from tests.test_click import ClickBase, prepared
 
