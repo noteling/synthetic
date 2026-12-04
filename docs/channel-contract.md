@@ -330,6 +330,10 @@ pending | uncertain | failed | expired claim → (operator drop) failed, never s
   unrouted, and its recipient's reply is refused as the answer. The routed ID is
   part of the recorded decision: repeating the same outcome, receipt and
   `--routed-to` is `duplicate`; a repeat that adds or changes it is refused.
+  If the question was already reconciled `delivered` without `--routed-to`,
+  the operator's way out is `synthetics --home HOME question-routed ID --to-id
+  EMPLOYEE_ID --by WHO`, the same stamp (audited `question.routed`), made after
+  checking which employee received it.
 - **Never send (#140).** When the operator has verified a message was not
   delivered and it must not be sent (a stale "worker stopped" notice, say), the
   operator runs `synthetics home drop ID --reason R [--by WHO]`. Every channel
@@ -418,7 +422,21 @@ file. `doctor --relay-routes FILE [--relay-channel fieldpost]` compares the two
 for this home: `route_without_relay` (the channel routes an address the relay
 never carries from this home, so messages stay pending) and
 `relay_without_channel_route` (the relay carries it but the channel would
-answer `not_routed`). Every doctor run also warns `outbox_stuck` for this
+answer `not_routed`). Relay R5 (#194): each (sender, recipient) pair is carried by
+exactly one channel. Same-host pairs stay with Fieldpost; remote pairs go to the
+channel record named by `--remote-channel` (default `relay`, the relay-client).
+Delivery state is kept per channel, so an address that both records route can
+be claimed and delivered twice. With `--relay-routes`, doctor resolves both
+records' routes through the file's aliases and reports
+`route_double_carried` (error: both records route it and the file carries this
+home to it, so both would deliver), `route_on_both_channels` (warning: both
+records route it but only the remote channel carries it today; no
+`route_without_relay` for it) and `remote_route_is_local` (warning: the remote
+channel routes a recipient the file carries on this host while the local record
+does not; it replaces `relay_without_channel_route` for it). A pair routed by
+neither is still `route_without_relay`, `relay_without_channel_route` or
+`outbox_unroutable`. A home without the remote channel record gets no new
+finding. Every doctor run also warns `outbox_stuck` for this
 home's messages still pending or uncertain after 10 minutes (younger than 48
 hours), and `outbox_unroutable` when no channel routes their address (at any
 age, #157). It warns `outbox_stalled` when a routed channel has not picked a

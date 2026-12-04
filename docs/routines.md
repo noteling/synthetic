@@ -189,7 +189,7 @@ Every step below runs in an owner shell (no `SYNTHETICS_SESSION_RUN`); see the t
    ID) in the session's home; anything else is refused `own_home_only` with an `authority.refused` row and
    prints nothing of H. A retracted delegation, or a session whose run has ended, covers nothing. In a
    session the flags that read host paths or host state outside the target home are own-home only, even
-   when delegated: `--key-file`, `--collector-plist`, `--compare-legacy`, `--relay-routes` / `--relay-channel`,
+   when delegated: `--key-file`, `--collector-plist`, `--compare-legacy`, `--relay-routes` / `--relay-channel` / `--remote-channel`,
    `--collector-dir` and `--label`. So the quarantine notice's doctor hint (`routine_quarantined`) means the
    owner, the employee on its own home, or a manager holding a delegation that covers that home.
    What doctor shows (metadata, never message, memory, view or event bodies): identity ID and name, schema

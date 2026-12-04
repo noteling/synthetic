@@ -172,12 +172,16 @@ def _parse_time(text):
         return None
 
 
-def relay_cross_check(home, identity_id, channels, relay_file, relay_channel="fieldpost"):
+def relay_cross_check(home, identity_id, channels, relay_file, relay_channel="fieldpost", remote_channel="relay"):
     """M27 (ii): compare one channel record's routes with the relay's route file.
 
     A channel route the relay cannot carry leaves messages pending with no signal to the sender
     (question-7ca95827, 11-18); a relay route the channel record lacks makes the relay's
-    delivery_record fail not_routed. Returns (summary, findings)."""
+    delivery_record fail not_routed.
+
+    Relay R5 (#194): each pair is carried by exactly one channel. Same-host pairs stay with the local
+    channel (`relay_channel`, Fieldpost), remote pairs go to `remote_channel` (relay-client). Delivery state
+    is kept per channel, so an address both records route can be delivered twice. Returns (summary, findings)."""
     data = json.loads(Path(relay_file).expanduser().read_text(encoding="utf-8"))
     aliases = data.get("aliases") or {}
     home_text = str(Path(home).resolve())
@@ -186,14 +190,25 @@ def relay_cross_check(home, identity_id, channels, relay_file, relay_channel="fi
                 or (r.get("sender_home") and str(Path(r["sender_home"]).expanduser().resolve()) == home_text)}
     findings = []
     channel = next((c for c in channels if c.get("id") == relay_channel), None)
+    remote = next((c for c in channels if c.get("id") == remote_channel), None) if remote_channel != relay_channel \
+        else None
+    remote_routes = list(remote.get("routes") or []) if remote is not None else []
+    remote_targets = {aliases.get(route, route) for route in remote_routes} - {identity_id}
     if channel is None:
         findings.append(("info", "relay_channel_unregistered", "No channel record %s in this home." % relay_channel))
-        return {"channel": relay_channel, "relay_recipients": sorted(outgoing)}, findings
+        return {"channel": relay_channel, "relay_recipients": sorted(outgoing),
+                "remote_channel": remote_channel if remote is not None else None,
+                "remote_routes": remote_routes}, findings
     routes = list(channel.get("routes") or [])
     resolved = {route: aliases.get(route, route) for route in routes}
-    missing = sorted(r for r, target in resolved.items() if target != identity_id and target not in outgoing)
     covered = set(resolved.values())
-    unrouted = sorted(t for t in outgoing if t not in covered)
+    both = covered & remote_targets
+    double = sorted(t for t in both if t in outgoing)
+    on_both = sorted(t for t in both if t not in outgoing)
+    local_on_remote = sorted(t for t in remote_targets if t in outgoing and t not in covered)
+    missing = sorted(r for r, target in resolved.items()
+                     if target != identity_id and target not in outgoing and target not in remote_targets)
+    unrouted = sorted(t for t in outgoing if t not in covered and t not in remote_targets)
     if missing:
         findings.append(("warning", "route_without_relay",
                          "%s routes %s but the relay has no route from this home to them; messages stay pending."
@@ -202,12 +217,30 @@ def relay_cross_check(home, identity_id, channels, relay_file, relay_channel="fi
         findings.append(("warning", "relay_without_channel_route",
                          "The relay carries this home to %s but channel %s does not route them (not_routed)."
                          % (", ".join(unrouted), relay_channel)))
+    if double:
+        findings.append(("error", "route_double_carried",
+                         "Channels %s and %s both route %s and the relay file carries this home to them; "
+                         "each message would be delivered twice. Keep same-host pairs on %s only."
+                         % (relay_channel, remote_channel, ", ".join(double), relay_channel)))
+    if on_both:
+        findings.append(("warning", "route_on_both_channels",
+                         "Channels %s and %s both route %s; only %s carries them today, but a route added to "
+                         "the relay file would deliver twice. Remove them from %s."
+                         % (relay_channel, remote_channel, ", ".join(on_both), remote_channel, relay_channel)))
+    if local_on_remote:
+        findings.append(("warning", "remote_route_is_local",
+                         "Channel %s routes %s, but the relay file carries this home to them on this host; "
+                         "same-host pairs stay with %s." % (remote_channel, ", ".join(local_on_remote),
+                                                              relay_channel)))
     return {"channel": relay_channel, "routes": routes, "relay_recipients": sorted(outgoing),
-            "route_without_relay": missing, "relay_without_channel_route": unrouted}, findings
+            "route_without_relay": missing, "relay_without_channel_route": unrouted,
+            "remote_channel": remote_channel if remote is not None else None, "remote_routes": remote_routes,
+            "double_carried": double, "on_both_channels": on_both, "remote_route_is_local": local_on_remote}, findings
 
 
 def diagnose(home, label=None, compare=None, key_files=(), launchd=_launchd_pid, now=None, collector_plists=(),
-             collector_dirs=(), relay_routes=None, relay_channel="fieldpost", brain_config=None):
+             collector_dirs=(), relay_routes=None, relay_channel="fieldpost", brain_config=None,
+             remote_channel="relay"):
     from .store import Store
 
     home = Path(home).expanduser().resolve()
@@ -429,7 +462,8 @@ def diagnose(home, label=None, compare=None, key_files=(), launchd=_launchd_pid,
         if relay_routes:
             identity_id = (report.get("identity") or {}).get("id")
             try:
-                summary, extra = relay_cross_check(home, identity_id, channels, relay_routes, relay_channel)
+                summary, extra = relay_cross_check(home, identity_id, channels, relay_routes, relay_channel,
+                                                   remote_channel)
             except (OSError, ValueError) as error:
                 add("error", "relay_routes_invalid", str(error))
             else:
@@ -810,4 +844,7 @@ def add_command(sub):
                    help="Relay route file ({aliases, routes:[{sender_id, sender_home, recipient_id}]}) to compare "
                         "with this home's channel routes (M27).")
     p.add_argument("--relay-channel", default="fieldpost", help="Channel record the relay delivers as (default fieldpost).")
+    p.add_argument("--remote-channel", default="relay",
+                   help="Channel record that carries remote pairs (relay-client, default relay); with --relay-routes, "
+                        "an address both channels route is flagged (R5).")
     p.add_argument("--json", action="store_true", help="Print the report as JSON.")
