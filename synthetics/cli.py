@@ -267,6 +267,8 @@ def _doctor_gate(args, home, what="doctor"):
     used = [flag for attr, flag in DOCTOR_HOST_FLAGS if getattr(args, attr, None)]
     if getattr(args, "relay_channel", "fieldpost") != "fieldpost":
         used.append("--relay-channel")
+    if getattr(args, "remote_channel", "relay") != "relay":
+        used.append("--remote-channel")
     if used:
         refuse("own_home_only", "%s %s in a session reads only its own home (%s), not %s"
                % (what, " ".join(used), a["home"], target), flags=used)
@@ -1110,6 +1112,7 @@ def main(argv=None):
             report = doctor.diagnose(home, label=args.label, compare=args.compare_legacy, key_files=args.key_file,
                                      collector_plists=args.collector_plist, collector_dirs=args.collector_dir,
                                      relay_routes=args.relay_routes, relay_channel=args.relay_channel,
+                                     remote_channel=args.remote_channel,
                                      brain_config=args.brain_config)
             print(json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True) if args.json
                   else doctor.render(report))

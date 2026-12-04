@@ -89,7 +89,8 @@ class DoctorFence(_warrant.WarrantTest):
         self.root_delegation(actions=["worker.manage"], scope=WORKER)
         p = str(self.root / "x.json")
         for flags in (["--key-file", p], ["--collector-plist", p], ["--compare-legacy", p],
-                      ["--relay-routes", p], ["--relay-channel", "telegram"], ["--collector-dir", str(self.root)],
+                      ["--relay-routes", p], ["--relay-channel", "telegram"], ["--remote-channel", "relay-b"],
+                      ["--collector-dir", str(self.root)],
                       ["--label", "com.example.any"]):
             code, out, err = self.doctor("rowan", *flags, session="codex")
             self.assertNotEqual(code, 0, flags)
