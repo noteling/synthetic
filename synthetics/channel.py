@@ -25,7 +25,8 @@ INBOUND_FIELDS = ("external_id", "occurred_at", "sender", "body", "source", "thr
 # the feature, so it keeps working unchanged against an older Synthetics.
 # Relay R3 (synthetics-relay P0-r3.1 G1/G2/G4): `level` on inbound lines, `channel hop`, `routed_to` on a delivered
 # ack. The pending view's `level` key is additive and needs no feature check.
-FEATURES = ("inbound.provider", "identity", "inbound.level", "hop", "ack.routed_to")
+# #188: `--routed-to` on `channel reconcile`, so an alias question reconciled delivered is routed too.
+FEATURES = ("inbound.provider", "identity", "inbound.level", "hop", "ack.routed_to", "reconcile.routed_to")
 LEVELS = ("urgent", "normal", "background")
 PROVIDER_MAX_BYTES = 256
 PROVIDER_MAX_KEYS = 8
@@ -284,7 +285,8 @@ def run(args, home, stdin=None, stdout=None):
                     _emit(stdout, store.channel_claim(credential, args.message, instance=instance))
                 elif command == "reconcile":
                     result, state = store.channel_reconcile(credential, args.message, args.outcome,
-                                                            receipt=args.receipt, note=args.note, by=args.by)
+                                                            receipt=args.receipt, note=args.note, by=args.by,
+                                                            routed_to=args.routed_to)
                     _emit(stdout, dict(v=VERSION, message_id=args.message, result=result, state=state, error=None))
                 elif command == "event-status":
                     _emit(stdout, store.channel_event_status(credential, args.event, source=args.source,
@@ -351,4 +353,5 @@ def add_parsers(channel_sub):
     reconcile.add_argument("--receipt")
     reconcile.add_argument("--note")
     reconcile.add_argument("--by")
+    reconcile.add_argument("--routed-to", help="delivered question only: the canonical employee ID it went to (#188)")
     keyed("uncertain", "this channel's uncertain messages")
