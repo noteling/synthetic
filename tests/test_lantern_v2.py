@@ -302,7 +302,7 @@ class L3Inbox(V2):
             store.db.execute("INSERT INTO works(id, data) VALUES (?, ?)", (wid, json.dumps({
                 "id": wid, "title": wid, "status": status, "routine": {"kind": "dream", "quarantine": quarantine}})))
             store.db.execute("INSERT INTO events(id, data) VALUES (?, ?)", ("event-due-" + wid, json.dumps({
-                "id": "event-due-" + wid, "kind": "work_due", "work_id": wid, "created_at": "2026-12-04T09:00:00Z"})))
+                "id": "event-due-" + wid, "kind": "work_due", "work_id": wid, "created_at": store_module.timestamp(NOW - timedelta(hours=1))})))
         store.db.execute("INSERT INTO events(id, data, processed_run) VALUES (?, ?, ?)", ("event-done", json.dumps({
             "id": "event-done", "kind": "message", "created_at": "2026-12-01T00:00:00Z"}), "run-x"))
         store.db.commit()
