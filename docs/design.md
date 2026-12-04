@@ -90,7 +90,11 @@ fairness guarantee yet.
   received, marked secondhand, never verified evidence, never the recipient's own words)
   and wakes linked work; without one it becomes `withdrawn`, never wakes work, and reports
   `work_unlinked` for waiting work left with no linked question. A later correlated reply
-  to a closed question is delivered as an ordinary message. `question_resolve` with the
+  to a closed question is delivered as an ordinary message. #182: closing a question
+  (withdrawn, answered, by proxy, click expiry) cancels its still-undelivered outbox
+  message in the same transaction and reports `outbox {message_id, outcome, channels}`
+  (docs/channel-contract.md §3, "Closed question"); no follow-up is sent by itself.
+  `question_resolve` with the
   already recorded answer returns `already: true`.
 - Docket P1a: one open question may block several works of the asking home (a shared
   blocker, e.g. one checkout decision blocking R03, R04 and onboarding). `work_put` links

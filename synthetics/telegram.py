@@ -1194,6 +1194,8 @@ class OutboxDelivery:
         for msg in store.outbox_list():
             if msg.get("to") != self.colleague_id:
                 continue
+            if msg.get("cancelled") or msg.get("dropped"):
+                continue   # #182/#140: a closed question's message or an operator drop is never sent
             if not self._is_new(msg):
                 continue
 

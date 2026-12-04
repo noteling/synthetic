@@ -342,6 +342,22 @@ pending | uncertain | failed | expired claim → (operator drop) failed, never s
   `failed` with `dropped: {by, at, reason}` (the message keeps a `drops` list; a
   message held after a restore keeps `hold_history`, docs/satchel.md), and it
   leaves `outbox_stuck`.
+- **Closed question (#182).** When a question is withdrawn (`question_close`
+  without `event_id`, or a click request expires), answered, or answered by
+  proxy, its outbox message is cancelled in the same transaction. Every channel
+  still `pending` on it, and every channel routing it that hasn't seen it yet,
+  becomes final `failed` ("cancelled: question Q ..."), and the message records
+  `cancelled: {by, at, reason, question_id, from_states}`. Pending lists skip it
+  and a claim is `invalid_state`. A live claim and an `uncertain` outcome are
+  left alone: a retryable `failed` ack or a reconcile to `failed` then ends final
+  `failed`, never `pending`, and `delivered` stays `delivered`. `delivery` reads
+  `failed` unless a channel delivered it, or while a claim or `uncertain`
+  remains; it leaves `outbox_stuck` once nothing is left to settle. The operator
+  may still drop it while a channel is `uncertain`; otherwise a drop is refused
+  ("already cancelled: question Q ..."). The closing call reports
+  `outbox: {message_id, outcome, channels}`, outcome `cancelled`,
+  `already_failed`, `none`, `delivered`, `in_flight` or `uncertain`. Nothing
+  sends a follow-up by itself; the employee decides whether a note is needed.
 - **Stale stop notices (#140).** When a session starts, the worker drops its own
   `worker-stop-*` and `worker-failure-pause-*` messages that are still pending
   and were never claimed (by `worker`, reason "worker serving again"): the
