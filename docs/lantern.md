@@ -28,6 +28,49 @@ them through a closed allowlist:
 Plus `employee.seen` (name, role) at most once per 15 minutes per home, id
 `<employee>:seen:<UTC minute>`.
 
+## Contract 2 (Now v2)
+
+With `"contract": 2` in the config, every line is a contract v2 envelope
+(`"v": 2`), and two things are added (telemetry `docs/contract.md` v2):
+
+- **`run.ended` gains `failure`**: null unless the run failed. Otherwise
+  `provider_quota`, `provider_outage`, `provider_auth` or `host_slept` from
+  the run's provider refusal (#98, #138, #142); else `timeout` when the engine
+  stored `failure_kind: "timeout"` on the run (the Claude or Codex session hit
+  its time limit); else `error`, including older runs. The class comes from
+  those two structured fields, never from the error text.
+- **`employee.health`**, id `<employee>:health:<UTC minute>`, sent when the
+  observation changed or 2 minutes have passed since the last one, at most once
+  per minute. The server classifies it into down, AI failing, stuck, working or
+  idle with per-tenant thresholds. Data:
+  - `alive` and `alive_how`: Lantern reads `<home>/worker.lock` as plain text
+    (it never locks it: a lock probe could make a starting worker exit busy),
+    then `kill(pid, 0)`, then `ps -o command= -p pid`, which must contain
+    `-m synthetics`, `--home <home>` and `serve` (this guards against a reused
+    pid). No lock file, a dead pid, or another program → `false`. An empty or
+    non-numeric pid (a worker between opening and writing the file), a pid
+    owned by another user, or a failed `ps` → `null`, which means "could not
+    tell" and never counts as down.
+  - `paused`: from `<home>/shared/status.json`, only `session.paused`'s
+    reason (`daily_limit`, `provider` for provider_unavailable,
+    `recent_failures`, `host_slept`, anything else `other`), kind (quota,
+    outage, auth, slept) and `next_try_at` as `until`. Null without a pause or
+    without the file.
+  - `inbox_pending` and `inbox_oldest_at`: the count and oldest receipt time of
+    pending inputs that would wake a session (the engine's start gate,
+    `Store.event_waking`). Left out: a background input younger than
+    `BACKGROUND_MAX_DELAY_SECONDS` (4 h; an older one wakes a session, so it
+    counts, as does one without a stamp), and the `work_due` inputs of a
+    routine that is quarantined or not ready (`Store.admission_held`).
+  - `observed_at`: the UTC minute.
+
+These are counts, enums, booleans and times only; no text field is added.
+
+**Rollout order.** A v1 server rejects every v2 line, and Lantern moves its
+cursor past rejected lines, so those rows would be lost. Deploy the v2 server
+first, then set `"contract": 2`. The default is 1, which sends exactly what
+earlier versions sent.
+
 Every SELECT names only these columns and JSON paths, so descriptions, notes,
 run summaries and events, message, question and event bodies, memories and the
 evidence `check` blob never reach the Lantern process. A test plants canaries
@@ -59,6 +102,7 @@ holds the employee homes and `company/`.
 {"v": 1,
  "url": "https://telemetry.example/v1/ingest",
  "interval_s": 30,
+ "contract": 1,
  "homes": {
    "employee-0dd65b419de4483a8cefd6899bea5fa8": {
      "home": "/abs/path/to/homes/internal-maintainer",
@@ -78,6 +122,8 @@ holds the employee homes and `company/`.
   only what happens next. The cursor and that snapshot come from **one read
   transaction (F2)**, so no update can fall between them. `all` replays the whole
   audit history (a deliberate backfill, set per home).
+- `contract`: 1 (default) or 2; see Contract 2 above. Any other value is
+  refused.
 - The config is re-read every pass, so edits apply without a restart.
 
 ## State
@@ -85,7 +131,8 @@ holds the employee homes and `company/`.
 `<company root>/lantern/state.json`, mode 0600, written atomically. Per home:
 cursor (last audit seq sent), started_seq, last_ok_at, last_error_code,
 last_batch counts, rejected_total and the last 20 rejects (id and error only),
-paused, retry_at, backoff_s, last_seen_at, clipped and masked counts. Delete a
+paused, retry_at, backoff_s, last_seen_at, last_health (minute, payload hash
+and time of the last health line sent), clipped and masked counts. Delete a
 home's entry (or the file) to start that home again from its `start` setting.
 
 ## Sending

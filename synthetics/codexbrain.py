@@ -265,7 +265,8 @@ class CodexBrain(ClaudeBrain):
                 if size > 16000:
                     error_path.write_bytes(tail)
         if timed_out:
-            raise BrainError("Codex session exceeded %.1f seconds; work and tool effects remain recorded." % self.timeout)
+            raise BrainError("Codex session exceeded %.1f seconds; work and tool effects remain recorded." % self.timeout,
+                             failure_kind="timeout")
         if result.get("error_kind") == "quota":  # #98 D1/Q6: the error mapping only (separable hunk)
             raise ProviderUnavailable("provider_unavailable quota (codex): %s" % result.get("error"),
                                       kind="quota", text=result.get("error") or "")
