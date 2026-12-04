@@ -151,7 +151,7 @@ class OutsideTests(GrantBase):
         self.assertAsked(self.ask())
 
     def test_g5_invalid_file_fails_closed(self):
-        for raw in ("not json", "[]", json.dumps({"grants": [grant(max_uses=0)]}),
+        for raw in ("not json", "[]", json.dumps({"grants": [grant(max_uses=0)]}), json.dumps({"grants": [grant(max_uses=101)]}),
                     json.dumps({"grants": [grant(max_uses=True)]}),
                     json.dumps({"grants": [grant(kind="purchase")]}),
                     json.dumps({"grants": [grant(until="2026-12-04T10:00:00")]}),      # no timezone
