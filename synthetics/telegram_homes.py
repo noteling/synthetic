@@ -23,6 +23,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from .ids import EMPLOYEE_ID  # #187 d2: the Store's pattern, without loading the Store (F2a)
+
 MAX_MESSAGE_LENGTH = 4096
 HEADER_SEPARATOR = "\n"
 FOOTER_SEPARATOR = "\n\n"
@@ -31,7 +33,6 @@ BUTTON_MAX = 64
 STATE_SCHEMA = 4
 ROUTE_MAP_CAP = 2000   # newest Telegram message ids kept in route_map (about 300 KB of state); older Replies are held
 _KEY = re.compile(r"^[a-z][a-z0-9_-]{0,15}$")
-_EMPLOYEE = re.compile(r"^employee-[0-9a-f]{32}$")
 HOME_FIELDS = ("key", "home", "employee_id", "colleague_id", "label", "button", "thread", "primary", "not_before",
                "shortcut")
 _SHORTCUT = re.compile(r"[a-z0-9]{1,8}")
@@ -84,7 +85,7 @@ def load_homes(entries: Any, base: Path) -> List[Dict[str, Any]]:
         for field in ("home", "employee_id", "colleague_id"):
             if not isinstance(raw.get(field), str) or not raw[field].strip():
                 raise HomesConfigError("home %s: %s is required" % (key, field))
-        if not _EMPLOYEE.fullmatch(raw["employee_id"]):
+        if not EMPLOYEE_ID.fullmatch(raw["employee_id"]):
             raise HomesConfigError("home %s: employee_id must be a full employee ID" % key)
         thread = raw.get("thread")
         if thread is not None and (not isinstance(thread, str) or not thread.strip()):

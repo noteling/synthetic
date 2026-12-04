@@ -16,11 +16,11 @@ from . import board
 from . import capture
 from . import ledgerline
 from . import roster
+from .ids import EMPLOYEE_ID  # #188 d2: one pattern (also used by telegram_homes); channel.py imports it here
 
 
 UNSET = object()
 WORK_ID = re.compile(r"^work-[0-9a-f]{32}$")
-EMPLOYEE_ID = re.compile(r"employee-[0-9a-f]{32}")
 # #170 (Codex event-23178683): message levels. normal is the default and is never stored.
 LEVELS = ("urgent", "normal", "background")
 # #170 Q1/R6: a background input starts a session of its own once it is this old (team-chosen; module constant).
@@ -2635,10 +2635,20 @@ class Store:
             self._save("messages", message, "message.delivery_acked")
             return "recorded", state["state"]
 
-    def channel_reconcile(self, credential, message_id, outcome, receipt=None, note=None, by=None):
-        """The only exit from uncertain (and the recorded way to retry a failed message)."""
+    def channel_reconcile(self, credential, message_id, outcome, receipt=None, note=None, by=None, routed_to=None):
+        """The only exit from uncertain (and the recorded way to retry a failed message).
+
+        routed_to (#188, feature reconcile.routed_to): as on a delivered ack (relay R3 G4), the canonical employee
+        ID a question reconciled delivered went to, stamped with question_routed (routed_by channel:<id>) in the
+        reconcile's own transaction. It is part of the recorded decision: a repeat that adds, drops or changes it
+        is not a duplicate."""
         if outcome not in ("delivered", "failed"):
             raise ChannelError("bad_line", "reconcile outcome must be delivered or failed.")
+        if routed_to is not None:
+            if not isinstance(routed_to, str) or not EMPLOYEE_ID.fullmatch(routed_to):
+                raise ChannelError("bad_line", "routed_to must be an employee ID (employee-<32 hex>) or null.")
+            if outcome != "delivered":
+                raise ChannelError("bad_line", "routed_to goes only with outcome delivered.")
         with self._tx():
             channel, now = self._begin(credential, None)
             message = self._routed_message(channel, message_id)
@@ -2646,16 +2656,28 @@ class Store:
                 raise ChannelError("invalid_state", "Message %s was dropped by the operator; it is never sent and "
                                                     "cannot be reconciled." % message["id"])
             state = self._chan_state(message, channel["id"])
+            question = None
+            if routed_to is not None:
+                if message.get("kind") != "question" or not message.get("question_id"):
+                    raise ChannelError("bad_line", "routed_to applies to a question; message %s is a %s."
+                                       % (message["id"], message.get("kind", "message")))
+                question = self._get("questions", message["question_id"])
+                if question.get("to_id") not in (None, routed_to):
+                    raise ChannelError("conflict", "Question %s is already routed to %s; refusing to re-stamp it as "
+                                       "%s." % (question["id"], question["to_id"], routed_to))
             last = state.get("reconciled") or {}
             expected = "delivered" if outcome == "delivered" else "pending"
-            if last.get("outcome") == outcome and last.get("receipt") == receipt and state["state"] == expected:
+            if (last.get("outcome"), last.get("receipt"), last.get("routed_to")) == (outcome, receipt, routed_to) \
+                    and state["state"] == expected:
                 return "duplicate", state["state"]
             allowed = ("uncertain",) if outcome == "delivered" else ("uncertain", "failed")
             if state["state"] not in allowed:
                 raise ChannelError("invalid_state", "Message %s is %s on channel %s; reconcile %s needs %s." % (
                     message["id"], state["state"], channel["id"], outcome, " or ".join(allowed)))
+            if question is not None:
+                self._question_routed(question["id"], routed_to, "channel:%s" % channel["id"])
             record = dict(outcome=outcome, receipt=receipt, note=note, by=by or channel["id"], at=now,
-                          from_state=state["state"])
+                          from_state=state["state"], routed_to=routed_to)
             if outcome == "delivered":
                 state.update(state="delivered", receipt=receipt)
             else:

@@ -102,7 +102,8 @@ an employee session.
 - `features` lists additive v1 pieces (#100 P1): `inbound.provider` (the inbound
   `provider` field, §3), `identity` (§3.3), and, for remote relays (relay R3),
   `inbound.level` (the inbound `level` field, §3), `hop` (`channel hop`, §4.1)
-  and `ack.routed_to` (`routed_to` on a delivered question's ack, §4). An adapter uses one only when it is
+  `ack.routed_to` (`routed_to` on a delivered question's ack, §4) and `reconcile.routed_to`
+  (`channel reconcile --routed-to`, §4, #188). An adapter uses one only when it is
   listed, so the same adapter keeps working against an older Synthetics, whose
   version line has no `features` at all.
 - Every other command needs `--key-file`. The key selects the channel record.
@@ -317,8 +318,18 @@ pending | uncertain | failed | expired claim → (operator drop) failed, never s
 - **No blind resend.** An expired lease, or a claim left by a replaced
   instance, becomes `uncertain`, never `pending`. `channel uncertain` lists
   them; `channel reconcile --message ID --outcome delivered|failed [--receipt R]
-  [--note N] [--by WHO]` is the only way out. `failed` returns the message to
-  pending as a recorded decision. Reconcile also re-opens a final `failed`.
+  [--note N] [--by WHO] [--routed-to EMPLOYEE_ID]` is the only way out. `failed`
+  returns the message to pending as a recorded decision. Reconcile also re-opens
+  a final `failed`.
+- `--routed-to` (feature `reconcile.routed_to`, #188): the same stamp as
+  `routed_to` on a delivered ack, for a question whose delivery went `uncertain`
+  and is reconciled `delivered`, made in the reconcile's own transaction. The
+  same rules: only an employee ID, only with `delivered`, only on a question
+  (else `bad_line`); a question already routed to another ID is `conflict`, and
+  the reconcile is not recorded. Without it a reconciled alias question stays
+  unrouted, and its recipient's reply is refused as the answer. The routed ID is
+  part of the recorded decision: repeating the same outcome, receipt and
+  `--routed-to` is `duplicate`; a repeat that adds or changes it is refused.
 - **Never send (#140).** When the operator has verified a message was not
   delivered and it must not be sent (a stale "worker stopped" notice, say), the
   operator runs `synthetics home drop ID --reason R [--by WHO]`. Every channel
@@ -360,7 +371,9 @@ always for `with-person`; `since` an ISO time with a timezone), answered
 `{"v":1,"question_id","result":"recorded|duplicate|stale|rejected","error"}`.
 `duplicate` is the same `via` and `hop` again, `stale` a notice older than the
 current one. A notice is accepted only from the channel that delivered the
-question's message (an ack `delivered`, or `reconcile --outcome delivered`).
+question's message: an ack `delivered`, `reconcile --outcome delivered`, or the
+in-process `Store.delivery_record(..., status="delivered")` path a co-located
+adapter uses (#187 review nit d1).
 Shape errors are `bad_line`, an unknown question `unknown_message`; a sender
 who is not the question's recipient, a question that is not open, or a channel
 that did not deliver the question is `invalid_state`; none of them changes anything. It is never an inbox event, never wakes work and never answers. An
