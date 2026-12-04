@@ -60,7 +60,8 @@ class Response:
 class FakeIngest:
     """The ingest endpoint's per-line semantics (contract.md): validate, idempotent by id + payload sha."""
 
-    def __init__(self):
+    def __init__(self, module=None):
+        self.contract = module or contract  # tests/test_lantern_v2.py passes the v2 contract module
         self.events = {}          # id -> validated envelope
         self.sha = {}
         self.requests = []        # (url, headers, body)
@@ -86,14 +87,14 @@ class FakeIngest:
             if not line.strip():
                 continue
             try:
-                env = contract.validate_line(line)
-            except contract.ContractError as error:
+                env = self.contract.validate_line(line)
+            except self.contract.ContractError as error:
                 result["rejected"].append({"line": n, "id": error.event_id, "error": str(error), "retry": False})
                 continue
             if env["id"] in self.reject_ids:
                 result["rejected"].append({"line": n, "id": env["id"], "error": "schema: forced", "retry": False})
                 continue
-            sha = contract.payload_sha256(env)
+            sha = self.contract.payload_sha256(env)
             if env["id"] in self.sha:
                 if self.sha[env["id"]] == sha:
                     result["duplicate"] += 1
