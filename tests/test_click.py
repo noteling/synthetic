@@ -117,6 +117,12 @@ class ClickBase(unittest.TestCase):
         record = self.record(request)
         record[field] = (click._parse(record[field]) - timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
         self.store.db.execute("UPDATE clicks SET data=? WHERE id=?", (json.dumps(record), request))
+        if field == "asked_at" and record.get("approval_id"):   # #181: the approval keeps the ask's clock
+            approval = self.store._get("approvals", record["approval_id"])
+            for key in ("asked_at", "answer_by"):
+                approval[key] = (click._parse(approval[key]) - timedelta(minutes=minutes)).strftime(
+                    "%Y-%m-%dT%H:%M:%S.%fZ")
+            self.store.db.execute("UPDATE approvals SET data=? WHERE id=?", (json.dumps(approval), approval["id"]))
 
 
 class ApprovalTests(ClickBase):
@@ -198,10 +204,10 @@ class ApprovalTests(ClickBase):
 
     def test_t6_expiry(self):
         asked = self.ask()
-        self.shift(asked["request"], "asked_at", 31)       # nobody answered for 31 min
+        self.shift(asked["request"], "asked_at", 241)      # nobody answered for 4 h 1 min (#181 b: was 31 min)
         self.assertEqual(self.fire(asked["request"])["state"], "expired")
         asked = self.ask()                                  # the expired one no longer blocks
-        self.shift(asked["request"], "asked_at", 31)       # answered 31 min after the ask
+        self.shift(asked["request"], "asked_at", 241)      # answered 4 h 1 min after the ask
         self.answer(asked["question_id"])
         self.assertEqual(self.fire(asked["request"])["state"], "expired")
         asked = self.ask()
