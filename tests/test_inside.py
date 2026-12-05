@@ -177,6 +177,8 @@ class Whitelist(_Home):
                 conn.execute("SELECT %s FROM roster_log" % column).fetchall()
         with self.assertRaises(sqlite3.DatabaseError):
             conn.execute("DELETE FROM memories")
+        with self.assertRaises(sqlite3.DatabaseError):  # any other action (ATTACH, PRAGMA) is denied too
+            conn.execute("ATTACH DATABASE ':memory:' AS other")
         with self.assertRaises(inside.InsideError):
             inside._rows(conn, "events")
 
@@ -364,6 +366,29 @@ class Content(_Home):
         code, body = self.get("/inside/empty?k=" + TOKEN)
         self.assertEqual(code, 200)
         self.assertIn("can't be read", body)
+
+
+class ReadEdges(unittest.TestCase):
+    """read() on a bare home: order within one kind, and a working context that was replaced by something else."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.home = Path(self.tmp.name) / "bare"
+        self.store = Store(self.home)
+        self.addCleanup(self.store.close)
+        self.me = self.store.initialize("Bare", "maintainer", "Bare home")["id"]
+
+    def test_how_is_newest_first_within_one_kind(self):
+        raw_memory(self.store, self.me, "step", "OLDER-STEP", kind="procedure", created_at="2026-12-01T00:00:00Z")
+        raw_memory(self.store, self.me, "step", "NEWER-STEP", kind="procedure", created_at="2026-12-03T00:00:00Z")
+        self.assertEqual([m["value"] for m in inside.read(self.home)["how"]], ["NEWER-STEP", "OLDER-STEP"])
+
+    def test_a_replaced_working_context_is_never_shown(self):
+        gone = raw_memory(self.store, self.me, routines.WORKING_CONTEXT, "GONE-CONTEXT",
+                          created_at="2026-12-01T00:00:00Z")
+        raw_memory(self.store, self.me, "a note", "NOT-A-CONTEXT", replaces=gone)
+        self.assertIsNone(inside.read(self.home)["working_context"])
 
 
 class UrlFileAndServer(_Home):
