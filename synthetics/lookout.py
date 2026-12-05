@@ -446,6 +446,18 @@ def team(root, agents, now, people):
     return out
 
 
+SLEPT_SHOW_SECONDS = 30  # gap 12-05 Codex R2: = brain.SLEPT_MIN_SECONDS (pinned by a test; no brain import here)
+
+
+def _slept_note(run):
+    """Gap 12-05 R2: " (computer was asleep about N min)" for a session row whose measured host sleep is at least
+    SLEPT_SHOW_SECONDS; N rounds to whole minutes, at least 1. Absent, short or malformed: ""."""
+    slept = run.get("host_slept_s")
+    if not isinstance(slept, int) or isinstance(slept, bool) or slept < SLEPT_SHOW_SECONDS:
+        return ""
+    return " (computer was asleep about %d min)" % max(1, int(round(slept / 60.0)))
+
+
 def _home_block(member, people, authors, now):
     """The per-home detail block (formerly the whole Team page), with section anchors the overview links to."""
     home, status, pid, profile, live = member["home"], member["status"], member["pid"], member["profile"], member["live"]
@@ -562,7 +574,7 @@ def _home_block(member, people, authors, now):
         for r in runs:
             cost = "$%.2f" % r["cost"] if isinstance(r.get("cost"), (int, float)) else "?"
             out.append("<tr><td><code>%s</code></td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>"
-                       % (_v(r.get("id")), _v(r.get("status")), _rel(r.get("started_at"), now),
+                       % (_v(r.get("id")), _v(r.get("status")) + _slept_note(r), _rel(r.get("started_at"), now),
                           _rel(r.get("finished_at"), now),
                           E(cost), _v(r.get("events")), _v(r.get("failed_tool_count"))))
         out.append("</table>")

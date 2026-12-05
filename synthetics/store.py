@@ -26,7 +26,14 @@ WORK_ID = re.compile(r"^work-[0-9a-f]{32}$")
 LEVELS = ("urgent", "normal", "background")
 # #170 Q1/R6: a background input starts a session of its own once it is this old (team-chosen; module constant).
 BACKGROUND_MAX_DELAY_SECONDS = 4 * 3600
-RUN_FAILURE_KINDS = ("timeout",)  # Now v2: run.failure_kind, set by the engine from BrainError.failure_kind
+# Now v2: run.failure_kind, set by the engine from BrainError.failure_kind; gap 12-05 (Codex R3): "slept" is a timeout
+# whose measured host sleep was at least half of the session's wall time (engine._failure_kind).
+RUN_FAILURE_KINDS = ("timeout", "slept")
+
+
+def _host_slept(value):
+    """Gap 12-05 (Codex R1): run.host_slept_s is a non-bool int >= 0 or not stored at all."""
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
 
 
 def _level(value):
@@ -4537,12 +4544,16 @@ class Store:
                             record=run["context_budget"])
         return None
 
-    def run_finish(self, run_id, summary, cost=None):
+    def run_finish(self, run_id, summary, cost=None, host_slept_s=None):
+        """host_slept_s (gap 12-05): seconds the computer slept during the session, measured by the engine; stored
+        only when it is a non-negative int (no reading -> no field, never 0)."""
         with self._tx():
             run = self._get("runs", run_id)
             if run["status"] != "running":
                 raise ValueError("Only an active run can finish.")
             run.update(status="finished", summary=summary, cost=cost, finished_at=timestamp())
+            if _host_slept(host_slept_s) is not None:
+                run["host_slept_s"] = host_slept_s
             self._context_budget_first_call(run)
             run["receipt_chain"] = self._receipt_chain(run_id)
             self._stream_chain(run, run_id)
@@ -4645,13 +4656,14 @@ class Store:
         self._routine_save(work, routine, stamp, "routine.fired", status="ready", waiting_for="",
                            waiting_question_id=None, waiting_question_ids=[], wake_at=None)
 
-    def run_fail(self, run_id, error, cost=None, yielded=None, provider=None, failure_kind=None):
+    def run_fail(self, run_id, error, cost=None, yielded=None, provider=None, failure_kind=None, host_slept_s=None):
         """Record a failed run. cost is the session's reported cost when known. yielded (MTG F1): the meeting this
         run was stopped for; such a run is no failure verdict and quarantines no routine (its inputs stay pending).
         provider (#98 D2/D3): {kind, status, api_error, reset_at} when the provider refused the session (quota,
         outage, auth; #142 slept adds slept_s); likewise no failure verdict and no routine quarantine.
         failure_kind (Now v2): a value of RUN_FAILURE_KINDS (brain.BrainError.failure_kind) is stored on the run as
-        failure_kind; anything else is not stored. It changes no verdict."""
+        failure_kind; anything else is not stored. It changes no verdict ("slept" included, Codex Q2 12-05).
+        host_slept_s: as in run_finish."""
         if not isinstance(cost, (int, float)) or isinstance(cost, bool):
             cost = None
         with self._tx():
@@ -4663,6 +4675,8 @@ class Store:
                 run["yielded"] = str(yielded)
             if isinstance(failure_kind, str) and failure_kind in RUN_FAILURE_KINDS:
                 run["failure_kind"] = failure_kind
+            if _host_slept(host_slept_s) is not None:
+                run["host_slept_s"] = host_slept_s
             if provider is not None:
                 run["provider"] = {k: provider.get(k) for k in ("kind", "status", "api_error", "reset_at")}
                 slept_s = provider.get("slept_s")  # #142 R3: measured host sleep, slept refusals only

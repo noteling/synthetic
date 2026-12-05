@@ -39,7 +39,8 @@ With `"contract": 2` in the config, every line is a contract v2 envelope
   `provider_quota`, `provider_outage`, `provider_auth` or `host_slept` from
   the run's provider refusal (#98, #138, #142); else `timeout` when the engine
   stored `failure_kind: "timeout"` on the run (the Claude or Codex session hit
-  its time limit); else `error`, including older runs. The class comes from
+  its time limit); `host_slept` too when it stored `failure_kind: "slept"` (a
+  timeout spent mostly asleep, docs/provider-pause.md); else `error`, including older runs. The class comes from
   those two structured fields, never from the error text.
 - **`employee.health`**, id `<employee>:health:<UTC minute>`, sent when the
   observation changed or 2 minutes have passed since the last one, at most once

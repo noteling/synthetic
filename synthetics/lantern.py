@@ -163,7 +163,7 @@ PAUSED_KEYS = {"reason", "kind", "until"}
 # run.provider.kind (#98/#138/#142) -> failure class; run.failure_kind (store.RUN_FAILURE_KINDS) -> failure class
 PROVIDER_FAILURES = {"quota": "provider_quota", "outage": "provider_outage", "auth": "provider_auth",
                      "slept": "host_slept"}
-RUN_FAILURES = {"timeout": "timeout"}
+RUN_FAILURES = {"timeout": "timeout", "slept": "host_slept"}  # gap 12-05 Codex Q1 (a): contract 2 already has it
 # shared/status.json session.paused.reason (engine) -> contract reason; anything else -> "other"
 PAUSE_REASONS = {"daily_limit": "daily_limit", "provider_unavailable": "provider",
                  "recent_failures": "recent_failures", "host_slept": "host_slept"}
