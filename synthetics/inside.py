@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from datetime import datetime, timezone
 from pathlib import Path
 
 from . import brain, satchel, sqlro
@@ -112,12 +113,16 @@ def _clean(memory):
 
 
 def self_file(home):
-    """The rendered self file text (masked), or None. Only ``roster/self.md``; never ``roster/views/``."""
+    """(text, written_at) of the self file on disk, masked, or (None, None). Only ``roster/self.md``; never
+    ``roster/views/``. Sessions build the self file in memory at each start; the disk copy is rewritten only by the
+    roster CLI, so it can be much older, and written_at (its mtime, UTC) says how old."""
     path = Path(home).joinpath(*SELF_FILE)
     try:
-        return mask(path.read_text(encoding="utf-8"))
+        text = path.read_text(encoding="utf-8")
+        at = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     except (OSError, UnicodeDecodeError):
-        return None
+        return None, None
+    return mask(text), at
 
 
 def standing_rules(home, company_state):
@@ -141,7 +146,7 @@ def read(home, company_state=None):
     """Everything the S1 page shows for one home, whitelisted and masked.
 
     {identity {id, name, role, purpose}, profile (company profile or None), rules [(label, text)],
-     working_context {value, created_at, replaced_at} or None, how [memory, newest first], self_text,
+     working_context {value, created_at, replaced_at} or None, how [memory, newest first], self_file (text, at),
      counts {active, superseded, by_kind}}"""
     conn = connect(home)
     try:
@@ -179,7 +184,7 @@ def read(home, company_state=None):
         profile = {"name": mask(prof.get("name")), "role": mask(prof.get("role")),
                    "aliases": [mask(a) for a in aliases], "description": mask(prof.get("description") or "")}
     return {"identity": identity, "profile": profile, "rules": standing_rules(home, company_state),
-            "working_context": working, "how": how, "self_text": self_file(home),
+            "working_context": working, "how": how, "self_file": self_file(home),
             "counts": {"active": len(active), "superseded": len(memories) - len(active), "by_kind": by_kind}}
 
 

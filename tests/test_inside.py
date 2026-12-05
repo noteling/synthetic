@@ -210,6 +210,9 @@ class Content(_Home):
         self.assertNotIn("FIRST-CONTEXT", body)                     # the one it replaced
         self.assertIn("replaces an earlier one from", body)
         self.assertIn("SELF-NOTE-TEXT", body)                       # roster/self.md
+        self.assertIn("as last saved to disk", body)
+        os.utime(self.home / "roster" / "self.md", (1764892800, 1764892800))  # 2025-12-05T00:00:00Z
+        self.assertIn("2025-12-05 00:00Z", self.page())             # its file date, so a stale copy shows
         self.assertIn("NEW-PROCEDURE", body)
         self.assertIn("LIKES-TEA", body)
         self.assertNotIn("OLD-PROCEDURE", body)                     # superseded hidden
