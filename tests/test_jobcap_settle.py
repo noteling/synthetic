@@ -108,3 +108,25 @@ class J3JobExitOnce(Base):
         self.start(["sleep", "30"])
         self.assertEqual(self.store._get("jobs", job["job_id"])["status"], "stopped")
         self.assertEqual(len(self.job_events()), 1)
+
+
+class J4Atomic(Base):
+    def test_a_failed_settle_in_start_leaves_no_event_and_the_job_running(self):
+        # The settle is one transaction: if saving the job fails after its job_exit was made, both roll back, so
+        # due_events later settles it with exactly one job_exit (never an orphan event plus a second one).
+        from unittest import mock
+        from synthetics.store import Store
+        job = self.start(["true"])
+        self.assertTrue(self.exited(job))
+        real = Store._save
+
+        def failing(store, table, record, action):
+            if table == "jobs" and action == "job.exited":
+                raise RuntimeError("disk full")
+            return real(store, table, record, action)
+        with mock.patch.object(Store, "_save", failing):
+            with self.assertRaises(RuntimeError):
+                self.start(["sleep", "30"])
+        self.assertEqual(self.job_events(), [])
+        self.assertEqual(self.store._get("jobs", job["job_id"])["status"], "running")
+        self.assertEqual(len(self.settle()), 1)
