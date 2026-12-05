@@ -25,7 +25,8 @@ ROOT = Path(__file__).resolve().parents[1]
 CODEX = "employee-" + "c" * 32
 TOKEN = "tok-" + "k" * 28
 PRIVATE = ("SENTINEL-EVENT-BODY", "SENTINEL-NOTE", "SENTINEL-DESC", "SENTINEL-SUMMARY", "SENTINEL-OUTBOX",
-           "SENTINEL-VIEW", "SENTINEL-QUESTION")
+           "SENTINEL-VIEW", "SENTINEL-QUESTION", "VIEW-ROW-MARKER")
+VIEW_MARK = "VIEW-ROW-MARKER"  # text of real kind='view' rows in roster_log; never on any /inside page
 FIXED = datetime(2026, 12, 5, 12, 0, 0, tzinfo=timezone.utc)
 
 
@@ -85,10 +86,15 @@ class _Home(unittest.TestCase):
         session.entity_put("synthetics", "Synthetics", "project")
         session.memory_put("synthetics", "a fact", "JOURNAL-FACT password=hunter2zzz", source="test")
         session.self_note("how-i-work", "SELF-NOTE-TEXT", source="test")
+        session.view_put("david", claims=[{"cid": "c1", "text": VIEW_MARK + " claim", "kind": "working",
+                                           "source": VIEW_MARK + "-source", "certainty": "observed"}])
+        session.view_put(CODEX, claims=[{"cid": "c2", "text": VIEW_MARK + " about Codex", "kind": "history",
+                                         "source": "event-1", "certainty": "observed"}])
         s.run_finish(run["id"], "SENTINEL-SUMMARY", cost=1.0)
         first = raw_memory(s, self.me, routines.WORKING_CONTEXT, "FIRST-CONTEXT", created_at="2026-12-04T01:30:00Z")
         raw_memory(s, self.me, routines.WORKING_CONTEXT, "NOW-CONTEXT see work-" + "d" * 32, replaces=first)
         s.roster_render()
+        (self.home / "roster" / "self.md").write_text("DISK-ONLY-TEXT")  # a stale disk copy (ruling d: not shown)
         (self.home / "roster" / "views").mkdir(exist_ok=True)
         (self.home / "roster" / "views" / "david.md").write_text("SENTINEL-VIEW")
         (self.home / "prompt.local.md").write_text("HOME-RULE-TEXT")
@@ -150,12 +156,13 @@ class Whitelist(_Home):
 
         def spy(action, arg1, arg2, dbname, source):
             if action == sqlite3.SQLITE_READ:
-                seen.append(arg1)
+                seen.append((arg1, arg2))
             return real(action, arg1, arg2, dbname, source)
         with mock.patch.object(inside, "_authorizer", spy):
             self.get("/inside/vesper?k=" + TOKEN)
         self.assertTrue(seen)
-        self.assertEqual(set(seen) - set(inside.TABLES), set())
+        self.assertEqual(set(t for t, _ in seen) - set(inside.TABLES), {"roster_log"})
+        self.assertEqual(set(c for t, c in seen if t == "roster_log"), {"seq", "kind", "at", "body"})
         self.assertEqual(set(inside.TABLES), {"identity", "memories", "entities"})
 
     def test_other_tables_and_writes_are_refused_on_the_connection(self):
@@ -165,6 +172,9 @@ class Whitelist(_Home):
         for table in ("events", "outbox", "runs", "works", "questions", "roster_log", "audit"):
             with self.assertRaises(sqlite3.DatabaseError, msg=table):
                 conn.execute("SELECT * FROM %s" % table).fetchall()
+        for column in ("id", "author", "run"):  # roster_log: only seq, kind, at, body
+            with self.assertRaises(sqlite3.DatabaseError, msg=column):
+                conn.execute("SELECT %s FROM roster_log" % column).fetchall()
         with self.assertRaises(sqlite3.DatabaseError):
             conn.execute("DELETE FROM memories")
         with self.assertRaises(inside.InsideError):
@@ -191,6 +201,115 @@ class Whitelist(_Home):
         self.assertEqual(inside.WORKING_CONTEXT, routines.WORKING_CONTEXT)
 
 
+class SelfRowsOnly(_Home):
+    """Codex ruling on question-ef78cda2 (b): roster_log is read through SELF_QUERY only; views never appear."""
+
+    ROUTES = ("/inside", "/inside/vesper", "/inside/vesper?k=%s&q=%s" % (TOKEN, VIEW_MARK),
+              "/inside/vesper?k=%s&subject=david" % TOKEN, "/inside?k=%s&q=%s" % (TOKEN, VIEW_MARK))
+
+    def test_fixture_really_holds_view_rows(self):
+        kinds = [k for (k,) in self.store.db.execute("SELECT kind FROM roster_log")]
+        self.assertIn("view", kinds)
+        self.assertIn(VIEW_MARK, " ".join(b for (b,) in self.store.db.execute("SELECT body FROM roster_log")))
+
+    def test_view_text_never_appears_on_any_inside_response(self):
+        for path in self.ROUTES:
+            path = path if "?" in path else path + "?k=" + TOKEN
+            code, body = self.get(path)
+            self.assertNotIn(VIEW_MARK, body, path)
+            self.assertNotIn("SENTINEL-VIEW", body, path)
+        self.assertEqual(self.get("/inside/vesper?k=" + TOKEN)[0], 200)
+        data = inside.read(self.home, inside.company_state(self.root))  # every part, identity included
+        self.assertNotIn(VIEW_MARK, json.dumps(data))
+
+    def test_the_query_constant_itself_returns_only_self_rows(self):
+        self.assertEqual(inside.SELF_QUERY, "SELECT seq, kind, at, body FROM roster_log WHERE kind='self'")
+        conn = inside.connect(self.home)
+        self.addCleanup(conn.close)
+        rows = conn.execute(inside.SELF_QUERY).fetchall()
+        self.assertTrue(rows)
+        self.assertEqual({r[1] for r in rows}, {"self"})
+        self.assertNotIn(VIEW_MARK, json.dumps(rows))
+
+    def test_self_rows_drops_any_other_kind_it_is_handed(self):
+        conn = inside.connect(self.home)
+        self.addCleanup(conn.close)
+        with mock.patch.object(inside, "SELF_QUERY", "SELECT seq, kind, at, body FROM roster_log"):
+            rows = inside.self_rows(conn)
+        self.assertEqual({r["kind"] for r in rows}, {"self"})
+        self.assertNotIn(VIEW_MARK, json.dumps(rows))
+
+
+class SelfParity(_Home):
+    """Ruling (c): the page's self notes are the self file a session gets (Store.roster_rendered), IDs left out."""
+
+    def expected(self):
+        rendered = self.store.roster_rendered()["self"]
+        self.assertRegex(rendered, r" \[ro-[0-9a-f]{32}\]")
+        return re.sub(r" \[ro-[0-9a-f]{32}\]$", "", rendered, flags=re.M)
+
+    def test_same_text_as_the_session_gets(self):
+        got = inside.read(self.home, inside.company_state(self.root))["self_file"]
+        self.assertTrue(got["live"])
+        self.assertEqual(got["text"], self.expected())
+        self.assertNotRegex(got["text"], r"\[ro-")
+
+    def test_same_text_when_the_file_is_trimmed_to_its_budget(self):
+        run = self.store.run_begin()
+        session = Store(self.home, run_id=run["id"])
+        self.addCleanup(session.close)
+        for i in range(60):
+            session.self_note("how-i-work" if i % 3 else "commitments", "note %02d %s" % (i, "x" * 90),
+                              source="test %d" % i)
+            session.memory_put(self.me, "fact %02d" % i, "value %02d" % i, source="test")
+        self.store.run_finish(run["id"], "done", cost=0.1)
+        want = self.expected()
+        self.assertIn("_(truncated:", want)
+        got = inside.read(self.home, inside.company_state(self.root))["self_file"]
+        self.assertEqual(got["text"], want)
+        self.assertIn(got["at"], [a for (a,) in self.store.db.execute("SELECT max(at) FROM roster_log WHERE kind='self'")])
+
+
+class OldHomeFallsBackToDisk(unittest.TestCase):
+    """Ruling (d): only a home with no self rows (or no roster_log table) shows the dated disk copy."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.home = self.root / "old"
+        store = Store(self.home)
+        store.initialize("Old", "maintainer", "Old home")
+        sharedstatus.write(store, paused=None)
+        store.close()
+        (self.home / "roster" / "views").mkdir(parents=True, exist_ok=True)
+        (self.home / "roster" / "self.md").write_text("DISK-SELF-TEXT")
+        (self.home / "roster" / "views" / "david.md").write_text("SENTINEL-VIEW")
+        os.utime(self.home / "roster" / "self.md", (1764892800, 1764892800))  # 2025-12-05T00:00:00Z
+
+    def page(self):
+        with mock.patch.object(lookout, "datetime", _FixedClock):
+            return lookout.route(str(self.root), "/inside/old?k=" + TOKEN, agents={}, inside=TOKEN)
+
+    def check(self):
+        code, body = self.page()
+        self.assertEqual(code, 200)
+        self.assertIn("DISK-SELF-TEXT", body)
+        self.assertIn("as last saved to disk", body)
+        self.assertIn("2025-12-05 00:00Z", body)
+        self.assertNotIn("SENTINEL-VIEW", body)
+
+    def test_no_self_rows(self):
+        self.check()
+
+    def test_no_roster_log_table(self):
+        conn = sqlite3.connect(str(self.home / "state.sqlite3"))
+        conn.execute("DROP TABLE roster_log")
+        conn.commit()
+        conn.close()
+        self.check()
+
+
 class Content(_Home):
     def page(self):
         return self.get("/inside/vesper?k=" + TOKEN)[1]
@@ -209,10 +328,10 @@ class Content(_Home):
         self.assertIn("NOW-CONTEXT", body)                          # current working context
         self.assertNotIn("FIRST-CONTEXT", body)                     # the one it replaced
         self.assertIn("replaces an earlier one from", body)
-        self.assertIn("SELF-NOTE-TEXT", body)                       # roster/self.md
-        self.assertIn("as last saved to disk", body)
-        os.utime(self.home / "roster" / "self.md", (1764892800, 1764892800))  # 2025-12-05T00:00:00Z
-        self.assertIn("2025-12-05 00:00Z", self.page())             # its file date, so a stale copy shows
+        self.assertIn("SELF-NOTE-TEXT", body)                       # self notes from roster_log
+        self.assertIn("as each session gets them", body)
+        self.assertNotIn("DISK-ONLY-TEXT", body)                    # the stale disk copy is not shown
+        self.assertNotIn("as last saved to disk", body)
         self.assertIn("NEW-PROCEDURE", body)
         self.assertIn("LIKES-TEA", body)
         self.assertNotIn("OLD-PROCEDURE", body)                     # superseded hidden

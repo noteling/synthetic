@@ -82,7 +82,7 @@ Lookout reads only these files. It never opens a SQLite database.
 | Busy Board threads (#151): thread key and today's wake count, for threads that woke the employee at least 10 times today (UTC) | `<home>/shared/status.json` (`board_busy`, from the home's own counters by `synthetics/board.py` `busy`) | Post text |
 | Context budget and dream views (#164): mode, estimated sizes and caps, over-cap layer names, the dream's view IDs with counts (selected, gone, replaced), the last consolidation's run and times | `<home>/shared/status.json` (`context_budget`, from the run record's accounting and the home's view memories) | Memory text, the selected memories and project records themselves |
 | Detached jobs (#180 slice 3): job ID, label, work ID, status (running, exited, stopped, lost), start and end times, outcome reason and rc | `<home>/shared/status.json` (`jobs`, from `Store.jobs_view`, whitelisted by `sharedstatus.JOB_KEYS`) | The command line, its working directory, the log path and log text (they stay in the home's workspace; `job_exit` events stay private) |
-| Inside view, opt-in only (`web --inside`): name, role, purpose; official profile; standing instructions; the dream's working context; procedures and preferences; the self file; memory counts | `<home>/state.sqlite3` read-only through `synthetics/inside.py` (tables `identity`, `memories`, `entities` only, enforced by a SQLite authorizer), `<home>/roster/self.md`, `<home>/prompt.local.md`, `company/log.jsonl` (host.rules policy) | Private views (`roster/views/`), events, outbox, runs, works and questions (the authorizer refuses those tables); secrets matching satchel's patterns (shown as `[hidden]`) |
+| Inside view, opt-in only (`web --inside`): name, role, purpose; official profile; standing instructions; the dream's working context; procedures and preferences; the self file; memory counts | `<home>/state.sqlite3` read-only through `synthetics/inside.py` (tables `identity`, `memories`, `entities`, and `roster_log` columns `seq, kind, at, body` through one query with `kind='self'`, enforced by a SQLite authorizer), `<home>/roster/self.md` only for a home with no self rows, `<home>/prompt.local.md`, `company/log.jsonl` (host.rules policy) | Private views (`roster/views/`), events, outbox, runs, works and questions (the authorizer refuses those tables); secrets matching satchel's patterns (shown as `[hidden]`) |
 | Liveness | `launchctl list`, `<home>/runtime.state.json`, `<home>/worker.lock` (its pid text; no lock is taken), `<home>/shared/status.json` | — |
 
 Without `--inside`, Lookout never reads a home's `state.sqlite3`, `roster/`, `runs/`, `workspace/`, `humans.json` or
@@ -109,9 +109,14 @@ slice 2; the last session's decisions are a later slice.
 
 **Data path.** `synthetics/inside.py` is the only Lookout code that opens a home's database. It opens it with
 `sqlro.connect_ro` (read-only; on an older SQLite that fallback may create empty `-wal`/`-shm` side files) and sets
-a SQLite authorizer that allows reads of `identity`, `memories` and `entities` only and refuses every write, so
-events, the outbox, runs, works, questions and the roster log can't be read through it. Of the home's files it
-reads `roster/self.md` (never `roster/views/`) and `prompt.local.md`. Every text passes satchel's secret patterns
+a SQLite authorizer that allows reads of `identity`, `memories` and `entities`, and of the `seq, kind, at, body`
+columns of `roster_log`, and refuses every write, so events, the outbox, runs, works and questions can't be read
+through it. The self notes come from `roster_log` and are rendered with the engine's `roster.render_self`, so the
+page shows the self file each session gets, not the `roster/self.md` copy on disk, which only the roster CLI
+rewrites and can be weeks old. Private views live in the same `roster_log` table; they are kept out by a row filter
+(`kind='self'` in the one constant query, `inside.SELF_QUERY`), not by a table grant, and a test seeds view rows
+and checks their text never reaches a page. A home with no self rows (an old home) shows `roster/self.md` instead,
+with its file date (never `roster/views/`). It also reads `prompt.local.md`. Every text passes satchel's secret patterns
 at render time (`[hidden]`). Nothing goes into `status.json`, Lantern or a project log; a test checks that a Lantern
 export of a home with memories, a self note, a working context and host rules carries none of them.
 

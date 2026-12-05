@@ -1526,11 +1526,14 @@ def inside_page(root, slug, token):
     else:
         body.append("<p class='muted'>No working summary yet (its daily review has not written one).</p>")
     body.append("<h2>How it works</h2>")
-    self_text, self_at = data["self_file"]
-    if self_text:
+    notes = data["self_file"]
+    if notes["text"] and notes["live"]:
+        body.append("<details><summary>Its notes about itself, as each session gets them (newest note %s)</summary>"
+                    "<pre>%s</pre></details>" % (_inside_date(notes["at"]), words(notes["text"])))
+    elif notes["text"]:
         body.append("<details><summary>Its notes about itself, as last saved to disk %s (each session rebuilds these "
                     "notes from its records, so this copy can be older)</summary><pre>%s</pre></details>"
-                    % (_inside_date(self_at), words(self_text)))
+                    % (_inside_date(notes["at"]), words(notes["text"])))
     how = data["how"]
     body.append("<p>Procedures and preferences it has learned: %d, newest first.</p>" % len(how))
     if how:

@@ -2,10 +2,13 @@
 
 Design reviews/inside/P0.md r0, Codex GO with rulings Q1-Q5. This module is the only part of Lookout that opens a
 home's ``state.sqlite3``. It opens it read-only (``sqlro.connect_ro``) and reads only the tables in ``TABLES``
-(identity, memories, entities), enforced by a SQLite authorizer on the connection, so events, the outbox, runs,
-works and the roster log can't be read through it. Of the home's files it also reads ``roster/self.md`` (never
-``roster/views/``) and ``prompt.local.md``; the company host rules and profiles come from the company log Lookout
-already reads. Every text it returns has passed ``mask`` (satchel's secret patterns), so a secret that slipped into
+(identity, memories, entities) plus four columns of ``roster_log``, enforced by a SQLite authorizer on the
+connection, so events, the outbox, runs and works can't be read through it. ``roster_log`` holds both the self notes
+and the private views; it is read by one constant query, ``SELF_QUERY``, whose ``kind='self'`` row filter keeps the
+views out (a row filter, not a table grant: Codex ruling on question-ef78cda2). The self file is rendered from those
+rows with the engine's own ``roster.render_self``, so the page shows what each session gets. Only a home with no
+self rows falls back to ``roster/self.md`` on disk (never ``roster/views/``). It also reads ``prompt.local.md``; the
+company host rules and profiles come from the company log Lookout already reads. Every text it returns has passed ``mask`` (satchel's secret patterns), so a secret that slipped into
 a memory is not shown. Nothing is cached or written.
 """
 
@@ -16,9 +19,17 @@ import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import brain, satchel, sqlro
+import re
 
-TABLES = ("identity", "memories", "entities")  # Codex Q1: the whitelist; a test reads nothing else
+from . import brain, roster, satchel, sqlro
+
+TABLES = ("identity", "memories", "entities")  # Codex Q1: the whitelist _rows may read
+ROSTER_LOG = "roster_log"
+ROSTER_COLUMNS = ("seq", "kind", "at", "body")  # the authorizer refuses its other columns (id, author, run)
+# The only query on roster_log. The kind filter is part of the constant, never a parameter: views stay out.
+SELF_QUERY = "SELECT seq, kind, at, body FROM roster_log WHERE kind='self'"
+_ENTRY = "ro-%032d"  # same length as a real entry ID ("ro-" + 32 hex), so render_self trims at the same lines
+_ENTRY_TAG = re.compile(r" \[ro-[0-9a-f]{32}\]$", re.M)
 SELF_FILE = ("roster", "self.md")
 HIDDEN = "[hidden]"
 WORKING_CONTEXT = "working_context"  # routines.WORKING_CONTEXT, kept literal so this module imports no engine code
@@ -71,8 +82,11 @@ def mask(text):
 
 
 def _authorizer(action, arg1, arg2, dbname, source):
-    """Deny every read outside TABLES and every write; SELECT itself and functions are allowed."""
+    """Deny every read outside TABLES and ROSTER_COLUMNS of roster_log, and every write; SELECT itself and functions
+    are allowed. SQLite authorizes tables and columns, not rows: the self-only row filter is SELF_QUERY's."""
     if action == sqlite3.SQLITE_READ:
+        if arg1 == ROSTER_LOG:
+            return sqlite3.SQLITE_OK if arg2 in ROSTER_COLUMNS else sqlite3.SQLITE_DENY
         return sqlite3.SQLITE_OK if arg1 in TABLES else sqlite3.SQLITE_DENY
     if action in (sqlite3.SQLITE_SELECT, sqlite3.SQLITE_FUNCTION):
         return sqlite3.SQLITE_OK
@@ -112,9 +126,37 @@ def _clean(memory):
             "replaces": memory.get("replaces"), "superseded_by": memory.get("superseded_by")}
 
 
+def self_rows(conn):
+    """roster_log entries of kind 'self' (SELF_QUERY), shaped for roster.private_fold, or None when the home has no
+    roster_log table (an old home)."""
+    try:
+        rows = conn.execute(SELF_QUERY).fetchall()
+    except sqlite3.OperationalError as exc:
+        if "no such table" in str(exc):
+            return None
+        raise
+    out = []
+    for seq, kind, at, body in rows:
+        try:
+            value = json.loads(body)
+        except ValueError:
+            continue
+        if kind == "self" and isinstance(value, dict):
+            out.append({"seq": seq, "id": _ENTRY % seq, "kind": kind, "at": at, "run": None, "body": value})
+    return out
+
+
+def live_self(ident, rows, memories):
+    """The self file as a session gets it (Store.roster_rendered's "self"), entry IDs left out, masked."""
+    state = roster.private_fold(rows)
+    mine = [m for m in memories if m.get("subject") == ident.get("id")]
+    mine.sort(key=lambda m: m.get("created_at", ""), reverse=True)
+    return mask(_ENTRY_TAG.sub("", roster.render_self(ident, state, mine)))
+
+
 def self_file(home):
     """(text, written_at) of the self file on disk, masked, or (None, None). Only ``roster/self.md``; never
-    ``roster/views/``. Sessions build the self file in memory at each start; the disk copy is rewritten only by the
+    ``roster/views/``. Used only for a home with no self rows in roster_log: the disk copy is rewritten only by the
     roster CLI, so it can be much older, and written_at (its mtime, UTC) says how old."""
     path = Path(home).joinpath(*SELF_FILE)
     try:
@@ -146,12 +188,15 @@ def read(home, company_state=None):
     """Everything the S1 page shows for one home, whitelisted and masked.
 
     {identity {id, name, role, purpose}, profile (company profile or None), rules [(label, text)],
-     working_context {value, created_at, replaced_at} or None, how [memory, newest first], self_file (text, at),
+     working_context {value, created_at, replaced_at} or None, how [memory, newest first],
+     self_file {text, at, live} (live: rendered from roster_log self rows, at = newest note; else the disk copy and
+     its mtime),
      counts {active, superseded, by_kind}}"""
     conn = connect(home)
     try:
         identities = _rows(conn, "identity")
         memories = _rows(conn, "memories")
+        rows = self_rows(conn)
     except sqlite3.DatabaseError as exc:
         raise InsideError(type(exc).__name__)
     finally:
@@ -173,6 +218,11 @@ def read(home, company_state=None):
         working = {"value": mask(current.get("value") if isinstance(current.get("value"), str) else str(current.get("value"))),
                    "created_at": current.get("created_at"),
                    "replaced_at": old.get("created_at") if old else None}
+    if rows:
+        notes = {"text": live_self(ident, rows, memories), "at": max(r["at"] for r in rows), "live": True}
+    else:
+        text, at = self_file(home)
+        notes = {"text": text, "at": at, "live": False}
     how = [_clean(m) for m in active if m.get("kind") in HOW_KINDS]
     how.sort(key=lambda m: m.get("created_at") or "", reverse=True)
     people = (company_state or {}).get("people", {})
@@ -184,7 +234,7 @@ def read(home, company_state=None):
         profile = {"name": mask(prof.get("name")), "role": mask(prof.get("role")),
                    "aliases": [mask(a) for a in aliases], "description": mask(prof.get("description") or "")}
     return {"identity": identity, "profile": profile, "rules": standing_rules(home, company_state),
-            "working_context": working, "how": how, "self_file": self_file(home),
+            "working_context": working, "how": how, "self_file": notes,
             "counts": {"active": len(active), "superseded": len(memories) - len(active), "by_kind": by_kind}}
 
 
