@@ -110,8 +110,12 @@ class T3NoSleep(Base):
         self.assertEqual(run["host_slept_s"], 0)
 
     def test_t3_clock_jitter_never_goes_negative(self):
-        run = self.run_engine(Done(), clocks((100.0, 1000.0), (110.0, 1009.5)))
-        self.assertEqual(run["host_slept_s"], 0)
+        # boot clock advanced 2 s less than the awake clock: a reading was taken, so 0 is stored, not absent
+        for after in ((110.0, 1009.5), (110.0, 1008.0)):
+            with self.subTest(after=after):
+                run = self.run_engine(Done(), clocks((100.0, 1000.0), after))
+                self.assertIn("host_slept_s", run)
+                self.assertEqual(run["host_slept_s"], 0)
 
 
 class T4Timeout(Base):
