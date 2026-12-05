@@ -1,7 +1,7 @@
 # Lookout: the human visibility page (VIS P1)
 
 Lookout is a local, read-only web page. It shows a human what the team is doing without
-Telegram and without access to any employee's private store.
+Telegram and without access to any employee's private store (except the opt-in Inside view, below).
 
 ```sh
 python3 -m synthetics --home HOME web [--root ROOT] [--port 8765]
@@ -10,7 +10,7 @@ python3 -m synthetics --home HOME web [--root ROOT] [--port 8765]
 `ROOT` is the directory that holds the employee homes, `projects/` and `company/` (default: the
 directory holding `--home`). The server binds to `127.0.0.1` only; any other `--bind` is
 refused. It answers GET and HEAD only; other methods get 405. Every page is rendered from the
-records on each request, nothing is cached or written, and every value is HTML-escaped. The
+records on each request, nothing is cached or written (with `--inside`, only the Inside URL file at start), and every value is HTML-escaped. The
 pages need no JavaScript, and a Content-Security-Policy forbids scripts.
 
 Lookout never takes answers. `web --desk-port PORT` names a running answer desk
@@ -82,10 +82,47 @@ Lookout reads only these files. It never opens a SQLite database.
 | Busy Board threads (#151): thread key and today's wake count, for threads that woke the employee at least 10 times today (UTC) | `<home>/shared/status.json` (`board_busy`, from the home's own counters by `synthetics/board.py` `busy`) | Post text |
 | Context budget and dream views (#164): mode, estimated sizes and caps, over-cap layer names, the dream's view IDs with counts (selected, gone, replaced), the last consolidation's run and times | `<home>/shared/status.json` (`context_budget`, from the run record's accounting and the home's view memories) | Memory text, the selected memories and project records themselves |
 | Detached jobs (#180 slice 3): job ID, label, work ID, status (running, exited, stopped, lost), start and end times, outcome reason and rc | `<home>/shared/status.json` (`jobs`, from `Store.jobs_view`, whitelisted by `sharedstatus.JOB_KEYS`) | The command line, its working directory, the log path and log text (they stay in the home's workspace; `job_exit` events stay private) |
+| Inside view, opt-in only (`web --inside`): name, role, purpose; official profile; standing instructions; the dream's working context; procedures and preferences; the self file; memory counts | `<home>/state.sqlite3` read-only through `synthetics/inside.py` (tables `identity`, `memories`, `entities` only, enforced by a SQLite authorizer), `<home>/roster/self.md`, `<home>/prompt.local.md`, `company/log.jsonl` (host.rules policy) | Private views (`roster/views/`), events, outbox, runs, works and questions (the authorizer refuses those tables); secrets matching satchel's patterns (shown as `[hidden]`) |
 | Liveness | `launchctl list`, `<home>/runtime.state.json`, `<home>/worker.lock` (its pid text; no lock is taken), `<home>/shared/status.json` | — |
 
-Lookout never reads a home's `state.sqlite3`, `roster/`, `runs/`, `workspace/`, `humans.json` or
-`runtime.json`. Memories, views, self notes and run summaries are never shown.
+Without `--inside`, Lookout never reads a home's `state.sqlite3`, `roster/`, `runs/`, `workspace/`, `humans.json` or
+`runtime.json`, and memories, views, self notes and run summaries are never shown. `--inside` adds only the Inside
+row above (next section); views, runs and transcripts stay unread either way.
+
+## Inside (opt-in): what an employee has learned
+
+```sh
+python3 -m synthetics --home HOME web [--root ROOT] --inside [--inside-url-file PATH]
+```
+
+For David, rarely, for debugging (intent pm-0879868d). Off by default; without the flag `/inside` is the ordinary
+404 and every other page is byte-for-byte the same (tested). With it, Lookout makes a random token at each start
+and serves:
+
+| Path | What |
+|---|---|
+| `/inside?k=TOKEN` | The homes under ROOT. |
+| `/inside/<home>?k=TOKEN` | **Who it thinks it is** (name, role, purpose; its official company profile and aliases; the standing instructions it gets each session: the company host rules and its own `prompt.local.md`), **What it is working from now** (the dream's working context, when written and the date of the one it replaced), **How it works** (its self file, then active procedures and preferences, newest first, with source and date). Replaced memories are hidden. Record IDs read as short words ("(a message)", "(a work)") and employee IDs as the profile name; the ID stays in the tooltip. |
+
+The full memory journal (filter by subject or person mentioned, search, paging, replaced memories on a toggle) is
+slice 2; the last session's decisions are a later slice.
+
+**Data path.** `synthetics/inside.py` is the only Lookout code that opens a home's database. It opens it with
+`sqlro.connect_ro` (read-only; on an older SQLite that fallback may create empty `-wal`/`-shm` side files) and sets
+a SQLite authorizer that allows reads of `identity`, `memories` and `entities` only and refuses every write, so
+events, the outbox, runs, works, questions and the roster log can't be read through it. Of the home's files it
+reads `roster/self.md` (never `roster/views/`) and `prompt.local.md`. Every text passes satchel's secret patterns
+at render time (`[hidden]`). Nothing goes into `status.json`, Lantern or a project log; a test checks that a Lantern
+export of a home with memories, a self note, a working context and host rules carries none of them.
+
+**Access, honestly.** No other page links to `/inside`, and a request without the right `k` gets the same 404 as
+an unknown page. The token is printed once at start in the JSON line on stderr (`inside`), and written with mode
+0600 to the URL file (`ROOT/lookout-inside-url` unless `--inside-url-file` names another path), replaced at each
+start, so the owner can read it again without a restart: `cat ROOT/lookout-inside-url`. Under launchd the stderr
+line also lands in the on-disk launchd log. Every employee runs as the same OS user (pm-253cfb7b), so a process of
+that user can read the log, the URL file, or the databases themselves: the token stops casual reads and crawls,
+not a determined local process. The boundary is the employees' rule never to open another home's state, not the
+filesystem.
 
 ## The one file added under a home
 

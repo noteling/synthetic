@@ -7,12 +7,15 @@ Boundary (design reviews/VIS/P0 §2, Codex C5): Lookout reads only
   - launchd             `launchctl list`
 It never opens a SQLite database, and never reads a home's state.sqlite3, roster/, runs/, workspace/, humans.json or
 runtime.json. Every page is generated from those files on each request; nothing is cached or written.
+The one exception is opt-in: with `web --inside` (off by default) the token-guarded /inside pages read a home's
+memories through synthetics/inside.py (read-only, whitelisted tables, masked; docs/lookout.md "Inside").
 Served on 127.0.0.1 only, GET/HEAD only, every value passed through html.escape.
 """
 
 from __future__ import annotations
 
 import hashlib
+import hmac
 import html
 import json
 import os
@@ -292,15 +295,16 @@ STYLE = ("body{font:14px/1.45 -apple-system,system-ui,sans-serif;margin:1.5em;ma
          ".muted{color:#777}.bad{color:#a00}.ok{color:#070}nav a{margin-right:1em}")
 
 
-def page(title, body, root_projects=(), caption=None):
+def page(title, body, root_projects=(), caption=None, source="shared records only"):
     """VIS-O: every page has the same short nav (Overview, Projects, Diagnostics) and may open with a one-line muted
     caption saying whom it is for and what it is for. ``root_projects`` is kept for callers; the project list is on
     /projects."""
     nav = '<nav><a href="/">Overview</a><a href="/projects">Projects</a><a href="/diagnostics">Diagnostics</a></nav>'
     lead = "<p class='muted'>%s</p>" % E(caption) if caption else ""
     return ("<!doctype html><html><head><meta charset='utf-8'><title>%s</title><style>%s</style></head><body>%s"
-            "<h1>%s</h1>%s%s<p class='muted'>Lookout: generated %s from shared records only. Read-only.</p></body></html>"
-            % (E(title), STYLE, nav, E(title), lead, body, E(datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%SZ"))))
+            "<h1>%s</h1>%s%s<p class='muted'>Lookout: generated %s from %s. Read-only.</p></body></html>"
+            % (E(title), STYLE, nav, E(title), lead, body, E(datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%SZ")),
+               E(source)))
 
 
 PROJECT_TABS = (("", "Open work"), ("threads", "Threads"), ("board", "Board"), ("memory", "Memory"),
@@ -1435,10 +1439,120 @@ def sources_table(root, project, entries, texts):
 # ---------------------------------------------------------------- server
 
 
-def route(root, path, agents=None, desk=None):
-    """(status, html) for one GET path."""
+INSIDE_CAPTION = ("For David, rarely, for debugging: what this employee has learned and works from, read from its "
+                  "own records. Private: memories quote private conversations. Nothing here is shared or exported.")
+EMPLOYEE_REF = re.compile(r"\bemployee-[0-9a-f]{32}\b")
+INSIDE_WORDS = dict(REF_WORDS, work="(a work)", question="(a question)")
+
+
+def _inside_key_ok(query, token):
+    """The Inside token from ?k=, compared in constant time; any other query key is ignored."""
+    given = (parse_qs(query).get("k") or [""])[-1]
+    return bool(token) and hmac.compare_digest(given.encode("utf-8"), str(token).encode("utf-8"))
+
+
+def _inside_words(text, people):
+    """Inside (ruling 6): IDs only in URLs or tooltips. A record ID becomes a short word, an employee ID the
+    profile name; the raw ID stays in the tooltip. Escapes everything."""
+    text = text or ""
+    hits = sorted([(m.start(), m.end(), "(%s)" % ((people.get(m.group(0)) or {}).get("name") or "an employee")) for m in EMPLOYEE_REF.finditer(text)]
+                  + [(m.start(), m.end(), INSIDE_WORDS.get(m.group(1), "(record)")) for m in REF.finditer(text)])
+    out, last = [], 0
+    for start, end, word in hits:
+        if start < last:
+            continue
+        out.append(E(text[last:start]))
+        out.append("<span title='%s'>%s</span>" % (E(text[start:end]), E(word)))
+        last = end
+    out.append(E(text[last:]))
+    return "".join(out)
+
+
+def _inside_date(ts):
+    at = _parse(ts) if ts else None
+    if at is None:
+        return _v(ts)
+    return "<time datetime='%s' title='%s'>%s</time>" % (E(str(ts)), E(str(ts)), E(at.strftime("%Y-%m-%d %H:%MZ")))
+
+
+def inside_page(root, slug, token):
+    """Inside S1: /inside lists the homes; /inside/<home> shows who it thinks it is, what it works from now and how
+    it works (parts 1-3 of reviews/inside/P0.md). None for an unknown home. The data comes from inside.read only."""
+    from . import inside
+    key = "?k=" + quote(str(token), safe="")
+    cstate = company(root)
+    people = cstate.get("people", {})
+    names = {h.name: h for h in homes(root)}
+    if slug is None:
+        rows = ["<li><a href='/inside/%s%s'>%s</a></li>" % (quote(n), key, E(n)) for n in sorted(names)]
+        return page("Inside", "<ul>%s</ul>" % "".join(rows) if rows else "<p>No homes.</p>",
+                    caption=INSIDE_CAPTION, source="each home's own records (opt-in Inside view)")
+    home = names.get(slug)
+    if home is None:
+        return None
+    try:
+        data = inside.read(home, cstate)
+    except inside.InsideError as exc:
+        return page("Inside: %s" % slug, "<p class='bad'>This home's records can't be read (%s).</p>" % E(str(exc)),
+                    caption=INSIDE_CAPTION, source="each home's own records (opt-in Inside view)")
+    ident, counts = data["identity"], data["counts"]
+    words = lambda t: _inside_words(t, people)  # noqa: E731
+    body = ["<p><a href='/inside%s'>All homes</a></p>" % key]
+    body.append("<h2>Who it thinks it is</h2>")
+    body.append("<p><b>%s</b>, %s</p><p>%s</p>" % (E(ident["name"] or slug), E(ident["role"] or "no role"),
+                                                   words(ident["purpose"])))
+    prof = data["profile"]
+    if prof:
+        also = " Also called %s." % ", ".join(prof["aliases"]) if prof["aliases"] else ""
+        body.append("<p>Its official company profile: <b>%s</b>, %s.%s</p>" % (E(prof["name"] or ""),
+                                                                            E(prof["role"] or "no role"), E(also)))
+        if prof["description"]:
+            body.append("<p>%s</p>" % words(prof["description"]))
+    else:
+        body.append("<p class='muted'>No official company profile.</p>")
+    if data["rules"]:
+        body.append("<p>Standing instructions it is given at every session:</p>")
+        for label, text in data["rules"]:
+            body.append("<details><summary>%s</summary><pre>%s</pre></details>" % (E(label), words(text)))
+    else:
+        body.append("<p class='muted'>No standing instructions beyond the shipped prompt.</p>")
+    body.append("<h2>What it is working from now</h2>")
+    wc = data["working_context"]
+    if wc:
+        line = "Written %s by its own daily review" % _inside_date(wc["created_at"])
+        if wc["replaced_at"]:
+            line += "; it replaces an earlier one from %s" % _inside_date(wc["replaced_at"])
+        body.append("<p>%s.</p><pre>%s</pre>" % (line, words(wc["value"])))
+    else:
+        body.append("<p class='muted'>No working summary yet (its daily review has not written one).</p>")
+    body.append("<h2>How it works</h2>")
+    if data["self_text"]:
+        body.append("<details open><summary>Its notes about itself</summary><pre>%s</pre></details>"
+                    % words(data["self_text"]))
+    how = data["how"]
+    body.append("<p>Procedures and preferences it has learned: %d, newest first.</p>" % len(how))
+    if how:
+        body.append("<ul>")
+        for m in how:
+            body.append("<li><b>%s</b> (%s)<br>%s<br><span class='muted'>from %s, %s</span></li>"
+                        % (words(m["predicate"]), E("a preference" if m["kind"] == "preference" else "a procedure"),
+                           words(m["value"]), words(m["source"]) or "no source given", _inside_date(m["created_at"])))
+        body.append("</ul>")
+    kinds = ", ".join("%s %d" % (k, n) for k, n in sorted(counts["by_kind"].items(), key=lambda kv: -kv[1]))
+    body.append("<p class='muted'>It holds %d memories it still uses (%s) and %d replaced ones. Searching them all "
+                "comes in the next slice.</p>" % (counts["active"], E(kinds), counts["superseded"]))
+    return page("Inside: %s" % (ident["name"] or slug), "\n".join(body), caption=INSIDE_CAPTION,
+                source="each home's own records (opt-in Inside view)")
+
+
+def route(root, path, agents=None, desk=None, inside=None):
+    """(status, html) for one GET path. ``inside``: the Inside token when `web --inside` is on (else None)."""
     split = urlsplit(path)
     parts = [unquote(p) for p in split.path.split("/") if p]
+    if inside and parts and parts[0] == "inside" and len(parts) <= 2 and _inside_key_ok(split.query, inside):
+        body = inside_page(root, parts[1] if len(parts) == 2 else None, inside)
+        if body is not None:
+            return 200, body
     if not parts:
         return 200, overview_page(root, agents, desk=desk)
     if parts == ["team"]:
@@ -1472,7 +1586,7 @@ def route(root, path, agents=None, desk=None):
     return 404, page("Not found", "<p>No such page.</p>", projects(root))
 
 
-def make_handler(root, desk=None):
+def make_handler(root, desk=None, inside=None):
     class Handler(BaseHTTPRequestHandler):
         server_version = "Lookout/1"
 
@@ -1490,7 +1604,7 @@ def make_handler(root, desk=None):
 
         def _route(self):
             try:
-                return route(root, self.path, desk=desk)
+                return route(root, self.path, desk=desk, inside=inside)
             except Exception as exc:  # noqa: BLE001 - never a traceback page
                 return 500, page("Error", "<p>%s</p>" % E(type(exc).__name__))
 
@@ -1510,10 +1624,10 @@ def make_handler(root, desk=None):
     return Handler
 
 
-def serve(root, port=DEFAULT_PORT, bind=BIND, ready=None, desk=None):
+def serve(root, port=DEFAULT_PORT, bind=BIND, ready=None, desk=None, inside=None):
     if bind != BIND:
         raise ValueError("Lookout binds to 127.0.0.1 only.")
-    server = ThreadingHTTPServer((BIND, port), make_handler(str(Path(root).resolve()), desk=desk))
+    server = ThreadingHTTPServer((BIND, port), make_handler(str(Path(root).resolve()), desk=desk, inside=inside))
     if ready is not None:
         ready(server)
     try:
