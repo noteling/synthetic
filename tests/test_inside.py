@@ -83,6 +83,8 @@ class _Home(unittest.TestCase):
         session.memory_put(self.me, "review order", "NEW-PROCEDURE by %s" % CODEX, kind="procedure",
                            source="event-" + "b" * 32, replaces=old["id"])
         session.memory_put(self.me, "tea", "LIKES-TEA", kind="preference", source="test")
+        session.memory_put(self.me, "lessons", "PM-NOTE pm-%s and pm-cafe0123" % ("c" * 32), kind="procedure",
+                           source="pm-" + "d" * 32)
         session.entity_put("synthetics", "Synthetics", "project")
         session.memory_put("synthetics", "a fact", "JOURNAL-FACT password=hunter2zzz", source="test")
         session.self_note("how-i-work", "SELF-NOTE-TEXT", source="test")
@@ -346,6 +348,22 @@ class Content(_Home):
                          [])
         self.assertIn("NEW-PROCEDURE by (Codex)", visible)
         self.assertIn("(a work)", visible)
+
+    def test_project_note_ids_become_words(self):
+        body = self.page()
+        visible = self.text(body)
+        self.assertEqual(re.findall(r"\bpm-[0-9a-f]{8,}", visible), [])
+        self.assertIn("PM-NOTE (project note) and (project note)", visible)
+        self.assertIn("<span title='pm-%s'>(project note)</span>" % ("c" * 32), body)
+        self.assertIn("<span title='pm-cafe0123'>(project note)</span>", body)
+        self.assertIn("<span title='pm-%s'>(project note)</span>" % ("d" * 32), body)   # the source line too
+
+    def test_project_note_word_edges(self):
+        words = lambda t: lookout._inside_words(t, {})  # noqa: E731
+        self.assertEqual(words("see pm-1234567"), "see pm-1234567")            # under 8 hex: not an ID
+        self.assertEqual(words("xpm-12345678"), "xpm-12345678")                # not at a word start
+        self.assertEqual(words("pm-12345678."), "<span title='pm-12345678'>(project note)</span>.")
+        self.assertEqual(words("<pm-12345678>"), "&lt;<span title='pm-12345678'>(project note)</span>&gt;")
 
     def test_secret_is_masked_at_render(self):
         self.assertEqual(inside.mask("x password=hunter2zzz y"), "x password=[hidden] y")

@@ -1442,6 +1442,7 @@ def sources_table(root, project, entries, texts):
 INSIDE_CAPTION = ("For David, rarely, for debugging: what this employee has learned and works from, read from its "
                   "own records. Private: memories quote private conversations. Nothing here is shared or exported.")
 EMPLOYEE_REF = re.compile(r"\bemployee-[0-9a-f]{32}\b")
+PM_REF = re.compile(r"\bpm-[0-9a-f]{8,32}\b")  # a project memory record (intent, lesson, source), full or prefix
 INSIDE_WORDS = dict(REF_WORDS, work="(a work)", question="(a question)")
 
 
@@ -1453,10 +1454,11 @@ def _inside_key_ok(query, token):
 
 def _inside_words(text, people):
     """Inside (ruling 6): IDs only in URLs or tooltips. A record ID becomes a short word, an employee ID the
-    profile name; the raw ID stays in the tooltip. Escapes everything."""
+    profile name, a project memory ID "(project note)"; the raw ID stays in the tooltip. Escapes everything."""
     text = text or ""
     hits = sorted([(m.start(), m.end(), "(%s)" % ((people.get(m.group(0)) or {}).get("name") or "an employee")) for m in EMPLOYEE_REF.finditer(text)]
-                  + [(m.start(), m.end(), INSIDE_WORDS.get(m.group(1), "(record)")) for m in REF.finditer(text)])
+                  + [(m.start(), m.end(), INSIDE_WORDS.get(m.group(1), "(record)")) for m in REF.finditer(text)]
+                  + [(m.start(), m.end(), "(project note)") for m in PM_REF.finditer(text)])
     out, last = [], 0
     for start, end, word in hits:
         if start < last:
