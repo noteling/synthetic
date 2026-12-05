@@ -44,6 +44,10 @@ session: a `synthetics job start` from inside it is refused (`run_inactive`).
   command's own group is still running (same pid and start time as recorded), it is killed, so a lost job is still
   bounded. A host reboot shows up the same way.
 
+`job start` settles first, before it counts the running jobs against the limit of 4: every running job whose
+`exit.json` is already there is settled by the same code (Codex rulings, 12-05). So a job that has exited never holds
+a slot, even within the session that started it. `job start` never decides that a job is lost; only `due_events` does.
+
 Each settle emits exactly one `job_exit` event (sender `runtime`, a system kind) with the work id and a body
 `Job <id> (<label>) <reason>: rc=N|signal=N, started ...; log <path>` plus the last 20 log lines, at most 2 KB.
 The linked work wakes like a reminder (`waiting` → `ready`); a routine is never a job's work. `job_exit` is private:

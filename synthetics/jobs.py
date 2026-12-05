@@ -4,7 +4,8 @@
 tool. It is session-only and refuses work that is not this home's own open, non-routine work. It double-forks
 synthetics.jobrun, returns only after the wrapper wrote DIR/started.json (pid + lstart), and records a `jobs` row.
 Store.due_events settles a job: exit.json present -> exited/stopped, wrapper gone or its pid reused -> lost. Either way
-a private job_exit event wakes the work. `job stop` checks pid + lstart against the record; it never kills by pattern.
+a private job_exit event wakes the work. `job start` first settles jobs that already wrote exit.json (same path), so an
+exited job never holds one of the MAX_RUNNING slots; only due_events decides a job is lost. `job stop` checks pid + lstart against the record; it never kills by pattern.
 """
 
 import json
@@ -62,6 +63,7 @@ def start(home, work_id, argv, label=None, max_seconds=None, wait=False, env=Non
         if work["status"] not in ("ready", "waiting") or store._is_routine(work):
             raise ValueError("job: work %s is %s; a job needs your own open, non-routine work."
                              % (work_id, "a routine" if store._is_routine(work) else work["status"]))
+        store.settle_exited_jobs()  # a job that already exited never holds a slot (settled once, as due_events would)
         running = [j for j in store._all("jobs") if j["status"] == "running"]
         if len(running) >= MAX_RUNNING:
             raise ValueError("job: %d jobs are already running in this home (max %d); wait for one or stop it."

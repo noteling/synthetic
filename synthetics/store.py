@@ -3569,10 +3569,19 @@ class Store:
                 self._save("works", work, "work.updated")
         return record
 
-    def _settle_jobs(self, now):
+    def settle_exited_jobs(self, now=None):
+        """job start (Codex rulings 12-05): before counting the cap, settle the running jobs that already wrote
+        exit.json, through the same path as due_events (one job_exit each, the work woken). Lost jobs are left
+        for due_events."""
+        now = timestamp(now)
+        with self._tx():
+            return self._settle_jobs(now, exited_only=True)
+
+    def _settle_jobs(self, now, exited_only=False):
         """Inside due_events' transaction: an exit record settles a running job; a wrapper that is gone (or whose
         pid now belongs to another process) with no exit record is lost. Each emits one private job_exit event
-        (made with _event: never project-captured, never published) and wakes the work like a reminder."""
+        (made with _event: never project-captured, never published) and wakes the work like a reminder.
+        exited_only (job start): settle exit records only, never decide a job is lost."""
         running = [job for job in self._all("jobs") if job["status"] == "running"]
         if not running:
             return 0
@@ -3582,7 +3591,7 @@ class Store:
         for job in running:
             exit_file = Path(job["dir"]) / "exit.json"
             outcome = None
-            if not exit_file.exists() and proc_lstart(job["pid"]) != job["pid_started"]:
+            if not exited_only and not exit_file.exists() and proc_lstart(job["pid"]) != job["pid_started"]:
                 if not exit_file.exists():  # it may have finished between the two checks
                     outcome = {"reason": "lost", "rc": None, "signal": None}
             if outcome is None:
