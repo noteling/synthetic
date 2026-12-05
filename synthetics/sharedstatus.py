@@ -116,9 +116,13 @@ def build(store, paused=None, now=None):
             failed = store._failed_tools(run).get("failed_tool_count", 0)
         except Exception:  # noqa: BLE001
             failed = None
-        run_rows.append(dict(id=run["id"], status=run.get("status"), started_at=run.get("started_at"),
-                             finished_at=run.get("finished_at"), cost=run.get("cost"),
-                             events=len(run.get("event_ids") or []), failed_tool_count=failed))
+        row = dict(id=run["id"], status=run.get("status"), started_at=run.get("started_at"),
+                   finished_at=run.get("finished_at"), cost=run.get("cost"),
+                   events=len(run.get("event_ids") or []), failed_tool_count=failed)
+        slept = run.get("host_slept_s")  # gap 12-05 R2: only when measured
+        if isinstance(slept, int) and not isinstance(slept, bool) and slept >= 0:
+            row["host_slept_s"] = slept
+        run_rows.append(row)
     stuck = store.outbox_stuck(now)
     try:
         glances = [dict({k: g.get(k) for k in GLANCE_KEYS}, **{k: g[k] for k in GLANCE_EXTRA if k in g})

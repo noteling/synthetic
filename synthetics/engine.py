@@ -72,6 +72,36 @@ def _provider_refused(error):
     return isinstance(error, ProviderUnavailable)
 
 
+def _host_sleep(before, after):
+    """Gap 12-05 D1/D2 (Codex R1/R3): {"host_slept_s": whole seconds >= 0, "wall_s": boot-clock seconds} from two
+    brain.default_clocks() readings taken around a session, or {} when either reading is missing or malformed (the
+    field is then absent, never 0). brain is imported lazily, as in _provider_refused."""
+    try:
+        from .brain import measured_sleep
+    except ImportError:
+        return {}
+    slept = measured_sleep(before, after)
+    if slept is None or slept != slept:  # NaN
+        return {}
+    try:
+        wall = float(after[1] - before[1])
+    except (TypeError, ValueError, IndexError):
+        return {}
+    return {"host_slept_s": int(round(max(0.0, slept))), "wall_s": max(0.0, wall)}
+
+
+SLEPT_TIMEOUT_SHARE = 0.5  # Codex R3: a timeout is "slept" when measured sleep is at least this share of wall time
+
+
+def _failure_kind(error, measured):
+    """Gap 12-05 D3 (Codex R3): the brain's failure_kind, except that a timeout whose measured sleep is at least half
+    of the session's wall time becomes "slept". No reading, no time passed or any other kind: unchanged."""
+    kind = getattr(error, "failure_kind", None)
+    if kind != "timeout" or "host_slept_s" not in measured or not measured.get("wall_s"):
+        return kind
+    return "slept" if measured["host_slept_s"] >= SLEPT_TIMEOUT_SHARE * measured["wall_s"] else kind
+
+
 def _now():
     return datetime.now(timezone.utc)
 
@@ -178,6 +208,8 @@ class Engine:
     limit_notify: recipient for one pause notice per day/limit. limit_allow: senders
     whose authenticated Telegram or desktop-chat messages are still admitted during a daily-limit pause.
     """
+
+    clocks = None  # gap 12-05 D1: (awake, boot) reader; None -> brain.default_clocks. Injectable for tests.
 
     def __init__(self, home, brain, on_update=None, daily_limit=None, limit_notify=None, limit_allow=(), runtime=None):
         self.home = Path(home).resolve()
@@ -300,14 +332,14 @@ class Engine:
         backoff = self.provider_backoff
         return now + timedelta(seconds=backoff[min(attempts, len(backoff)) - 1])
 
-    def _provider_run(self, run_id, error):
+    def _provider_run(self, run_id, error, host_slept_s=None):
         """#98 D3/D4/D5: the provider refused the session. The run is failed with its cause visible but is no
         verdict: no routine quarantine, no probation decision, no failure-streak or serve count. Inputs stay pending
         and replay after the pause (at-least-once). The owner hears once on entering and once on leaving; #142: a
         measured host sleep (kind slept) is told nobody and only shows on Lookout (reason host_slept)."""
         with Store(self.home) as store:
             failed = store.run_fail(run_id, str(error) or type(error).__name__, cost=getattr(error, "cost", None),
-                                    provider=error.provider())
+                                    provider=error.provider(), host_slept_s=host_slept_s)
             now = _now()
             pause = self._provider_pause_read(store)
             first = pause is None
@@ -620,6 +652,7 @@ class Engine:
                     return None
             self._retire_stop_notices(store, run["id"])
         yielded = {}
+        measured = {}  # gap 12-05: filled by _run_yieldable with host_slept_s / wall_s when both readings exist
         try:
             with Store(self.home) as store:
                 try:  # #73 L1: an abandoned click request's question leaves the human's Docket once it expired
@@ -643,9 +676,10 @@ class Engine:
                 context = self._context_budget(store, run["id"], context)  # #164 P1: off | measure | enforce
                 sharedstatus.write(store, paused=self._last_pause)  # VIS: session running
             self.on_update({"type": "started", "run_id": run["id"]})
-            result = self._run_yieldable(run["id"], context, yielded)
+            result = self._run_yieldable(run["id"], context, yielded, measured)
             with Store(self.home) as store:
-                finished = store.run_finish(run["id"], result.summary, cost=result.cost)
+                finished = store.run_finish(run["id"], result.summary, cost=result.cost,
+                                            host_slept_s=measured.get("host_slept_s"))
                 self._provider_resumed(store, run["id"], "finished")
                 self._yield_ended_itself(store, run["id"], yielded)
                 sharedstatus.write(store, paused=self._last_pause)  # VIS: session ended, idle
@@ -660,16 +694,16 @@ class Engine:
                         pass
         except BaseException as error:
             if yielded.get("stopped") and isinstance(error, Exception):
-                return self._yielded_run(run["id"], error, yielded)
+                return self._yielded_run(run["id"], error, yielded, host_slept_s=measured.get("host_slept_s"))
             # #138 R5: an auth refusal while a runtime probation is open decides it as failed (revert): the new
             # settings may be what broke sign-in, and as a pause the probation would never be decided.
             auth_probation = self._auth_in_probation(error)
             if _provider_refused(error) and not auth_probation:
-                return self._provider_run(run["id"], error)
+                return self._provider_run(run["id"], error, host_slept_s=measured.get("host_slept_s"))
             # Tool effects may already exist. Failed input is retained for reconciliation.
             with Store(self.home) as store:
                 store.run_fail(run["id"], str(error) or type(error).__name__, cost=getattr(error, "cost", None),
-                               failure_kind=getattr(error, "failure_kind", None))
+                               failure_kind=_failure_kind(error, measured), host_slept_s=measured.get("host_slept_s"))
                 # a stop (KeyboardInterrupt) is no sign the provider is back; nor is a refused sign-in (R5)
                 if isinstance(error, Exception) and not auth_probation:
                     self._provider_resumed(store, run["id"], "failed")
@@ -691,8 +725,22 @@ class Engine:
 
     YIELD_POLL = 1.0  # seconds between checks for a meeting deadline while a session runs
 
-    def _run_yieldable(self, run_id, context, yielded):
-        """MTG F1: run the session while a watcher stops it once a meeting's grace for this run has passed."""
+    def _clock_reading(self):
+        """Gap 12-05 D1: Engine.clocks (default brain.default_clocks), or None when it is missing or fails: a broken
+        clock never breaks a session (fails closed, as ClaudeBrain._clock_reading)."""
+        try:
+            clocks = self.clocks
+            if clocks is None:
+                from .brain import default_clocks as clocks
+            return clocks()
+        except Exception:  # noqa: BLE001 - includes ImportError in minimal copies without brain.py
+            return None
+
+    def _run_yieldable(self, run_id, context, yielded, measured=None):
+        """MTG F1: run the session while a watcher stops it once a meeting's grace for this run has passed.
+        Gap 12-05 D1: `measured` gets the host sleep between a clock reading just before the brain runs and one in
+        the finally, so finished, failed (timeouts included), provider-refused and yielded runs are all measured,
+        for every executor. The brain's own #142 reading (ClaudeBrain.run) is separate and unchanged."""
         done = threading.Event()
 
         def watch():
@@ -718,9 +766,12 @@ class Engine:
 
         watcher = threading.Thread(target=watch, name="floor-yield-watch", daemon=True)
         watcher.start()
+        before = self._clock_reading()
         try:
             return self.brain.run(context)
         finally:
+            if measured is not None:
+                measured.update(_host_sleep(before, self._clock_reading()))
             done.set()
             watcher.join(timeout=5)
 
@@ -741,12 +792,12 @@ class Engine:
         except Exception:  # noqa: BLE001 - the audit row never changes the run's outcome
             pass
 
-    def _yielded_run(self, run_id, error, yielded):
+    def _yielded_run(self, run_id, error, yielded, host_slept_s=None):
         """C3: the session was stopped for a meeting. Its inputs stay pending and replay after the meeting; the run
         is no failure verdict (failure_streak skips it), no probation verdict, and serve does not count it."""
         with Store(self.home) as store:
             failed = store.run_fail(run_id, YIELD_PREFIX + yielded["meeting"], cost=getattr(error, "cost", None),
-                                    yielded=yielded["meeting"])
+                                    yielded=yielded["meeting"], host_slept_s=host_slept_s)
             store.floor_yield_audit(run_id, yielded["meeting"], yielded.get("grace"), "stopped")
             sharedstatus.write(store, paused=self._last_pause)
             try:

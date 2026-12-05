@@ -102,7 +102,7 @@ class E1Store(unittest.TestCase):
             return store.run_fail(run["id"], "boom", **kw)
 
     def test_e1_run_fail_stores_only_known_kinds(self):
-        self.assertEqual(getattr(store_module, "RUN_FAILURE_KINDS", None), ("timeout",))
+        self.assertEqual(getattr(store_module, "RUN_FAILURE_KINDS", None), ("timeout", "slept"))  # gap 12-05
         self.assertEqual(self.fail(failure_kind="timeout")["failure_kind"], "timeout")
         for value in (None, "bogus", "", 3, ["timeout"]):
             with self.subTest(value=value):

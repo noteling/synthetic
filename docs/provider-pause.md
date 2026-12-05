@@ -79,6 +79,27 @@ row stopped the worker (11-23 19:16Z; that failure's time matches a ~2 s mainten
   refusal, the owner gets that refusal's one entry message as usual.
 - Claude only; Codex is unchanged.
 
+## Host sleep on every run (gap 12-05)
+Before this, a run only recorded a sleep when the CLI itself said `computer_slept`. A 3.5 h "stall" on 12-05 was
+the Mac asleep with the lid closed, and nothing on the run said so (design `reviews/gap1205/freeze/P0-r0.md`,
+Codex rulings R1-R5 and Q1-Q3, 12-05).
+- **Measured by the engine, for every run.** `Engine._run_yieldable` takes the same two-clock reading as above
+  (`brain.default_clocks`, injectable as `Engine.clocks`) just before the brain runs and again in a `finally`. That
+  covers finished, failed (timeouts included), provider-refused and meeting-yielded runs, for both the Claude and
+  the Codex executor. The brain's own #142 reading is separate and unchanged.
+- **Stored as `run.host_slept_s`**: whole seconds, 0 or more, when both readings exist. With no reading (any host
+  but macOS, a clock that raises, a run recovered after a worker died) the field is absent, never 0.
+- **A timeout can be `slept`.** If the brain failed with `failure_kind: "timeout"` and the measured sleep is at
+  least 50% of the session's wall time (the boot clock's advance), the run stores `failure_kind: "slept"`. Below
+  that, with no reading, or with no time passed, it stays `timeout`. The brains' timeout counts awake time
+  (`time.monotonic` is `mach_absolute_time` on macOS, which stops in sleep), so a slept timeout needs at least as
+  much sleep as the whole awake timeout and should be rare. **It changes no verdict** in this slice: it still
+  quarantines a routine left ready and counts toward the failure streak, like `timeout`.
+- **Lookout** adds "(computer was asleep about N min)" to a session's status when `host_slept_s` is at least 30 s
+  (`SLEPT_MIN_SECONDS`); N is rounded to whole minutes, at least 1.
+- **Lantern** (contract 2) reports a `slept` run as failure class `host_slept`, the class #142 already uses.
+- Not done here: no telemetry Results change, no backfill of older runs, nothing about keeping the Mac awake.
+
 ## Visible cause (D2)
 The run's `error` is `provider_unavailable <kind> (<api_error>/<status>): <provider text>`, and its `provider`
 field is `{kind, status, api_error, reset_at}` (plus `slept_s` for kind `slept`). The provider's own text is bounded to 300 UTF-8 bytes, cut at a
@@ -126,6 +147,9 @@ character boundary. The stream result fact keeps `terminal_reason`, `api_error`,
   first real one, the run should show `provider.kind` `slept` with `slept_s`; compare with the timestamps of
   `pmset -g log` Wake/DarkWake lines around the failed record.
 - A slept session that is replayed may redo tool effects already made before the sleep (as with quota).
+- `host_slept_s` (gap 12-05) is untested against a real sleep: fake clocks only. Live check after the next
+  lid-closed period: for runs in that window it should be within about 60 s of the Sleep-to-Wake time in
+  `pmset -g log`. A `slept` timeout is still a failure verdict; revisit with a week of counts (Codex Q2).
 - A dark-wake cycle can still start up to about 24 sessions a day at the 1 h cap.
 - #144 dedupes only homes under one roster root and one OS account; a home under another root (for example a test
   home) still sends its own messages. A recipient told through a stuck route still counts as told (Lookout shows
