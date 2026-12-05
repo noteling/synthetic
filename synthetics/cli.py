@@ -724,6 +724,11 @@ def parser():
     web_parser.add_argument("--bind", default="127.0.0.1", help="only 127.0.0.1 is accepted")
     web_parser.add_argument("--desk-port", type=int, help="port of a running answer desk (docs/answer-desk.md); "
                             "adds an \"Answer here\" link to each Needs-you line")
+    web_parser.add_argument("--inside", action="store_true",
+                            help="also serve the Inside view (what each employee has learned) at a token URL; "
+                                 "it reads each home's memories read-only (docs/lookout.md \"Inside\")")
+    web_parser.add_argument("--inside-url-file",
+                            help="with --inside: where to write the Inside URL, mode 0600 (default ROOT/lookout-inside-url)")
     desk_parser = sub.add_parser("answer-desk", help="#25: local page where the human answers tracked questions "
                                  "(docs/answer-desk.md); the human's own operation, refused in sessions")
     desk_sub = desk_parser.add_subparsers(dest="desk_command", required=True)
@@ -1324,11 +1329,22 @@ def main(argv=None):
             root = Path(args.root).expanduser().resolve() if args.root else home.parent
             if args.bind != lookout.BIND:
                 raise ValueError("Lookout binds to 127.0.0.1 only.")
+            token = None
+            if args.inside:
+                from . import inside
+                token = inside.new_token()
+            elif args.inside_url_file:
+                raise ValueError("--inside-url-file needs --inside.")
             def ready(server):
-                print(json.dumps({"lookout": "http://%s:%d/" % server.server_address[:2], "root": str(root)}),
-                      file=sys.stderr, flush=True)
+                shown = {"lookout": "http://%s:%d/" % server.server_address[:2], "root": str(root)}
+                if token:
+                    url = "http://%s:%d/inside?k=%s" % (server.server_address[:2] + (token,))
+                    where = Path(args.inside_url_file).expanduser() if args.inside_url_file else root / inside.URL_FILE
+                    inside.write_url(where, url)
+                    shown.update(inside=url, inside_url_file=str(where))
+                print(json.dumps(shown), file=sys.stderr, flush=True)
             try:
-                lookout.serve(root, port=args.port, ready=ready, desk=args.desk_port)
+                lookout.serve(root, port=args.port, ready=ready, desk=args.desk_port, inside=token)
             except KeyboardInterrupt:
                 pass
             return 0
