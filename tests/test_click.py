@@ -134,7 +134,7 @@ class ApprovalTests(ClickBase):
         self.assertEqual(question["to"], "david")
         self.assertEqual(question["click_id"], asked["request"])
         self.assertIn('"Add to cart" on www.example-shop.test', question["body"])
-        self.assertIn("reply: yes Add to cart", question["body"])
+        self.assertIn("tap Reply on this message and send: yes Add to cart", question["body"])
         self.answer(asked["question_id"])
         done = self.fire(asked["request"])
         self.assertEqual((done["state"], done["pressed"], done["changed"]), ("done", True, True))
@@ -369,8 +369,9 @@ class RefusalTests(ClickBase):
         self.assertEqual(listed & click.NAMES, click.NAMES)
 
     def test_t16_c1_uncorrelated_yes_cannot_bind(self):
+        loose = self.answer(None, reply=False)    # David's authenticated "yes Add to cart", uncorrelated
+        # (sent before the ask: since kit-r2 A a plain yes binds only to the sole approval open when it arrives)
         asked = self.ask()
-        loose = self.answer(asked["question_id"], reply=False)    # David's authenticated "yes Add to cart", uncorrelated
         with self.assertRaisesRegex(ValueError, "click approval question"):
             self.server.call("question_resolve", {"question_id": asked["question_id"], "event_id": loose["id"]})
         with self.assertRaisesRegex(ValueError, "click approval question"):
@@ -385,8 +386,8 @@ class RefusalTests(ClickBase):
         # direct write) still never approves; screen_click reads reply_to from the answer event itself.
         for resolved in (False, True):
             with self.subTest(resolved_by_run=resolved):
+                loose = self.answer(None, reply=False)   # before the ask, so kit-r2 A's plain-yes rule binds nothing
                 asked = self.ask()
-                loose = self.answer(asked["question_id"], reply=False)
                 question = self.store._get("questions", asked["question_id"])
                 question.update(status="answered", answer_event_id=loose["id"], answered_at=loose["created_at"])
                 if resolved:
