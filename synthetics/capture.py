@@ -576,9 +576,10 @@ def _is_human_channel(event: dict, cfg: dict | None = None) -> bool:
 
 
 def uncovered(store, employee: str, projects: list[str] | None = None, limit: int = 20, cursor: int = 0,
-              opener=None) -> dict:
+              opener=None, counts: bool = False) -> dict:
     """D4.3: per-reader report. Project part = sources with no considered entry in projects the caller may
-    read; private part = human-channel messages in this home after uncovered_from_seq, not captured, unmarked."""
+    read; private part = human-channel messages in this home after uncovered_from_seq, not captured, unmarked.
+    ``counts`` adds project_counts {project: uncovered sources} for projects that have any."""
     limit = max(1, min(int(limit), 50))
     opener = opener or (lambda p: ProjectStore(project_path(store, p), p))
     root = projects_root(store)
@@ -615,10 +616,22 @@ def uncovered(store, employee: str, projects: list[str] | None = None, limit: in
             next_cursor = private[-1]["seq"]
             break
         private.append({"event_id": ev["id"], "seq": seq, "source": ev.get("source"), "at": ev.get("occurred_at")})
-    return {"project": project_part[:limit], "project_total": len(project_part), "private": private,
-            "next_cursor": next_cursor, "uncovered_from_seq": start}
+    out = {"project": project_part[:limit], "project_total": len(project_part), "private": private,
+           "next_cursor": next_cursor, "uncovered_from_seq": start}
+    if counts:
+        per = {}
+        for row in project_part:
+            per[row["project"]] = per.get(row["project"], 0) + 1
+        out["project_counts"] = per
+    return out
 
 
 def uncovered_counts(store, employee: str) -> dict:
-    rep = uncovered(store, employee, limit=50)
-    return {"project": rep["project_total"], "private": len(rep["private"]), "private_more": bool(rep["next_cursor"])}
+    """Snapshot line. ``project`` is the total over every readable project; ``by_project`` (present only when
+    some project has uncovered sources) splits it, so one project's backlog is not mistaken for another's."""
+    rep = uncovered(store, employee, limit=50, counts=True)
+    out = {"project": rep["project_total"]}
+    if rep["project_counts"]:
+        out["by_project"] = rep["project_counts"]
+    out.update(private=len(rep["private"]), private_more=bool(rep["next_cursor"]))
+    return out
