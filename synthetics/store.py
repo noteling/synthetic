@@ -2203,7 +2203,20 @@ class Store:
                 return self._get("events", previous)
             if route is not None:
                 self._question_routed(reply_to, sender, route)
-            question = self._get("questions", reply_to) if reply_to else None
+            # kit-r2 A (Codex GO event-d8224a86): a plain "yes <name>" from the human's own Telegram binds to the one
+            # open click approval; with two or more open it binds nothing and the human is told which to Reply to.
+            from . import countersign
+            bound, ambiguous = None, None
+            if reply_to is None and route is None:
+                try:
+                    target = countersign.uncorrelated_target(self, sender, body, payload["kind"], source, channel)
+                except ValueError:   # a malformed humans.json binds nothing; the message is still fed
+                    target = None
+                if target and target[0] == "bind":
+                    bound = target[2]
+                elif target:
+                    ambiguous = target[1]
+            question = self._get("questions", reply_to) if reply_to else bound
             if question and not self._may_answer(question, sender):
                 raise ValueError("Reply must come from the question's recipient and answer an open question.")
             # Resolve legacy dependencies before closing the question: the migration
@@ -2219,6 +2232,9 @@ class Store:
             if ref is not None:
                 # Placeholder so the stamp sits outside the idempotency payload like auth.
                 stamped["work_ref"] = None
+            if bound is not None:
+                # Outside the idempotency payload (derived here, like auth): a redelivery returns this event.
+                stamped.update(reply_to=bound["id"], reply_bound=countersign.BOUND_SOLE_OPEN)
             # #170 U1 (Codex r1 GO event-bc974057, Q5): an answer is urgent, to an open question or a late one.
             answered = question["id"] if question else None
             reason = "answer" if answered else None
@@ -2233,8 +2249,15 @@ class Store:
             if upgraded:
                 self._audit("event.level_upgraded", event["id"], {"from": sent, "to": "urgent", "reason": reason,
                                                                   "question": answered})
+            if bound is not None:
+                self._audit("approval.uncorrelated_bound", event["id"],
+                            {"approval": bound.get("approval_id"), "question": bound["id"]})
             if question:
                 self._answer(question, event, waiting, "question.answered", event["created_at"])
+            if ambiguous is not None:
+                self._engine_notice(sender, countersign.ambiguous_notice(ambiguous),
+                                    "approval-ambiguous:" + event["id"])
+                self._audit("approval.uncorrelated_ambiguous", event["id"], {"count": len(ambiguous)})
             if ref is not None:
                 event["work_ref"] = self._work_ref(ref, event, channel)
                 self.db.execute("UPDATE events SET data=? WHERE id=?", (_json(event), event["id"]))
@@ -2250,6 +2273,15 @@ class Store:
             except Exception:  # noqa: BLE001 - the event is delivered; pending rows retry and stay visible
                 pass
         return event
+
+    def _engine_notice(self, to, body, key):
+        """An engine-written message to a human, queued inside the caller's transaction (kit-r2 A: the plain-yes
+        ambiguity notice). Fixed text, no work link, no project tag; its key is recorded with it."""
+        payload = dict(to=to, body=body, work_id=None)   # key per fed event; a redelivery never reaches here
+        message = dict(payload, id="message-" + uuid.uuid4().hex, sender=self.identity()["id"], kind="message",
+                       question_id=None, created_at=timestamp())
+        self._save("messages", message, "outbox.queued")
+        self._key("message", key, payload, message["id"])
 
     def board_feed(self, sender, body, *, project, external_id, thread, occurred_at=None, authenticated=False):
         """M27 (iv) Board wake event. Local only: no channel credential, no question answer, no work_ref (C4),
