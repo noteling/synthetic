@@ -237,3 +237,9 @@ mode. This lets supported Claude Code versions defer Synthetics tool definitions
 omitting it from `--tools` would force them to load up front. The strict MCP configuration,
 existing Synthetics tool permissions and run fence still apply. Meeting sessions keep their
 separate restricted tool surface. See [Claude Code tool search](https://code.claude.com/docs/en/mcp#configure-tool-search).
+
+## Uncovered count per project
+
+The snapshot's `project_uncovered` keeps `project` (unconsidered sources in every project the home can read, added up)
+and adds `by_project` {project: count}, listing only projects that have some, so one project's backlog is not read as
+another's; the `project_uncovered` tool with `project=` lists that project's sources.
