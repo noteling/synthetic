@@ -216,8 +216,8 @@ class AuthorityTests(CountersignBase):
         self.assertEqual(self.fake.fires(), [])
 
     def test_t4_resolve_and_proxy_close_refused(self):
+        loose = self.answer(None, reply=False)   # before the ask, so kit-r2 A's plain-yes rule binds nothing
         asked = self.ask()
-        loose = self.answer(asked["question_id"], reply=False)
         for name, args in (("question_resolve", {"question_id": asked["question_id"], "event_id": loose["id"]}),
                            ("question_close", {"question_id": asked["question_id"], "reason": "x",
                                                "event_id": loose["id"]})):
@@ -229,11 +229,11 @@ class AuthorityTests(CountersignBase):
 
     def test_t4_approval_mark_alone_refuses_resolve(self):
         # The widened refusal covers any approval question, not only one that also carries click_id.
+        loose = self.answer(None, reply=False)   # before the ask, so kit-r2 A's plain-yes rule binds nothing
         asked = self.ask()
         question = self.store._get("questions", asked["question_id"])
         question.pop("click_id")
         self.store.db.execute("UPDATE questions SET data=? WHERE id=?", (json.dumps(question), question["id"]))
-        loose = self.answer(asked["question_id"], reply=False)
         with self.assertRaisesRegex(ValueError, "approval question"):
             self.server.call("question_resolve", {"question_id": asked["question_id"], "event_id": loose["id"]})
         with self.assertRaisesRegex(ValueError, "approval question"):
@@ -310,7 +310,7 @@ class SnapshotTests(CountersignBase):
     def test_question_body_names_the_4h_window(self):
         asked = self.ask()
         body = self.store._get("questions", asked["question_id"])["body"]
-        self.assertIn("reply: yes Add to cart", body)
+        self.assertIn("tap Reply on this message and send: yes Add to cart", body)
         self.assertIn("expires 4 hours after it was sent", body)
         self.assertIn("good for 10 minutes after your answer", body)
 

@@ -39,7 +39,7 @@ from the human through a registered channel key the session doesn't hold.
    never leave Noteling.
 5. The **engine** asks the home's `default_human` (humans.json) one tracked question in a fixed form, naming the
    employee, the kind of control (always the kind word, e.g. "button", even when the employee asked with
-   `AXButton`) and name asked, the site's host, the why, the reply that allows it (`yes <name>`), and the
+   `AXButton`) and name asked, the site's host, the why, the reply that allows it ("tap Reply on this message and send: yes <name>"), and the
    windows. The question is marked `click_id` and `approval_id`: since #181 the request is a Countersign
    approval (docs/countersign.md), decided once when the answer arrives. An employee's own `question_ask` never
    creates one.
@@ -53,8 +53,11 @@ afterwards):
 
 - The request's own question has status `answered` through a **correlated** reply: the answer event's `reply_to`
   is that question (Telegram reply or the answer desk). `question_resolve` and `question_close` with an `event_id`
-  refuse click questions outright (Codex C1), and `screen_click` re-checks the event's `reply_to` itself, so an
-  unrelated "yes" from the human can never be bound as the approval. A proxy answer never counts.
+  refuse click questions outright (Codex C1), and `screen_click` re-checks the event's `reply_to` itself, so a
+  model can never bind an unrelated "yes" as the approval. A proxy answer never counts. The one exception is made
+  by the engine at intake, not by any tool: the human's authenticated plain `yes <name>` (no Reply) is bound when
+  this is the only open click approval (docs/countersign.md, "A plain `yes <name>`"); with two or more open it
+  binds nothing and the human is asked to Reply.
 - The answer is a message from the home's `default_human`, with non-null `auth`, and its role is `human`: operator
   and secretary channels (for example a desktop relay) never count, even when the sender field says the human
   (Codex C2).

@@ -244,7 +244,7 @@ def question_body(identity, record):
     """The fixed form of the approval question. The host is the only thing from the page (owner-decisions Q6)."""
     role = glance.kind_word(record.get("role")) or "control"
     return ("%s asks to press the %s \"%s\" on %s, once.\nWhy: %s\n"
-            "To allow it, reply: yes %s\n"
+            "To allow it, tap Reply on this message and send: yes %s\n"
             "Anything else declines. The ask expires %s after it was sent, and an approval is good for %s "
             "after your answer. Only this one press is allowed."
             % (identity.get("name") or identity["id"], role, record["name"], record.get("host") or "an unknown site",

@@ -38,6 +38,20 @@ The decision is written when it can first be made, and never changed afterwards:
   - Any other correlated reply → `declined`, reason `not_an_answer` ("Can you do it yourself? I am afk"). It is
     final too, but the employee can tell "the human is away" from "no" and decide whether to ask again later.
   - A reply that doesn't count (C1/C2) → `declined`, reason `not_approved`.
+- **A plain `yes <name>` when it is the only open ask** (kit-r2 A). A message that isn't a correlated reply
+  (no Reply, a Reply to another of the employee's messages, or a late Reply to a closed approval question) is
+  bound to an approval question at intake (`Store.feed`) only when all of these hold: the channel is
+  key-authenticated, the source is under one of humans.json's `channel_prefixes`, the sender is the home's
+  `default_human` with role `human` (all C2 checks are made before binding, so a bound answer can't be declined
+  `not_approved`), exactly one click approval of that human is open (state `asked`, its question open and
+  addressed to them, not past `answer_by`; other kinds never count), and the text is that ask's `yes <name>`.
+  The stored event then carries `reply_to` (that question) and `reply_bound: "sole_open_approval"`, the audit has
+  `approval.uncorrelated_bound`, and the answer is decided as a correlated one. With two or more open, nothing is
+  bound: a message starting with `yes` gets one fixed reply listing the open requests' action lines and asking the
+  human to tap Reply on the one meant (`approval.uncorrelated_ambiguous`; a redelivery sends nothing new). Any
+  other text, a wrong name or a bare `yes` binds nothing and stays a plain message. Known limit: with the
+  multi-home Telegram router, a plain message reaches only the home the human has selected, so a plain yes sent
+  while another manager is selected doesn't bind; a Reply always reaches the asking home.
 - **The question leaves `open` without such an answer** (withdrawn → `declined`/`withdrawn`; any record that says
   answered without a correlated answer → `not_approved`).
 - **Nobody answers by `answer_by`** → `expired`: the clock tick (`due_events`) withdraws the question in the same
@@ -62,8 +76,8 @@ other questions stay open. `used` is recorded but not announced: the act's own r
 
 - v1: only the home's `default_human`, and only if that ID is configured as a human sender in humans.json (not an
   operator). Otherwise the ask is refused with a clear error, and no record or question is made.
-- The employee can't approve its own request. Approval needs an inbound, correlated, key-authenticated event from
-  that human. `question_resolve` and `question_close(event_id)` refuse any question with an `approval_id`; no model
+- The employee can't approve its own request. Approval needs an inbound, correlated (or, as the only open ask,
+  engine-bound at intake), key-authenticated event from that human. `question_resolve` and `question_close(event_id)` refuse any question with an `approval_id`; no model
   tool writes `approvals`; `question_ask` can't set `approval_id`; the employee's own messages are outbound and
   never answer a question.
 - Honest limit (as docs/click.md): every home runs as one OS user. The boundary is the channel key not being in the
@@ -89,8 +103,8 @@ the desk decides nothing. A form already on record (same nonce) is never sent ag
 status page, and pressing the other button on it is refused, so an answer can't be switched.
 
 **The buttons help only at the Mac where the desk runs (F3).** The desk is a local page on `127.0.0.1`; it is not
-a phone one-tap. From a phone, the human replies on Telegram with `yes <name>` (v1 keeps the named form for clicks,
-ruling c) or `no`.
+a phone one-tap. From a phone, the human taps Reply on the ask and sends `yes <name>` (v1 keeps the named form for clicks,
+ruling c) or `no`; a plain `yes <name>` without Reply also counts when it is the only open ask (above).
 
 Lookout shows an approval ask as one: the Docket item carries `approval` (`kind`, `action`, `answer_by`; no
 arguments or digests, F4), Needs-you reads "asks you to approve: <action> … answer by …" with an "Approve or

@@ -405,6 +405,68 @@ def settle(store, now):
     return count
 
 
+# --- plain yes (kit-r2 A, Codex GO event-d8224a86, rulings A1-A3) ------------------------------------------------
+
+BOUND_SOLE_OPEN = "sole_open_approval"       # the stored event's reply_bound when a plain yes was bound
+AMBIGUOUS_NOTICE = ("%d approval requests are open, so a plain yes can't tell which one you mean. Tap Reply on the "
+                    "request you want and send: yes <name>.\n%s")
+
+
+def _yes_word(body):
+    from .click import norm
+    words = norm(body).split()
+    return bool(words) and words[0] == "yes"
+
+
+def uncorrelated_target(store, sender, body, kind, source, channel, now=None):
+    """A message that is not a correlated reply (reply_to None), read before Store.feed writes it. Read-only.
+
+    Returns ("bind", record, question) when it approves the one open click approval of this human, ("ambiguous",
+    [records]) when it says yes while two or more are open, else None. Every check verdict() makes about the
+    sender is made here first (an authenticated channel; a source under one of humans.json's channel_prefixes, the
+    human's own channels, as the engine names no provider (M25 C7); the home's default_human, configured as a human
+    sender, not an operator or secretary), so a bound answer is never declined not_approved and never burns
+    an approval. Open = kind click (A3: a future kind is its own reviewed change), state asked, this approver, its
+    question open and addressed to this sender, and now <= answer_by. A late Reply to a closed approval question
+    arrives here too (A2): it binds only as the sole open ask, with that ask's exact text."""
+    if kind != "message" or channel is None:
+        return None
+    if not _yes_word(body):
+        return None
+    cfg = capture.humans(store)
+    if not (source or "").startswith(tuple(cfg["channel_prefixes"])):
+        return None
+    # role_of is human only for a configured human sender on a source that is neither an operator's nor a
+    # secretary's (humans.json can't make one ID both a human and an operator).
+    if (not sender or sender != cfg.get("default_human")
+            or capture.role_of(dict(sender=sender, source=source), "in", cfg) != "human"):
+        return None
+    now = now or _now()
+    found = []
+    for record in store._all(TABLE):
+        if record.get("kind") != "click" or record.get("state") != "asked" or record.get("approver") != sender:
+            continue
+        if not record.get("answer_by") or now > _parse(record["answer_by"]):
+            continue
+        question = store._find("questions", record.get("question_id") or "")
+        if (question is None or question.get("status") != "open" or question.get("approval_id") != record["id"]
+                or sender not in (question.get("to"), question.get("to_id"))):
+            continue
+        found.append((record, question))
+    if len(found) == 1:
+        record, question = found[0]
+        return ("bind", record, question) if _approval_text(store, record)(body) else None
+    if len(found) > 1:
+        return ("ambiguous", sorted((r for r, _ in found), key=lambda r: r.get("asked_at") or ""))
+    return None
+
+
+def ambiguous_notice(records):
+    """The fixed message to the human when a plain yes can't be bound: the open requests' action lines only."""
+    lines = "\n".join("%d) %s" % (n, r.get("action") or r["id"]) for n, r in enumerate(records, 1))
+    return AMBIGUOUS_NOTICE % (len(records), lines)
+
+
 def approve_text(store, record):
     """The exact reply that approves this record (s2 desk button), or None when the kind has none."""
     if record.get("kind") == "click":
