@@ -60,6 +60,8 @@ EXCLUDED_FILES = {
     "telegram_state.json": "adapter state; re-installed by the operator",
     "telegram_state.json.guard": "adapter state guard marker; re-installed by the operator",
     "SEALED.json": "seal of a moved home", ".DS_Store": "Finder metadata",
+    # #181 s3: a restored or moved employee never carries standing permissions until the owner re-issues them
+    "countersign.json": "owner-written standing grants; the owner re-issues them on the new host",
 }
 EXCLUDED_PATTERNS = ((re.compile(r"source_manifest_[0-9a-f]+\.json\Z"), "regenerated source manifest"),)
 EXCLUDED_DIRS = {
