@@ -143,7 +143,9 @@ class PathTests(Base):
         self.put("x.png", png())
         real = os.path.realpath(str(self.ws / "x.png"))
         os.unlink(real)
-        os.symlink(str(self.root / "nowhere.png"), real)
+        outside = self.root / "outside.png"   # a valid image, so only O_NOFOLLOW stops the read
+        outside.write_bytes(png())
+        os.symlink(str(outside), real)
         original = os.path.realpath
         imagefile.os.path.realpath = lambda p: p if p == real else original(p)
         try:
@@ -280,6 +282,18 @@ class SnapshotTests(Base):
         target.write_bytes(b"junk")
         self.send("a.png")
         self.assertEqual(target.read_bytes(), data)
+
+    def test_s6_snapshot_swapped_for_a_symlink_refused(self):
+        # Same bytes behind a link out of the home: the adapter never follows it.
+        self.put("a.png", png())
+        sent = self.send("a.png")
+        snap = imagefile.snapshot_path(self.home, sent["image"])
+        outside = self.root / "outside.png"
+        outside.write_bytes(png())
+        snap.unlink()
+        os.symlink(str(outside), str(snap))
+        with self.assertRaisesRegex(imagefile.ImageError, "can't be opened"):
+            imagefile.load(self.home, sent["image"])
 
     def test_s5_load_path_checks_name_and_home(self):
         self.put("a.png", png())
