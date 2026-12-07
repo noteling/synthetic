@@ -38,6 +38,8 @@ other recipient, or a home with no default human, is refused before anything is 
 or JPEG (checked by content), inside the sender's own workspace after following links, at most 10 MB, with
 width + height at most 10000. The checked bytes are copied to `<home>/attachments/<sha256>.<ext>` and the row
 (`kind: "image"`) keeps their sha256, so editing or deleting the workspace file afterwards changes nothing.
+`home extract` leaves `attachments/` out (`docs/satchel.md`): an image still queued when the home moves fails at
+send instead of going out.
 
 On Telegram the owner sees the picture inline (it's sent as a photo, which Telegram recompresses), with the text
 as its caption, or as following messages when the text is longer than 1024 characters. A channel that can't send
