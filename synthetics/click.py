@@ -403,7 +403,7 @@ def screen_click_request(store, name, why, role=None, app=None, work_id=None):
         return _result(record)
     record.update(token=token, page_token=tokens[0], hit_token=tokens[1], state="asked", human=human)
     with store._tx():
-        # #181 s3: an owner-written standing grant approves a loopback fixture click at ask time (no question, no
+        # #181 s3: an owner-written standing grant approves a test click (GRANT_HOSTS) at ask time (no question, no
         # message). Matched and counted inside this transaction, so two asks can't both take a grant's last use.
         grant = countersign.grant_for(store, "click", record["host"], name)
         if grant is not None:

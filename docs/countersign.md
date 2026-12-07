@@ -110,28 +110,30 @@ Lookout shows an approval ask as one: the Docket item carries `approval` (`kind`
 arguments or digests, F4), Needs-you reads "asks you to approve: <action> … answer by …" with an "Approve or
 decline here" desk link, and the employee page's Docket table marks it **approval**.
 
-## Standing grants for fixture clicks (s3)
+## Standing grants for test clicks (s3)
 
-So that a fixture run on this Mac doesn't page the human for every press, the owner can approve some clicks in
-advance. `synthetics countersign grants set --file F` (owner-only: a session is refused `owner_only` and audited)
-validates `F` and writes `<home>/countersign.json` at 0600:
+So that a test run doesn't page the human for every press, the owner can approve some clicks in advance.
+`synthetics countersign grants set --file F` (owner-only: a session is refused `owner_only` and audited) validates `F`
+and writes `<home>/countersign.json` at 0600:
 
 ```json
 {"grants": [{"id": "fixture-local", "kind": "click", "host": "127.0.0.1", "names": ["Add to cart"],
              "until": "2026-12-04T18:00:00Z", "max_uses": 20}]}
 ```
 
-Every key is required and nothing else is allowed. `kind` is `click`; `host` is a loopback host (`127.0.0.1`,
-`localhost` or `[::1]`) in v1; `names` are control names, compared after the same normalization as `yes <name>`;
-`until` is an ISO time with a timezone, at most 7 days ahead; `max_uses` is 1 to 100; ids are unique.
+Every key is required and nothing else is allowed. `kind` is `click`; `host` is one of `GRANT_HOSTS`: a loopback
+host (`127.0.0.1`, `localhost` or `[::1]`, the fixture on this Mac) or `the-internet.herokuapp.com`, the public test
+site the owner cleared for test clicks (2026-12-07). The list is in code, not in the file: another host takes a
+reviewed change, and a file naming any other host is invalid as a whole; `names` are control names, compared after
+the same normalization as `yes <name>`; `until` is an ISO time with a timezone, at most 7 days ahead; `max_uses` is 1 to 100; ids are unique.
 `countersign grants show` (read-only, sessions too) says whether the file is valid and lists each grant with its
 uses so far; `countersign grants clear` (owner-only) removes it. Both owner writes are audited
 (`countersign.grants_set` with the ids, `countersign.grants_cleared`).
 
 When a `screen_click_request` passes every check that would otherwise lead to a question (not a `DENY_WORDS` name,
 Noteling's guard `safe`, one exact match, a `default_human` configured, no other open request) and a grant covers
-it (same kind, the page's host equal to the grant's loopback host, the name listed, before `until`, uses left), the
-approval is written already `approved`, with `decided_by_event` `grant:<id>` and `granted` `<id>`. No question, no
+it (same kind, the page's host exactly equal to the grant's host, so `www.` or longer look-alikes ask, the name
+listed, before `until`, uses left), the approval is written already `approved`, with `decided_by_event` `grant:<id>` and `granted` `<id>`. No question, no
 message and no `countersign` event are made; the tool result says `granted: <id>`, and the click row in Lookout
 carries `granted`. The match and the count happen in the transaction that saves the approval, so two asks can't
 both take the last use. A granted approval counts as a use whether or not it is pressed, and is then used or

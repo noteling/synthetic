@@ -43,9 +43,9 @@ from the human through a registered channel key the session doesn't hold.
    windows. The question is marked `click_id` and `approval_id`: since #181 the request is a Countersign
    approval (docs/countersign.md), decided once when the answer arrives. An employee's own `question_ask` never
    creates one.
-   On a loopback page (`127.0.0.1`, `localhost`, `[::1]`) an owner-written standing grant can approve the
-   request at this step instead, with no question (docs/countersign.md "Standing grants"; the result says
-   `granted`).
+   On a loopback page (`127.0.0.1`, `localhost`, `[::1]`) or on `the-internet.herokuapp.com` (the public test
+   site), an owner-written standing grant can approve the request at this step instead, with no question
+   (docs/countersign.md "Standing grants"; the result says `granted`).
 
 `screen_click {request}` reads the decided approval and fires only when **all** of these hold (Countersign
 applies the first three when the correlated answer is recorded, from records only, and never changes the decision
