@@ -48,9 +48,10 @@ The app policy is reviewed code (`APPS`), not a home file: a new app, label or c
 
 1. The approval must be `approved` (one correlated, authenticated `yes Calculator` from the default human, or app
    grants, see docs/countersign.md) and unexpired (4 h to answer, then 10 min to run).
-2. The helper hash, then idle: nobody touched keyboard or mouse for `MIN_IDLE` = 120 s (IOHIDSystem
-   `HIDIdleTime`, read without any grant; ruling B4, lowered from 600 s by Codex on 12-07 because this Mac is a
-   project computer). Unreadable idle refuses. These leave the approval unused, so the plan can run later inside
+2. The helper hash, then idle: nobody touched keyboard or mouse for `MIN_IDLE` = 60 s (IOHIDSystem
+   `HIDIdleTime`, read without any grant; ruling B4, lowered from 600 s to 120 s and then 60 s by Codex on 12-07:
+   the laptop is the team's by default). It is a backstop: when David wants to use the Mac, Codex holds the
+   glance lock (`screen.lock`, owner "david") until he is done, and app_act waits on that lock. Unreadable idle refuses. These leave the approval unused, so the plan can run later inside
    the 10 minutes.
 3. The host-wide glance lock (one screen actor on this Mac), then the approval is used and the record moves
    `asked` → `running` by compare-and-set, so a plan runs at most once, ever.

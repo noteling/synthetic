@@ -42,9 +42,11 @@ KIND = "app"
 BINARY = os.path.join("Contents", "MacOS", "Deskhand")
 TIMEOUT = 20.0                 # one helper launch (open waits up to 10 s for the app's window)
 LOCK_WAIT = 30.0
-MIN_IDLE = 120                 # seconds without human input. Ruling B4 as changed by Codex event-2cbdd443
-                               # (12-07): this Mac is a project computer (David event-58f38cd1), 600 -> 120 s.
-IDLE_WORDS = "%d minutes" % (MIN_IDLE // 60) if MIN_IDLE % 60 == 0 else "%d seconds" % MIN_IDLE
+MIN_IDLE = 60                  # seconds without human input. Ruling B4 as changed by Codex event-2cbdd443 and
+                               # event-ac298e47 (12-07): the laptop is the team's by default (David event-9091e5b0),
+                               # 600 -> 120 -> 60 s. A backstop: when David wants the Mac, Codex holds screen.lock.
+IDLE_WORDS = (("1 minute" if MIN_IDLE == 60 else "%d minutes" % (MIN_IDLE // 60)) if MIN_IDLE % 60 == 0
+              else "%d seconds" % MIN_IDLE)
 RUN_STALE = timedelta(minutes=5)
 WHY_MAX = 200
 MAX_STEPS = 12
