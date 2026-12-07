@@ -35,8 +35,9 @@ CLICK_ANSWER_WINDOW = timedelta(hours=4)     # #181 ruling b: an afk human can a
 CLICK_USE_WINDOW = timedelta(minutes=10)     # unchanged: approve -> fire (the fire re-checks page + front app)
 DEFAULT_ANSWER_WINDOW = timedelta(hours=24)  # future kinds (#181 ruling b)
 DEFAULT_USE_WINDOW = timedelta(minutes=30)
-WINDOWS = {"click": (CLICK_ANSWER_WINDOW, CLICK_USE_WINDOW)}
-KINDS = ("click",)                           # a new kind is its own reviewed change
+WINDOWS = {"click": (CLICK_ANSWER_WINDOW, CLICK_USE_WINDOW),
+           "app": (CLICK_ANSWER_WINDOW, CLICK_USE_WINDOW)}   # slice B: same clock as a click
+KINDS = ("click", "app")                     # a new kind is its own reviewed change (app: slice B, Deskhand)
 CLEAR_NO = ("no", "decline", "deny")         # #181 ruling d: trimmed, case-insensitive
 STATES_OPEN = ("asked", "approved")
 STATES_FINAL = ("declined", "expired", "used", "lapsed")
@@ -46,7 +47,8 @@ REFUSED_NO_HUMAN = ("Nobody can approve this: the home has no default_human (hum
 
 
 GRANTS_FILE = "countersign.json"            # s3 (ruling e): owner-written standing grants, owner-only CLI
-GRANT_KINDS = ("click",)
+GRANT_KINDS = ("click", "app_press", "app_type")
+APP_GRANT_KINDS = {"press": "app_press", "type": "app_type"}   # slice B: plan action -> the grant it needs
 LOOPBACK = ("127.0.0.1", "localhost", "[::1]")   # a page on this Mac (the test fixture)
 # The only hosts a grant may name: this Mac, plus the public test site the owner cleared for test clicks (12-07).
 # Reviewed code, not the owner's file: a third host takes a change here, never a file edit.
@@ -54,6 +56,9 @@ GRANT_HOSTS = LOOPBACK + ("the-internet.herokuapp.com",)
 GRANT_MAX_USES = 100
 GRANT_MAX_SPAN = timedelta(days=7)           # a grant is written per sitting; `until` at most a week ahead
 GRANT_KEYS = ("id", "kind", "host", "names", "until", "max_uses")
+APP_GRANT_KEYS = ("id", "kind", "app", "until", "max_uses")   # slice B (ruling B1)
+# The only apps a grant may name (reviewed code, like GRANT_HOSTS): a second app takes a change here.
+GRANT_APPS = ("calculator",)
 
 
 class GrantError(ValueError):
@@ -131,8 +136,12 @@ def validate_grants(data, now=None):
         raise GrantError('countersign.json must be {"grants": [...]}.')
     seen, out = set(), []
     for entry in data["grants"]:
-        if not isinstance(entry, dict) or set(entry) != set(GRANT_KEYS):
-            raise GrantError("each grant has exactly the keys %s." % ", ".join(GRANT_KEYS))
+        if not isinstance(entry, dict):
+            raise GrantError("each grant is an object.")
+        keys = APP_GRANT_KEYS if entry.get("kind") in APP_GRANT_KINDS.values() else GRANT_KEYS
+        if set(entry) != set(keys):
+            raise GrantError("each %s grant has exactly the keys %s." % (entry.get("kind") or "click",
+                                                                         ", ".join(keys)))
         gid = entry["id"]
         if not isinstance(gid, str) or not gid or len(gid) > 64 or not all(c.isalnum() or c in "-_." for c in gid):
             raise GrantError("grant id must be 1-64 letters, digits, '-', '_' or '.'.")
@@ -141,13 +150,17 @@ def validate_grants(data, now=None):
         seen.add(gid)
         if entry["kind"] not in GRANT_KINDS:
             raise GrantError("grant %s: kind must be one of %s." % (gid, ", ".join(GRANT_KINDS)))
-        if entry["host"] not in GRANT_HOSTS:
-            raise GrantError("grant %s: host must be one of %s (loopback, or the cleared test site)."
-                             % (gid, ", ".join(GRANT_HOSTS)))
-        names = entry["names"]
-        if (not isinstance(names, list) or not names
-                or not all(isinstance(n, str) and n.strip() and len(n) <= 200 for n in names)):
-            raise GrantError("grant %s: names is a non-empty list of control names." % gid)
+        if keys is APP_GRANT_KEYS:
+            if entry["app"] not in GRANT_APPS:
+                raise GrantError("grant %s: app must be one of %s." % (gid, ", ".join(GRANT_APPS)))
+        else:
+            if entry["host"] not in GRANT_HOSTS:
+                raise GrantError("grant %s: host must be one of %s (loopback, or the cleared test site)."
+                                 % (gid, ", ".join(GRANT_HOSTS)))
+            names = entry["names"]
+            if (not isinstance(names, list) or not names
+                    or not all(isinstance(n, str) and n.strip() and len(n) <= 200 for n in names)):
+                raise GrantError("grant %s: names is a non-empty list of control names." % gid)
         uses = entry["max_uses"]
         if isinstance(uses, bool) or not isinstance(uses, int) or not 1 <= uses <= GRANT_MAX_USES:
             raise GrantError("grant %s: max_uses is a whole number from 1 to %d." % (gid, GRANT_MAX_USES))
@@ -183,8 +196,9 @@ def read_grants(home, now=None):
 
 def grant_uses(store, grant_id):
     """Approvals this grant has given (any later state): the count that max_uses bounds."""
-    return store.db.execute("SELECT COUNT(*) FROM %s WHERE json_extract(data,'$.granted')=?" % TABLE,
-                            (grant_id,)).fetchone()[0]
+    return store.db.execute("SELECT COUNT(*) FROM %s WHERE json_extract(data,'$.granted')=? OR EXISTS "
+                            "(SELECT 1 FROM json_each(data,'$.grants') WHERE value=?)" % TABLE,
+                            (grant_id, grant_id)).fetchone()[0]
 
 
 def grant_for(store, kind, host, name, now=None):
@@ -203,6 +217,25 @@ def grant_for(store, kind, host, name, now=None):
     return None
 
 
+def app_grants_for(store, app, actions, now=None):
+    """Slice B: the grants that together cover a plan (one per guarded action kind it contains: press ->
+    app_press, type -> app_type), each for this app, unexpired and with uses left; None when any is missing. A plan
+    with no press and no type is never granted (it asks). Call inside the transaction that saves the approval."""
+    now = now or _now()
+    needed = sorted(APP_GRANT_KINDS[a] for a in set(actions) if a in APP_GRANT_KINDS)
+    if not needed or app not in GRANT_APPS:
+        return None
+    grants, _ = read_grants(store.home, now)
+    found = []
+    for kind in needed:
+        match = next((g for g in grants if g["kind"] == kind and g["app"] == app and now < g["until_at"]
+                      and grant_uses(store, g["id"]) < g["max_uses"]), None)
+        if match is None:
+            return None
+        found.append(match)
+    return found
+
+
 def granted(store, kind, subject_id, action, args, grant, work_id=None):
     """An approval decided at ask time by a standing grant: no question, no message, no event (the asker is told
     in the tool result). Saved and audited inside the caller's transaction; it counts as one of the grant's uses
@@ -212,11 +245,14 @@ def granted(store, kind, subject_id, action, args, grant, work_id=None):
         raise ValueError("Unknown guarded kind %r." % kind)
     human = approver(store)
     now = timestamp()
+    group = list(grant) if isinstance(grant, list) else [grant]   # slice B: a plan may take one grant per kind
     record = dict(id="approval-" + uuid.uuid4().hex, kind=kind, subject_id=subject_id, action=action,
                   args_digest=digest(args), approver=human, work_id=work_id, question_id=None, asked_at=now,
                   answer_by=now, use_by=_stamp(_parse(now) + windows(kind)[1]), state="approved", reason=None,
-                  decided_at=now, decided_by_event="grant:" + grant["id"], granted=grant["id"], event_id=None,
-                  run_id=store.run_id)
+                  decided_at=now, decided_by_event="grant:" + "+".join(g["id"] for g in group),
+                  granted=group[0]["id"], event_id=None, run_id=store.run_id)
+    if len(group) > 1:
+        record["grants"] = [g["id"] for g in group]
     save(store, record, "approval.granted")
     return record
 
@@ -227,7 +263,8 @@ def grants_view(store):
     path = os.path.join(str(store.home), GRANTS_FILE)
     grants, error = read_grants(store.home)
     return dict(file=path, configured=os.path.exists(path), valid=error is None, error=error,
-                grants=[dict({k: g[k] for k in GRANT_KEYS}, used=grant_uses(store, g["id"])) for g in grants])
+                grants=[dict({k: v for k, v in g.items() if k != "until_at"}, used=grant_uses(store, g["id"]))
+                        for g in grants])
 
 
 def set_grants(home, data):
@@ -287,6 +324,11 @@ def _approval_text(store, record):
         subject = store._find("clicks", record["subject_id"]) or {}
         name = subject.get("name")
         return lambda body: bool(name) and click.names_control(body, name)
+    if record["kind"] == "app":
+        from . import click, deskhand
+        subject = store._find(deskhand.TABLE, record["subject_id"]) or {}
+        text = deskhand.approve_text(subject) if subject.get("app") in deskhand.APPS else None
+        return lambda body: bool(text) and click.norm(body) == click.norm(text)
     return lambda body: False
 
 
@@ -476,6 +518,10 @@ def approve_text(store, record):
     if record.get("kind") == "click":
         name = (store._find("clicks", record.get("subject_id") or "") or {}).get("name")
         return "yes " + name if name else None
+    if record.get("kind") == "app":
+        from . import deskhand
+        subject = store._find(deskhand.TABLE, record.get("subject_id") or "") or {}
+        return deskhand.approve_text(subject) if subject.get("app") in deskhand.APPS else None
     return None
 
 

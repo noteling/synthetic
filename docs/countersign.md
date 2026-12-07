@@ -12,8 +12,8 @@ Store table `approvals`, written only by engine code (no model tool writes it):
 | field | meaning |
 |---|---|
 | `id` | `approval-<32 hex>` |
-| `kind` | the guarded kind; v1 `click` only. A new kind is its own reviewed change |
-| `subject_id` | the kind's own record (`click-…`) |
+| `kind` | the guarded kind: `click`, or `app` (a Deskhand plan, docs/deskhand.md). A new kind is its own reviewed change |
+| `subject_id` | the kind's own record (`click-…` or `appact-…`) |
 | `action` | the one line the human reads, built from checked values (`press the button "Add to cart" on shop.example`) |
 | `args_digest` | sha256 of the canonical JSON of the exact arguments the act will run. The act re-computes it and refuses on a mismatch (`args_changed`) |
 | `approver` | the home's `default_human` at ask time |
@@ -145,6 +145,17 @@ Anything a grant doesn't cover asks as before. A missing, unreadable or invalid 
 A grant never covers a `DENY_WORDS` name or a guard other than `safe`, because those are refused before any grant
 is read. Honest limit, as above: the file is the owner's, but a process of the same OS user could write it; the
 boundary is the session's rule (and the owner-only CLI), not the filesystem.
+
+### App grants (slice B)
+
+Two more grant kinds cover Deskhand plans (docs/deskhand.md): `app_press` and `app_type`, with the keys `id`,
+`kind`, `app`, `until`, `max_uses` (no `host`, no `names`). `app` is one of `GRANT_APPS` in code (v1:
+`calculator`); the labels and characters allowed are the app's policy in code, not the grant's. A plan is granted
+only when every kind of guarded step it has is covered (a press needs an `app_press` grant, a type an `app_type`
+grant), each for the same app, unexpired and with uses left; the approval then records `granted` (the first) and
+`grants` (all of them), `decided_by_event` `grant:<id>+<id>`, and the plan takes one use of each. A plan with no
+press and no type always asks. Owner order (ruling B1): the first live plan is approved by one reply; an app grant
+is proposed to the owner only after that run passed.
 
 ## Out of v1
 

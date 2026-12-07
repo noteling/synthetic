@@ -1,0 +1,92 @@
+# Deskhand: one approved plan in one allow-listed Mac app
+
+An employee may open an allow-listed Mac app (v1: Calculator), press its buttons, type into it, read its display
+back and capture its one window, as ONE plan that the home's human approves once. Code: `synthetics/deskhand.py`
+(the engine's guard) and `helpers/deskhand/` (the helper app). Slice B of the 12-07 goal "open a Mac app, type a
+number, send a picture of that window"; the picture is sent with slice A's `message_send(image=...)`.
+
+## Why a helper app
+
+macOS attributes a process to its responsible app. Anything an employee runs as a plain child (python, osascript,
+`screencapture`) is attributed to the worker's `/usr/bin/python3`, which holds no Accessibility or Screen Recording
+grant, and must not: every script of every employee would inherit it. Deskhand.app is a small Swift program
+launched only through LaunchServices (`open -n -g -W -a Deskhand.app -o OUT --stderr ERR --args ...`, as Glance
+launches Noteling), so it alone needs the two grants, which the owner gives once in System Settings.
+
+TCC ties an ad-hoc signed app's grant to its code hash, so every rebuild needs the grants again. Deskhand is
+therefore frozen and placed like a kit (a fixed path, SHA-256 recorded), and rebuilt only for a real defect.
+
+## Opt-in
+
+The tools are offered only in a home with `deskhand.json`:
+
+```json
+{"enabled": true, "helper": "/abs/path/Deskhand.app", "sha256": "<sha256 of Contents/MacOS/Deskhand>"}
+```
+
+Before every ask and every run the engine hashes the helper's binary (opened without following links) and refuses
+`helper_missing` or `helper_changed` unless it equals `sha256`, so only the build the owner granted is launched.
+
+## The tools
+
+`app_act_request {app, steps, why, work_id?}` checks the whole plan against the app's policy, then asks the default
+human one engine-made question (Countersign kind `app`) that lists every step and ends "send: yes Calculator".
+Nothing on screen is touched. Steps:
+
+| action | fields | rule |
+|---|---|---|
+| `open` | | the first step, and only the first |
+| `press` | `label` | exactly one of the app's labels (Calculator: `0`-`9`, `All Clear`, `Clear`, `AC`, `C`) |
+| `type` | `text` | 1 to 16 characters, each one of `0123456789.+-*/=%`; never Return |
+| `read` | `expect`? | the display must show `expect` (default: the last typed text) |
+| `capture` | `out` | the last step, right after a checking `read` when anything was pressed or typed; `out` is a new `.png` path relative to the workspace, in an existing folder inside it |
+
+The app policy is reviewed code (`APPS`), not a home file: a new app, label or character takes a change. At most
+12 steps. One open plan per home.
+
+`app_act {request}` runs an approved plan once:
+
+1. The approval must be `approved` (one correlated, authenticated `yes Calculator` from the default human, or app
+   grants, see docs/countersign.md) and unexpired (4 h to answer, then 10 min to run).
+2. The helper hash, then idle: nobody touched keyboard or mouse for 600 s (IOHIDSystem `HIDIdleTime`, read without
+   any grant; ruling B4). Unreadable idle refuses. These leave the approval unused, so the plan can run later
+   inside the 10 minutes.
+3. The host-wide glance lock (one screen actor on this Mac), then the approval is used and the record moves
+   `asked` → `running` by compare-and-set, so a plan runs at most once, ever.
+4. Idle again under the lock, then each step in order through the helper. The first failing step ends the plan
+   (`failed` with the helper's reason code; free text from the helper is never stored). A `read` that doesn't
+   equal its `expect` stops it with `display_mismatch` before any capture. A capture must be a regular PNG inside
+   the workspace whose SHA-256 equals the helper's report, else `capture_mismatch`. A crash mid-plan is `unknown`
+   and never retried.
+
+The result lists each step's outcome, the read value and, for a capture, `path` (workspace-relative), `sha256`,
+`bytes`, `width`, `height` and `window_id`. Records live in the `app_acts` table; every state change is audited.
+
+## The helper
+
+Commands (each prints one JSON line, exit 0 when every check held):
+
+- `--preflight`: `accessibility`, `screen_recording`, `post_event` for itself (never prompts).
+- `--open BUNDLE`: opens and activates the app, waits up to 10 s for a window and for the app to be frontmost.
+- `--press BUNDLE --label L`: AXPress on the one enabled button whose AX description (or, when that is empty, its
+  title) equals `L` exactly; 0 or several matches refuse.
+- `--type BUNDLE --text T`: before every character, checks the app is frontmost, has a focused window, and the
+  focused element is not a secure text field; then posts the key's down/up events (ANSI key code plus the
+  character) to the HID tap.
+- `--read BUNDLE`: the one numeric static text in the app's windows, normalized (bidi marks, spaces and thousands
+  separators removed, U+2212 as `-`); 0 or several candidates refuse.
+- `--dump BUNDLE`: button roles, descriptions and titles, and numeric static texts, for the read-only first phase.
+- `--capture BUNDLE --out PATH`: exactly one on-screen layer-0 window owned by the app's pid, captured with
+  `/usr/sbin/screencapture -x -o -t png -l <window number> PATH`; never full screen. Refuses an existing PATH.
+- `--selftest`: the policy and path rules, without AX, events or the screen.
+
+The helper repeats the allow-list (bundle, labels, characters, length) as a second fence. Build:
+`helpers/deskhand/build.sh OUT_DIR` compiles, ad-hoc signs, runs `--selftest` and prints the binary's SHA-256.
+
+## Owner steps
+
+1. The manager places the frozen build and records its SHA-256 in the home's `deskhand.json`.
+2. The owner grants Accessibility and Screen Recording to that Deskhand.app (one question, asked by the manager).
+   `--preflight` must show both before any plan runs.
+3. Read-only first phase: open Calculator and `--dump` to confirm the labels and the display.
+4. The first live plan goes by one reply from the owner. App grants are proposed only after it passed.
