@@ -418,6 +418,32 @@ class RunTests(DeskBase):
         self.assertEqual((result["state"], result["reason"]), ("failed", "not_frontmost"))
         self.assertEqual(self.actions(), ["--open", "--press", "--type"])
 
+    def test_r7b_focus_change_mid_plan_aborts_the_remaining_steps(self):
+        # D7 (Codex event-2f9cb196): mid-run, an app or window switch is what stops a plan. The first type burst
+        # lands; focus moves away during the second, so the helper refuses it (after 1 key) and nothing else runs:
+        # no further type, press, read or capture launch, and no picture is written.
+        steps = [{"action": "open"}, {"action": "type", "text": "6*7"}, {"action": "type", "text": "=="},
+                 {"action": "press", "label": "AC"}, {"action": "type", "text": "1"},
+                 {"action": "read", "expect": "1"}, {"action": "capture", "out": "shots/c.png"}]
+        asked = self.approved(steps)
+        fake, bursts = self.fake, []
+
+        def helper(args):
+            if args[0] == "--type":
+                bursts.append(args[args.index("--text") + 1])
+                if len(bursts) == 2:
+                    fake.calls.append(list(args))
+                    return {"exit": 3, "reason": "not_frontmost", "typed": 1}
+            return FakeHelper.__call__(fake, args)
+
+        self.fake = helper
+        result = self.act(asked["request"])
+        self.assertEqual((result["state"], result["reason"]), ("failed", "not_frontmost"))
+        self.assertEqual(bursts, ["6*7", "=="])
+        self.assertEqual([c[0] for c in fake.calls], ["--open", "--type", "--type"])
+        self.assertEqual([s["action"] for s in result["steps"]], ["open", "type", "type"])
+        self.assertFalse((self.home / "workspace" / "shots" / "c.png").exists())
+
     def test_r7_helper_reasons_are_codes_only(self):
         asked = self.approved()
         self.fake.fail = {"open": {"exit": 2, "reason": "Secret window title: bank"}}

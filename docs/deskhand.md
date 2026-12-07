@@ -60,6 +60,15 @@ The app policy is reviewed code (`APPS`), not a home file: a new app, label or c
    the workspace whose SHA-256 equals the helper's report, else `capture_mismatch`. A crash mid-plan is `unknown`
    and never retried.
 
+What owner activity stops, and what it doesn't (D7, Codex 12-07): idle is checked twice, before the lock and under
+it, and both come before any step. Once steps start there is no idle check. Mid-run, only an app or window switch
+stops the plan: before every keystroke the helper checks that the app is frontmost, owns the focused window and
+has no secure field focused, and refuses the burst (`not_frontmost`, `no_focused_window`, `secure_field`), which
+ends the plan with no further step (test r7b). A mouse move or click that leaves focus alone does not stop it.
+Whether our own posted key events reset `HIDIdleTime` is a belief; it has not been probed. Accepted because a plan
+is 12 steps or fewer and runs in seconds; revisit (probe HIDIdleTime) if a plan ever runs longer than about 30 s or
+the target app can do something that matters.
+
 The result lists each step's outcome, the read value and, for a capture, `path` (workspace-relative), `sha256`,
 `bytes`, `width`, `height` and `window_id`. Records live in the `app_acts` table; every state change is audited.
 
