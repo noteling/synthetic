@@ -1,5 +1,5 @@
 """Slice B (Deskhand): one approved plan in one allow-listed Mac app (open, press, type, read, capture), under the
-host-wide screen lock and a ten-minute idle rule. Temp homes only; the helper is a fake launcher (no AX, no TCC,
+host-wide screen lock and a two-minute idle rule (B4 as changed by Codex event-2cbdd443). Temp homes only; the helper is a fake launcher (no AX, no TCC,
 nothing on screen). Codex GO event-f189be4d, rulings B1-B5."""
 
 import hashlib
@@ -366,10 +366,20 @@ class RunTests(DeskBase):
         asked = self.approved()
         self.idle_values = [None]
         self.assertEqual(self.act(asked["request"])["reason"], "not_idle")
-        self.idle_values = [599.9]
+        self.idle_values = [119.9]
         self.assertEqual(self.act(asked["request"])["reason"], "not_idle")
-        self.idle_values = [600.0, 600.0]
+        self.idle_values = [120.0, 120.0]
         self.assertEqual(self.act(asked["request"])["state"], "done")
+
+    def test_r3b_idle_bar_is_two_minutes_not_ten(self):
+        # Codex event-2cbdd443: the bar is the named constant MIN_IDLE = 120 s (was 600 s).
+        self.assertEqual(deskhand.MIN_IDLE, 120)
+        asked = self.approved()
+        self.idle_values = [300.0, 300.0]
+        self.assertEqual(self.act(asked["request"])["state"], "done")
+        self.assertIn("last 2 minutes", deskhand.SENTENCES["not_idle"])
+        act_tool = [t for t in deskhand.TOOLS if t["name"] == "app_act"][0]
+        self.assertIn("for 2 minutes", act_tool["description"])
 
     def test_r4_human_back_while_waiting_for_the_lock_stops_before_any_step(self):
         asked = self.approved()

@@ -42,7 +42,9 @@ KIND = "app"
 BINARY = os.path.join("Contents", "MacOS", "Deskhand")
 TIMEOUT = 20.0                 # one helper launch (open waits up to 10 s for the app's window)
 LOCK_WAIT = 30.0
-MIN_IDLE = 600                 # seconds without human input (ruling B4: the screen-guard kit's ten minutes)
+MIN_IDLE = 120                 # seconds without human input. Ruling B4 as changed by Codex event-2cbdd443
+                               # (12-07): this Mac is a project computer (David event-58f38cd1), 600 -> 120 s.
+IDLE_WORDS = "%d minutes" % (MIN_IDLE // 60) if MIN_IDLE % 60 == 0 else "%d seconds" % MIN_IDLE
 RUN_STALE = timedelta(minutes=5)
 WHY_MAX = 200
 MAX_STEPS = 12
@@ -75,7 +77,7 @@ SENTENCES = {
     "expired": "The approval window passed (4 hours to answer, then 10 minutes to run). Nothing was done.",
     "args_changed": "The plan no longer matches what the human approved, so nothing was done.",
     "already_used": "This plan was already run. A new run needs a new request and a new answer.",
-    "not_idle": "Someone used this Mac's keyboard or mouse in the last ten minutes, so nothing was done. "
+    "not_idle": "Someone used this Mac's keyboard or mouse in the last " + IDLE_WORDS + ", so nothing was done. "
                 "Try again later (the approval stays good for 10 minutes after the answer).",
     "busy": "Another screen action is running on this Mac, so nothing was done.",
     "lock_failed": "The screen lock couldn't be opened safely, so nothing was done. Tell your manager.",
@@ -619,7 +621,7 @@ TOOLS = [{
 }, {
     "name": "app_act",
     "description": "Run an approved app_act_request plan once, in order, only when nobody has used this Mac's "
-                   "keyboard or mouse for ten minutes. Stops at the first failing step; a read that doesn't show its "
+                   "keyboard or mouse for " + IDLE_WORDS + ". Stops at the first failing step; a read that doesn't show its "
                    "expected value stops the plan before any capture. A capture's result carries the file's path "
                    "and sha256 (send it with message_send image=...). Never retried after a run started.",
     "inputSchema": {"type": "object", "additionalProperties": False, "required": ["request"], "properties": {
