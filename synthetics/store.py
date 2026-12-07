@@ -15,6 +15,7 @@ from pathlib import Path
 
 from . import board
 from . import capture
+from . import imagefile
 from . import ledgerline
 from . import roster
 from .ids import EMPLOYEE_ID  # #188 d2: one pattern (also used by telegram_homes); channel.py imports it here
@@ -1530,10 +1531,13 @@ class Store:
         return [work for work in self.work_list("ready") if not (work.get("routine") or {}).get("quarantine")]
 
     def _send(self, to, body, work_id, key, question, thread=None, in_reply_to=None, recipient_work_id=None,
-              project=None, work_ids=None, relays=None, marks=None, level=None):
+              project=None, work_ids=None, relays=None, marks=None, level=None, image=None):
         """marks: engine-only fields stored on the question record (never a model tool argument), e.g. the
         click_id and approval_id of an engine-created approval question (synthetics/click.py, countersign.py).
-        level (#170): messages only; stored on the outbox row and in the idempotency payload when not normal."""
+        level (#170): messages only; stored on the outbox row and in the idempotency payload when not normal.
+        image (image-send S1): messages only; a PNG/JPEG in this home's workspace, to its default human only. The
+        checked bytes are snapshotted (synthetics/imagefile.py) and the row becomes kind "image" with an `image`
+        record {sha256, size, type, width, height, name}, which is part of the idempotency payload."""
         to, body, key = _text(to, "to"), _text(body, "body"), _text(key, "key")
         level = _level(level)
         if question and level != "normal":
@@ -1541,6 +1545,17 @@ class Store:
         work_id = self._resolve(work_id, "works")
         in_reply_to = self._resolve(in_reply_to)  # own message/question/event; recipient_work_id never (K5)
         payload = dict(to=to, body=body, work_id=work_id)
+        image_data = None
+        if image is not None:
+            if question:
+                raise ValueError("image applies to messages only; a question can't carry an image.")
+            human = capture.default_human(self)
+            if not human:
+                raise ValueError("An image goes only to this home's default human, and humans.json names none, "
+                                 "so it can't be sent.")
+            if to != human:
+                raise ValueError("An image goes only to this home's default human (%s), not to %s." % (human, to))
+            image_data, payload["image"] = imagefile.check(self.workspace, image)
         if work_ids is not None:
             # Docket P1a (§2a): link several of my works to this one question at ask time (a shared blocker).
             if not question:
@@ -1594,6 +1609,9 @@ class Store:
         if level != "normal":
             payload["level"] = level  # #170: absent when normal, so older keys still reconcile
         namespace = "question" if question else "message"
+        if image_data is not None:
+            # Snapshot before the row exists: a row never points at bytes that aren't on disk. Same bytes = same file.
+            imagefile.snapshot(self.home, image_data, payload["image"])
         with self._tx():
             old = self._once(namespace, key, payload)
             if old:
@@ -1630,7 +1648,8 @@ class Store:
             now = timestamp()
             question_id = "question-" + uuid.uuid4().hex if question else None
             message = dict(payload, **extra, id="message-" + uuid.uuid4().hex, sender=self.identity()["id"],
-                           kind=namespace, question_id=question_id, created_at=now)
+                           kind="image" if image_data is not None else namespace, question_id=question_id,
+                           created_at=now)
             self._save("messages", message, "outbox.queued")
             if question:
                 result = dict(payload, **extra, **(marks or {}), id=question_id, message_id=message["id"],
@@ -1686,9 +1705,9 @@ class Store:
                                            project, work_ids, relays))
 
     def message_send(self, to, body, work_id=None, key=None, thread=None, in_reply_to=None, recipient_work_id=None,
-                     project=None, level=None):
+                     project=None, level=None, image=None):
         return self._with_route(self._send(to, body, work_id, key, False, thread, in_reply_to, recipient_work_id,
-                                           project, level=level))
+                                           project, level=level, image=image))
 
     def _with_route(self, result):
         """Backlog 26 (Codex ruling event-ba3b2852): an unroutable `to` is still queued, never refused; the caller
@@ -2550,6 +2569,13 @@ class Store:
                     level=message.get("level") or "normal")  # relay R3 G1 (#170): normal is never stored
         if message.get("kind") == "hop":
             view["hop"] = message.get("hop")  # Docket P1b: structured; an adapter that doesn't know it acks failed
+        if message.get("kind") == "image":
+            # image-send S1 (feature "image"): the snapshot path; an adapter sends only bytes that pass
+            # imagefile.load_path (size + sha256). An adapter without the feature acks failed (kind unknown).
+            image = dict(message.get("image") or {})
+            if image.get("type") in imagefile.EXTENSIONS:
+                image["path"] = str(imagefile.snapshot_path(self.home, image))
+            view["image"] = image
         if state is not None:
             view["state"] = state
         return view

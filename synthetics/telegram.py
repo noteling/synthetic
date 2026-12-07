@@ -90,6 +90,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -112,6 +113,9 @@ POLL_TIMEOUT_SECONDS = 30
 OUTBOX_CHECK_INTERVAL = 1
 CHAT_ACTION_INTERVAL = 4.0
 CHAT_ACTION_TIMEOUT = 2
+# image-send S1: a sendPhoto upload (up to 10 MB) gets longer than a text send; a timeout is uncertain, never failed.
+PHOTO_TIMEOUT = 60
+MAX_CAPTION_LENGTH = 1024  # Telegram photo caption limit (characters)
 TRANSIENT_BACKOFF_INITIAL = 1.0
 TRANSIENT_BACKOFF_MAX = 60.0
 # Per-chat send pacing (Telegram recommends ~1 msg/sec per chat)
@@ -646,6 +650,29 @@ class TelegramNetworkError(Exception):
     """Transient network or timeout failure."""
 
 
+def _multipart(fields: Dict[str, Any], files: Dict[str, Tuple[str, bytes, str]]) -> Tuple[bytes, str]:
+    """Encode multipart/form-data with the stdlib only. The boundary is random and checked against the content."""
+    while True:
+        boundary = "synthetics-" + uuid.uuid4().hex
+        mark = boundary.encode("ascii")
+        if all(mark not in item[1] for item in files.values()) and \
+                all(boundary not in str(value) for value in fields.values()):
+            break
+    out = []
+    for name, value in fields.items():
+        out.append(b"--" + mark + b"\r\n")
+        out.append(('Content-Disposition: form-data; name="%s"\r\n\r\n' % name).encode("utf-8"))
+        out.append(str(value).encode("utf-8") + b"\r\n")
+    for name, (filename, payload, content_type) in files.items():
+        safe = "".join(ch for ch in filename if ch.isalnum() or ch in "._-") or "image"
+        out.append(b"--" + mark + b"\r\n")
+        out.append(('Content-Disposition: form-data; name="%s"; filename="%s"\r\n' % (name, safe)).encode("utf-8"))
+        out.append(("Content-Type: %s\r\n\r\n" % content_type).encode("ascii"))
+        out.append(payload + b"\r\n")
+    out.append(b"--" + mark + b"--\r\n")
+    return b"".join(out), "multipart/form-data; boundary=" + boundary
+
+
 class TelegramClient:
     """
     Thin urllib wrapper for the Telegram Bot API.
@@ -663,16 +690,25 @@ class TelegramClient:
         return f"{self._api_base}/bot{self._token}/{method}"
 
     def _call(self, method: str, params: Optional[Dict[str, Any]] = None,
-              timeout: int = 10) -> Any:
-        """Call *method* and return the result field."""
+              timeout: int = 10, files: Optional[Dict[str, Tuple[str, bytes, str]]] = None) -> Any:
+        """Call *method* and return the result field.
+
+        *files* (image-send S1) = {field: (filename, bytes, content type)}: the request is then
+        multipart/form-data with *params* as ordinary fields; otherwise it is urlencoded as before."""
         url = self._url(method)
         data: Optional[bytes] = None
-        if params:
+        headers: Dict[str, str] = {}
+        if files:
+            data, content_type = _multipart(
+                {k: (json.dumps(v) if isinstance(v, (list, dict)) else v)
+                 for k, v in (params or {}).items()}, files)
+            headers["Content-Type"] = content_type
+        elif params:
             data = urllib.parse.urlencode(
                 {k: (json.dumps(v) if isinstance(v, (list, dict)) else v)
                  for k, v in params.items()}
             ).encode("utf-8")
-        req = urllib.request.Request(url, data=data)
+        req = urllib.request.Request(url, data=data, headers=headers)
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 body = json.loads(resp.read().decode("utf-8"))
@@ -734,6 +770,18 @@ class TelegramClient:
         if reply_markup is not None:
             params["reply_markup"] = reply_markup
         return self._call("sendMessage", params)
+
+    def send_photo(self, chat_id: int, data: bytes, filename: str, caption: Optional[str] = None,
+                   reply_markup: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """image-send S1: one photo, uploaded as multipart/form-data (shown inline; Telegram recompresses it)."""
+        params: Dict[str, Any] = {"chat_id": chat_id}
+        if caption:
+            params["caption"] = caption
+        if reply_markup is not None:
+            params["reply_markup"] = reply_markup
+        content_type = "image/png" if data.startswith(b"\x89PNG") else "image/jpeg"
+        return self._call("sendPhoto", params, timeout=PHOTO_TIMEOUT,
+                          files={"photo": (filename, data, content_type)})
 
     def answer_callback_query(self, callback_query_id: str, text: Optional[str] = None) -> bool:
         params: Dict[str, Any] = {"callback_query_id": callback_query_id}
@@ -1212,9 +1260,26 @@ class OutboxDelivery:
 
             if self.credential is not None and not self._claim(store, msg_id):
                 continue
-            if not footer:
-                footer.append(_footer(store))
-            self._deliver(msg_id, msg, footer=footer[0])
+            kind = msg.get("kind") or "message"
+            image: Optional[bytes] = None
+            refused: Optional[str] = None
+            if kind == "image":
+                from . import imagefile
+                try:
+                    image = imagefile.load(store.home, msg.get("image") or {})
+                except imagefile.ImageError as exc:
+                    refused = str(exc)   # never sent: the bytes don't match what was checked at queue time
+            elif kind not in ("message", "question"):
+                # image-send S1: a kind this adapter can't show is refused visibly, never sent as its text alone.
+                refused = "kind %s not supported" % kind
+            if refused is not None:
+                self.state.set_delivery(msg_id, {"status": "failed", "started_at": _now_utc(),
+                                                 "telegram_message_ids": [], "parts_total": 0, "error": refused})
+                logger.error("Not sending %s: %s", msg_id, refused)
+            else:
+                if not footer:
+                    footer.append(_footer(store))
+                self._deliver(msg_id, msg, footer=footer[0], image=image)
             if self.credential is not None:
                 self._ack(store, msg_id)
             attempted.append(msg_id)
@@ -1256,7 +1321,8 @@ class OutboxDelivery:
             # record_receipts() backfills accepted deliveries on the next pass.
             logger.error("Could not record %s outcome for %s: %s", outcome, message_id, exc)
 
-    def _deliver(self, message_id: str, msg: Dict[str, Any], footer: Optional[str] = None) -> None:
+    def _deliver(self, message_id: str, msg: Dict[str, Any], footer: Optional[str] = None,
+                 image: Optional[bytes] = None) -> None:
         """
         Attempt to deliver *message_id* to Telegram.
 
@@ -1272,15 +1338,25 @@ class OutboxDelivery:
         split with room for it so every part stays within MAX_MESSAGE_LENGTH.
         The stored outbox body is unchanged; the record and receipt carry
         footer:<sha8>.
+        Image (image-send S1): *image* = the checked snapshot bytes of a kind
+        "image" row. The photo is part 0 (sendPhoto, no document fallback). Its
+        caption is body + footer when that fits MAX_CAPTION_LENGTH; otherwise
+        the photo has no caption and the text follows as ordinary parts.
         """
         chat_id = self.state.bound_chat_id
         body = msg.get("body", "")
-        if footer:
-            sep = FOOTER_SEPARATOR + footer
+        sep = (FOOTER_SEPARATOR + footer) if footer else ""
+        caption: Optional[str] = None
+        if image is not None and len(body + sep) <= MAX_CAPTION_LENGTH:
+            caption, parts = body + sep, []
+        elif footer:
             parts = split_text(body, MAX_MESSAGE_LENGTH - len(sep))
             parts[-1] = parts[-1] + sep
         else:
             parts = split_text(body, MAX_MESSAGE_LENGTH)
+        steps: List[Tuple[str, Optional[str]]] = [("text", part) for part in parts]
+        if image is not None:
+            steps.insert(0, ("photo", caption))
         question_id: Optional[str] = msg.get("question_id") or None
 
         # Mark in-flight durably before the first network call
@@ -1288,16 +1364,19 @@ class OutboxDelivery:
             "status": "in-flight",
             "started_at": _now_utc(),
             "telegram_message_ids": [],
-            "parts_total": len(parts),
+            "parts_total": len(steps),
             "error": None,
         }
+        if image is not None:
+            record["image"] = (msg.get("image") or {}).get("sha256")
         if footer:
             from . import byline
             record["footer"] = byline.footer_sha8(footer)
         self.state.set_delivery(message_id, record)
 
         sent_ids: List[int] = []
-        for i, part in enumerate(parts):
+        parts = steps   # the log lines below count every step (photo included) as a part
+        for i, (step, part) in enumerate(steps):
             # Per-chat pacing: sleep between parts (not before the very first)
             if i > 0:
                 time.sleep(PART_SEND_INTERVAL)
@@ -1306,7 +1385,11 @@ class OutboxDelivery:
             part_ok = False
             for attempt in range(RATE_LIMIT_RETRIES + 1):
                 try:
-                    result = self.client.send_message(chat_id, part)
+                    if step == "photo":
+                        result = self.client.send_photo(chat_id, image,
+                                                        (msg.get("image") or {}).get("name") or "image", part)
+                    else:
+                        result = self.client.send_message(chat_id, part)
                     tg_mid = result["message_id"]
                     sent_ids.append(tg_mid)
 

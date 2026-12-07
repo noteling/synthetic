@@ -103,7 +103,8 @@ an employee session.
   `provider` field, §3), `identity` (§3.3), and, for remote relays (relay R3),
   `inbound.level` (the inbound `level` field, §3), `hop` (`channel hop`, §4.1)
   `ack.routed_to` (`routed_to` on a delivered question's ack, §4) and `reconcile.routed_to`
-  (`channel reconcile --routed-to`, §4, #188). An adapter uses one only when it is
+  (`channel reconcile --routed-to`, §4, #188), and `image` (`kind: "image"` rows with
+  an `image` field, §4.2). An adapter uses one only when it is
   listed, so the same adapter keeps working against an older Synthetics, whose
   version line has no `features` at all.
 - Every other command needs `--key-file`. The key selects the channel record.
@@ -403,6 +404,20 @@ who is not the question's recipient, a question that is not open, or a channel
 that did not deliver the question is `invalid_state`; none of them changes anything. It is never an inbox event, never wakes work and never answers. An
 adapter that does not support hops acks `failed` (non-retryable); it must not
 deliver one as a message.
+
+### 4.2 Images (`kind: "image"`, feature `image`)
+
+An employee's `message_send(image=PATH)` queues a `kind: "image"` row (image-send S1). The Store checked
+it at queue time: the file was inside the sender's workspace (after realpath, opened with `O_NOFOLLOW`, a regular
+file), PNG or JPEG by magic bytes, at most 10 MB, width + height at most 10000 and a side ratio at most 20, and
+`to` is the home's `default_human`. The pending view adds
+`"image": {"sha256","size","type":"png|jpeg","width","height","name","path"}`, where `path` is the snapshot
+`<home>/attachments/<sha256>.<png|jpg>` (0600). `body` is the caption. Send only bytes that still match `size`
+and `sha256` (`synthetics.imagefile.load_path`); a mismatch is acked `failed` with no provider call. Telegram
+sends the photo first (`sendPhoto`, no document fallback; a rejection is `failed`), captioned with the rendered
+text when it fits 1024 characters, otherwise followed by ordinary text parts. An adapter that can't show images
+acks `failed` (non-retryable): it must never deliver the body alone as if it were the whole message. Fieldpost
+settles an unknown kind `unsupported`, recorded failed on the sender's row.
 
 Receipts are free text supplied by the adapter (e.g. `telegram:chat:ids`,
 `file:<sha256>`). A receipt reference cited as work evidence counts at most as

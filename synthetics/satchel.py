@@ -69,6 +69,10 @@ EXCLUDED_DIRS = {
     "workspace": "scratch and clones; repos live in their remotes (F2)",
     "shared": "regenerated status", "services": "logs", "roster": "regenerated renders",
     "meetings": "journals archived separately",
+    # image-send S1: message_send(image=...) snapshots the checked bytes here. Not archived: they are workspace-derived
+    # and may be private, and a moved home must not resend them.
+    "attachments": "outbound image snapshots; the sent bytes are with the recipient; an image still queued at move "
+                   "fails visibly (load_path)",
 }
 # #114: `handoff-codex --snapshot` exports of a saved chat kept in the home. They are the employee's own record (a
 # memory cites the snapshot path as its source), so each one is archived masked as JSON under transcripts/; any other
