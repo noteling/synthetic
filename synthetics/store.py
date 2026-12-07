@@ -184,7 +184,8 @@ CREATE TABLE IF NOT EXISTS roster_log (
 class Store:
     TABLES = ("identity", "entities", "memories", "works", "questions", "messages", "reminders", "runs", "access_grants",
               "thread_records", "runtime_requests", "channels", "launch_ops", "glances", "clicks", "jobs",
-              "approvals")  # #181 Countersign
+              "approvals",  # #181 Countersign
+              "app_acts")  # slice B Deskhand plans
 
     def __init__(self, employee_home, run_id=None):
         self.home = Path(employee_home).expanduser().resolve()

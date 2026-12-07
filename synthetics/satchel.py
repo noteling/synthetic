@@ -39,7 +39,8 @@ DEFAULT_TIMEOUT = 600.0
 # only once someone has decided it belongs in an archive.
 DATA_TABLES = ("identity", "entities", "memories", "works", "questions", "messages", "reminders", "runs",
                "access_grants", "thread_records", "runtime_requests", "channels", "launch_ops", "glances", "clicks",
-               "jobs", "approvals")  # #180 s3: a restored running job has no live wrapper there, so it settles as lost
+               "jobs", "approvals",  # #180 s3: a restored running job has no live wrapper there, so it settles as lost
+               "app_acts")  # slice B: Deskhand plans (app, steps, capture path and sha256); masked like the rest
 OTHER_TABLES = ("events", "idempotency", "audit", "roster_log", "project_bindings", "capture_outbox",
                 "coverage_marks", "capture_meta", "sqlite_sequence", "run_works")  # #177: IDs only; restore folds them
 KNOWN_TABLES = frozenset(DATA_TABLES + OTHER_TABLES)
@@ -47,7 +48,7 @@ KNOWN_TABLES = frozenset(DATA_TABLES + OTHER_TABLES)
 # #114: name-choice.json is the employee's own record of how it chose its name (name, reason, cost); it is archived
 # masked like the other config files so a recreated employee keeps it.
 CONFIG_JSON = ("profile.json", "attribution.json", "appearance.json", "humans.json", "floor.json", "click.json", "glance.json",
-               "runtime.json", "name-choice.json")
+               "runtime.json", "name-choice.json", "deskhand.json")  # slice B: Deskhand opt-in (helper path + sha256)
 CONFIG_TEXT = ("prompt.local.md",)
 EXCLUDED_FILES = {
     "state.sqlite3": "archived as a masked snapshot",
