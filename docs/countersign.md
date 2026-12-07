@@ -128,7 +128,8 @@ reviewed change, and a file naming any other host is invalid as a whole; `names`
 the same normalization as `yes <name>`; `until` is an ISO time with a timezone, at most 7 days ahead; `max_uses` is 1 to 100; ids are unique.
 `countersign grants show` (read-only, sessions too) says whether the file is valid and lists each grant with its
 uses so far; `countersign grants clear` (owner-only) removes it. Both owner writes are audited
-(`countersign.grants_set` with the ids, `countersign.grants_cleared`).
+(`countersign.grants_set` with the ids, `countersign.grants_cleared`). Satchel never archives `countersign.json` (`docs/satchel.md`): a
+restored or moved employee has no standing grants until the owner runs `grants set` on the new host.
 
 When a `screen_click_request` passes every check that would otherwise lead to a question (not a `DENY_WORDS` name,
 Noteling's guard `safe`, one exact match, a `default_human` configured, no other open request) and a grant covers
