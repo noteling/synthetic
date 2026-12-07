@@ -30,6 +30,20 @@ The native 2.1.326 installation passed signature, official checksum, and startup
 checks when the Homebrew 2.1.311 executable was blocked before application startup
 on November 17. Preserve that executable choice when replacing worker settings.
 
+## Sending an image to the owner (image-send S1)
+
+An employee can attach one picture to a message: `message_send(to=<default human>, body=<caption>,
+image=<file in its workspace>, key=...)`. Only the home's `humans.json` `default_human` can receive one; any
+other recipient, or a home with no default human, is refused before anything is queued. The file must be a PNG
+or JPEG (checked by content), inside the sender's own workspace after following links, at most 10 MB, with
+width + height at most 10000. The checked bytes are copied to `<home>/attachments/<sha256>.<ext>` and the row
+(`kind: "image"`) keeps their sha256, so editing or deleting the workspace file afterwards changes nothing.
+
+On Telegram the owner sees the picture inline (it's sent as a photo, which Telegram recompresses), with the text
+as its caption, or as following messages when the text is longer than 1024 characters. A channel that can't send
+pictures marks the message failed instead of sending only its text; the sender sees that in `outbox_list`.
+Synthetics can't tell from a file what was captured: keeping a capture to one window is the capture step's job.
+
 ## Authenticated input (M22)
 
 Only input stamped by an authenticated channel can be `verified` evidence or let

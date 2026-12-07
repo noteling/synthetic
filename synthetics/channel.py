@@ -26,7 +26,8 @@ INBOUND_FIELDS = ("external_id", "occurred_at", "sender", "body", "source", "thr
 # Relay R3 (synthetics-relay P0-r3.1 G1/G2/G4): `level` on inbound lines, `channel hop`, `routed_to` on a delivered
 # ack. The pending view's `level` key is additive and needs no feature check.
 # #188: `--routed-to` on `channel reconcile`, so an alias question reconciled delivered is routed too.
-FEATURES = ("inbound.provider", "identity", "inbound.level", "hop", "ack.routed_to", "reconcile.routed_to")
+# image-send S1: `kind: image` rows carry `image` {sha256, size, type, width, height, name, path} in the pending view.
+FEATURES = ("inbound.provider", "identity", "inbound.level", "hop", "ack.routed_to", "reconcile.routed_to", "image")
 LEVELS = ("urgent", "normal", "background")
 PROVIDER_MAX_BYTES = 256
 PROVIDER_MAX_KEYS = 8

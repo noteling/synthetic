@@ -587,6 +587,10 @@ class HomesAdapter:
             return self.client.send_message(self.state.bound_chat_id, text)
         return self.client.send_message(self.state.bound_chat_id, text, reply_markup=markup)
 
+    def _send_photo(self, data: bytes, filename: str, caption: str,
+                    markup: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+        return self.client.send_photo(self.state.bound_chat_id, data, filename, caption, reply_markup=markup)
+
     def notice(self, text: str, markup: Optional[Dict[str, Any]] = None) -> Optional[int]:
         """An adapter-authored text (§3.9): starts with the Router mark, never a manager's label, is not an outbox
         row, and is mapped ``kind: notice`` so a Reply to it uses the current selection. It carries the persistent
@@ -645,34 +649,60 @@ class HomesAdapter:
             except ContractError as exc:
                 logger.warning("Not sending %s: claim refused (%s)", msg_id, exc.code)
                 continue
-            if row.get("kind") not in (None, "message", "question"):
+            image: Optional[bytes] = None
+            if row.get("kind") == "image":
+                # image-send S1: only bytes that still match the row's sha256 go out; anything else is failed.
+                from . import imagefile
+                meta = row.get("image") or {}
+                try:
+                    image = imagefile.load_path(meta.get("path") or "", meta, home=home["home"])
+                except imagefile.ImageError as exc:
+                    self._ack(home, msg_id, {"status": "failed", "error": str(exc)})
+                    continue
+            elif row.get("kind") not in (None, "message", "question"):
                 # Hop notices are for adapters that relay between homes; Telegram never shows one (contract §4.1).
                 self._ack(home, msg_id, {"status": "failed", "error": "kind %s not supported" % row.get("kind")})
                 continue
             from . import byline
-            record = self._deliver(home, msg_id, row, byline.footer_for(home["home"], "telegram"))
+            record = self._deliver(home, msg_id, row, byline.footer_for(home["home"], "telegram"), image=image)
             self._ack(home, msg_id, record)
             attempted.append(msg_id)
         return attempted
 
     def _deliver(self, home: Dict[str, Any], message_id: str, row: Dict[str, Any],
-                 footer: Optional[str]) -> Dict[str, Any]:
-        from .telegram import (MAX_RATE_LIMIT_WAIT, PART_SEND_INTERVAL, RATE_LIMIT_RETRIES, TelegramAPIError,
-                               TelegramNetworkError)
+                 footer: Optional[str], image: Optional[bytes] = None) -> Dict[str, Any]:
+        """image (image-send S1): the photo is part 0. Its caption is the whole rendered message (header, body,
+        footer) when that fits MAX_CAPTION_LENGTH; otherwise the caption is the header only and the rendered text
+        parts follow. The keyboard stays on the last part."""
+        from .telegram import (MAX_CAPTION_LENGTH, MAX_RATE_LIMIT_WAIT, PART_SEND_INTERVAL, RATE_LIMIT_RETRIES,
+                               TelegramAPIError, TelegramNetworkError)
         chat_id = self.state.bound_chat_id
         parts, meta = render_parts(row.get("body") or "", home["label"], footer)
+        steps: List[Tuple[str, str]] = [("text", part) for part in parts]
+        if image is not None:
+            if len(parts) == 1 and len(parts[0]) <= MAX_CAPTION_LENGTH:
+                steps = [("photo", parts[0])]
+            else:
+                steps.insert(0, ("photo", home["label"]))
+            meta["image"] = (row.get("image") or {}).get("sha256")
+        parts = [part for _, part in steps]
         question = row.get("question_id") or None
         record: Dict[str, Any] = dict(status="in-flight", started_at=_now(), telegram_message_ids=[],
                                       parts_total=len(parts), error=None, home=home["key"], **meta)
         self.state.set_delivery(message_id, record)
         sent: List[int] = []
-        for i, part in enumerate(parts):
+        for i, (step, part) in enumerate(steps):
             if i > 0:
                 time.sleep(PART_SEND_INTERVAL)
             for attempt in range(RATE_LIMIT_RETRIES + 1):
                 try:
                     # R1: the keyboard goes on the last part only (header on every part).
-                    tg_mid = self._send(part, self.markup() if i == len(parts) - 1 else None)["message_id"]
+                    markup = self.markup() if i == len(parts) - 1 else None
+                    if step == "photo":
+                        tg_mid = self._send_photo(image, (row.get("image") or {}).get("name") or "image", part,
+                                                  markup)["message_id"]
+                    else:
+                        tg_mid = self._send(part, markup)["message_id"]
                 except TelegramAPIError as exc:
                     if exc.error_code == 429 and attempt < RATE_LIMIT_RETRIES:
                         time.sleep(min(exc.retry_after if exc.retry_after is not None else 10, MAX_RATE_LIMIT_WAIT))
