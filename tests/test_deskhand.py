@@ -617,6 +617,25 @@ class GrantTests(DeskBase):
         self.assertEqual(view["grants"][0]["used"], 0)
 
 
+class SatchelTests(DeskBase):
+    def test_s1_a_home_that_ran_a_plan_still_extracts_and_recreates_with_the_record(self):
+        from synthetics import satchel
+        asked = self.approved()
+        self.assertEqual(self.act(asked["request"])["state"], "done")
+        out = Path(self.tmp.name) / "out"
+        out.mkdir()
+        temp = Path(self.tmp.name) / "satchel-temp"
+        temp.mkdir()
+        made = satchel.extract(self.home, out, temp_base=temp)
+        self.assertTrue(satchel.verify(made["archive"], temp_base=temp)["ok"])
+        again = Path(self.tmp.name) / "again"
+        satchel.recreate(made["archive"], again, source_lost=True, attest="test", temp_base=temp)
+        self.assertTrue((again / OPT_IN).is_file())
+        back = Store(again)
+        self.addCleanup(back.close)
+        self.assertEqual(back._get("app_acts", asked["request"])["state"], "done")
+
+
 class LauncherTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
