@@ -47,7 +47,10 @@ REFUSED_NO_HUMAN = ("Nobody can approve this: the home has no default_human (hum
 
 GRANTS_FILE = "countersign.json"            # s3 (ruling e): owner-written standing grants, owner-only CLI
 GRANT_KINDS = ("click",)
-LOOPBACK = ("127.0.0.1", "localhost", "[::1]")   # v1: a grant covers a page on this Mac only
+LOOPBACK = ("127.0.0.1", "localhost", "[::1]")   # a page on this Mac (the test fixture)
+# The only hosts a grant may name: this Mac, plus the public test site the owner cleared for test clicks (12-07).
+# Reviewed code, not the owner's file: a third host takes a change here, never a file edit.
+GRANT_HOSTS = LOOPBACK + ("the-internet.herokuapp.com",)
 GRANT_MAX_USES = 100
 GRANT_MAX_SPAN = timedelta(days=7)           # a grant is written per sitting; `until` at most a week ahead
 GRANT_KEYS = ("id", "kind", "host", "names", "until", "max_uses")
@@ -138,8 +141,9 @@ def validate_grants(data, now=None):
         seen.add(gid)
         if entry["kind"] not in GRANT_KINDS:
             raise GrantError("grant %s: kind must be one of %s." % (gid, ", ".join(GRANT_KINDS)))
-        if entry["host"] not in LOOPBACK:
-            raise GrantError("grant %s: host must be a loopback host (%s) in v1." % (gid, ", ".join(LOOPBACK)))
+        if entry["host"] not in GRANT_HOSTS:
+            raise GrantError("grant %s: host must be one of %s (loopback, or the cleared test site)."
+                             % (gid, ", ".join(GRANT_HOSTS)))
         names = entry["names"]
         if (not isinstance(names, list) or not names
                 or not all(isinstance(n, str) and n.strip() and len(n) <= 200 for n in names)):
@@ -184,11 +188,11 @@ def grant_uses(store, grant_id):
 
 
 def grant_for(store, kind, host, name, now=None):
-    """The first grant covering this request (kind, loopback host, normalized name, until, uses left), or None.
+    """The first grant covering this request (kind, exact GRANT_HOSTS host, normalized name, until, uses left), or None.
     Call it inside the transaction that saves the approval so two asks can't both take the last use."""
     from .click import norm
     now = now or _now()
-    if host not in LOOPBACK:
+    if host not in GRANT_HOSTS:
         return None
     grants, _ = read_grants(store.home, now)
     for entry in grants:

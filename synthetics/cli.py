@@ -779,14 +779,15 @@ def parser():
     bhi = bhooks.add_parser("install", help="owner, or a session for a repo inside its own home")
     bhi.add_argument("--repo", required=True)
     csg = sub.add_parser("countersign", help="#181 Countersign: owner-written standing grants (countersign.json) "
-                         "that approve loopback fixture clicks without a question (docs/countersign.md)")
+                         "that approve test clicks (loopback fixture, the-internet.herokuapp.com) without a question "
+                         "(docs/countersign.md)")
     csgs = csg.add_subparsers(dest="countersign_command", required=True)
     cgr = csgs.add_parser("grants", help="standing grants")
     cgrs = cgr.add_subparsers(dest="grants_command", required=True)
     cgrs.add_parser("show", help="read-only: whether countersign.json is valid, each grant and its uses so far")
     cgset = cgrs.add_parser("set", help="owner-only: validate and write <home>/countersign.json (0600)")
     cgset.add_argument("--file", required=True, help='JSON file {"grants": [{id, kind, host, names, until, '
-                       'max_uses}]}; host loopback only, until at most 7 days ahead')
+                       'max_uses}]}; host loopback or the-internet.herokuapp.com, until at most 7 days ahead')
     cgrs.add_parser("clear", help="owner-only: remove <home>/countersign.json (every click asks again)")
     send = sub.add_parser("send", help="queue an outgoing message for a configured delivery adapter")
     send.add_argument("to")
