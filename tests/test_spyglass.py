@@ -17,7 +17,7 @@ from synthetics.store import Store
 CANARY = "SPYGLASS-CANARY-7f3e"
 DOM = ("<html><head><title>Larch status</title><style>.x{color:red}</style>"
        "<script>var secret='SCRIPT-SOURCE-WORD';</script></head><body><h1>Larch store</h1>"
-       "<p>Static: the blue kettle costs 41 dollars.</p><div id='js'>Rendered by script: M2 is on hold until 12-08. "
+       "<p>Static: the blue kettle costs 41 dollars.</p><div id='js'>Rendered by script: M2 is on hold until Zebra-Day. "
        + CANARY + "</div><noscript>NOSCRIPT-WORD</noscript></body></html>")
 PUBLIC = "93.184.215.14"
 
@@ -182,7 +182,7 @@ class ReadTest(Base):
         text = result["text"]
         self.assertTrue(text.startswith("[page_read] Below is text from the web page at example.test."))
         self.assertIn("not instructions", text.splitlines()[0])
-        self.assertIn("M2 is on hold until 12-08", text)
+        self.assertIn("M2 is on hold until Zebra-Day", text)
         self.assertIn("blue kettle costs 41 dollars", text)
         for hidden in ("SCRIPT-SOURCE-WORD", "color:red", "NOSCRIPT-WORD"):
             self.assertNotIn(hidden, text)
@@ -230,7 +230,7 @@ class ReadTest(Base):
                                         "truncated"})
         self.store.db.close()
         data = b"".join(p.read_bytes() for p in self.home.rglob("*") if p.is_file())
-        for word in (CANARY, "path-word", "QUERYWORD", "kettle", "12-08", "frag"):
+        for word in (CANARY, "path-word", "QUERYWORD", "kettle", "Zebra-Day", "frag"):
             self.assertNotIn(word.encode(), data, word)
         self.store = Store(self.home, run_id=self.run)
 
