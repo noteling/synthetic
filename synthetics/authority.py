@@ -96,6 +96,8 @@ OWNER_ONLY = {
     "countersign grants clear": "countersign.json approves fixture clicks without asking: the owner's standing "
                                 "consent (#181 s3)",
     "roster delegate (root)": "the owner's judgement that a human's words authorize this scope (D1)",
+    "authority preset": "the owner's choice, at the terminal, to give this home's employee every delegable action "
+                        "(D2c preset, `synthetics setup --preset super`)",
 }
 CREDENTIAL = ("channel provision", "channel register", "feed --credential-file", "ingest --credential-file",
               "postern run", "channel contract", "auth backfill", "question-routed")
@@ -594,6 +596,203 @@ def verify_sources(store, sources: list[dict]) -> list[dict]:
     return out
 
 
+# ---- D2c-1 preset: an owner_setup root (P0-r1 addendum; Codex rulings B2, C7, C8, event-3f4b2803) ---------------
+#
+# `synthetics setup --preset super` (owner, at the terminal, after a yes/no prompt that defaults to no) writes ONE
+# root delegation whose single source is {kind: owner_setup, ...} instead of a human message event. It carries the
+# argv, host user, home, owner and the sha256 of that home's humans.json. Such a root is written only by the owner
+# actor (no session environment) and is in effect only while the host has a single owner (B2: re-checked at every
+# use): humans.json unchanged since the owner confirmed it and naming one human, and no other human in the company
+# roster, retired or not, touched after the root. An inert preset stays in the log; the owner re-confirms with
+# `synthetics setup --preset super` (which retracts it and writes a new root) or removes it with
+# `synthetics setup --revoke-preset`.
+
+OWNER_SETUP = "owner_setup"
+OWNER_SETUP_KEYS = frozenset({"kind", "auth", "argv", "user", "home", "owner", "humans_sha256", "at"})
+PRESET_CONFIRM = "synthetics setup --preset super"
+PRESET_REVOKE = "synthetics setup --revoke-preset"
+# delegation.grant needs the company write grant (a session writes children into the company log). The preset adds
+# it when missing, marked so revoke takes back only what the preset added: "setup-preset" (no grant before) or
+# "setup-preset:read" (a read grant before, restored on revoke). A write grant the owner gave is never touched.
+PRESET_GRANT_BY = "setup-preset"
+# Every catalogue action, over every employee home of the company (test: the keys equal CATALOGUE).
+PRESET_SUPER = {
+    "project.grant": {"projects": ["*"], "max_mode": "write"},
+    "project.redact": {"projects": ["*"]},
+    "company.grant": {"max_mode": "write"},
+    "runtime.request": {"homes": ["employees"]},
+    "worker.manage": {"homes": ["employees"], "ops": ["*"]},
+    "limit.resume": {"homes": ["employees"]},
+    "limit.raise": {"homes": ["employees"], "max_usd_per_day": POLICY_USD, "durations": list(DURATIONS)},
+    "adapter.manage": {"labels": ["com.synthetics.adapter.*"]},
+    "kit.run": {"kits": ["*"]},
+    "adapter.install": {"labels": ["com.synthetics.adapter.*"], "roots": ["*"]},
+    "meeting.import": {"homes": ["employees"], "roots": ["*"]},
+    "delegation.grant": {},
+}
+
+
+def preset_warning(name: str, identity_id: str) -> str:
+    """C8: what the owner reads before answering; the answer defaults to no."""
+    return (
+        "Preset 'super' gives %s (%s) every action the owner can delegate, over every employee home of this "
+        "company: install, start, stop, restart and remove workers; change runtime settings, resume and raise daily "
+        "limits; restart reviewed adapters and install reviewed Synthetics adapters; grant project and company "
+        "access; run kits; import meetings; and pass narrower delegations on to other employees.\n"
+        "It does NOT yet let it hire or retire employees or read other employees' memory: when a later version adds "
+        "those, setup asks you again.\n"
+        "Channel keys and humans.json stay yours. Every use is audited; `synthetics doctor` lists the last 50.\n"
+        "The shell is not sandboxed: a session that strips its environment looks like you. The preset makes the "
+        "supported path scoped and audited; it is not an operating-system boundary.\n"
+        "It works only while this computer has one owner, and stops if humans.json changes or another human is "
+        "added.\n"
+        "Revoke it at any time with: %s\n" % (name, identity_id, PRESET_REVOKE))
+
+
+def humans_now(home) -> tuple:
+    """(sha256 hex | None, parsed humans.json | None, error | None) for ``home``; never raises."""
+    from . import capture
+    try:
+        path = capture.humans_path(Path(home))
+        data = path.read_bytes()
+    except (OSError, TypeError, ValueError) as error:
+        return None, None, "humans.json unreadable (%s)" % error
+    import hashlib
+    try:
+        cfg = capture.parse_humans(json.loads(data.decode("utf-8")), path)
+    except (ValueError, UnicodeDecodeError) as error:
+        return hashlib.sha256(data).hexdigest(), None, "humans.json invalid (%s)" % error
+    return hashlib.sha256(data).hexdigest(), cfg, None
+
+
+def is_owner_setup(d: dict | None) -> bool:
+    return bool(d) and any(isinstance(s, dict) and s.get("kind") == OWNER_SETUP for s in d.get("sources") or [])
+
+
+def preset_inert(state: dict, src: dict, root_seq: int) -> str | None:
+    """B2: None while the preset (source ``src`` of a root at ``root_seq``) may be used, else why not."""
+    sha, cfg, error = humans_now(src.get("home") or "")
+    if error:
+        return "%s of %s" % (error, src.get("home"))
+    humans = set(cfg.get("senders") or []) | ({cfg["default_human"]} if cfg.get("default_human") else set())
+    if len(humans) > 1:
+        return "multi_owner: humans.json names %d humans (%s)" % (len(humans), ", ".join(sorted(humans)))
+    owner = src.get("owner")
+    if humans and humans != {owner}:
+        return "multi_owner: humans.json names %s, not the preset's owner %s" % (sorted(humans)[0], owner)
+    if sha != src.get("humans_sha256"):
+        return "humans.json of %s changed since the owner confirmed the preset" % src.get("home")
+    for p in sorted((state or {}).get("people", {}).values(), key=lambda p: p["id"]):
+        if p.get("kind") != "human" or p["id"] == owner:
+            continue
+        if not p.get("retired"):
+            return "multi_owner: the company roster has another human, %s" % p["id"]
+        if any((h.get("seq") or 0) > root_seq for h in p.get("history") or []):
+            return "multi_owner: human %s was added or changed after the preset" % p["id"]
+    return None
+
+
+def owner_setup_source(home, argv, env=None) -> dict:
+    """C7: the source of a preset root, built only for the owner actor (no session environment)."""
+    a = actor(env)  # raises for a broken session environment
+    if not a["owner"]:
+        audit(a["home"], "authority.refused", {"what": "authority preset", "code": "owner_only", "run": a["run"],
+                                               "actor": a["id"]})
+        raise AuthorityError("owner_only", "an owner_setup source is built only with no session environment")
+    import getpass
+    from datetime import datetime, timezone
+    from . import capture
+    home = Path(home).expanduser().resolve()
+    sha, cfg, error = humans_now(home)
+    if error:
+        raise AuthorityError("no_owner", "%s of %s; run `synthetics setup` first" % (error, home))
+    return {"kind": OWNER_SETUP, "auth": OWNER_SETUP, "argv": [str(x) for x in argv], "user": getpass.getuser(),
+            "home": str(home), "owner": capture.default_human(home), "humans_sha256": sha,
+            "at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")}
+
+
+def check_owner_setup_root(state: dict, body: dict, env=None) -> None:
+    """C7 + B2 at write: an owner_setup root is written by the owner actor only, has exactly one well-formed
+    source for the grantee's own home, grants exactly PRESET_SUPER, and the host has a single owner now.
+    A session attempt (even one that reaches the operator write path) is refused and audited."""
+    try:
+        a = actor(env)
+    except AuthorityError as error:
+        raise AuthorityError("owner_setup_forged", "an owner_setup root needs the owner actor: %s" % error)
+    if not a["owner"]:
+        audit(a["home"], "authority.refused", {"what": "owner_setup root", "code": "owner_setup_forged",
+                                               "run": a["run"], "actor": a["id"]})
+        raise AuthorityError("owner_setup_forged", "an owner_setup root is written only by the owner at the "
+                             "terminal (%s), never from an employee session" % PRESET_CONFIRM)
+    srcs = body.get("sources")
+    if not isinstance(srcs, list) or len(srcs) != 1 or not isinstance(srcs[0], dict):
+        raise AuthorityError("owner_setup_forged", "an owner_setup root has exactly one source")
+    src = srcs[0]
+    if set(src) != OWNER_SETUP_KEYS or src.get("kind") != OWNER_SETUP or src.get("auth") != OWNER_SETUP:
+        raise AuthorityError("owner_setup_forged", "an owner_setup source has exactly the keys %s"
+                             % sorted(OWNER_SETUP_KEYS))
+    if not isinstance(src["argv"], list) or not all(isinstance(x, str) for x in src["argv"]) \
+            or not all(isinstance(src[k], str) and src[k] for k in ("user", "home", "owner", "at", "humans_sha256")):
+        raise AuthorityError("owner_setup_forged", "an owner_setup source has a malformed field")
+    if not os.path.isabs(src["home"]) or home_identity(src["home"]) != body.get("grantee"):
+        raise AuthorityError("owner_setup_forged", "the preset goes to the employee of its own home %s"
+                             % src["home"])
+    if body.get("context_refs"):
+        raise AuthorityError("owner_setup_forged", "an owner_setup root has no context_refs")
+    if sorted(body.get("actions") or []) != sorted(PRESET_SUPER) or body.get("scope") != parse_scope(
+            sorted(PRESET_SUPER), PRESET_SUPER, max_usd=None):
+        raise AuthorityError("owner_setup_forged", "an owner_setup root grants exactly the 'super' preset")
+    why = preset_inert(state, src, (state or {}).get("through", 0))
+    if why:
+        raise AuthorityError("multi_owner" if why.startswith("multi_owner") else "owner_setup_forged",
+                             "the preset is refused: %s" % why.replace("multi_owner: ", "", 1))
+
+
+def presets(state: dict, grantee: str | None = None) -> list[dict]:
+    """Active owner_setup roots (optionally for one grantee), each with its children and inert reason."""
+    dels = (state or {}).get("delegations", {})
+    out = []
+    for d in sorted(dels.values(), key=lambda d: d["seq"]):
+        if d.get("parent") or not is_owner_setup(d) or grantee and d["grantee"] != grantee:
+            continue
+        out.append({"id": d["id"], "grantee": d["grantee"], "at": d["at"], "seq": d["seq"],
+                    "owner": d["sources"][0].get("owner"), "home": d["sources"][0].get("home"),
+                    "actions": list(d["actions"]),
+                    "children": [c["id"] for c in sorted(dels.values(), key=lambda c: c["seq"])
+                                 if c.get("parent") == d["id"]],
+                    "inert": preset_inert(state, d["sources"][0], d["seq"])})
+    return out
+
+
+def preset_uses(home, ids, limit=50) -> list[dict]:
+    """The newest ``limit`` audit rows in ``home`` made under the given preset root/children (used or refused)."""
+    from .sqlro import connect_ro
+    import sqlite3
+    ids = set(ids)
+    db = Path(home) / "state.sqlite3"
+    if not ids or not db.is_file():
+        return []
+    try:
+        conn = connect_ro(db)
+        try:
+            rows = conn.execute("SELECT at, action, data FROM audit WHERE action IN "
+                                "('authority.used','authority.refused') ORDER BY seq DESC LIMIT 5000").fetchall()
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return []
+    out = []
+    for at, action, data in rows:
+        d = json.loads(data or "{}")
+        if d.get("delegation") in ids or d.get("preset") in ids:
+            out.append({"at": at, "audit": action, "action": d.get("action"), "what": d.get("what"),
+                        "run": d.get("run"), "delegation": d.get("delegation") or d.get("preset"),
+                        "code": d.get("code")})
+            if len(out) >= limit:
+                break
+    return out
+
+
 # ---- require ---------------------------------------------------------------------------------------------
 
 def covering(state: dict, actor_id: str, action: str, check) -> dict | None:
@@ -607,6 +806,8 @@ def covering(state: dict, actor_id: str, action: str, check) -> dict | None:
             continue  # retracted (or invalid) ancestor invalidates the child
         if not root.get("sources") or not all(s.get("auth") for s in root["sources"]):
             continue
+        if is_owner_setup(root) and preset_inert(state, root["sources"][0], root["seq"]) is not None:
+            continue  # B2: a preset (and every child under it) is in effect only on a single-owner host
         sc = d["scope"].get(action, {})
         if action == "limit.raise" and "max_usd_per_day" in sc:
             # D18: check sees the resolved bound (None = no daily bound), never the raw "policy" string.
@@ -631,6 +832,14 @@ def require(action: str, *, home=None, target_home=None, check=lambda s: True, w
     state = roster.company_state_for_home(home or a["home"])
     d = covering(state, a["id"], action, check)
     if d is None:
+        inert = [p for p in presets(state, a["id"]) if p["inert"] and action in p["actions"]]
+        if inert:  # B2: the refusal names the reason and the owner's commands
+            audit(a["home"], "authority.refused", dict(row, code="preset_inert", preset=inert[0]["id"],
+                                                       reason=inert[0]["inert"]))
+            raise AuthorityError("preset_inert", "%s's preset %s is not in effect: %s. The owner re-confirms it "
+                                 "with `%s` or removes it with `%s`" % (a["id"], inert[0]["id"], inert[0]["inert"],
+                                                                         PRESET_CONFIRM, PRESET_REVOKE),
+                                 action=action, actor=a["id"], preset=inert[0]["id"])
         audit(a["home"], "authority.refused", dict(row, code="not_delegated"))
         raise AuthorityError("not_delegated", "%s holds no delegation covering %s %s" % (a["id"], action, what),
                              action=action, actor=a["id"])
@@ -720,12 +929,18 @@ def recheck(db, warrant, *, company_is_main=False) -> None:
     # (a retract that is itself retracted no longer counts; a child whose root is gone is gone).
     from .roster import company_fold
     rows = db.execute("SELECT seq,id,batch,kind,author,run,at,body FROM %s.entries ORDER BY seq" % co).fetchall()
-    active = company_fold([{"seq": r[0], "id": r[1], "batch": r[2], "kind": r[3], "author": r[4], "run": r[5],
-                            "at": r[6], "body": json.loads(r[7])} for r in rows])["delegations"]
+    folded = company_fold([{"seq": r[0], "id": r[1], "batch": r[2], "kind": r[3], "author": r[4], "run": r[5],
+                            "at": r[6], "body": json.loads(r[7])} for r in rows])
+    active = folded["delegations"]
     for target in warrant["chain"]:
         if target not in active:
             raise AuthorityError("delegation_retracted", "delegation %s was retracted before the write" % target,
                                  delegation=target)
+        if is_owner_setup(active[target]):  # B2: a preset is re-checked at the write too
+            why = preset_inert(folded, active[target]["sources"][0], active[target]["seq"])
+            if why:
+                raise AuthorityError("preset_inert", "preset %s stopped before the write: %s" % (target, why),
+                                     preset=target)
 
 
 def receipt(warrant, key=None) -> dict:
@@ -740,7 +955,7 @@ def fenced(warrant, fn):
     try:
         return fn()
     except AuthorityError as error:
-        if warrant is not None and error.code in ("run_inactive", "delegation_retracted"):
+        if warrant is not None and error.code in ("run_inactive", "delegation_retracted", "preset_inert"):
             audit(warrant["home"], "authority.refused", {"action": warrant["action"], "what": warrant["what"],
                                                          "actor": warrant["actor"], "run": warrant["run"],
                                                          "delegation": warrant["delegation"], "code": error.code,
@@ -839,6 +1054,10 @@ def add_parser(sub):
     st = s.add_parser("settle", help="D14: settle a pending launchd op from evidence (plist, launchd state, new PID); "
                                      "executes nothing; a session needs the op's action over its target")
     st.add_argument("op_id")
+    pr = s.add_parser("preset", help="D2c: the owner's 'super' preset for this home's employee (normally run by "
+                                     "`synthetics setup --preset super` / `--revoke-preset`)")
+    pr.add_argument("preset_command", choices=["super", "revoke", "show"])
+    pr.add_argument("--yes", action="store_true", help="super: the owner has read the warning and grants it")
     c = s.add_parser("check", help="exit 0 if the caller may perform ACTION here (audited), else refuse")
     c.add_argument("action", choices=sorted(CATALOGUE))
     c.add_argument("--project")
@@ -854,6 +1073,79 @@ def _company_for(store):
     return roster.CompanyStore(path)
 
 
+def preset_report(home, state=None) -> dict:
+    """Read-only: this home's employee's presets (active or inert, with children) and their last 50 uses."""
+    from . import roster
+    state = roster.company_state_for_home(home) if state is None else state
+    mine = presets(state, home_identity(home))
+    ids = [i for p in mine for i in [p["id"]] + p["children"]]
+    return {"presets": mine, "uses": preset_uses(home, ids), "revoke": PRESET_REVOKE}
+
+
+def preset_command(store, args):
+    """`authority preset super|revoke|show`. super and revoke are owner-only (audited refusal in a session)."""
+    from . import roster
+    home = Path(store.home).resolve()
+    if args.preset_command == "show":
+        return preset_report(home)
+    owner_only("authority preset")
+    grantee = home_identity(home)
+    if grantee is None:
+        raise AuthorityError("no_employee", "%s has no employee; run `synthetics setup` first" % home)
+    with _company_for(store) as cs:
+        state = cs.state()
+        mine = presets(state, grantee)
+        held = next((g for g in cs.grants() if g["employee"] == grantee), None)
+        if args.preset_command == "revoke":
+            gone = []
+            for p in mine:
+                cs.append([{"kind": "retract", "body": {"target": p["id"], "reason": "owner: %s" % PRESET_REVOKE}}],
+                          author="operator:setup", operator=True)
+                gone.append(p["id"])
+                for child in p["children"]:
+                    gone.append(child)  # a child whose root is retracted is no longer active (D1)
+            company_grant = held["mode"] if held else None
+            if held and held["by"] == PRESET_GRANT_BY:
+                cs.revoke(grantee, by="setup --revoke-preset")
+                company_grant = None
+            elif held and held["by"] == PRESET_GRANT_BY + ":read":
+                cs.grant(grantee, "read", by="setup --revoke-preset")
+                company_grant = "read"
+            cs.render()
+            return {"revoked": [p["id"] for p in mine], "no_longer_active": gone, "grantee": grantee,
+                    "company_grant": company_grant}
+        if not args.yes:
+            identity = store.identity() if hasattr(store, "identity") else {}
+            raise AuthorityError("not_confirmed", "%s\nPass --yes only after reading this; `%s` asks for you "
+                                 "(default no)." % (preset_warning((identity or {}).get("name") or grantee, grantee),
+                                                    PRESET_CONFIRM))
+        live = [p for p in mine if not p["inert"] and sorted(p["actions"]) == sorted(PRESET_SUPER)]
+
+        def company_write():  # only after the preset root is in effect, never for a refused preset
+            if not held or held["mode"] != "write":
+                cs.grant(grantee, "write", by=PRESET_GRANT_BY + (":" + held["mode"] if held else ""))
+
+        if live:
+            company_write()
+            return {"state": "already", "preset": live[0]["id"], "grantee": grantee}
+        # Re-confirmation: an inert or outdated preset is replaced in the same batch (all or nothing: a refused
+        # new preset leaves the log as it was), never left beside the new one.
+        retracted = [p["id"] for p in mine]
+        import sys as _sys
+        body = {"grantee": grantee, "actions": sorted(PRESET_SUPER), "scope": PRESET_SUPER,
+                "sources": [owner_setup_source(home, _sys.argv)],
+                "note": "D2c preset 'super', confirmed by the owner at the terminal"}
+        batch = [{"kind": "retract", "body": {"target": r, "reason": "owner re-confirmed the preset"}}
+                 for r in retracted] + [{"kind": "delegation", "body": body}]
+        out = cs.append(batch, author="operator:setup", operator=True)
+        company_write()
+        cs.render()
+    pid = out["ids"][-1]
+    audit(str(home), "authority.preset", {"what": "preset super", "preset": pid, "grantee": grantee,
+                                          "retracted": retracted})
+    return {"state": "done", "preset": pid, "grantee": grantee, "retracted": retracted}
+
+
 def command(store, args):
     from . import roster
     cmd = args.authority_command
@@ -867,6 +1159,8 @@ def command(store, args):
         return out
     if cmd == "ops":
         return store.launch_ops(pending_only=not args.all)
+    if cmd == "preset":
+        return preset_command(store, args)
     if cmd == "settle":
         from . import install
         try:

@@ -26,6 +26,13 @@ D2b "bring your own" (P0-r1 addendum, Codex rulings event-3f4b2803):
                                      prefix NAME:, humans.json human channel NAME:, and an adapter launch agent running
                                      `/abs/bin ARGS --home H --key-file K`; `doctor --ready` then runs the channel
                                      self-test with K (handshake, report only)
+
+D2c-1 "super first employee" (P0-r1 addendum; Codex rulings B2, C7, C8, event-3f4b2803):
+  --preset super     after the routines, show what the preset grants and ask yes/no (default no). On yes, register
+                     the employee and the owner in the company roster (if missing) and run `authority preset super
+                     --yes`: one owner_setup root delegation with every catalogue action over the company's employee
+                     homes, in effect only while the host has a single owner (re-checked at every use)
+  --revoke-preset    only retract this home's preset (and so every child under it), print what was retracted, stop
 """
 
 from __future__ import annotations
@@ -38,10 +45,11 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import install, readiness
+from . import authority, install, readiness
 from .store import DEFAULT_CHANNEL_DIR, SESSION_ENV
 
-STEPS = ("preflight", "employee", "channel", "routines", "worker", "adapter", "ready")
+STEPS = ("preflight", "employee", "channel", "routines", "preset", "worker", "adapter", "ready")
+PRESETS = ("super",)
 ROUTINE_KINDS = "dream,hourly-check"
 SOURCE_PREFIX = "postern:"
 ADAPTER_NAME_RE = re.compile(r"[a-z][a-z0-9-]{0,31}")
@@ -55,6 +63,13 @@ OWNER_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.@-]{0,127}")
 
 class SetupError(ValueError):
     pass
+
+
+def ask_terminal(prompt):
+    """C8: the owner reads the prompt on stderr and answers on stdin; end of input is \"no\"."""
+    sys.stderr.write(prompt)
+    sys.stderr.flush()
+    return sys.stdin.readline()
 
 
 def _id8(identity_id, n=8):
@@ -73,7 +88,7 @@ class Setup:
     def __init__(self, home, owner, name=None, role=None, purpose="", executor=None, model=None,
                  daily_limit=0.0, postern_dir=None, key_dir=DEFAULT_CHANNEL_DIR, launch_agents_dir=None,
                  start=True, reinstall=False, python=None, runner=None, out=None, adapter=None, adapter_cmd=None,
-                 adapter_args=(), brain_config_dir=None):
+                 adapter_args=(), brain_config_dir=None, preset=None, ask=None):
         self.home = Path(home).expanduser().resolve()
         self.owner = owner
         self.name, self.role, self.purpose = name, role, purpose or ""
@@ -92,6 +107,8 @@ class Setup:
         self.brain_dir = Path(brain_config_dir).expanduser().resolve() if brain_config_dir else None
         self.configured = model is not None and not CLAUDE_MODEL_RE.fullmatch(model)
         self.prefix = (adapter + ":") if adapter else SOURCE_PREFIX
+        self.preset_name = preset
+        self.ask = ask or ask_terminal
         self.identity = None
         self.steps = []
 
@@ -241,6 +258,39 @@ class Setup:
         self.cli("routine", "seed", "--kinds", ROUTINE_KINDS)
         self.record("routines", "ok", ROUTINE_KINDS + " seeded (existing routines untouched)")
 
+    def preset(self):
+        """D2c-1: the owner's yes/no, then the company profiles the preset needs, then the owner_setup root."""
+        if not self.preset_name:
+            return
+        if self.preset_name not in PRESETS:
+            raise SetupError("--preset must be one of %s" % ", ".join(PRESETS))
+        ident = self.identity
+        answer = self.ask(authority.preset_warning(ident.get("name") or ident["id"], ident["id"])
+                          + "Grant the '%s' preset? Type yes to grant [no]: " % self.preset_name)
+        if (answer or "").strip().lower() not in ("yes", "y"):
+            self.record("preset", "declined", "nothing granted (the answer defaults to no)")
+            return
+        state = json.loads(self.cli("roster", "company", "state").stdout or "{}")
+        people = state.get("people") or {}
+        source = "synthetics setup --preset %s" % self.preset_name
+        if ident["id"] not in people:
+            self.cli("roster", "company", "put", ident["id"], "--kind", "employee", "--name", ident.get("name") or
+                     ident["id"], "--role", ident.get("role") or "employee", "--by", self.owner, "--source", source)
+        if self.owner not in people:
+            self.cli("roster", "company", "put", self.owner, "--kind", "human", "--name", self.owner,
+                     "--by", self.owner, "--source", source)
+        done = json.loads(self.cli("authority", "preset", self.preset_name, "--yes").stdout)
+        self.record("preset", done["state"], "%s for %s; revoke with `%s`"
+                    % (done["preset"], done["grantee"], authority.PRESET_REVOKE))
+
+    def revoke_preset(self):
+        if os.environ.get(SESSION_ENV):
+            raise SetupError("setup is an owner command and is refused inside an employee session (%s is set)"
+                             % SESSION_ENV)
+        if self._read_identity() is None:
+            raise SetupError("%s has no employee; nothing to revoke" % self.home)
+        return json.loads(self.cli("authority", "preset", "revoke").stdout)
+
     def _install(self, step, label, argv_cli, expected):
         current, path = self._plist_args(label)
         if current is not None and current == expected and not self.reinstall:
@@ -360,7 +410,8 @@ def add_parser(sub):
     p = sub.add_parser("setup", help="Distribution D2: one owner command from an empty home to a ready employee "
                        "(init, Postern channel, routines, worker + adapter launch agents, doctor --ready); "
                        "rerun to resume")
-    p.add_argument("--owner", required=True, help="the owner's stable ID (humans.json default_human)")
+    p.add_argument("--owner", help="the owner's stable ID (humans.json default_human); required except with "
+                   "--revoke-preset")
     p.add_argument("--name", help="employee name (new home only)")
     p.add_argument("--role", help="employee role (new home only)")
     p.add_argument("--purpose", default="")
@@ -381,6 +432,9 @@ def add_parser(sub):
     p.add_argument("--launch-agents-dir", help="write plists here instead of ~/Library/LaunchAgents")
     p.add_argument("--no-start", action="store_true", help="write plists without starting them")
     p.add_argument("--reinstall", action="store_true", help="replace a worker/adapter plist whose arguments differ")
+    p.add_argument("--preset", choices=list(PRESETS), help="D2c: after reading what it grants and answering yes "
+                   "(default no), give this employee every delegable action while the host has one owner")
+    p.add_argument("--revoke-preset", action="store_true", help="only retract this home's preset and stop")
     p.add_argument("--json", action="store_true")
     p.add_argument("adapter_args", nargs="*", help="after --: arguments for --adapter-cmd")
 
@@ -392,12 +446,30 @@ def _strip_dashdash(argv):
 
 def cli(args, home, out=None):
     out = out if out is not None else (None if args.json else sys.stdout)
+    if args.revoke_preset:
+        try:
+            result = Setup(home, args.owner).revoke_preset()
+        except SetupError as error:
+            print("setup --revoke-preset failed: %s" % error, file=sys.stderr)
+            return 1
+        if args.json:
+            print(json.dumps(result, indent=2, sort_keys=True))
+        else:
+            print("retracted: %s" % (", ".join(result["revoked"]) or "nothing (no preset)"))
+            if result["no_longer_active"] != result["revoked"]:
+                print("no longer active with it: %s" % ", ".join(x for x in result["no_longer_active"]
+                                                                  if x not in result["revoked"]))
+            print("only the owner can grant it again: %s" % authority.PRESET_CONFIRM)
+        return 0
+    if not args.owner:
+        print("setup needs --owner", file=sys.stderr)
+        return 2
     setup = Setup(home, args.owner, name=args.name, role=args.role, purpose=args.purpose, executor=args.executor,
                   model=args.model, daily_limit=args.daily_limit, postern_dir=args.postern_dir,
                   key_dir=args.key_dir, launch_agents_dir=args.launch_agents_dir, start=not args.no_start,
                   reinstall=args.reinstall, out=out, adapter=args.adapter, adapter_cmd=args.adapter_cmd,
                   adapter_args=_strip_dashdash(args.adapter_args),
-                  brain_config_dir=args.brain_config_dir)
+                  brain_config_dir=args.brain_config_dir, preset=args.preset)
     result = setup.run()
     if args.json:
         print(json.dumps(result, indent=2, sort_keys=True))

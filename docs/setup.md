@@ -22,6 +22,7 @@ no new authority.
 | employee | `init --human OWNER --human-channel postern:` | `already` when the home has its employee and `default_human` is the owner; refused if the owner is someone else (setup never rewrites `humans.json`) |
 | channel | `channel provision postern-<id8> --route OWNER`; Postern config at `~/.local/share/synthetics/postern/<id8>/postern.json` (0600), `inbox/` (0700) | `already` when the channel routes the owner and its key exists; a config with other settings is refused (move it aside or pass `--postern-dir`) |
 | routines | `routine seed --kinds dream,hourly-check` | existing routines are untouched |
+| preset | only with `--preset super`: the warning and a yes/no question (default no); on yes, the company profiles it needs and `authority preset super --yes` (below) | `already` when an active preset exists; `declined` when the answer isn't yes |
 | worker | `worker install --runtime-config --daily-limit 0 --limit-notify OWNER`: launchd plist with RunAtLoad and KeepAlive {SuccessfulExit: false} | `already` when the plist has the same arguments; different arguments fail and name `--reinstall` |
 | adapter | `adapter install com.synthetics.adapter.postern-<id16> -- python -m synthetics postern run --config C`: KeepAlive true | same as worker |
 | ready | waits up to 60 s for the worker's first `runtime.json`, then `doctor --ready --json` | exit 0 only when ready |
@@ -47,6 +48,8 @@ report `already`, and the run resumes from the failed step.
 - `--no-start`: write the plists without starting them.
 - `--reinstall`: replace a worker or adapter plist whose arguments differ.
 - `--json`: print the step list as JSON.
+- `--preset super`: give this employee every delegable action, after you read the warning and answer yes (below).
+- `--revoke-preset`: only retract this home's preset and stop (`--owner` isn't needed).
 
 ## Talking to the employee
 
@@ -130,3 +133,34 @@ passed. Otherwise the output names the step that failed.
 `--home <this home> --key-file K`. It first checks that `K` matches a channel registered in this home (read only).
 A failed handshake, or an adapter that isn't loaded, is a to-do item that names the command to run. Doctor only
 reports; it fixes nothing. It can't check the adapter's own code, such as its sign-in or its owner filter.
+
+## The "super" first employee (D2c-1)
+
+On a computer with one owner, `--preset super` lets the first employee manage the others. It can install, start,
+stop and remove their workers, change runtime settings and limits, restart reviewed adapters, grant project and
+company access, run kits, import meetings, and pass narrower delegations on. Hiring, retiring and reading other
+employees' memory are not part of it yet.
+
+```sh
+python3 -m synthetics --home ~/.synthetics/ada setup --owner david --name Ada --role "Chief of staff" --preset super
+```
+
+Setup prints what the preset grants and what it doesn't, says plainly that the shell is not sandboxed, and names
+the revoke command. Then it asks `Type yes to grant [no]`. Only `yes` (or `y`) grants it. Anything else, or end of
+input, is recorded as `declined`, and the rest of setup goes on. On yes, setup registers the employee and you in
+the company roster if needed. It then writes one owner-only root delegation with an `owner_setup` source
+(docs/authority.md).
+
+The preset works only while the computer has one owner. If humans.json changes, or another human is added to the
+company roster (even one retired later), it stops. Each refusal then names the reason, and `doctor` warns
+`preset_inert`. Run `setup --preset super` again to re-confirm. A second human makes setup refuse the preset with
+`multi_owner`.
+
+`doctor` on this home lists the preset and its last 50 uses. To take it back:
+
+```sh
+python3 -m synthetics --home ~/.synthetics/ada setup --revoke-preset
+```
+
+This retracts the preset and everything the employee passed on under it, and removes the company write grant the
+preset added.
