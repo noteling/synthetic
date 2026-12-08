@@ -196,6 +196,33 @@ class RetireTests(HireCase):
         plist.unlink()
         self.assertTrue(self.retire(self.ids["bob"])["retired"])
 
+    def test_the_holder_removes_the_worker_itself_then_retires(self):  # Codex L2 (event-675f9d51)
+        self.grant()
+        claude = self.root / "bin" / "claude"
+        claude.parent.mkdir()
+        claude.write_text("#!/bin/sh\n")
+        claude.chmod(0o755)
+        (self.homes["bob"] / "runtime.state.json").write_text(json.dumps(
+            {"policy": {"allowed_models": ["claude-opus-5-5"], "allowed_claude": [str(claude)]}}))
+        with Store(self.homes["bob"]) as s:
+            s.run_finish(self.runs["bob"], "done")  # worker remove is idle-gated (D9c)
+        self.ok("bob", "worker", "install", "--claude", str(claude), "--launch-agents-dir", str(self.agents),
+                "--no-start", session="ada")
+        plist = hire.worker_plist(self.ids["bob"], str(self.agents))
+        self.assertTrue(plist.exists())
+        self.retire_refused("worker_installed", self.ids["bob"])
+        out = self.ok("bob", "worker", "remove", "--never-loaded", "--launch-agents-dir", str(self.agents),
+                      session="ada")  # the holder's own session, under the preset's worker.manage
+        self.assertEqual((out["outcome"], out["removed"]), ("confirmed", True))
+        self.assertFalse(plist.exists())
+        self.assertTrue(self.retire(self.ids["bob"])["retired"])
+
+    def test_the_retire_tool_description_says_remove_the_worker_first(self):  # Codex L1 (event-675f9d51)
+        text = next(t for t in hire.TOOLS if t["name"] == "employee_retire")["description"]
+        self.assertNotIn("settle", text)
+        self.assertIn("remove it first", text)
+        self.assertIn("worker_installed", text)
+
     def test_without_the_preset_retire_is_refused(self):
         self.retire_refused("not_delegated", self.ids["bob"], exc=authority.AuthorityError)
 
@@ -349,4 +376,3 @@ class InventoryAndDoctorTests(HireCase):
         report = doctor.diagnose(self.homes["ada"])
         self.assertEqual(report["preset"]["pending_hires"], [])
         self.assertFalse([c for c in report["findings"] if c["code"] == "hire_pending"])
-
