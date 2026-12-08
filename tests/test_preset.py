@@ -105,7 +105,7 @@ class GrantTests(PresetCase):
 
     def test_super_needs_yes_and_the_refusal_is_the_plain_warning(self):
         err = self.refused("not_confirmed", "ada", "authority", "preset", "super")
-        for words in ("every action the owner can delegate", "does NOT yet let it hire or retire",
+        for words in ("every action the owner can delegate", "hire new employees", "retire employees", "never deleted",
                       "read other employees' memory", "not sandboxed", "one owner", authority.PRESET_REVOKE):
             self.assertIn(words, err)
         self.assertEqual(self.delegations(), [])
