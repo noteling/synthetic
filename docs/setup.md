@@ -9,6 +9,10 @@ python3 -m synthetics --home ~/.synthetics/ada setup \
   --owner david --name Ada --role "Research assistant" --purpose "Help David with research."
 ```
 
+Install Synthetics first and upgrade pip before you do; see
+[Start an employee](../README.md#start-an-employee). The stock macOS pip installed this package under the wrong
+name (`UNKNOWN-0.0.0`).
+
 Run it from the owner's own terminal. Inside an employee session it is refused, because `SYNTHETICS_SESSION` is
 set there. Every action runs the existing owner command (`python -m synthetics --home H ...`) as a child process
 with the session variables removed. So setup can do nothing that those separate commands couldn't, and it adds
