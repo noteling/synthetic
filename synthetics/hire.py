@@ -52,9 +52,11 @@ TOOLS = [{
     }},
 }, {
     "name": "employee_retire",
-    "description": "Retire another employee: their company profile is retired and their worker removal is queued for "
-                   "the owner's settle. Their files are never deleted. Never yourself, never a human. Needs the "
-                   "owner's 'super' preset (employee.retire); audited in both homes.",
+    "description": "Retire another employee: their company profile is retired. If they still have a worker, remove "
+                   "it first (worker remove on their home, under your worker.manage, while they are idle), then "
+                   "retire; until then this refuses (worker_installed). Their files are never deleted. Never "
+                   "yourself, never a human. Needs the owner's 'super' preset (employee.retire); audited in both "
+                   "homes.",
     "inputSchema": {"type": "object", "additionalProperties": False, "required": ["employee", "reason"],
                     "properties": {
                         "employee": {"type": "string", "description": "Their ID, name or alias in the company roster."},
@@ -336,8 +338,8 @@ def retire(store, run_id, arguments, env=None, agents=None):
         raise HireError("not_a_session", "employee_retire runs inside an employee session")
     plist = worker_plist(tid, agents)
     if os.path.lexists(plist):
-        raise HireError("worker_installed", "%s still has a worker (%s). Remove it first with: python3 -m synthetics "
-                        "--home %s worker remove; then retire again" % (tid, plist, target))
+        raise HireError("worker_installed", "%s still has a worker (%s). Remove it first, while it is idle, with: "
+                        "python3 -m synthetics --home %s worker remove; then retire again" % (tid, plist, target))
     # no receipt in the target home, no retire (it raises before the company entry is written)
     authority.fenced_file(warrant, lambda: _target_receipt(target, warrant, RETIRE, {"target": tid, "reason": reason}))
     with roster.CompanyStore(roster.company_path(root)) as cs:
