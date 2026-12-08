@@ -177,7 +177,10 @@ DOCTOR_DELEGATIONS = ("worker.manage", "adapter.manage", "runtime.request")
 # Doctor flags that read host paths or host state outside the target home: own home only in a session.
 DOCTOR_HOST_FLAGS = (("key_file", "--key-file"), ("collector_plist", "--collector-plist"),
                      ("compare_legacy", "--compare-legacy"), ("relay_routes", "--relay-routes"),
-                     ("collector_dir", "--collector-dir"), ("label", "--label"))
+                     ("collector_dir", "--collector-dir"), ("label", "--label"),
+                     # Distribution D1: these run processes or read host paths, so another home's stay owner-side.
+                     ("ready", "--ready"), ("executor_probe", "--executor-probe"), ("executor", "--executor"),
+                     ("probe_model", "--probe-model"), ("launch_agents_dir", "--launch-agents-dir"))
 
 
 def _countersign(args, home):
@@ -1167,9 +1170,14 @@ def main(argv=None):
                                      collector_plists=args.collector_plist, collector_dirs=args.collector_dir,
                                      relay_routes=args.relay_routes, relay_channel=args.relay_channel,
                                      remote_channel=args.remote_channel,
-                                     brain_config=args.brain_config)
+                                     brain_config=args.brain_config, ready=args.ready,
+                                     executor_probe=(args.executor or "") if (args.executor_probe or args.executor
+                                                                               or args.probe_model) else None,
+                                     probe_model=args.probe_model, launch_agents_dir=args.launch_agents_dir)
             print(json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True) if args.json
                   else doctor.render(report))
+            if args.ready:
+                return 0 if report["ready"]["ready"] else 1
             return 0 if report.get("ok") else 1
         if args.command == "worker":
             # M28 P1b worker.manage (D9); an employee changes its own worker only through runtime_restart (M19).
