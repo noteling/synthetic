@@ -17,8 +17,10 @@ class Fake:
 class ToolsTest(unittest.TestCase):
     def test_allow_list_is_exactly_read_only_five_plus_floor_three(self):
         # #132 adds floor_sheet_withdraw (code-gated: refused unless this meeting's sheet ask was answered).
+        # A1-lite adds floor_show (journal-only; refused without the owner demo grant).
         self.assertEqual(floortools.MEETING_TOOLS, {"memory_search", "work_get", "work_list", "project_memory_search",
-                                                    "entities", "floor_commit", "floor_note", "floor_sheet_withdraw"})
+                                                    "entities", "floor_commit", "floor_note", "floor_sheet_withdraw",
+                                                    "floor_show"})
         names = {t["name"] for t in floortools.filter_tools(mcp.TOOLS + floortools.TOOLS)}
         self.assertEqual(names, floortools.MEETING_TOOLS)
         for banned in ("work_put", "memory_put", "message_send", "question_ask", "question_resolve",
