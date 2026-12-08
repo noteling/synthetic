@@ -264,16 +264,25 @@ def diagnose(home, label=None, compare=None, key_files=(), launchd=_launchd_pid,
         findings.append({"level": level, "code": code, "detail": detail})
 
     report = {"home": str(home), "findings": findings}
+
+    def unusable():
+        # F2: no home to read. --ready still gets its NOT READY verdict (it raised KeyError 'ready' before).
+        if ready:
+            report["ready"] = readiness.verdict(report, [])
+        return report
+
     db_path = home / "state.sqlite3"
     if not db_path.is_file():
-        add("error", "home_missing", "No state.sqlite3 in %s." % home)
-        return report
+        # F2 (fresh account): one line saying what to do. Setup's preflight runs the same executor probe.
+        add("error", "home_missing", "No state.sqlite3 in %s. Nothing is set up here yet: run `synthetics --home %s "
+            "setup --owner NAME ...` first (setup probes the executor itself)." % (home, home))
+        return unusable()
     try:
         db = _connect_ro(db_path)
         version = db.execute("PRAGMA user_version").fetchone()[0]
     except sqlite3.Error as error:
         add("error", "home_unreadable", str(error))
-        return report
+        return unusable()
     try:
         report["schema_version"] = version
         if version < Store.SCHEMA_VERSION:

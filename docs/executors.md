@@ -62,6 +62,9 @@ synthetics --home EMPLOYEE_HOME doctor --executor-probe --executor /absolute/pat
     --probe-model eng-default
 ```
 
+On an account with no employee yet there is no home to probe from: run `setup --executor PATH` instead
+(docs/setup.md). Its preflight step runs the same probe and stops with the missing flags.
+
 `executor_probe.missing_flags` lists every flag that sessions pass (`readiness.PROBE_FLAGS`, kept in step with
 `ClaudeBrain.command` by a test) that the help text does not show; any missing flag fails the probe, because an
 unknown flag fails every session. A missing `--input-format` only disables live meetings. `executor_probe.model`
