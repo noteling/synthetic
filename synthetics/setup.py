@@ -16,6 +16,16 @@ Steps:
 
 A worker or adapter plist that already exists with different arguments is never rewritten silently: the step fails
 and names `--reinstall`.
+
+D2b "bring your own" (P0-r1 addendum, Codex rulings event-3f4b2803):
+  --model NAME that is not claude-*  the worker runs through a brain-config file (claude-cli adapter, claude-login
+                                     protocol, the --executor and NAME), written outside the home and pinned by the
+                                     worker plist; runtime.json's claude brain would refuse the name
+  --adapter NAME --adapter-cmd /abs/bin [-- ARGS]
+                                     the owner's own channel adapter instead of Postern: channel NAME with source
+                                     prefix NAME:, humans.json human channel NAME:, and an adapter launch agent running
+                                     `/abs/bin ARGS --home H --key-file K`; `doctor --ready` then runs the channel
+                                     self-test with K (handshake, report only)
 """
 
 from __future__ import annotations
@@ -34,6 +44,10 @@ from .store import DEFAULT_CHANNEL_DIR, SESSION_ENV
 STEPS = ("preflight", "employee", "channel", "routines", "worker", "adapter", "ready")
 ROUTINE_KINDS = "dream,hourly-check"
 SOURCE_PREFIX = "postern:"
+ADAPTER_NAME_RE = re.compile(r"[a-z][a-z0-9-]{0,31}")
+RESERVED_ADAPTER_NAMES = frozenset({"postern", "selftest", "telegram", "relay", "fieldpost", "floor-import", "board"})
+CLAUDE_MODEL_RE = re.compile(r"claude-[a-z0-9.-]+")
+MODEL_MAX = 512
 MIN_PYTHON = (3, 9)
 START_WAIT = 60.0
 OWNER_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.@-]{0,127}")
@@ -58,7 +72,8 @@ def _child_env():
 class Setup:
     def __init__(self, home, owner, name=None, role=None, purpose="", executor=None, model=None,
                  daily_limit=0.0, postern_dir=None, key_dir=DEFAULT_CHANNEL_DIR, launch_agents_dir=None,
-                 start=True, reinstall=False, python=None, runner=None, out=None):
+                 start=True, reinstall=False, python=None, runner=None, out=None, adapter=None, adapter_cmd=None,
+                 adapter_args=(), brain_config_dir=None):
         self.home = Path(home).expanduser().resolve()
         self.owner = owner
         self.name, self.role, self.purpose = name, role, purpose or ""
@@ -71,6 +86,12 @@ class Setup:
         self.python = str(Path(python or sys.executable).absolute())
         self.runner = runner or subprocess.run
         self.out = out
+        self.adapter_name = adapter
+        self.adapter_cmd = adapter_cmd
+        self.adapter_args = [str(a) for a in adapter_args or ()]
+        self.brain_dir = Path(brain_config_dir).expanduser().resolve() if brain_config_dir else None
+        self.configured = model is not None and not CLAUDE_MODEL_RE.fullmatch(model)
+        self.prefix = (adapter + ":") if adapter else SOURCE_PREFIX
         self.identity = None
         self.steps = []
 
@@ -110,10 +131,17 @@ class Setup:
         return base, base / "postern.json"
 
     def channel_name(self):
-        return "postern-" + _id8(self.identity["id"])
+        return self.adapter_name or "postern-" + _id8(self.identity["id"])
 
     def adapter_label(self):
-        return install.ADAPTER_PREFIX + "postern-" + _id8(self.identity["id"], 16)
+        return install.ADAPTER_PREFIX + (self.adapter_name or "postern") + "-" + _id8(self.identity["id"], 16)
+
+    def key_path(self):
+        return Path(os.path.expanduser(self.key_dir)).absolute() / (self.channel_name() + ".key")
+
+    def brain_config_path(self):
+        base = self.brain_dir or (Path.home() / ".local/share/synthetics/brain" / _id8(self.identity["id"]))
+        return base / "brain-config.json"
 
     def _plist_args(self, label):
         plist, path = readiness.read_plist(self.agents or "~/Library/LaunchAgents", label)
@@ -126,10 +154,21 @@ class Setup:
                              % (sys.version_info[:2] + MIN_PYTHON))
         if not self.owner or not OWNER_RE.fullmatch(self.owner):
             raise SetupError("--owner must be the owner's stable ID (letters, digits, _.@-)")
-        if self.model is not None and not re.fullmatch(r"claude-[a-z0-9.-]+", self.model):
-            raise SetupError("model %r is not a claude-* name; a non-claude model needs a brain-config, which is the "
-                             "next slice (D2b); D1 `doctor --executor-probe --probe-model NAME` reports its route"
-                             % self.model)
+        if self.model is not None and (not self.model.strip() or len(self.model) > MODEL_MAX
+                                       or any(ord(c) < 32 or ord(c) == 127 for c in self.model)):
+            raise SetupError("--model must be 1-%d printable characters" % MODEL_MAX)
+        if self.adapter_name is not None or self.adapter_cmd is not None or self.adapter_args:
+            if not self.adapter_name or not self.adapter_cmd:
+                raise SetupError("--adapter NAME and --adapter-cmd /abs/executable go together")
+            if not ADAPTER_NAME_RE.fullmatch(self.adapter_name) or self.adapter_name in RESERVED_ADAPTER_NAMES:
+                raise SetupError("--adapter %r: use 1-32 of a-z0-9- starting with a letter, not one of %s"
+                                 % (self.adapter_name, ", ".join(sorted(RESERVED_ADAPTER_NAMES))))
+            if not os.path.isabs(self.adapter_cmd):
+                raise SetupError("--adapter-cmd must be an absolute path: %s" % self.adapter_cmd)
+            if not (os.path.isfile(self.adapter_cmd) and os.access(self.adapter_cmd, os.X_OK)):
+                raise SetupError("--adapter-cmd is not an executable file: %s" % self.adapter_cmd)
+            if {"--home", "--key-file"} & set(self.adapter_args):
+                raise SetupError("setup appends --home and --key-file to the adapter's arguments; don't pass them")
         try:
             self.executor = install.resolve_claude(self.executor)
         except ValueError as error:
@@ -138,8 +177,9 @@ class Setup:
         if not probe["ok"]:
             raise SetupError("executor %s failed the probe: %s" % (
                 self.executor, probe.get("error") or "missing flags " + ", ".join(probe["missing_flags"])))
-        self.record("preflight", "ok", "python %d.%d, executor %s (%s)" % (sys.version_info[:2] + (
-            self.executor, (probe.get("version") or "?").strip()[:60])))
+        self.record("preflight", "ok", "python %d.%d, executor %s (%s)%s" % (sys.version_info[:2] + (
+            self.executor, (probe.get("version") or "?").strip()[:60],
+            ", model %s via brain-config" % self.model if self.configured else "")))
 
     def employee(self):
         self.identity = self._read_identity()
@@ -149,12 +189,17 @@ class Setup:
             if default != self.owner:
                 raise SetupError("%s already has employee %s whose owner is %r, not %r; setup never rewrites "
                                  "humans.json" % (self.home, self.identity.get("name"), default, self.owner))
+            prefixes = capture.humans(self.home).get("channel_prefixes") or []
+            if self.prefix not in prefixes:
+                raise SetupError("humans.json of %s lists human channel prefixes %s, not %r; setup never rewrites "
+                                 "humans.json: add %r to channel_prefixes yourself, then rerun"
+                                 % (self.home, prefixes, self.prefix, self.prefix))
             self.record("employee", "already", "%s (%s)" % (self.identity.get("name"), self.identity["id"]))
             return
         if not self.name or not self.role:
             raise SetupError("a new employee needs --name and --role")
         self.cli("init", "--name", self.name, "--role", self.role, "--purpose", self.purpose,
-                 "--human", self.owner, "--human-channel", SOURCE_PREFIX)
+                 "--human", self.owner, "--human-channel", self.prefix)
         self.identity = self._read_identity()
         if self.identity is None:
             raise SetupError("init reported success but %s has no identity" % self.home)
@@ -165,11 +210,14 @@ class Setup:
         listed = json.loads(self.cli("channel", "list").stdout or "[]")
         channels = listed.get("channels", listed) if isinstance(listed, dict) else listed
         mine = [c for c in channels if c.get("id") == name]
-        key = Path(os.path.expanduser(self.key_dir)) / (name + ".key")
+        key = self.key_path()
         state = "already" if mine and self.owner in (mine[0].get("routes") or []) and key.exists() else "done"
         if state == "done":
-            self.cli("channel", "provision", name, "--source-prefix", SOURCE_PREFIX, "--route", self.owner,
+            self.cli("channel", "provision", name, "--source-prefix", self.prefix, "--route", self.owner,
                      "--home", self.home, "--key-dir", self.key_dir)
+        if self.adapter_name:
+            self.record("channel", state, "%s routes %s; key %s (never printed)" % (name, self.owner, key))
+            return
         base, config = self.postern_paths()
         wanted = {"v": 1, "channel": name, "key_file": str(key.absolute()), "homes": [str(self.home)],
                   "inbox": "inbox", "outbox": "outbox"}
@@ -210,18 +258,51 @@ class Setup:
         self.cli(*args)
         self.record(step, "done", "%s (%s)" % (label, path))
 
+    def brain_config(self):
+        """D2b: the claude-cli brain-config for a non-claude model name. Written once (0600); an existing file
+        with other content is never replaced."""
+        path = self.brain_config_path()
+        wanted = {"version": 1, "executor": {"adapter": "claude-cli", "executable": self.executor},
+                  "connection": {"protocol": "claude-login", "model": self.model}}
+        if path.exists():
+            try:
+                current = json.loads(path.read_text())
+            except ValueError:
+                current = None
+            if current != wanted:
+                raise SetupError("%s exists with other settings; move it aside or pass --brain-config-dir" % path)
+            return path
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        tmp = path.with_suffix(".tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "w") as handle:
+            json.dump(wanted, handle, indent=2, sort_keys=True)
+            handle.write("\n")
+        os.replace(tmp, path)
+        return path
+
     def worker(self):
         label = install.worker_label(self.identity)
-        flags = ["--claude", self.executor] + (["--model", self.model] if self.model else []) + [
-            "--daily-limit", "%g" % self.daily_limit, "--limit-notify", self.owner, "--runtime-config"]
-        expected = install.worker_argv(self.home, self.executor, self.model, 100.0, 600.0, 2.0, self.daily_limit,
-                                       self.owner, (), True, python=self.python)
+        tail = ["--daily-limit", "%g" % self.daily_limit, "--limit-notify", self.owner, "--runtime-config"]
+        if self.configured:
+            config = self.brain_config()
+            flags = ["--brain-config", str(config)] + tail
+            expected = install.worker_argv(self.home, "", None, 100.0, 600.0, 2.0, self.daily_limit, self.owner,
+                                           (), True, python=self.python, brain_config=str(config))
+        else:
+            flags = ["--claude", self.executor] + (["--model", self.model] if self.model else []) + tail
+            expected = install.worker_argv(self.home, self.executor, self.model, 100.0, 600.0, 2.0, self.daily_limit,
+                                           self.owner, (), True, python=self.python)
         self._install("worker", label, ["worker", "install"] + flags, expected)
 
     def adapter(self):
         label = self.adapter_label()
-        _, config = self.postern_paths()
-        run = [self.python, "-m", "synthetics", "postern", "run", "--config", str(config)]
+        if self.adapter_name:
+            run = [self.adapter_cmd] + self.adapter_args + ["--home", str(self.home), "--key-file",
+                                                            str(self.key_path())]
+        else:
+            _, config = self.postern_paths()
+            run = [self.python, "-m", "synthetics", "postern", "run", "--config", str(config)]
         self._install("adapter", label, ["adapter", "install", "--label", label, "--"] + run, run)
 
     def wait_started(self, wait=START_WAIT, clock=None, sleep=None):
@@ -262,10 +343,17 @@ class Setup:
                 self.record(step, "failed", str(error))
                 return {"ok": False, "steps": self.steps, "failed": step}
         ready = self.ready()
-        base, config = self.postern_paths()
-        return {"ok": ready, "steps": self.steps, "employee": self.identity["id"],
-                "postern": {"dir": str(base), "config": str(config), "source_prefix": SOURCE_PREFIX,
-                            "sender": self.owner}}
+        result = {"ok": ready, "steps": self.steps, "employee": self.identity["id"]}
+        if self.adapter_name:
+            result["adapter"] = {"label": self.adapter_label(), "channel": self.channel_name(),
+                                 "source_prefix": self.prefix, "sender": self.owner, "key_file": str(self.key_path())}
+        else:
+            base, config = self.postern_paths()
+            result["postern"] = {"dir": str(base), "config": str(config), "source_prefix": SOURCE_PREFIX,
+                                 "sender": self.owner}
+        if self.configured:
+            result["brain_config"] = str(self.brain_config_path())
+        return result
 
 
 def add_parser(sub):
@@ -277,7 +365,14 @@ def add_parser(sub):
     p.add_argument("--role", help="employee role (new home only)")
     p.add_argument("--purpose", default="")
     p.add_argument("--executor", help="Claude-CLI-compatible executable (default ~/.local/bin/claude, then PATH)")
-    p.add_argument("--model", help="claude-* model (default claude-opus-5-5)")
+    p.add_argument("--model", help="model name (default claude-opus-5-5); a name that is not claude-* runs through a "
+                   "brain-config file for the --executor (D2b)")
+    p.add_argument("--brain-config-dir", help="where a non-claude --model's brain-config.json goes (default "
+                   "~/.local/share/synthetics/brain/<id8>)")
+    p.add_argument("--adapter", metavar="NAME", help="your own channel adapter instead of Postern (D2b): channel NAME, "
+                   "source prefix NAME:")
+    p.add_argument("--adapter-cmd", metavar="/ABS/EXECUTABLE", help="the adapter executable; arguments after -- are "
+                   "passed before --home H --key-file K")
     p.add_argument("--daily-limit", type=float, default=0.0,
                    help="daily soft limit in USD-equivalent; default 0 (none, right for a subscription)")
     p.add_argument("--postern-dir", help="Postern inbox/outbox directory (default "
@@ -287,6 +382,12 @@ def add_parser(sub):
     p.add_argument("--no-start", action="store_true", help="write plists without starting them")
     p.add_argument("--reinstall", action="store_true", help="replace a worker/adapter plist whose arguments differ")
     p.add_argument("--json", action="store_true")
+    p.add_argument("adapter_args", nargs="*", help="after --: arguments for --adapter-cmd")
+
+
+def _strip_dashdash(argv):
+    argv = list(argv or ())
+    return argv[1:] if argv[:1] == ["--"] else argv
 
 
 def cli(args, home, out=None):
@@ -294,10 +395,16 @@ def cli(args, home, out=None):
     setup = Setup(home, args.owner, name=args.name, role=args.role, purpose=args.purpose, executor=args.executor,
                   model=args.model, daily_limit=args.daily_limit, postern_dir=args.postern_dir,
                   key_dir=args.key_dir, launch_agents_dir=args.launch_agents_dir, start=not args.no_start,
-                  reinstall=args.reinstall, out=out)
+                  reinstall=args.reinstall, out=out, adapter=args.adapter, adapter_cmd=args.adapter_cmd,
+                  adapter_args=_strip_dashdash(args.adapter_args),
+                  brain_config_dir=args.brain_config_dir)
     result = setup.run()
     if args.json:
         print(json.dumps(result, indent=2, sort_keys=True))
+    elif result.get("adapter"):
+        a = result["adapter"]
+        print("your adapter %s feeds sender %r with a source starting %r; check the key and this install with: "
+              "synthetics channel selftest --key-file %s" % (a["label"], a["sender"], a["source_prefix"], a["key_file"]))
     elif result.get("postern"):
         p = result["postern"]
         print("talk to the employee: write JSON lines with sender %r and a source starting %r into %s/inbox; "

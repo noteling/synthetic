@@ -18,7 +18,7 @@ no new authority.
 
 | step | what it does | on a rerun |
 |---|---|---|
-| preflight | Python >= 3.9; owner ID shape; `--model` must be `claude-*`; the executor passes `doctor --executor-probe` (version plus every flag the brain passes) | repeats the checks |
+| preflight | Python >= 3.9; owner ID shape; `--model` is 1-512 printable characters; `--adapter` inputs (below); the executor passes `doctor --executor-probe` (version plus every flag the brain passes) | repeats the checks |
 | employee | `init --human OWNER --human-channel postern:` | `already` when the home has its employee and `default_human` is the owner; refused if the owner is someone else (setup never rewrites `humans.json`) |
 | channel | `channel provision postern-<id8> --route OWNER`; Postern config at `~/.local/share/synthetics/postern/<id8>/postern.json` (0600), `inbox/` (0700) | `already` when the channel routes the owner and its key exists; a config with other settings is refused (move it aside or pass `--postern-dir`) |
 | routines | `routine seed --kinds dream,hourly-check` | existing routines are untouched |
@@ -37,8 +37,11 @@ report `already`, and the run resumes from the failed step.
   and the address that gets limit notices.
 - `--name`, `--role`, `--purpose`: these are needed only for a new home.
 - `--executor PATH`: a Claude-CLI-compatible executable. The default is `~/.local/bin/claude`, then `PATH`.
-- `--model claude-*`: a non-Claude model needs a brain config, which is the next slice (D2b).
+- `--model NAME`: default `claude-opus-5-5`. A `claude-*` name goes through runtime.json as before. Any other
+  name (an internal alias such as `eng-default`) goes through a brain config; see "Bring your own" below.
   `doctor --executor-probe --probe-model NAME` shows the route it would take.
+- `--brain-config-dir DIR`: where that brain config goes.
+- `--adapter NAME --adapter-cmd /ABS/EXECUTABLE [-- ARGS]`: your own channel adapter instead of Postern (below).
 - `--daily-limit USD`: the default 0 means no soft limit, which is right for a subscription plan.
 - `--postern-dir DIR`, `--key-dir DIR`, `--launch-agents-dir DIR`: other locations (tests use these).
 - `--no-start`: write the plists without starting them.
@@ -56,3 +59,74 @@ The worker and adapter are LaunchAgents, so they start at login and launchd rest
 worker that stops itself on purpose stays stopped. `doctor --ready` reports whether both agents are loaded with
 auto-start. It also reports the Mac's sleep settings and whether it is on AC power. These are warnings only, and
 setup never changes `pmset`.
+
+## Bring your own executor model and channel adapter (D2b)
+
+### A model name that is not `claude-*`
+
+```sh
+python3 -m synthetics --home ~/.synthetics/ada setup --owner david --name Ada --role "Research assistant" \
+  --executor /usr/local/bin/their-cli --model eng-default
+```
+
+runtime.json's claude brain accepts only `claude-*` names. For any other name, setup writes a brain config
+([brain-config.md](brain-config.md)) to `~/.local/share/synthetics/brain/<id8>/brain-config.json` (0600, in a
+0700 directory, outside the home):
+
+```json
+{"version": 1, "executor": {"adapter": "claude-cli", "executable": "/usr/local/bin/their-cli"},
+ "connection": {"protocol": "claude-login", "model": "eng-default"}}
+```
+
+The worker is installed with `--brain-config` and no `--claude` or `--model`. Its plist pins the file. A rerun
+with the same inputs reports `already`. An existing file with other content is never replaced: move it aside or
+pass `--brain-config-dir`. The executor still has to pass the flag probe, and its sign-in has to belong to the
+user the worker runs as.
+
+### Your own channel adapter
+
+```sh
+python3 -m synthetics --home ~/.synthetics/ada setup --owner david --name Ada --role "Research assistant" \
+  --adapter acme --adapter-cmd /opt/acme/bin/acme-adapter -- --workspace W
+```
+
+- The channel is `NAME`, with source prefix `NAME:`, routing the owner. Its key goes to
+  `<key-dir>/NAME.key` (0600) and is never printed.
+- humans.json gets `NAME:` as the human channel instead of `postern:`. An existing home whose humans.json lacks
+  `NAME:` is refused, because setup never rewrites humans.json: add the prefix yourself, then rerun.
+- The adapter LaunchAgent `com.synthetics.adapter.NAME-<id16>` runs `CMD ARGS --home H --key-file K` with
+  KeepAlive. Don't pass `--home` or `--key-file` yourself.
+- `NAME` is 1-32 characters from `a-z0-9-` and starts with a letter. `postern`, `selftest`, `telegram`, `relay`,
+  `fieldpost`, `floor-import` and `board` are reserved.
+- No Postern directory is created.
+
+What the adapter has to do is set out in [channel-contract.md](channel-contract.md): `channel version` at start,
+`channel inbound` for the owner's messages, and `pending` -> `claim` -> deliver -> `ack` for replies. **Deciding
+who the owner is (SSO, account IDs) is the adapter's job.** Synthetics sees only the source and the sender, so
+only the owner's messages may go in with `sender` = the owner ID.
+
+`synthetics/reference_adapter.py` is a stdlib-only example of about 70 lines that never imports Synthetics. Each
+`*.txt` file in `--inbox` is one message from `--owner`, and each reply is written to `--outbox/<message-id>.json`.
+Copy it to start your own:
+
+```sh
+... setup --adapter files --adapter-cmd /usr/bin/python3 -- /abs/path/reference_adapter.py \
+    --inbox ~/ada-in --outbox ~/ada-out --owner david --source files:dm
+```
+
+### Checking the adapter's key: `channel selftest` and the doctor handshake
+
+```sh
+python3 -m synthetics channel selftest --key-file ~/.config/synthetics-channels/acme.key
+```
+
+The self-test makes a scratch home in a new temporary directory and registers a scratch channel there with the
+same key hash. It queues one scratch message, then runs the CLI the way an adapter does: `channel version`,
+`inbound` (one line), `pending`, `claim` and `ack`. Last, it checks that the scratch store recorded both, and
+removes the directory. It never opens a real home and never touches a real message. Exit 0 means every step
+passed. Otherwise the output names the step that failed.
+
+`doctor --ready` runs the same self-test (the "handshake") for every adapter LaunchAgent whose arguments carry
+`--home <this home> --key-file K`. It first checks that `K` matches a channel registered in this home (read only).
+A failed handshake, or an adapter that isn't loaded, is a to-do item that names the command to run. Doctor only
+reports; it fixes nothing. It can't check the adapter's own code, such as its sign-in or its owner filter.

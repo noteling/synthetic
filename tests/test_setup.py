@@ -224,12 +224,6 @@ class RefusalTests(SetupCase):
         self.assertIn("--no-chrome", result["steps"][-1]["detail"])
         self.assertFalse(self.home.exists())
 
-    def test_non_claude_model_is_refused_and_names_the_next_slice(self):
-        done, result = self.run_setup("--model", "eng-default")
-        self.assertEqual(result["failed"], "preflight")
-        self.assertIn("D2b", result["steps"][-1]["detail"])
-        self.assertFalse(self.home.exists())
-
     def test_new_home_needs_name_and_role(self):
         done, result = self.run_setup(new=False)
         self.assertEqual(result["failed"], "employee")
