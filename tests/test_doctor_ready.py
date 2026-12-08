@@ -379,5 +379,64 @@ class ReadyTests(unittest.TestCase):
         self.assertFalse(json.loads(result.stdout)["ready"]["ready"])
 
 
+class NoHomeTests(unittest.TestCase):
+    """F2 (Codex GO event-e752c1e0): on a fresh account `doctor --executor-probe` met home_missing with no next
+    step, and `doctor --ready` raised KeyError 'ready'. Now home_missing names the setup command (setup probes the
+    executor itself) and --ready gives a NOT READY verdict instead of a traceback. Nothing runs, nothing is written."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.home = Path(self.tmp.name) / "ada"
+        self.env = dict(os.environ, PYTHONPATH=str(REPO), HOME=self.tmp.name)
+        for name in ("SYNTHETICS_SESSION_RUN", "SYNTHETICS_HOME"):
+            self.env.pop(name, None)
+
+    def cli(self, *flags):
+        argv = [sys.executable, "-m", "synthetics", "--home", str(self.home), "doctor"] + list(flags)
+        return subprocess.run(argv, env=self.env, capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                              timeout=60)
+
+    def test_missing_home_names_the_setup_command(self):
+        with mock.patch.object(subprocess, "run", side_effect=AssertionError("unexpected process")):
+            report = doctor.diagnose(self.home, executor_probe="")
+        detail = [f["detail"] for f in report["findings"] if f["code"] == "home_missing"]
+        self.assertEqual(len(detail), 1, report["findings"])
+        self.assertIn("synthetics --home %s setup --owner" % self.home.resolve(), detail[0])
+        self.assertIn("probes the executor", detail[0])
+        self.assertNotIn("\n", detail[0])
+        self.assertNotIn("executor_probe", report)
+        self.assertNotIn("ready", report)
+        self.assertFalse(self.home.exists())
+
+    def test_probe_cli_without_home_prints_the_hint(self):
+        result = self.cli("--executor-probe")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(result.stderr, "")
+        self.assertIn("setup --owner", result.stdout)
+        self.assertFalse(self.home.exists())
+
+    def test_ready_without_home_is_not_ready_not_a_traceback(self):
+        report = doctor.diagnose(self.home, ready=True)
+        self.assertFalse(report["ready"]["ready"])
+        self.assertIn("doctor errors: home_missing", report["ready"]["todo"])
+        result = self.cli("--ready", "--json")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertFalse(json.loads(result.stdout)["ready"]["ready"])
+        text = self.cli("--ready", "--executor-probe")
+        self.assertEqual(text.returncode, 1, text.stderr)
+        self.assertEqual(text.stdout.splitlines()[0], "NOT READY")
+        self.assertFalse(self.home.exists())
+
+    def test_ready_with_unreadable_home_is_not_ready(self):
+        self.home.mkdir()
+        (self.home / "state.sqlite3").write_bytes(b"not a database, just text" * 64)
+        report = doctor.diagnose(self.home, ready=True)
+        self.assertIn("home_unreadable", codes(report, "error"))
+        self.assertFalse(report["ready"]["ready"])
+        self.assertIn("doctor errors: home_unreadable", report["ready"]["todo"])
+
+
 if __name__ == "__main__":
     unittest.main()
