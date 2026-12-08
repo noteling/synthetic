@@ -410,6 +410,13 @@ class CompanyStore(ProjectStore):
                 raise ProjectError("root_requires_owner", f"{where}: a root delegation (citing human words) is "
                                    "written by the owner only; sessions record children under a root they hold")
             srcs = body.get("sources")
+            if isinstance(srcs, list) and any(not isinstance(s, dict) or "kind" in s for s in srcs):
+                # D2c-1 (C7, B2): a source with a kind is an owner_setup preset source, never mixed with events.
+                try:
+                    authority.check_owner_setup_root(state, body)
+                except authority.AuthorityError as error:
+                    raise ProjectError(error.code, f"{where}: {error}")
+                return
             if not isinstance(srcs, list) or not srcs or not all(
                     isinstance(s, dict) and s.get("event") and s.get("excerpt") and s.get("auth") for s in srcs):
                 raise ProjectError("not_human_source", f"{where}: a root needs verified sources "

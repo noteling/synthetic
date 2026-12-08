@@ -634,6 +634,7 @@ def diagnose(home, label=None, compare=None, key_files=(), launchd=_launchd_pid,
         roster_checks(home, db, version, cfg, add, report)
         self_raise_checks(db, add, report)
         clamped_checks(home, add, report)
+        preset_checks(home, add, report)
         launch_op_checks(db, add, report)
         runs_size_check(home, add)
     finally:
@@ -849,6 +850,27 @@ def clamped_checks(home, add, report):
     if over:
         add("info", "limit_clamped", "%d limit.raise delegation(s) above the current ceiling $%s are clamped at use: %s"
             % (len(over), cap["usd"], ", ".join(o["delegation"] for o in over[:5])))
+
+
+def preset_checks(home, add, report):
+    """D2c-1: this employee's owner_setup presets (active or inert, with the reason), their children and the last 50
+    audited uses. The key appears only when a preset exists; nothing is written."""
+    from . import authority
+    try:
+        preset = authority.preset_report(home)
+    except Exception:  # an unreadable company log is reported by roster_checks
+        return
+    if not preset["presets"]:
+        return
+    report["preset"] = preset
+    for p in preset["presets"]:
+        if p["inert"]:
+            add("warning", "preset_inert", "preset %s is not in effect: %s. Re-confirm with `%s` or remove it with "
+                "`%s`" % (p["id"], p["inert"], authority.PRESET_CONFIRM, authority.PRESET_REVOKE))
+        else:
+            add("info", "preset_active", "preset %s gives this employee every delegable action over the company's "
+                "employee homes (%d child delegation(s), %d audited use(s) shown); revoke with `%s`"
+                % (p["id"], len(p["children"]), len(preset["uses"]), authority.PRESET_REVOKE))
 
 
 def roster_checks(home, db, version, cfg, add, report):

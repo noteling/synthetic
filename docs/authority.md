@@ -318,10 +318,62 @@ reviewed file is the authority. The M25 P3 kit (`reviews/M28/P1b/kit-guard/p3-ru
 that touches member homes or live keys must keep the session variables. Each check is audited in the actor
 home.
 
+## The owner's "super" preset (Distribution D2c-1)
+
+On a computer with one owner, the owner can give the first employee every delegable action when it is set up:
+`synthetics setup --preset super` (docs/setup.md). It is never implicit. Setup prints what the preset grants and
+what it doesn't, says the shell is not sandboxed and names the revoke command. Then it asks yes/no, and the
+default is no (C8).
+
+On yes, setup registers the employee (kind employee) and the owner (kind human) in the company roster if they are
+missing, then runs `authority preset super --yes`. That writes **one root delegation** for the home's own
+employee:
+
+- **actions** = every catalogue action (`PRESET_SUPER`; a static test keeps it equal to the catalogue). Homes
+  scopes are `employees`. Project, kit and root paths are `*`. Labels are `com.synthetics.adapter.*`.
+  `limit.raise` is `policy` with both durations. The preset adds no new authority: hire, retire and reading
+  another home come in later slices and ask again.
+- **source** = exactly one `{kind: "owner_setup", auth: "owner_setup", argv, user, home, owner, humans_sha256, at}`,
+  instead of a human message event. Such a root is accepted only from the owner actor (no session environment).
+  It must name the employee of its own `home`, grant exactly the preset, and have no `context_refs`, and
+  `humans_sha256` must match that home's humans.json now. Anything else is `owner_setup_forged`, including from the
+  owner. A session that reaches the operator write path is refused and audited `authority.refused`
+  (`owner_setup_forged`) in its home. `authority preset super|revoke` is owner-only (C7).
+- **company write grant**: `delegation.grant` writes children into the company log, which needs the company
+  write grant. The preset adds it when missing, recorded `by` `setup-preset` (or `setup-preset:read` when a read
+  grant was there). A write grant the owner gave is left alone.
+
+**Single owner, checked at every use (B2).** A preset is in effect only while all of these hold:
+
+- the home's humans.json names one human, who is the preset's owner;
+- its sha256 is still the one the owner confirmed;
+- the company roster has no other non-retired human;
+- no other human, retired or not, was added or changed after the preset.
+
+`covering()` skips an inert preset and every child under it. `require()` refuses with `preset_inert`, names the
+reason and both commands, and audits it. The D4 transactional re-check (`recheck`) tests it again inside the write
+(`preset_inert`, audited with `stage: write`). The preset stays in the log while it is inert. The owner
+re-confirms with `synthetics setup --preset super`: the inert root is retracted and a new one is written in one
+batch. If the new one is refused, nothing changes. At write the same rules apply, and a multi-owner host gets
+`multi_owner`.
+
+**Revoke with one command:** `synthetics setup --revoke-preset` (= `authority preset revoke`) retracts this home's
+preset roots. Retracting a root ends every child under it (D1). The company grant the preset added is revoked, and
+a read grant that was there before is restored. The command prints what it retracted and what stopped with it. Only
+the owner can grant the preset again.
+
+**Doctor:** on the holder's home, `doctor` shows a `preset` section with each preset (active, or inert with the
+reason), its children and the last 50 audited uses (`authority.used` / `authority.refused` under the preset or its
+children). The finding is `preset_active` (info) or `preset_inert` (warning). `authority preset show` prints the
+same, read-only.
+
+Honest limit (unchanged, §0): the shell is not sandboxed. The preset makes the supported path scoped and audited;
+it is not an OS boundary.
+
 ## Audit
 
 Actor home: `authority.used` (allowed), `authority.refused` (with `code`), `authority.delegation.*`, `authority.policy`,
-`authority.settle`. These rows are best effort; the launchd op lifecycle is the D14 ledger, not the audit.
+`authority.settle`, `authority.preset` (the owner granted or re-confirmed a preset, in the holder's home). These rows are best effort; the launchd op lifecycle is the D14 ledger, not the audit.
 Owner actions that name a target home: `authority.owner` there.
 
 ## What stays refused, and why (D2, D3)
@@ -348,6 +400,7 @@ Owner actions that name a target home: `authority.owner` there.
 | `authority policy worker.defaults` with a model or executable no owner-installed worker publishes | an unreviewed executable or model stays with David (D13, D15): `bad_policy` |
 | `adapter stop`, `adapter remove` | cuts a channel; delegated adapter ops are start/restart/reinstall only |
 | `authority delegate` without `--parent` (a root) | the owner's judgement that a human's words authorize this scope (D1) |
+| `authority preset super`, `authority preset revoke` (`show` is read-only) | the owner's choice, at the terminal, to give this home's employee every delegable action (D2c-1); an `owner_setup` root from a session is `owner_setup_forged` |
 | `roster show`, `roster seed --apply` on another home | private views stay private (own home only) |
 | `channel provision/register/contract`, `feed/ingest --credential-file`, `postern run`, `auth backfill` | credential boundary: holds or mints channel keys |
 | `question-routed` | it chooses who may answer a question (credential-class) |
@@ -365,4 +418,7 @@ synthetics --home H system-prompt                          # read-only: shipped 
 synthetics --home H authority check ACTION [--project P] [--mode M] [--target-home T] [--item X]
 synthetics --home H authority ops [--all]                  # D14 ledger (default: pending ops)
 synthetics --home H authority settle OP                    # D14 reconcile from evidence; executes nothing
+synthetics --home H authority preset super --yes           # D2c-1, owner: normally via `setup --preset super`
+synthetics --home H authority preset revoke                # D2c-1, owner: = `setup --revoke-preset`
+synthetics --home H authority preset show                  # read-only: presets, children, last 50 uses
 ```
