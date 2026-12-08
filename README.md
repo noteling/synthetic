@@ -16,8 +16,18 @@ The employee's full durable records remain intact.
 Requires macOS or Linux, Python 3.9+, and an installed Claude CLI or Codex CLI with a saved
 login or a [configured model connection](docs/brain-config.md). Claude remains
 the default executor. There are no Python
-runtime dependencies. Run from this repository, or install with `pip install .`
-(`pip install -e .` needs pip 21.3 or newer; the stock macOS Command Line Tools pip is older).
+runtime dependencies. Run from this repository, or install it with pip. Upgrade pip first:
+
+```sh
+python3 -m pip install --user --upgrade pip
+python3 -m pip install --user .
+```
+
+With the stock macOS Command Line Tools pip (21.2.4),
+`python3 -m pip install --user git+https://github.com/noteling/synthetic@d271b1a4` reported success but
+installed a package named `UNKNOWN-0.0.0`, and `import synthetics` then failed with `ModuleNotFoundError`.
+After upgrading pip (to 26.0.1), the same command installed `synthetics-0.1.0`. The cause is unknown.
+(`pip install -e .` also needs pip 21.3 or newer.)
 
 The quickest way on macOS is one owner command, [`setup`](docs/setup.md). It creates the employee, a
 [Postern](docs/postern.md) channel to its owner, its routines, and worker and adapter launch agents that start
