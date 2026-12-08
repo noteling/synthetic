@@ -707,6 +707,23 @@ def ready_checks(report, add, label, agents_dir, launchd, runner):
     routed = [c["id"] for c in report.get("channels") or [] if owner and owner in c.get("routes", [])]
     check("owner_routed", routed, "no channel routes the owner %s; replies would wait undelivered "
           "(channel provision NAME --route %s)" % (owner, owner))
+    # D2b (Codex B1 event-3f4b2803): a bring-your-own adapter (argv carries --home THIS --key-file K) gets a
+    # handshake: channel version + an inbound/pending/claim/ack round trip on a scratch home with the same key,
+    # never a real message. Report only; nothing is fixed. Its own code (SSO, owner filter) stays unchecked.
+    from . import channeltest
+    handshakes = []
+    for adapter_label, adapter_plist, key_file in channeltest.adapter_plists(
+            agents_dir or "~/Library/LaunchAgents", report["home"]):
+        test = channeltest.selftest(key_file, home=report["home"])
+        loaded_adapter = launchd(adapter_label)[0]
+        handshakes.append({"label": adapter_label, "key_file": key_file, "loaded": bool(loaded_adapter),
+                           "selftest": test})
+        check("adapter_handshake", test["ok"], "adapter %s: channel self-test with %s failed at %s (synthetics "
+              "channel selftest --key-file %s)" % (adapter_label, key_file, test.get("failed"), key_file))
+        check("adapter_loaded", loaded_adapter, "adapter %s is installed but not loaded (adapter start --label %s)"
+              % (adapter_label, adapter_label))
+    if handshakes:
+        report["adapter_handshake"] = handshakes
     # A2 (David event-07da4850): after install the employee runs with no daily command. Warnings only.
     always_on = {"auto_start": readiness.autostart(plist) if plist is not None else None,
                  "power": readiness.power_state(runner=runner)}

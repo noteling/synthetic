@@ -1444,6 +1444,9 @@ def main(argv=None):
             _refuse_in_session("channel provision")
             output(channel_provision(args.name, args.source_prefixes, args.homes, args.key_dir, args.by, args.routes))
             return 0
+        if args.command == "channel" and args.channel_command == "selftest":
+            from . import channeltest
+            return channeltest.run_cli(args)
         if args.command == "channel" and args.channel_command in CONTRACT_COMMANDS:
             return channel_contract.run(args, home)
         if args.command in ("init", "handoff-codex", "question-routed", "access", "limit", "work", "runtime", "routine"):

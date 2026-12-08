@@ -541,6 +541,13 @@ queues an ordinary outbox message to `limit_notify`; whichever channel routes
 that address delivers it. If the outbox write itself fails, the worker logs to
 stderr and exits; there is no direct network fallback.
 
+### 6.1 Contract self-test (`channel selftest`, Distribution D2b)
+
+`synthetics channel selftest --key-file K [--json]` is an owner command, refused inside a session. It checks a
+key file and this install's CLI with one inbound line and one pending/claim/ack round trip on a scratch home. It
+never uses a real home or message. `doctor --ready` runs it as the handshake for a bring-your-own adapter
+([setup.md](setup.md)).
+
 ## 7. Security
 
 - Anyone holding a channel key can speak as that channel within its source

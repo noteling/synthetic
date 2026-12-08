@@ -356,3 +356,8 @@ def add_parsers(channel_sub):
     reconcile.add_argument("--by")
     reconcile.add_argument("--routed-to", help="delivered question only: the canonical employee ID it went to (#188)")
     keyed("uncertain", "this channel's uncertain messages")
+    # Distribution D2b (Codex B1): owner command, not a contract command; it never opens the home given by --home.
+    selftest = channel_sub.add_parser("selftest", help="check a channel key file and this install's channel CLI on a "
+                                      "scratch home (version, inbound, pending, claim, ack); no real message")
+    selftest.add_argument("--key-file", help="channel key file (0600) from `channel provision`")
+    selftest.add_argument("--json", action="store_true")
