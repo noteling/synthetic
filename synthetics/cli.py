@@ -718,6 +718,8 @@ def parser():
                                   help="recipient address this channel delivers (repeatable); omitted keeps routes")
     channel_sub.add_parser("list", help="registered channels (hashes and prefixes only)")
     channel_contract.add_parsers(channel_sub)
+    from . import setup as setup_command
+    setup_command.add_parser(sub)
     sub.add_parser("status", help="current work, pending questions, and platform limitations")
     sub.add_parser("stop", help="stop the active local worker without discarding work")
     sub.add_parser("outbox", help="read outgoing messages and questions (local delivery)")
@@ -1143,6 +1145,11 @@ def main(argv=None):
             from .telegram_cli import handle
             output(handle(args, home))
             return 0
+        if args.command == "setup":
+            # Distribution D2: an owner command; each step is a child `synthetics` process without session env.
+            _refuse_in_session("setup")
+            from . import setup as setup_command
+            return setup_command.cli(args, home)
         if args.command == "postern":
             # An adapter process: it never opens a Store, only the channel contract CLI.
             _refuse_in_session("postern run")
