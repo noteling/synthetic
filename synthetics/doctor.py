@@ -2,6 +2,8 @@
 
 doctor never writes: it opens state.sqlite3 read-only through sqlro.connect_ro (Store() would create
 tables, migrate and chmod; on older SQLite a cold WAL file is reopened rw with query_only; a WAL reader may still create SQLite's empty -shm/-wal side files), reads runtime.json with runtime._read (runtime.load seeds files), and only asks launchctl to print.
+Only --ready and --executor-probe run processes (readiness.py): the executor's --version/--help and the worker's
+interpreter importing synthetics; never a model call.
 Exit status: 0 with no errors, 1 otherwise. Findings are {level: error|warning|info, code, detail}.
 """
 from __future__ import annotations
@@ -14,7 +16,7 @@ import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import capture, runtime
+from . import capture, install, readiness, runtime
 from .sqlro import connect_ro
 from .engine import FAILURE_WINDOW, failure_streak, read_limit_override, worker_status
 
@@ -248,7 +250,10 @@ def relay_cross_check(home, identity_id, channels, relay_file, relay_channel="fi
 
 def diagnose(home, label=None, compare=None, key_files=(), launchd=_launchd_pid, now=None, collector_plists=(),
              collector_dirs=(), relay_routes=None, relay_channel="fieldpost", brain_config=None,
-             remote_channel="relay"):
+             remote_channel="relay", ready=False, executor_probe=None, probe_model=None, launch_agents_dir=None,
+             runner=None):
+    """ready / executor_probe (Distribution D1): the only options that run a process (readiness.py); never a
+    model call. executor_probe None = off, "" = the selected executable, else that path."""
     from .store import Store
 
     home = Path(home).expanduser().resolve()
@@ -463,7 +468,8 @@ def diagnose(home, label=None, compare=None, key_files=(), launchd=_launchd_pid,
 
         # channels (C2: none registered is reported, not a failure; P1b adds routes)
         channels = _all(db, "channels")
-        report["channels"] = [{"id": c.get("id"), "source_prefixes": c.get("source_prefixes")} for c in channels]
+        report["channels"] = [{"id": c.get("id"), "source_prefixes": c.get("source_prefixes"),
+                               "routes": list(c.get("routes") or [])} for c in channels]
         if not channels:
             add("info", "channel_unprovisioned",
                 "No channel records; in-process Telegram/Fieldpost keep today's unauthenticated behaviour.")
@@ -634,8 +640,102 @@ def diagnose(home, label=None, compare=None, key_files=(), launchd=_launchd_pid,
         db.close()
     collector_checks(home, collector_plists, collector_dirs, add, report)
     lantern_checks(home, report, add, now)
+    if executor_probe is not None:
+        probe_checks(report, add, executor_probe, probe_model, runner)
+    if ready:
+        report["ready"] = ready_checks(report, add, label, launch_agents_dir, launchd, runner)
     report["ok"] = not any(f["level"] == "error" for f in findings)
+    if ready:
+        report["ready"] = readiness.verdict(report, report["ready"])
     return report
+
+
+def probe_checks(report, add, executable, model, runner):
+    """D1 --executor-probe: --version/--help of the executable (the selected one when ""), plus the model route."""
+    selected = (report.get("executor") or {}).get("executable")
+    target = executable or selected
+    if not target:
+        add("error", "executor_probe_failed", "no executable selected; pass --executor PATH")
+        return
+    result = readiness.executor_probe(target, runner=runner)
+    name = model if model is not None else ((report.get("active_runtime") or report.get("runtime") or {}).get("model")
+                                            or (report.get("brain_config") or {}).get("model"))
+    result["model"] = readiness.model_route(name)
+    report["executor_probe"] = result
+    if result.get("error"):
+        add("error", "executor_probe_failed", result["error"])
+    elif result["missing_flags"]:
+        add("error", "executor_flags_missing", "%s does not list %s in --help; sessions pass every one of these"
+            % (target, ", ".join(result["missing_flags"])))
+    if result["missing_optional"]:
+        add("info", "executor_meeting_flags_missing", "%s lacks %s: live meetings unavailable"
+            % (target, ", ".join(result["missing_optional"])))
+    route = result["model"]
+    if not route["brain_config"]:
+        add("error", "executor_model_unusable", route["advice"])
+    elif not route["runtime_json"]:
+        add("info", "executor_model_needs_brain_config", route["advice"])
+
+
+def ready_checks(report, add, label, agents_dir, launchd, runner):
+    """D1 --ready: the checks behind the verdict (each {check, ok, detail}); readiness.verdict folds them."""
+    errors = {f["code"] for f in report["findings"] if f["level"] == "error"}
+    checks = []
+
+    def check(name, ok, detail):
+        checks.append({"check": name, "ok": bool(ok), "detail": detail})
+
+    identity = report.get("identity") or {}
+    check("identity", identity.get("id"), "initialize the employee (synthetics init)")
+    owner = (report.get("humans") or {}).get("default_human")
+    check("owner", owner and owner in ((report.get("humans") or {}).get("senders") or []),
+          "humans.json needs default_human listed in senders (init --human OWNER)")
+    check("runtime", "runtime" in report and not any(c.startswith("runtime_") for c in errors),
+          "write a valid runtime.json (worker install --runtime-config)")
+    check("executor", "executor" in report and not any(c.endswith("_not_executable") or c == "brain_config_invalid"
+                                                        for c in errors),
+          "the selected executor is missing or not executable")
+    if "executor_probe" in report:
+        check("executor_probe", report["executor_probe"]["ok"] and "executor_model_unusable" not in errors,
+              "the executor probe failed (see executor_probe)")
+    check("worker_running", (report.get("worker") or {}).get("running"), "start the worker (worker install)")
+    label = label or (install.worker_label(identity) if identity.get("id") else None)
+    plist, plist_path = readiness.read_plist(agents_dir or "~/Library/LaunchAgents", label) if label else (None, None)
+    loaded = launchd(label)[0] if label else False
+    check("launch_agent_loaded", plist is not None and loaded,
+          "launch agent %s is not installed and loaded (%s)" % (label, plist_path))
+    routed = [c["id"] for c in report.get("channels") or [] if owner and owner in c.get("routes", [])]
+    check("owner_routed", routed, "no channel routes the owner %s; replies would wait undelivered "
+          "(channel provision NAME --route %s)" % (owner, owner))
+    # A2 (David event-07da4850): after install the employee runs with no daily command. Warnings only.
+    always_on = {"auto_start": readiness.autostart(plist) if plist is not None else None,
+                 "power": readiness.power_state(runner=runner)}
+    report["always_on"] = always_on
+    if plist is not None and not always_on["auto_start"]["ok"]:
+        add("warning", "autostart_off", "%s lacks RunAtLoad and KeepAlive; it will not start at login or come back "
+            "after it exits (reinstall with worker install)" % label)
+    power = always_on["power"]
+    if power.get("error"):
+        add("info", "power_unknown", power["error"])
+    else:
+        if power["sleep_minutes"]:
+            add("warning", "host_sleeps", "the Mac sleeps after %d idle minutes%s; the employee pauses while it "
+                "sleeps (System Settings > Energy, or pmset; doctor never changes it)"
+                % (power["sleep_minutes"], " (now prevented by %s)" % power["sleep_prevented_by"]
+                   if power["sleep_prevented_by"] else ""))
+        if power["ac_power"] is False:
+            add("warning", "on_battery", "running on battery; the Mac may sleep when the battery is low")
+    origin = readiness.import_origin(plist, runner=runner) if plist is not None else None
+    if origin is not None:
+        report["import_origin"] = origin
+        if origin.get("error"):
+            add("error", "import_mismatch", origin["error"])
+        elif origin.get("bare") and Path(origin["bare"]).resolve() != Path(origin["worker"]).resolve():
+            add("warning", "import_shadow", "%s without PYTHONPATH (a GUI-launched process) imports %s, not %s"
+                % (origin["python"], origin["bare"], origin["worker"]))
+    check("import_origin", origin is not None and origin["ok"],
+          "the worker's interpreter must import synthetics from its plist PYTHONPATH")
+    return checks
 
 
 def self_raise_checks(db, add, report):
@@ -827,10 +927,13 @@ def collector_checks(home, plists, dirs, add, report):
 
 def render(report):
     lines = ["home %s: %s" % (report["home"], "ok" if report.get("ok") else "PROBLEMS")]
+    if "ready" in report:
+        lines.insert(0, "READY" if report["ready"]["ready"] else "NOT READY")
+        lines += ["  todo    %s" % item for item in report["ready"]["todo"]]
     for f in report["findings"]:
         lines.append("  %-7s %s%s" % (f["level"], f["code"], (": " + f["detail"]) if f.get("detail") else ""))
     for key in ("identity", "profile", "floor", "appearance", "runtime", "active_runtime", "executor", "brain_config", "worker", "launch_agent", "relay", "outbox", "capture", "compare_legacy",
-                "roster", "collector"):
+                "roster", "collector", "executor_probe", "import_origin", "always_on"):
         if key in report:
             lines.append("  %s: %s" % (key, json.dumps(report[key], sort_keys=True)))
     return "\n".join(lines)
@@ -855,4 +958,13 @@ def add_command(sub):
     p.add_argument("--remote-channel", default="relay",
                    help="Channel record that carries remote pairs (relay-client, default relay); with --relay-routes, "
                         "an address both channels route is flagged (R5).")
+    p.add_argument("--ready", action="store_true",
+                   help="Distribution D1: one pass/fail verdict (identity, owner, runtime, executor, worker, launch "
+                        "agent, a channel routing the owner, the worker's import origin); exit 1 unless ready.")
+    p.add_argument("--executor-probe", action="store_true",
+                   help="Run the selected executor (or --executor) with --version/--help only and list missing "
+                        "flags; also report which path accepts the model name. Never calls a model.")
+    p.add_argument("--executor", metavar="PATH", help="probe this executable instead of the selected one")
+    p.add_argument("--probe-model", metavar="NAME", help="report the route for this model name instead")
+    p.add_argument("--launch-agents-dir", help="where the worker plist is for --ready (default ~/Library/LaunchAgents)")
     p.add_argument("--json", action="store_true", help="Print the report as JSON.")

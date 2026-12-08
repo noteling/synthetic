@@ -91,7 +91,10 @@ class DoctorFence(_warrant.WarrantTest):
         for flags in (["--key-file", p], ["--collector-plist", p], ["--compare-legacy", p],
                       ["--relay-routes", p], ["--relay-channel", "telegram"], ["--remote-channel", "relay-b"],
                       ["--collector-dir", str(self.root)],
-                      ["--label", "com.example.any"]):
+                      ["--label", "com.example.any"],
+                      # Distribution D1: these run processes or read host paths
+                      ["--ready"], ["--executor-probe"], ["--executor", "/bin/echo"],
+                      ["--probe-model", "eng-default"], ["--launch-agents-dir", str(self.root)]):
             code, out, err = self.doctor("rowan", *flags, session="codex")
             self.assertNotEqual(code, 0, flags)
             self.assertIn("own_home_only", err, flags)

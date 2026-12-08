@@ -52,6 +52,42 @@ the target executable and model must be in the worker's configured allow-lists.
 `--allow-model=` permits the Codex CLI's default model in a worker allow-list; it does not
 permit other explicitly named models.
 
+### A Claude-CLI-compatible command (lookalike)
+
+A company wrapper that accepts the Claude CLI's flags and prints its stream-json output can replace the
+native `claude`. Check it first; the probe runs only `--version` and `--help` and never calls a model:
+
+```sh
+synthetics --home EMPLOYEE_HOME doctor --executor-probe --executor /absolute/path/to/their-cli \
+    --probe-model eng-default
+```
+
+`executor_probe.missing_flags` lists every flag that sessions pass (`readiness.PROBE_FLAGS`, kept in step with
+`ClaudeBrain.command` by a test) that the help text does not show; any missing flag fails the probe, because an
+unknown flag fails every session. A missing `--input-format` only disables live meetings. `executor_probe.model`
+says which path accepts the model name: `runtime.json` takes only `claude-*`; any other name (up to 512
+characters) needs `worker install --brain-config FILE` with
+`{"executor": {"adapter": "claude-cli", "executable": "/absolute/path/to/their-cli"},
+"connection": {"protocol": "claude-login", "model": "eng-default"}}` (docs/brain-config.md).
+
+### Is the employee ready?
+
+`synthetics --home EMPLOYEE_HOME doctor --ready` prints one verdict, `READY` or `NOT READY` with a to-do list,
+and exits 1 unless ready. It checks: an identity; `humans.json` with `default_human` among the senders; a
+valid `runtime.json`; an executable executor (and the probe, when `--executor-probe` is given); a running
+worker; its launch agent installed (`--launch-agents-dir`, default `~/Library/LaunchAgents`) and loaded; a
+channel that routes the owner; and the worker's import origin. For the last one doctor asks the plist's
+interpreter, with the plist's environment, which `synthetics` it imports; code outside the plist's
+`PYTHONPATH` is the error `import_mismatch`. The same interpreter without `PYTHONPATH` (what a GUI-launched
+process gets) importing different code is the warning `import_shadow` (for example a stale editable install).
+Any doctor error also blocks the verdict. In an employee session these options run only on its own home.
+
+`--ready` also reports `always_on`, so the owner can see whether the employee keeps running with no daily
+command: whether the worker plist has `RunAtLoad` and `KeepAlive` (else the warning `autostart_off`), and the Mac's
+sleep setting and power source from `pmset -g` / `pmset -g batt` (warnings `host_sleeps`, with what is preventing
+sleep right now, and `on_battery`). These are warnings only. They do not block the verdict, and doctor never
+changes power settings.
+
 ## Capabilities and limits
 
 `synthetics --home EMPLOYEE_HOME doctor --json` reports the selected executor and its capabilities
