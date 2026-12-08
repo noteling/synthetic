@@ -25,6 +25,7 @@ no new authority.
 | preset | only with `--preset super`: the warning and a yes/no question (default no); on yes, the company profiles it needs and `authority preset super --yes` (below) | `already` when an active preset exists; `declined` when the answer isn't yes |
 | worker | `worker install --runtime-config --daily-limit 0 --limit-notify OWNER`: launchd plist with RunAtLoad and KeepAlive {SuccessfulExit: false} | `already` when the plist has the same arguments; different arguments fail and name `--reinstall` |
 | adapter | `adapter install com.synthetics.adapter.postern-<id16> -- python -m synthetics postern run --config C`: KeepAlive true | same as worker |
+| hire | only on a home made by `employee_hire` (D2c-3): marks its `hire.json` done | not shown once done |
 | ready | waits up to 60 s for the worker's first `runtime.json`, then `doctor --ready --json` | exit 0 only when ready |
 
 `<id8>` and `<id16>` are the first 8 or 16 hex characters of sha256 of the employee ID.
@@ -140,9 +141,23 @@ On a computer with one owner, `--preset super` lets the first employee manage th
 stop and remove their workers, change runtime settings and limits, restart reviewed adapters, grant project and
 company access, run kits, import meetings, and pass narrower delegations on. It can also read the other
 employees' memories, self notes and work list with the `home_read` tool, never their private views of colleagues,
-the messages people sent them or their outbox; each read is audited in both homes (docs/authority.md). Hiring and
-retiring are not part of it yet. A preset granted by an older version doesn't include reading: `doctor` says
-`preset_outdated`, and `setup --preset super` asks again.
+the messages people sent them or their outbox; each read is audited in both homes (docs/authority.md). It can hire
+employees (`employee_hire`) and retire them (`employee_retire`; never itself or a human, and no file is ever
+deleted). A preset granted by an older version doesn't include the newer actions: `doctor` says `preset_outdated`,
+and `setup --preset super` asks again.
+
+**After a hire, you run one command.** The employee can't give a new hire a channel key or start its worker. It
+tells you in chat that one command is needed and gives it to you, ready to paste. The command is this same setup,
+pointed at the new home, with your executor and model carried over:
+
+```sh
+/usr/bin/python3 -m synthetics --home /Users/you/.synthetics/cleo setup --owner david --executor /Users/you/.local/bin/claude --model claude-opus-5-5
+```
+
+Setup sees the hire is already there (`employee  already`), leaves its routines, memories and humans.json alone,
+gives it its own key, worker and adapter, and marks the hire done (`hire  done`). Until then `doctor` on the
+first employee's home warns `hire_pending` with the same command. A bring-your-own adapter is not carried over,
+because its name belongs to the first employee's channel; the result lists it under `not_inherited`.
 
 ```sh
 python3 -m synthetics --home ~/.synthetics/ada setup --owner david --name Ada --role "Chief of staff" --preset super

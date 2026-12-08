@@ -875,6 +875,17 @@ def preset_checks(home, add, report):
                 missing = sorted(set(authority.PRESET_SUPER) - set(p["actions"]))
                 add("info", "preset_outdated", "preset %s predates this version and lacks %s; `%s` asks you again "
                     "to add them" % (p["id"], ", ".join(missing) or "nothing", authority.PRESET_CONFIRM))
+    # D2c-3 (Codex GO event-fc90e3f2): hires whose one owner step (the printed setup command) is still to run.
+    from . import hire, roster
+    try:
+        waiting = [h for h in hire.pending(roster.root_of_home(home))
+                   if h.get("hired_by") == authority.home_identity(home)]
+    except Exception:  # noqa: BLE001 - a read problem never fails doctor
+        waiting = []
+    preset["pending_hires"] = waiting
+    for h in waiting:
+        add("warning", "hire_pending", "%s was hired but cannot receive messages until you run, once: %s"
+            % (h["employee"], h["command"]))
 
 
 def roster_checks(home, db, version, cfg, add, report):

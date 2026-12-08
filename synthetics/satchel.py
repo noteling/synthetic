@@ -48,7 +48,8 @@ KNOWN_TABLES = frozenset(DATA_TABLES + OTHER_TABLES)
 # #114: name-choice.json is the employee's own record of how it chose its name (name, reason, cost); it is archived
 # masked like the other config files so a recreated employee keeps it.
 CONFIG_JSON = ("profile.json", "attribution.json", "appearance.json", "humans.json", "floor.json", "click.json", "glance.json",
-               "runtime.json", "name-choice.json", "deskhand.json")  # slice B: Deskhand opt-in (helper path + sha256)
+               "runtime.json", "name-choice.json", "deskhand.json",  # slice B: Deskhand opt-in (helper path + sha256)
+               "hire.json")  # D2c-3 C9: who hired this employee and the owner's pending setup step
 CONFIG_TEXT = ("prompt.local.md",)
 EXCLUDED_FILES = {
     "state.sqlite3": "archived as a masked snapshot",
