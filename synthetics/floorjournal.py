@@ -31,7 +31,8 @@ ROOM, PLAYED, UNPLAYED, PANEL, ISSUED, FLOOR = (
 SPEAKERS = (ROOM, PLAYED, UNPLAYED, PANEL, ISSUED, FLOOR)
 FIXED = {"heard": ROOM, "note": PANEL, "confirm": PANEL, "commit": ISSUED,
          "begin": FLOOR, "ask": FLOOR, "answer": FLOOR, "stale": FLOOR, "cancel": FLOOR, "cancelled": FLOOR,
-         "floor_note": FLOOR, "end": FLOOR, "late": FLOOR, "sheet_withdrawn": FLOOR}
+         "floor_note": FLOOR, "end": FLOOR, "late": FLOOR, "sheet_withdrawn": FLOOR,
+         "show": FLOOR}   # A1-lite: the employee showed demo step `step` (floor_show); never room speech
 OPS = frozenset(FIXED) | {"spoken"}
 # op -> the field holding room speech (other people's words): the only text that hash mode removes.
 ROOM_TEXT = {"heard": "text", "ask": "question"}
@@ -43,7 +44,9 @@ FIELDS = frozenset({"seq", "t", "text", "played", "cut_at", "id", "rev", "cid", 
                     "source", "transcript_sha256", "transcript_bytes", "transcript_lines", "title", "held_at",
                     "handed_by", "by",
                     # #172 slice 2: the caption format of an imported .vtt/.srt (absent for plain text)
-                    "format"})
+                    "format",
+                    # A1-lite floor_show: the demo step shown and the standing grant id it was read under
+                    "step", "grant"})
 
 
 class JournalError(ValueError):

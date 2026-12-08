@@ -354,7 +354,8 @@ class Server:
             elif name in meetingread.NAMES:
                 value = meetingread.call(self.store, self.run_id, name, arguments)
             elif name in floortools.NAMES:
-                value = floortools.call(self.store.home, self.meeting, name, arguments, text_mode=self.text_mode)
+                value = floortools.call(self.store.home, self.meeting, name, arguments, text_mode=self.text_mode,
+                                        store=self.store)
             elif name in boundedreads.NAMES:
                 value = boundedreads.page(self.store, name, arguments, self._yield_notice())
             elif name in worklist.NAMES:
