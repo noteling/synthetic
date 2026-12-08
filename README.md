@@ -19,6 +19,16 @@ the default executor. There are no Python
 runtime dependencies. Run from this repository, or install with `pip install .`
 (`pip install -e .` needs pip 21.3 or newer; the stock macOS Command Line Tools pip is older).
 
+The quickest way on macOS is one owner command, [`setup`](docs/setup.md). It creates the employee, a
+[Postern](docs/postern.md) channel to its owner, its routines, and worker and adapter launch agents that start
+again at login. Then it runs `doctor --ready`. Rerun the same command to resume after a failed step:
+
+```sh
+python3 -m synthetics --home ~/.synthetics/ada setup --owner david --name Ada --role "Research assistant"
+```
+
+The rest of this section shows the separate commands that setup runs.
+
 Choose an employee home. Every command below uses the same directory. `--home` comes
 before the subcommand. Without it, the default is `~/.synthetics/default`; setting
 `SYNTHETICS_HOME` is another way to choose the employee. The examples below use a

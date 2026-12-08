@@ -80,7 +80,9 @@ channel that routes the owner; and the worker's import origin. For the last one 
 interpreter, with the plist's environment, which `synthetics` it imports; code outside the plist's
 `PYTHONPATH` is the error `import_mismatch`. The same interpreter without `PYTHONPATH` (what a GUI-launched
 process gets) importing different code is the warning `import_shadow` (for example a stale editable install).
-Any doctor error also blocks the verdict. In an employee session these options run only on its own home.
+Any doctor error also blocks the verdict. "The owner" here is the home's `default_human`. A home shared by
+several humans whose channel routes someone else can therefore show NOT READY on `owner_routed`.
+In an employee session these options run only on its own home.
 
 `--ready` also reports `always_on`, so the owner can see whether the employee keeps running with no daily
 command: whether the worker plist has `RunAtLoad` and `KeepAlive` (else the warning `autostart_off`), and the Mac's
