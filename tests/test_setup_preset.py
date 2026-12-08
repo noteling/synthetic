@@ -51,7 +51,7 @@ class SetupPresetTests(SetupCase):
         self.assertIsNotNone(result, done.stderr)
         self.assertEqual(self.states(result)["preset"], "declined")
         self.assertEqual(self.show(), [])
-        for words in ("Preset 'super' gives Ada", "hire or retire", "read other employees' memory", "not sandboxed",
+        for words in ("Preset 'super' gives Ada", "hire new employees", "read other employees' memory", "not sandboxed",
                       authority.PRESET_REVOKE, "Type yes to grant [no]"):
             self.assertIn(words, done.stderr)
 

@@ -52,6 +52,8 @@ CATALOGUE = {
     "meeting.import": {"homes": "homes", "roots": "paths"},                  # #172; roots: exact folders (A2)
     "delegation.grant": {},
     "home.read": {"homes": "homes", "parts": "list"},                        # D2c-2; owner_setup root only (B5)
+    "employee.hire": {},                                                      # D2c-3; owner_setup root only (B5)
+    "employee.retire": {"homes": "homes"},                                    # D2c-3; owner_setup root only (B5)
 }
 GRANT = "delegation.grant"
 # B3: the parts of another home a home.read may cover. Events (other people's messages), private views and the
@@ -59,7 +61,7 @@ GRANT = "delegation.grant"
 HOME_READ_PARTS = ("memories", "self", "works")
 # B5/C5: actions only an owner_setup root (the owner's preset at the terminal) may carry. A root citing human words
 # can't carry them, a delegation child can't hold them (no super by copy), and covering() skips any other root.
-OWNER_SETUP_ACTIONS = ("home.read",)
+OWNER_SETUP_ACTIONS = ("home.read", "employee.hire", "employee.retire")
 
 # P1c: company-log ``policy`` names -> the action a session writer must hold (under an active root).
 POLICIES = {"limit.ceiling": "limit.raise", "worker.defaults": "worker.manage", "adapter.reviews": "adapter.install",
@@ -643,6 +645,8 @@ PRESET_SUPER = {
     "meeting.import": {"homes": ["employees"], "roots": ["*"]},
     "delegation.grant": {},
     "home.read": {"homes": ["employees"], "parts": list(HOME_READ_PARTS)},
+    "employee.hire": {},
+    "employee.retire": {"homes": ["employees"]},
 }
 
 
@@ -654,8 +658,10 @@ def preset_warning(name: str, identity_id: str) -> str:
         "limits; restart reviewed adapters and install reviewed Synthetics adapters; grant project and company "
         "access; run kits; import meetings; pass narrower delegations on to other employees; and read other "
         "employees' memory: their memories, self notes and work list (never their private views of colleagues, the "
-        "messages people sent them, or their outbox).\n"
-        "It does NOT yet let it hire or retire employees: when a later version adds that, setup asks you again.\n"
+        "messages people sent them, or their outbox); hire new employees (a new home under this company, with "
+        "your humans.json copied in and no delegations; you run one printed setup command to start each hire) and "
+        "retire employees (their worker is removed and their profile retired; their files are never deleted; never "
+        "itself and never a human).\n"
         "Channel keys and humans.json stay yours. Every use is audited; `synthetics doctor` lists the last 50.\n"
         "The shell is not sandboxed: a session that strips its environment looks like you. The preset makes the "
         "supported path scoped and audited; it is not an operating-system boundary.\n"

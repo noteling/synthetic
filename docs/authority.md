@@ -56,6 +56,8 @@ public in every profile (`roster_get`, people files) and retractable.
 | `adapter.install` | `labels` (label entries, see below; the label itself must still be `com.synthetics.adapter.*`), `roots` (absolute paths the adapter's WorkingDirectory and code must sit under, after `resolve()`) | P1c-b |
 | `meeting.import` | `homes` (never the session's own home: `own_home`), `roots` (exact folders: the transcript file must sit strictly under one after `resolve()`, its given path holds no `..`, `*` covers nothing; docs/floor.md Import) | #172 |
 | `home.read` | `homes`, `parts` (⊆ memories, self, works; B3: events, private views and the outbox are never a part). **Owner's preset root only** (B5/C5): see "Reading another home" below | D2c-2 |
+| `employee.hire` | — (the new home is always directly under the holder's company root). **Owner's preset root only** (B5/C5): see "Hiring and retiring" below | D2c-3 |
+| `employee.retire` | `homes`. **Owner's preset root only** (B5/C5) | D2c-3 |
 
 Scope semantics (D6):
 - `homes`: identity IDs, `employees` or `*`, always limited to **member homes**: after `resolve()`, the
@@ -333,7 +335,7 @@ employee:
 - **actions** = every catalogue action (`PRESET_SUPER`; a static test keeps it equal to the catalogue). Homes
   scopes are `employees`. Project, kit and root paths are `*`. Labels are `com.synthetics.adapter.*`.
   `limit.raise` is `policy` with both durations. `home.read` is `employees` over memories, self and works
-  (D2c-2). Hire and retire come in a later slice and ask again. A preset written before an action was added
+  (D2c-2). `employee.hire` has no scope and `employee.retire` is `employees` (D2c-3). A preset written before an action was added
   doesn't carry it: `doctor` says `preset_outdated` (info) and `setup --preset super` re-confirms it in one batch.
 - **source** = exactly one `{kind: "owner_setup", auth: "owner_setup", argv, user, home, owner, humans_sha256, at}`,
   instead of a human message event. Such a root is accepted only from the owner actor (no session environment).
@@ -395,6 +397,35 @@ The holder of the owner's preset can read another employee's memories, self note
   `authority.read` receipt in the **target** home (actor, run, delegation, chain, parts). If that receipt can't be
   written, nothing is read.
 
+### Hiring and retiring (D2c-3, `employee.hire` / `employee.retire`)
+
+The holder of the owner's preset hires and retires employees with the MCP tools `employee_hire` and
+`employee_retire` (synthetics/hire.py). Rules (Codex B5, C5, C6, C9 and the D2c-3 GO, event-fc90e3f2):
+
+- **Only the owner's preset root carries them**, as for `home.read`: a human-message root is refused
+  (`owner_setup_only`), a child can't hold them (`exceeds_parent`), and a hire starts with **zero delegations**.
+- **Hire** makes a new home directly under the company root (a fresh directory named after the employee; an existing
+  path is never reused). Its humans.json is copied byte for byte from the holder's home, so a session never chooses who
+  is human. The tool registers the person (kind `employee`), seeds `dream` and `hourly-check`, and writes `hire.json`
+  in the new home with the pending owner step. A name already in the roster is refused before anything is written
+  (`name_taken`).
+- **The owner's one step per hire is the ordinary setup command**: there is no `channel attach`. The tool returns
+  `owner_command`, ready to paste (absolute, quoted paths, no prompts). It carries the holder's executor and model
+  (from its brain config, else its runtime.json). Anything it can't carry is listed in `not_inherited` with the
+  reason. A bring-your-own adapter is never carried, because its NAME is the channel, the source prefix and the key
+  file of the holder's own channel. The tool result tells the holder to tell the owner in chat, in plain words, and
+  to give the command. `doctor` on the holder's home lists each pending hire (`hire_pending`, a warning with the
+  command). Setup on the hire reports the employee step `already`, leaves routines, memories, works and humans.json
+  as they are, provisions the hire's own channel key, worker and adapter, and marks `hire.json` done (step `hire`).
+  That clears the doctor entry.
+- **Retire** (C6) never targets the holder (`self_target`), a human (`not_an_employee`), an unregistered or
+  homeless person (`unknown_employee`) or a retired one (`already_retired`). While the employee's worker plist
+  exists it refuses (`worker_installed`) and names `worker remove`, which the holder runs under its own
+  `worker.manage`, so launchd effects keep their one D14 path. Retire writes only the company `retire` entry. **No
+  file is ever deleted.**
+- **Audit:** `authority.used` / `authority.refused` in the holder's home; a mandatory receipt in the target home
+  before the effect (`authority.hire` in the new home, `authority.retire` in the retired one), under `fenced_file`.
+
 Honest limit (unchanged, §0): the shell is not sandboxed. The preset makes the supported path scoped and audited;
 it is not an OS boundary.
 
@@ -403,7 +434,8 @@ it is not an OS boundary.
 Actor home: `authority.used` (allowed), `authority.refused` (with `code`), `authority.delegation.*`, `authority.policy`,
 `authority.settle`, `authority.preset` (the owner granted, re-confirmed or revoked a preset, in the holder's home). These rows are best effort; the launchd op lifecycle is the D14 ledger, not the audit.
 Owner actions that name a target home: `authority.owner` there. A `home_read` writes `authority.read` in the home
-it read (mandatory, not best effort).
+it read (mandatory, not best effort). A hire writes `authority.hire` in the new home and a retire
+writes `authority.retire` in the retired home, both before the effect.
 
 ## What stays refused, and why (D2, D3)
 

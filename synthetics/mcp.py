@@ -234,6 +234,9 @@ TOOLS.extend(meetingread.TOOLS)
 from . import homeread  # noqa: E402  (D2c-2: another home's memories/self/works under the owner's preset)
 
 TOOLS.extend(homeread.TOOLS)
+from . import hire  # noqa: E402  (D2c-3: hire and retire employees under the owner's preset)
+
+TOOLS.extend(hire.TOOLS)
 from . import floortools  # noqa: E402  (MTG F2: meeting runs only)
 
 METHODS = {entry["name"]: entry for entry in TOOLS + floortools.TOOLS}
@@ -358,6 +361,8 @@ class Server:
                 value = meetingread.call(self.store, self.run_id, name, arguments)
             elif name in homeread.NAMES:
                 value = homeread.call(self.store, self.run_id, name, arguments)
+            elif name in hire.NAMES:
+                value = hire.call(self.store, self.run_id, name, arguments)
             elif name in floortools.NAMES:
                 value = floortools.call(self.store.home, self.meeting, name, arguments, text_mode=self.text_mode)
             elif name in boundedreads.NAMES:

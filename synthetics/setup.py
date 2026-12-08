@@ -46,7 +46,7 @@ import sys
 from pathlib import Path
 
 from . import authority, install, readiness
-from .store import DEFAULT_CHANNEL_DIR, SESSION_ENV
+from .store import DEFAULT_CHANNEL_DIR, SESSION_ENV, timestamp
 
 STEPS = ("preflight", "employee", "channel", "routines", "preset", "worker", "adapter", "ready")
 PRESETS = ("super",)
@@ -392,6 +392,9 @@ class Setup:
             except SetupError as error:
                 self.record(step, "failed", str(error))
                 return {"ok": False, "steps": self.steps, "failed": step}
+        from . import hire
+        if hire.mark_done(self.home, timestamp()):  # D2c-3 GO condition 3: the owner's one step per hire is done
+            self.record("hire", "done", "pending-hire entry cleared (%s)" % hire.HIRE_FILE)
         ready = self.ready()
         result = {"ok": ready, "steps": self.steps, "employee": self.identity["id"]}
         if self.adapter_name:
