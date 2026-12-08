@@ -55,6 +55,7 @@ public in every profile (`roster_get`, people files) and retractable.
 | `kit.run` | `kits` (absolute paths; a kit file equals or sits under one, after `resolve()`) | P1b |
 | `adapter.install` | `labels` (label entries, see below; the label itself must still be `com.synthetics.adapter.*`), `roots` (absolute paths the adapter's WorkingDirectory and code must sit under, after `resolve()`) | P1c-b |
 | `meeting.import` | `homes` (never the session's own home: `own_home`), `roots` (exact folders: the transcript file must sit strictly under one after `resolve()`, its given path holds no `..`, `*` covers nothing; docs/floor.md Import) | #172 |
+| `home.read` | `homes`, `parts` (⊆ memories, self, works; B3: events, private views and the outbox are never a part). **Owner's preset root only** (B5/C5): see "Reading another home" below | D2c-2 |
 
 Scope semantics (D6):
 - `homes`: identity IDs, `employees` or `*`, always limited to **member homes**: after `resolve()`, the
@@ -331,8 +332,9 @@ employee:
 
 - **actions** = every catalogue action (`PRESET_SUPER`; a static test keeps it equal to the catalogue). Homes
   scopes are `employees`. Project, kit and root paths are `*`. Labels are `com.synthetics.adapter.*`.
-  `limit.raise` is `policy` with both durations. The preset adds no new authority: hire, retire and reading
-  another home come in later slices and ask again.
+  `limit.raise` is `policy` with both durations. `home.read` is `employees` over memories, self and works
+  (D2c-2). Hire and retire come in a later slice and ask again. A preset written before an action was added
+  doesn't carry it: `doctor` says `preset_outdated` (info) and `setup --preset super` re-confirms it in one batch.
 - **source** = exactly one `{kind: "owner_setup", auth: "owner_setup", argv, user, home, owner, humans_sha256, at}`,
   instead of a human message event. Such a root is accepted only from the owner actor (no session environment).
   It must name the employee of its own `home`, grant exactly the preset, and have no `context_refs`, and
@@ -364,8 +366,34 @@ the owner can grant the preset again.
 
 **Doctor:** on the holder's home, `doctor` shows a `preset` section with each preset (active, or inert with the
 reason), its children and the last 50 audited uses (`authority.used` / `authority.refused` under the preset or its
-children). The finding is `preset_active` (info) or `preset_inert` (warning). `authority preset show` prints the
-same, read-only.
+children), newest first. A child's uses are audited in the child's own home; the section reads them from there
+and each use names the `home` it came from (Codex ruling 4 on D2c-1). The finding is `preset_active` (info),
+`preset_inert` (warning) or `preset_outdated` (info). `authority preset show` prints the same, read-only. Revoke
+writes an `authority.preset` row (`what: preset revoke`) in the holder's home, as the grant does.
+
+### Reading another home (D2c-2, `home.read`)
+
+The holder of the owner's preset can read another employee's memories, self notes and work list with the MCP tool
+`home_read` (synthetics/homeread.py). Rules (Codex B3, B5, C5):
+
+- **Only the owner's preset root carries `home.read`.** A root citing human words is refused at write
+  (`owner_setup_only`), a delegation child can't hold it (`exceeds_parent`, C5: no super by copy), and
+  `covering()` skips it on any root other than an `owner_setup` one.
+- **Parts:** `memories` (active by default; `query`, `since`, `limit`, `include_superseded`), `self` (the self
+  file as that employee's sessions get it, rendered from its self notes; never `roster/views/`), `works` (open by
+  default; id, title, status, priority, origin, waiting_for, wake_at, times and evidence count). Work descriptions and
+  notes are left out: every employee is told they never leave its home. Events (the messages people sent that
+  employee), private views and the outbox are never readable. The target database is opened read-only with a SQLite
+  authorizer that allows only `identity`, `memories`, `works` and four columns of `roster_log` (the self rows are
+  read by `inside.SELF_QUERY`). Every text has passed satchel's secret mask (`[hidden]`).
+- **Who:** the target is an ID, name or alias in the company roster with a member home under the same root (D6b,
+  D8b: a retired person or an unregistered home is not a member). A home doesn't read itself (`self_target`). The
+  actor is the MCP server's own run and home, never the inherited environment; without a run the tool refuses
+  (`not_a_session`).
+- **Audit in both homes:** `require()` writes `authority.used` / `authority.refused` in the reader's home. Then,
+  inside `fenced_file` (the run is still running, the preset is not retracted or inert), the tool writes an
+  `authority.read` receipt in the **target** home (actor, run, delegation, chain, parts). If that receipt can't be
+  written, nothing is read.
 
 Honest limit (unchanged, §0): the shell is not sandboxed. The preset makes the supported path scoped and audited;
 it is not an OS boundary.
@@ -373,8 +401,9 @@ it is not an OS boundary.
 ## Audit
 
 Actor home: `authority.used` (allowed), `authority.refused` (with `code`), `authority.delegation.*`, `authority.policy`,
-`authority.settle`, `authority.preset` (the owner granted or re-confirmed a preset, in the holder's home). These rows are best effort; the launchd op lifecycle is the D14 ledger, not the audit.
-Owner actions that name a target home: `authority.owner` there.
+`authority.settle`, `authority.preset` (the owner granted, re-confirmed or revoked a preset, in the holder's home). These rows are best effort; the launchd op lifecycle is the D14 ledger, not the audit.
+Owner actions that name a target home: `authority.owner` there. A `home_read` writes `authority.read` in the home
+it read (mandatory, not best effort).
 
 ## What stays refused, and why (D2, D3)
 

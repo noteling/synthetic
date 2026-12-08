@@ -231,6 +231,9 @@ TOOLS.extend(spyglass.TOOLS)
 from . import meetingread  # noqa: E402  (#172: bounded journal reader; ordinary runs, not in MEETING_TOOLS)
 
 TOOLS.extend(meetingread.TOOLS)
+from . import homeread  # noqa: E402  (D2c-2: another home's memories/self/works under the owner's preset)
+
+TOOLS.extend(homeread.TOOLS)
 from . import floortools  # noqa: E402  (MTG F2: meeting runs only)
 
 METHODS = {entry["name"]: entry for entry in TOOLS + floortools.TOOLS}
@@ -353,6 +356,8 @@ class Server:
                 value = spyglass.call(self.store, name, arguments)
             elif name in meetingread.NAMES:
                 value = meetingread.call(self.store, self.run_id, name, arguments)
+            elif name in homeread.NAMES:
+                value = homeread.call(self.store, self.run_id, name, arguments)
             elif name in floortools.NAMES:
                 value = floortools.call(self.store.home, self.meeting, name, arguments, text_mode=self.text_mode)
             elif name in boundedreads.NAMES:

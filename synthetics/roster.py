@@ -417,6 +417,11 @@ class CompanyStore(ProjectStore):
                 except authority.AuthorityError as error:
                     raise ProjectError(error.code, f"{where}: {error}")
                 return
+            only = sorted(set(body.get("actions") or []) & set(authority.OWNER_SETUP_ACTIONS))
+            if only:  # B5: a root citing human words never carries these; only the owner's preset does
+                raise ProjectError("owner_setup_only", f"{where}: {', '.join(only)} is granted only by the owner's "
+                                   f"preset at the terminal (`{authority.PRESET_CONFIRM}`), never by a root citing "
+                                   "human words")
             if not isinstance(srcs, list) or not srcs or not all(
                     isinstance(s, dict) and s.get("event") and s.get("excerpt") and s.get("auth") for s in srcs):
                 raise ProjectError("not_human_source", f"{where}: a root needs verified sources "

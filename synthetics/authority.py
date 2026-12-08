@@ -51,8 +51,15 @@ CATALOGUE = {
     "adapter.install": {"labels": "labels", "roots": "paths"},               # P1c-b; D19 prefix patterns
     "meeting.import": {"homes": "homes", "roots": "paths"},                  # #172; roots: exact folders (A2)
     "delegation.grant": {},
+    "home.read": {"homes": "homes", "parts": "list"},                        # D2c-2; owner_setup root only (B5)
 }
 GRANT = "delegation.grant"
+# B3: the parts of another home a home.read may cover. Events (other people's messages), private views and the
+# outbox are never readable: parse_scope refuses any other part.
+HOME_READ_PARTS = ("memories", "self", "works")
+# B5/C5: actions only an owner_setup root (the owner's preset at the terminal) may carry. A root citing human words
+# can't carry them, a delegation child can't hold them (no super by copy), and covering() skips any other root.
+OWNER_SETUP_ACTIONS = ("home.read",)
 
 # P1c: company-log ``policy`` names -> the action a session writer must hold (under an active root).
 POLICIES = {"limit.ceiling": "limit.raise", "worker.defaults": "worker.manage", "adapter.reviews": "adapter.install",
@@ -462,6 +469,9 @@ def parse_scope(actions, scope, max_usd=MAX_USD) -> dict:
                 if (a, k) == ("worker.manage", "ops") and set(v) - set(WORKER_OPS_SCOPE):
                     raise AuthorityError("bad_scope", "worker.manage.ops ⊆ %s (D9a: `worker` subcommand names)"
                                          % (WORKER_OPS_SCOPE,))
+                if (a, k) == ("home.read", "parts") and set(v) - set(HOME_READ_PARTS):
+                    raise AuthorityError("bad_scope", "home.read.parts ⊆ %s (B3: events, private views and the "
+                                         "outbox are never readable)" % (HOME_READ_PARTS,))
                 v = sorted(set(v))
             elif kind == "mode" and v not in MODES or kind == "company_mode" and v not in COMPANY_MODES:
                 raise AuthorityError("bad_scope", "%s.%s must be one of %s" % (a, k, MODES if kind == "mode" else COMPANY_MODES))
@@ -555,6 +565,9 @@ def child_within(child_actions, child_scope, parent) -> str | None:
     """None when the child narrows the parent, else the reason (D1 exceeds_parent)."""
     if GRANT in child_actions:
         return "a child cannot hold %s (depth 1)" % GRANT
+    only = sorted(set(child_actions) & set(OWNER_SETUP_ACTIONS))
+    if only:
+        return "a child cannot hold %s (C5: only the owner's preset carries it)" % ", ".join(only)
     extra = set(child_actions) - set(parent["actions"])
     if extra:
         return "actions not in parent: %s" % sorted(extra)
@@ -629,6 +642,7 @@ PRESET_SUPER = {
     "adapter.install": {"labels": ["com.synthetics.adapter.*"], "roots": ["*"]},
     "meeting.import": {"homes": ["employees"], "roots": ["*"]},
     "delegation.grant": {},
+    "home.read": {"homes": ["employees"], "parts": list(HOME_READ_PARTS)},
 }
 
 
@@ -638,9 +652,10 @@ def preset_warning(name: str, identity_id: str) -> str:
         "Preset 'super' gives %s (%s) every action the owner can delegate, over every employee home of this "
         "company: install, start, stop, restart and remove workers; change runtime settings, resume and raise daily "
         "limits; restart reviewed adapters and install reviewed Synthetics adapters; grant project and company "
-        "access; run kits; import meetings; and pass narrower delegations on to other employees.\n"
-        "It does NOT yet let it hire or retire employees or read other employees' memory: when a later version adds "
-        "those, setup asks you again.\n"
+        "access; run kits; import meetings; pass narrower delegations on to other employees; and read other "
+        "employees' memory: their memories, self notes and work list (never their private views of colleagues, the "
+        "messages people sent them, or their outbox).\n"
+        "It does NOT yet let it hire or retire employees: when a later version adds that, setup asks you again.\n"
         "Channel keys and humans.json stay yours. Every use is audited; `synthetics doctor` lists the last 50.\n"
         "The shell is not sandboxed: a session that strips its environment looks like you. The preset makes the "
         "supported path scoped and audited; it is not an operating-system boundary.\n"
@@ -808,6 +823,8 @@ def covering(state: dict, actor_id: str, action: str, check) -> dict | None:
             continue
         if is_owner_setup(root) and preset_inert(state, root["sources"][0], root["seq"]) is not None:
             continue  # B2: a preset (and every child under it) is in effect only on a single-owner host
+        if action in OWNER_SETUP_ACTIONS and (d.get("parent") or not is_owner_setup(root)):
+            continue  # B5/C5: only the owner's preset root itself carries these
         sc = d["scope"].get(action, {})
         if action == "limit.raise" and "max_usd_per_day" in sc:
             # D18: check sees the resolved bound (None = no daily bound), never the raw "policy" string.
@@ -1073,13 +1090,51 @@ def _company_for(store):
     return roster.CompanyStore(path)
 
 
+def home_of(root, identity_id) -> Path | None:
+    """The employee home directly under the company ``root`` whose identity is ``identity_id``, or None."""
+    if not identity_id:
+        return None
+    try:
+        children = sorted(Path(root).iterdir())
+    except OSError:
+        return None
+    for child in children:
+        if child.name == "company" or child.is_symlink() or not (child / "state.sqlite3").is_file():
+            continue
+        try:
+            if home_identity(child) == identity_id:
+                return child
+        except Exception:  # noqa: BLE001 - an unreadable home is not this employee's
+            continue
+    return None
+
+
 def preset_report(home, state=None) -> dict:
-    """Read-only: this home's employee's presets (active or inert, with children) and their last 50 uses."""
+    """Read-only: this home's employee's presets (active or inert, with children) and the last 50 uses made under
+    them: the holder's own (audited in its home) and its children's (audited in each child's home; Codex ruling 4
+    on D2c-1), newest first. ``outdated`` names a preset that predates the current PRESET_SUPER (re-confirm adds
+    the new actions)."""
     from . import roster
     state = roster.company_state_for_home(home) if state is None else state
     mine = presets(state, home_identity(home))
+    for p in mine:
+        p["outdated"] = sorted(p["actions"]) != sorted(PRESET_SUPER)
     ids = [i for p in mine for i in [p["id"]] + p["children"]]
-    return {"presets": mine, "uses": preset_uses(home, ids), "revoke": PRESET_REVOKE}
+    uses = [dict(u, home=home_identity(home)) for u in preset_uses(home, ids)]
+    dels = state.get("delegations", {})
+    root = roster.root_of_home(home)
+    by_grantee = {}
+    for p in mine:
+        for child in p["children"]:
+            g = (dels.get(child) or {}).get("grantee")
+            if g:
+                by_grantee.setdefault(g, []).append(child)
+    for grantee, children in sorted(by_grantee.items()):
+        child_home = home_of(root, grantee)
+        if child_home is not None and not same_home(child_home, home):
+            uses += [dict(u, home=grantee) for u in preset_uses(child_home, children)]
+    uses.sort(key=lambda u: u.get("at") or "", reverse=True)
+    return {"presets": mine, "uses": uses[:50], "revoke": PRESET_REVOKE}
 
 
 def preset_command(store, args):
@@ -1112,6 +1167,10 @@ def preset_command(store, args):
                 cs.grant(grantee, "read", by="setup --revoke-preset")
                 company_grant = "read"
             cs.render()
+            # Codex low item on D2c-1: revoke is audited in the holder's home, as the grant is.
+            audit(str(home), "authority.preset", {"what": "preset revoke", "revoked": [p["id"] for p in mine],
+                                                  "no_longer_active": gone, "grantee": grantee,
+                                                  "company_grant": company_grant})
             return {"revoked": [p["id"] for p in mine], "no_longer_active": gone, "grantee": grantee,
                     "company_grant": company_grant}
         if not args.yes:
