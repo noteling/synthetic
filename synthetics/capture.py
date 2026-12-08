@@ -173,12 +173,17 @@ def humans_document(cfg: dict) -> dict:
 
 
 def write_humans(home, cfg: dict) -> Path:
-    """Write humans.json atomically (0644). Validates first."""
+    """Write humans.json atomically, owner-only (0600, as Satchel restores it), whatever the umask. Validates first."""
     doc = humans_document(parse_humans(humans_document(dict(empty_humans(), **cfg))))
     path = humans_path(home)
     tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(doc, indent=1, sort_keys=True) + "\n", encoding="utf-8")
-    tmp.chmod(0o644)
+    data = (json.dumps(doc, indent=1, sort_keys=True) + "\n").encode("utf-8")
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    try:
+        os.fchmod(fd, 0o600)  # a stale .tmp keeps its old mode under O_CREAT; never pass it on
+        os.write(fd, data)
+    finally:
+        os.close(fd)
     tmp.replace(path)
     return path
 
