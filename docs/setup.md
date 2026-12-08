@@ -138,8 +138,11 @@ reports; it fixes nothing. It can't check the adapter's own code, such as its si
 
 On a computer with one owner, `--preset super` lets the first employee manage the others. It can install, start,
 stop and remove their workers, change runtime settings and limits, restart reviewed adapters, grant project and
-company access, run kits, import meetings, and pass narrower delegations on. Hiring, retiring and reading other
-employees' memory are not part of it yet.
+company access, run kits, import meetings, and pass narrower delegations on. It can also read the other
+employees' memories, self notes and work list with the `home_read` tool, never their private views of colleagues,
+the messages people sent them or their outbox; each read is audited in both homes (docs/authority.md). Hiring and
+retiring are not part of it yet. A preset granted by an older version doesn't include reading: `doctor` says
+`preset_outdated`, and `setup --preset super` asks again.
 
 ```sh
 python3 -m synthetics --home ~/.synthetics/ada setup --owner david --name Ada --role "Chief of staff" --preset super
@@ -156,7 +159,8 @@ company roster (even one retired later), it stops. Each refusal then names the r
 `preset_inert`. Run `setup --preset super` again to re-confirm. A second human makes setup refuse the preset with
 `multi_owner`.
 
-`doctor` on this home lists the preset and its last 50 uses. To take it back:
+`doctor` on this home lists the preset and its last 50 uses, including those of employees it passed delegations
+on to. To take it back:
 
 ```sh
 python3 -m synthetics --home ~/.synthetics/ada setup --revoke-preset

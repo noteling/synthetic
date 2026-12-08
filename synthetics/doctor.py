@@ -869,8 +869,12 @@ def preset_checks(home, add, report):
                 "`%s`" % (p["id"], p["inert"], authority.PRESET_CONFIRM, authority.PRESET_REVOKE))
         else:
             add("info", "preset_active", "preset %s gives this employee every delegable action over the company's "
-                "employee homes (%d child delegation(s), %d audited use(s) shown); revoke with `%s`"
-                % (p["id"], len(p["children"]), len(preset["uses"]), authority.PRESET_REVOKE))
+                "employee homes (%d child delegation(s), %d audited use(s) shown, children's included); revoke "
+                "with `%s`" % (p["id"], len(p["children"]), len(preset["uses"]), authority.PRESET_REVOKE))
+            if p.get("outdated"):
+                missing = sorted(set(authority.PRESET_SUPER) - set(p["actions"]))
+                add("info", "preset_outdated", "preset %s predates this version and lacks %s; `%s` asks you again "
+                    "to add them" % (p["id"], ", ".join(missing) or "nothing", authority.PRESET_CONFIRM))
 
 
 def roster_checks(home, db, version, cfg, add, report):
