@@ -37,7 +37,8 @@ def once(a, cli, instance):
             continue
         out = os.path.join(a.outbox, message["message_id"] + ".json")
         tmp = out + ".tmp"
-        with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as handle:
+        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW  # a planted symlink is refused, not followed
+        with open(os.open(tmp, flags, 0o600), "w", encoding="utf-8") as handle:
             json.dump(claimed[0], handle, indent=2)
         os.replace(tmp, out)
         call(cli, a.home, a.key_file, "ack", "--instance", instance,
