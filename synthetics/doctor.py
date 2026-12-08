@@ -710,16 +710,26 @@ def ready_checks(report, add, label, agents_dir, launchd, runner):
     # D2b (Codex B1 event-3f4b2803): a bring-your-own adapter (argv carries --home THIS --key-file K) gets a
     # handshake: channel version + an inbound/pending/claim/ack round trip on a scratch home with the same key,
     # never a real message. Report only; nothing is fixed. Its own code (SSO, owner filter) stays unchecked.
+    # Inside an employee session (Codex L1 event-540f653d) the handshake is skipped, as `channel selftest` and
+    # setup refuse there: the key file is never read and no child CLI starts. Not passed, so not ready either.
     from . import channeltest
+    from .store import SESSION_ENV
+    in_session = bool(os.environ.get(SESSION_ENV))
     handshakes = []
     for adapter_label, adapter_plist, key_file in channeltest.adapter_plists(
             agents_dir or "~/Library/LaunchAgents", report["home"]):
-        test = channeltest.selftest(key_file, home=report["home"])
         loaded_adapter = launchd(adapter_label)[0]
-        handshakes.append({"label": adapter_label, "key_file": key_file, "loaded": bool(loaded_adapter),
-                           "selftest": test})
-        check("adapter_handshake", test["ok"], "adapter %s: channel self-test with %s failed at %s (synthetics "
-              "channel selftest --key-file %s)" % (adapter_label, key_file, test.get("failed"), key_file))
+        if in_session:
+            handshakes.append({"label": adapter_label, "key_file": key_file, "loaded": bool(loaded_adapter),
+                               "skipped": "inside an employee session (%s is set)" % SESSION_ENV})
+            check("adapter_handshake", False, "adapter %s: handshake skipped inside an employee session; run "
+                  "doctor --ready as the owner" % adapter_label)
+        else:
+            test = channeltest.selftest(key_file, home=report["home"])
+            handshakes.append({"label": adapter_label, "key_file": key_file, "loaded": bool(loaded_adapter),
+                               "selftest": test})
+            check("adapter_handshake", test["ok"], "adapter %s: channel self-test with %s failed at %s (synthetics "
+                  "channel selftest --key-file %s)" % (adapter_label, key_file, test.get("failed"), key_file))
         check("adapter_loaded", loaded_adapter, "adapter %s is installed but not loaded (adapter start --label %s)"
               % (adapter_label, adapter_label))
     if handshakes:

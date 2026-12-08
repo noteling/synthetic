@@ -371,6 +371,37 @@ class DoctorHandshakeTests(ByoCase):
         todo = " ".join(report["ready"]["todo"])
         self.assertIn("channel selftest --key-file %s" % (self.keys / "acme.key"), todo)
 
+    def test_inside_a_session_the_handshake_is_skipped_and_the_key_never_read(self):
+        # Codex L1 event-540f653d. The key is made unreadable: read, it would fail at key_file (shown first).
+        self.byo()
+        with Store(self.home) as store:
+            session = {SESSION_ENV: store.run_begin()["id"], "SYNTHETICS_HOME": str(self.home)}
+        (self.keys / "acme.key").chmod(0o000)
+        try:
+            outside = self.doctor()
+            self.assertEqual(outside["adapter_handshake"][0]["selftest"]["failed"], "key_file")
+            done = run_cli("--home", self.home, "doctor", "--ready", "--json", "--launch-agents-dir", self.agents,
+                           env=cli_env(session))
+            self.assertTrue(done.stdout, done.stderr)
+            report = json.loads(done.stdout)
+        finally:
+            (self.keys / "acme.key").chmod(0o600)
+        shakes = report["adapter_handshake"]
+        self.assertEqual([h["label"] for h in shakes], [self.adapter_label()])
+        self.assertNotIn("selftest", shakes[0])
+        self.assertIn(SESSION_ENV, shakes[0]["skipped"])
+        checks = {c["check"]: c for c in report["ready"]["checks"]}
+        self.assertFalse(checks["adapter_handshake"]["ok"])
+        self.assertIn("run doctor --ready as the owner", checks["adapter_handshake"]["detail"])
+        self.assertIn("adapter_loaded", checks)
+        self.assertFalse(report["ready"]["ready"])
+        with mock.patch.dict(os.environ, session), \
+                mock.patch.object(channeltest, "selftest", side_effect=AssertionError("selftest ran")), \
+                mock.patch.object(channeltest, "read_credential_file", side_effect=AssertionError("key read")):
+            inproc = doctor.diagnose(str(self.home), ready=True, launch_agents_dir=str(self.agents),
+                                     launchd=lambda label: (False, None))
+        self.assertIn("skipped", inproc["adapter_handshake"][0])
+
     def test_postern_and_other_homes_adapters_get_no_handshake(self):
         self.run_setup()
         other = self.tmp / "otherhome"
@@ -452,6 +483,31 @@ class ReferenceAdapterTests(unittest.TestCase):
             with Store(home) as store:
                 self.assertEqual(len([e for e in store._all("events")
                                       if (e.get("source") or "").startswith("acme:")]), 1)
+
+    def test_a_symlinked_outbox_tmp_is_refused_and_its_target_untouched(self):
+        # Codex L2 event-540f653d: people copy this adapter, so the .tmp is opened with O_NOFOLLOW.
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(os.path.realpath(raw))
+            home, key = tmp / "home", write_key(tmp / "acme.key")
+            with Store(home) as store:
+                store.initialize("h", "tester")
+                store.channel_register("acme", Store.credential_hash(KEY.encode()), ["acme:"], "test", routes=["alex"])
+                sent = store.message_send("alex", "reply to alex", key="r1")
+            inbox, outbox, target = tmp / "in", tmp / "out", tmp / "target.txt"
+            inbox.mkdir()
+            outbox.mkdir()
+            target.write_text("untouched\n")
+            os.symlink(str(target), str(outbox / (sent["id"] + ".json.tmp")))
+            argv = [sys.executable, "-B", str(REFERENCE), "--inbox", inbox, "--outbox", outbox, "--owner", "alex",
+                    "--source", "acme:file", "--home", home, "--key-file", key, "--once",
+                    "--synthetics", "%s -B -m synthetics" % sys.executable]
+            done = subprocess.run([str(a) for a in argv], cwd=str(tmp), env=cli_env(), capture_output=True,
+                                  text=True, timeout=300, stdin=subprocess.DEVNULL)
+            self.assertNotEqual(done.returncode, 0)
+            self.assertEqual(target.read_text(), "untouched\n")
+            self.assertFalse((outbox / (sent["id"] + ".json")).exists())
+            with Store(home) as store:
+                self.assertNotEqual({m["id"]: m["delivery"] for m in store.outbox_list()}[sent["id"]], "delivered")
 
     def test_refuses_to_start_without_contract_v1(self):
         with tempfile.TemporaryDirectory() as raw:
