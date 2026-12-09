@@ -28,6 +28,7 @@ class ApprovalDeskBase(DeskBase):
         super().setUp()
         write_humans(self.home, {"default_human": "david", "senders": ["david"], "channel_prefixes": ["lookout:"]})
         (self.home / click.OPT_IN).write_text(json.dumps({"enabled": True}), encoding="utf-8")
+        (self.home / "act-policy.json").write_text(json.dumps({"mode": "ask"}), encoding="utf-8")  # the ask flow
         click.reader = Fake()
         self.addCleanup(setattr, click, "reader", None)
         with Store(self.home) as store:
