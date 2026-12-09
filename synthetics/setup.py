@@ -220,7 +220,11 @@ class Setup:
         self.identity = self._read_identity()
         if self.identity is None:
             raise SetupError("init reported success but %s has no identity" % self.home)
-        self.record("employee", "done", "%s (%s), owner %s" % (self.name, self.identity["id"], self.owner))
+        # Act policy O2 (memory-42b0b6fa): a new home starts with the default act-policy.json written out, so the
+        # owner can read and change it; an existing home's policy is never touched.
+        self.cli("act-policy", "mode", "auto")
+        self.record("employee", "done", "%s (%s), owner %s; act-policy.json defaults written"
+                    % (self.name, self.identity["id"], self.owner))
 
     def channel(self):
         name = self.channel_name()

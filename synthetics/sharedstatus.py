@@ -25,7 +25,7 @@ Fields (v1; add, never rename):
            also reason, held_now, browser_seen (a bundle ID) and retried {waited_s, first_reason, first_held_now},
            each only when the stored row has it)
   clicks [{id, run_id, created_at, updated_at, name, role, browser, host, state, reason, question_id, guard, find,
-           result}]   (stage 2, newest 5; whitelisted by click.recent: never tokens, why, labels or frames)
+           result, granted, policy}]   (stage 2, newest 5; whitelisted by click.recent: never tokens, why, labels or frames)
   works[].routine {kind, every_minutes, last_fired_at, last_rearmed_at, quarantined, failures}   (RTN P1, routine
            works only; never the review text)
   routine_flags [{code, severity, work_id, kind, detail?, total?, last_7_days?}]   (RTN P1, routines.flags)

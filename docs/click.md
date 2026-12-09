@@ -10,6 +10,10 @@ Noteling release ≥ 0.10.6. Until then the real launcher refuses to start Notel
 launched; 0.10.5 doesn't know `--click`, and an unknown flag would start the full app), so only the test reader
 can answer. The live click (P3) waits on David's next sitting.
 
+**Act policy.** By default a home's act policy (docs/act-policy.md, `act-policy.json`) decides each click with no
+question: most go ahead at once, pay words are refused, and sign-in/password (and other confirm-class) controls ask as
+described below. The question flow on this page is what mode `ask` (the owner's revoke) and the asking stops use.
+
 ## Opt-in (off by default)
 
 The tools are offered only in a home whose `<home>/click.json` is `{"enabled": true}`. This is separate from

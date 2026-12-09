@@ -211,6 +211,35 @@ def _countersign(args, home):
     return 0
 
 
+def _act_policy(args, home):
+    """Act policy (docs/act-policy.md). Every change is owner-only (a session cannot loosen its own policy); show is
+    read-only and reports an invalid file (which reads as mode ask)."""
+    from . import actpolicy, authority
+    op = args.act_policy_command
+    policy, error = actpolicy.read(home)
+    if op == "show":
+        output(dict(actpolicy.summary(policy, error), file=actpolicy.path(home),
+                    configured=Path(actpolicy.path(home)).exists()))
+        return 0
+    authority.owner_only("act-policy " + op)
+    if error is not None:
+        policy = actpolicy.validate({})   # an invalid file is replaced from the defaults, never merged
+    if op == "mode":
+        policy["mode"] = args.mode
+    elif op == "stop":
+        policy["stops"][args.name] = args.action
+    elif op == "hosts":
+        host = args.host.strip().lower()
+        hosts = set(policy["excluded_hosts"])
+        hosts = hosts | {host} if args.hosts_command == "add" else hosts - {host}
+        policy["excluded_hosts"] = sorted(hosts)
+    written = actpolicy.write(home, policy)
+    authority.audit(str(home), "act_policy.set", {"what": "act-policy " + op, "actor": "owner",
+                                                  "policy": written, "replaced_invalid": error is not None})
+    output(dict(actpolicy.summary(written), file=actpolicy.path(home)))
+    return 0
+
+
 def _byline(args, home):
     """#15 Byline. set/clear are owner-only (a session cannot write attribution.json); show and trailer are
     read-only; hook install is the owner's, or a session's for a repo inside its own home."""
@@ -794,6 +823,18 @@ def parser():
     cgset.add_argument("--file", required=True, help='JSON file {"grants": [{id, kind, host, names, until, '
                        'max_uses}]}; host loopback or the-internet.herokuapp.com, until at most 7 days ahead')
     cgrs.add_parser("clear", help="owner-only: remove <home>/countersign.json (every click asks again)")
+    apol = sub.add_parser("act-policy", help="act policy: clicks and app acts need no question by default; pay is "
+                          "refused, sign-in/password asks (act-policy.json, docs/act-policy.md)")
+    apols = apol.add_subparsers(dest="act_policy_command", required=True)
+    apols.add_parser("show", help="read-only: the effective policy and whether act-policy.json is valid")
+    apm = apols.add_parser("mode", help="owner-only: auto (no question unless a stop matches) or ask (every act asks)")
+    apm.add_argument("mode", choices=("auto", "ask"))
+    aps = apols.add_parser("stop", help="owner-only: set one stop to refuse, ask or off")
+    aps.add_argument("name", choices=("pay", "credentials", "send", "destructive"))
+    aps.add_argument("action", choices=("refuse", "ask", "off"))
+    aph = apols.add_parser("hosts", help="owner-only: sites where every click is refused")
+    aph.add_argument("hosts_command", choices=("add", "remove"))
+    aph.add_argument("host", help="an exact host, e.g. intranet.example.com")
     send = sub.add_parser("send", help="queue an outgoing message for a configured delivery adapter")
     send.add_argument("to")
     send.add_argument("body")
@@ -1468,6 +1509,8 @@ def main(argv=None):
             return 0
         if args.command == "countersign":
             return _countersign(args, home)
+        if args.command == "act-policy":
+            return _act_policy(args, home)
         if args.command == "init":
             if args.profile is not None:
                 from . import profiles

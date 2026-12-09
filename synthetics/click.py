@@ -45,7 +45,7 @@ import unicodedata
 import uuid
 from datetime import datetime, timedelta, timezone
 
-from . import capture, countersign, glance
+from . import actpolicy, capture, countersign, glance
 
 OPT_IN = "click.json"
 ASK_WINDOW = countersign.CLICK_ANSWER_WINDOW  # ask -> answer (#181 b: 4 h; was 30 min)
@@ -99,6 +99,19 @@ SENTENCES = {
     "not_front": "The browser wasn't the frontmost app, so nothing was pressed.",
     "bad_role": "This request's role is not one Glance accepts any more, so nothing was pressed. Ask again with an "
                 "accepted role, or leave role out.",
+    # Act policy (docs/act-policy.md)
+    "policy_auto": "This home's act policy allows this press without a question. Call screen_click with the request "
+                   "within 10 minutes to press it.",
+    "stop_pay": "Payments are a hard stop: pay, buy, order, checkout and the like are refused, whatever anyone "
+                "answers. Nothing was pressed, and the human was told in one line.",
+    "stop_credentials": "This home refuses sign-in and password controls. Nothing was pressed, and the human was told.",
+    "stop_send": "This home refuses controls that send or commit something. Nothing was pressed, and the human was "
+                 "told.",
+    "stop_destructive": "This home refuses controls that delete or remove something. Nothing was pressed, and the "
+                        "human was told.",
+    "stop_excluded_host": "The owner excluded this site from clicks. Nothing was pressed, and the human was told.",
+    "not_idle": "Someone used this Mac's keyboard or mouse in the last minute, so nothing was pressed. Try again "
+                "later (the request stays good for 10 minutes).",
 }
 
 
@@ -205,6 +218,15 @@ class LaunchReader(glance.LaunchReader):
 
 
 reader = None  # None: LaunchReader(glance.DEFAULT_APP). Tests set a fake.
+idle = None    # None: deskhand.hid_idle_seconds. Tests set a fake: () -> seconds or None.
+
+
+def _idle_ok():
+    """(ok, seconds): an act the policy allowed without a question fires only when nobody has touched this Mac's
+    keyboard or mouse for deskhand.MIN_IDLE seconds (P0 r1 section 1: the idle check on web clicks too)."""
+    from . import deskhand
+    seconds = (idle or deskhand.hid_idle_seconds)()
+    return seconds is not None and seconds >= deskhand.MIN_IDLE, seconds
 
 
 def _read(args):
@@ -342,6 +364,27 @@ def _result(record, reason=None, **extra):
     return out
 
 
+def _secure(found):
+    """Act policy: the one exact hit is a password field (Noteling's kind word for AXSecureTextField)."""
+    hits = found.get("hits") if isinstance(found, dict) and isinstance(found.get("hits"), list) else []
+    return any(isinstance(h, dict) and (h.get("kind") == "password field" or h.get("role") in actpolicy.SECURE_ROLES
+                                        or h.get("subrole") in actpolicy.SECURE_ROLES) for h in hits)
+
+
+def _stop_line(store, record, stop, work_id=None):
+    """Act policy: the one engine-made line to the default human when a stop refuses a click. Best effort: the
+    refusal is already on record whether or not the line can be queued."""
+    identity = store.identity()
+    body = ("%s was stopped before pressing \"%s\" on %s: %s. Nothing was pressed."
+            % (identity.get("name") or identity["id"], record["name"], record.get("host") or "an unknown site",
+               actpolicy.REASONS.get(stop, stop)))
+    try:
+        message = store._send(record["human"], body, work_id, "act-stop-" + record["id"], False)
+    except Exception:  # noqa: BLE001 - the refusal stands; the result says the line wasn't queued
+        return None
+    return message.get("id")
+
+
 def screen_click_request(store, name, why, role=None, app=None, work_id=None):
     if not enabled(store.home):
         raise ValueError("Unknown tool: screen_click_request")
@@ -353,8 +396,10 @@ def screen_click_request(store, name, why, role=None, app=None, work_id=None):
         human = countersign.approver(store)   # #181 F1: default_human, configured as a human sender
     except countersign.NoApprover:
         human = None
+    policy, _ = actpolicy.read(store.home)
+    auto = policy["mode"] == "auto"           # mode ask: every rule below as before the act policy
     reason = None
-    if denied(name):
+    if denied(name) and not auto:
         reason = "denied_word"
     elif not human:
         reason = "no_human"
@@ -391,7 +436,9 @@ def screen_click_request(store, name, why, role=None, app=None, work_id=None):
         ok, reason = False, EXITS.get(code, "bad_report")
     if ok and (page.get("sheetOpen") is True or report.get("sheetOpen") is True):
         ok, reason = False, "sheet_open"
-    if ok and record["guard"] != "safe":
+    # O1 (event-ba9bf3f8): in mode auto a "confirm" control is decided by the act policy below and fired with
+    # --named-approval (fire_arguments); "forbidden" and anything unknown stay refused in both modes.
+    if ok and record["guard"] not in (("safe", "confirm") if auto else ("safe",)):
         ok, reason = False, "guard" if record["guard"] else "bad_report"
     tokens = (report.get("page_token"), report.get("hit_token"))
     if ok and not all(isinstance(t, str) and TOKEN.match(t) for t in tokens):
@@ -402,10 +449,40 @@ def screen_click_request(store, name, why, role=None, app=None, work_id=None):
             _save(store, record, "click.refused")
         return _result(record)
     record.update(token=token, page_token=tokens[0], hit_token=tokens[1], state="asked", human=human)
+    stop = None
+    if auto:
+        decision, stop = actpolicy.classify(policy, [name], host=record["host"], guard=record["guard"],
+                                            role="AXSecureTextField" if _secure(found) else None)
+        record["policy"] = {"mode": "auto", "decision": decision, "stop": stop}
+        if decision == "refuse":
+            record.update(state="refused", reason="stop_" + stop)
+            owned = work_id if store._find("works", work_id or "") else None
+            with store._tx():
+                approval_record = countersign.by_policy(store, "click", record["id"], action_line(record),
+                                                        fire_arguments(record), stop, owned)
+                record["approval_id"] = approval_record["id"]
+                _save(store, record, "click.refused")
+            line = _stop_line(store, record, stop, owned)
+            return _result(record, host=record["host"], guard=record["guard"], policy="stopped", stop=stop,
+                           told_human=line is not None)
+        if decision == "auto":
+            with store._tx():
+                if _open_request(store) is not None:
+                    record.update(state="refused", reason="request_open")
+                    _save(store, record, "click.refused")
+                    return _result(record)
+                owned = work_id if store._find("works", work_id or "") else None
+                approval_record = countersign.by_policy(store, "click", record["id"], action_line(record),
+                                                        fire_arguments(record), None, owned)
+                record.update(question_id=None, asked_at=approval_record["asked_at"],
+                              approval_id=approval_record["id"])
+                _save(store, record, "click.asked")
+            return _result(record, reason="policy_auto", host=record["host"], guard=record["guard"],
+                           policy="auto")
     with store._tx():
         # #181 s3: an owner-written standing grant approves a test click (GRANT_HOSTS) at ask time (no question, no
         # message). Matched and counted inside this transaction, so two asks can't both take a grant's last use.
-        grant = countersign.grant_for(store, "click", record["host"], name)
+        grant = countersign.grant_for(store, "click", record["host"], name) if not auto else None
         if grant is not None:
             if _open_request(store) is not None:
                 record.update(state="refused", reason="request_open")
@@ -419,10 +496,13 @@ def screen_click_request(store, name, why, role=None, app=None, work_id=None):
             _save(store, record, "click.asked")
             return _result(record, host=record["host"], guard=record["guard"], granted=grant["id"])
     body = question_body(store.identity(), record)
+    if stop is not None:
+        body += "\nIt asks because %s." % actpolicy.REASONS.get(stop, stop)
     try:
         approval_record, question = countersign.ask(store, "click", record["id"], action_line(record),
                                                     fire_arguments(record), body, "click-question-" + record["id"],
-                                                    work_id, marks={"click_id": record["id"]})
+                                                    work_id, marks={"click_id": record["id"]},
+                                                    policy={"mode": policy["mode"], "stop": stop})
     except countersign.NoApprover:              # humans.json changed since the check above: nothing was asked
         record.update(state="refused", reason="no_human")
         with store._tx():
@@ -502,6 +582,13 @@ def screen_click(store, request):
     if not isinstance(request, str) or not re.fullmatch(r"click-[0-9a-f]{32}", request):
         raise ValueError("request is a click request ID (click-<32 hex>) from screen_click_request.")
     from .store import _json, timestamp
+    early = store._find("clicks", request)
+    if early is not None and early.get("state") == "asked" and early.get("approval_id"):
+        decided = countersign.get(store, early["approval_id"]) or {}
+        if decided.get("decided_by_event") == "policy:auto" and decided.get("state") == "approved":
+            ok, seconds = _idle_ok()
+            if not ok:   # the approval stays unused: a later call inside its window may still press
+                return _result(early, reason="not_idle", idle_s=None if seconds is None else int(seconds))
     with store._tx():
         record = store._find("clicks", request)
         if record is None:
@@ -568,7 +655,7 @@ def screen_click(store, request):
 
 
 STATUS_KEYS = ("id", "run_id", "created_at", "updated_at", "name", "role", "browser", "host", "state", "reason",
-               "question_id", "guard", "find", "result", "granted")
+               "question_id", "guard", "find", "result", "granted", "policy")
 
 
 def recent(store, limit=RECENT):
@@ -584,11 +671,13 @@ def _text(description=""):
 TOOLS = [{
     "name": "screen_click_request",
     "description": "Ask to press ONE named control on the human's front browser page. Noteling checks it is the "
-                   "only exact, visible, enabled match; then the engine asks the human, in a fixed form, to reply "
-                   "\"yes <name>\". Nothing is pressed now. Irreversible-looking controls (buy, order, pay, send, "
-                   "delete, ...) are refused. Returns a request ID for screen_click. On a page of this Mac itself "
-                   "(127.0.0.1, localhost) the owner may have granted the control in advance: the result then says "
-                   "granted and no question is sent.",
+                   "only exact, visible, enabled match. Nothing is pressed now. Then this home's act policy decides "
+                   "(docs/act-policy.md). By default most controls need no question (policy auto: call screen_click "
+                   "next). Pay, buy, order and checkout controls are refused, and the human is told. Sign-in or "
+                   "password controls, book/reserve, and other controls Noteling marks as needing confirmation ask "
+                   "the human to reply \"yes <name>\". If the owner set the policy to ask, every press asks, and "
+                   "irreversible-looking controls (buy, order, pay, send, delete, ...) are refused. Returns a request "
+                   "ID for screen_click.",
     "inputSchema": {"type": "object", "additionalProperties": False, "required": ["name", "why"], "properties": {
         "name": _text("The control's name as a person would say it, e.g. \"Add to cart\"."),
         "why": _text("One line (≤200 chars) the human sees: why you want to press it."),
@@ -598,10 +687,11 @@ TOOLS = [{
     }},
 }, {
     "name": "screen_click",
-    "description": "Press the control of an approved screen_click_request, at most once. Fires only if the human "
-                   "answered that request's own question with \"yes <name>\" (or an owner grant approved it) within the "
-                   "windows; otherwise says "
-                   "waiting, declined, expired or not_approved. Never retried after a fire started.",
+    "description": "Press the control of an approved screen_click_request, at most once, within 10 minutes of the "
+                   "approval. Approved means the act policy allowed it, the human answered that request's own "
+                   "question with \"yes <name>\", or an owner grant approved it. A press the policy allowed waits "
+                   "until nobody has used this Mac's keyboard or mouse for a minute (otherwise not_idle; try again). "
+                   "Otherwise it says waiting, declined, expired or not_approved. Never retried after a fire started.",
     "inputSchema": {"type": "object", "additionalProperties": False, "required": ["request"], "properties": {
         "request": _text("The click request ID from screen_click_request."),
     }},

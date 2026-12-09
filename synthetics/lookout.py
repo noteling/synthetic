@@ -602,14 +602,18 @@ def _home_block(member, people, authors, now):
     if clicks:
         out.append("<p id='clicks'><b>Recent clicks</b> <span class='muted'>(screen_click: one approved, named "
                    "control)</span></p><table><tr><th>updated</th><th>control</th><th>site</th><th>state</th>"
-                   "<th>reason</th><th>question</th></tr>")
+                   "<th>reason</th><th>policy</th><th>question</th></tr>")
         for c in clicks:
             if not isinstance(c, dict):
                 continue
             control = "“%s”%s" % (c.get("name"), " (%s)" % c["role"] if c.get("role") else "")
-            out.append("<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td><code>%s</code></td></tr>"
+            # Act policy: auto (no question), asked, or stopped; a request from before the policy (or mode ask) asked.
+            decision = (c.get("policy") or {}).get("decision") if isinstance(c.get("policy"), dict) else None
+            policy = {"auto": "auto", "refuse": "stopped"}.get(decision, "asked" if c.get("question_id") else "-")
+            out.append("<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td><code>%s</code>"
+                       "</td></tr>"
                        % (_rel(c.get("updated_at"), now), E(control), _v(c.get("host")), _v(c.get("state")),
-                          _v(c.get("reason")), _v(c.get("question_id"))))
+                          _v(c.get("reason")), E(policy), _v(c.get("question_id"))))
         out.append("</table>")
     busy = [b for b in status.get("board_busy") or [] if isinstance(b, dict)]
     if busy:  # #151 N2: a thread that woke this employee unusually often today; observation only

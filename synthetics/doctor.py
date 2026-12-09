@@ -644,6 +644,7 @@ def diagnose(home, label=None, compare=None, key_files=(), launchd=_launchd_pid,
         self_raise_checks(db, add, report)
         clamped_checks(home, add, report)
         preset_checks(home, add, report)
+        act_policy_checks(home, add, report)
         launch_op_checks(db, add, report)
         runs_size_check(home, add)
     finally:
@@ -859,6 +860,19 @@ def clamped_checks(home, add, report):
     if over:
         add("info", "limit_clamped", "%d limit.raise delegation(s) above the current ceiling $%s are clamped at use: %s"
             % (len(over), cap["usd"], ", ".join(o["delegation"] for o in over[:5])))
+
+
+def act_policy_checks(home, add, report):
+    """Act policy: the effective mode and stops. An unreadable or invalid act-policy.json reads as mode ask (fails
+    closed) and is named here; a leftover countersign.json is unused once the policy is on (s1b removes grants)."""
+    from . import actpolicy
+    policy, error = actpolicy.read(home)
+    report["act_policy"] = {"mode": policy["mode"], "stops": policy["stops"],
+                            "excluded_hosts": len(policy["excluded_hosts"]), "valid": error is None}
+    if error is not None:
+        add("warning", "act_policy_invalid", "%s: %s. Every click and app act asks until it is fixed (`synthetics "
+            "act-policy show`; any `act-policy mode|stop|hosts` rewrites it from the defaults)."
+            % (actpolicy.path(home), error))
 
 
 def preset_checks(home, add, report):
