@@ -60,6 +60,11 @@ APPS = {
         labels=("0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "All Clear", "Clear", "AC", "C"),
         type_chars="0123456789.+-*/=%", type_max=16, allow_return=False),
 }
+# Browsers Formhand may fill forms in (browser forms f2, synthetics/formhand.py). Never valid for app_act_request.
+BROWSERS = {
+    "safari": dict(bundle="com.apple.Safari", name="Safari"),
+    "chrome": dict(bundle="com.google.Chrome", name="Chrome"),
+}
 ACTIONS = ("open", "press", "type", "read", "capture")
 STEP_KEYS = {"open": (), "press": ("label",), "type": ("text",), "read": ("expect",), "capture": ("out",)}
 REASON = re.compile(r"[a-z][a-z0-9_]{0,40}\Z")
@@ -347,8 +352,13 @@ def action_line(record):
     return "use %s: %s" % (policy["name"], "; ".join(_step_line(policy, s) for s in record["plan"]))
 
 
+def known(app):
+    """An app key whose records Countersign may approve: an APPS app or a Formhand browser."""
+    return app in APPS or app in BROWSERS
+
+
 def approve_text(record):
-    return "yes " + APPS[record["app"]]["name"]
+    return "yes " + (APPS.get(record["app"]) or BROWSERS[record["app"]])["name"]
 
 
 def question_body(identity, record):

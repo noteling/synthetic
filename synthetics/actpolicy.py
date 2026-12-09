@@ -13,7 +13,7 @@ this policy (the revoke). An unreadable or invalid file fails closed: mode ``ask
 Noteling's guard said "confirm" with no word above (ask) -> auto. A stop set to "off" lets its words through.
 
 Scope (David's constraint, event-61c231c5 via Codex): the policy covers only acts the ENGINE performs
-(screen_click, app_act). It reads nothing but its own act-policy.json; it never reads, blocks or inspects the owner's
+(screen_click, app_act, form_fill). It reads nothing but its own act-policy.json; it never reads, blocks or inspects the owner's
 channel adapter, brain-config, Keychain or SSO.
 """
 from __future__ import annotations

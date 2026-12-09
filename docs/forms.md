@@ -3,7 +3,7 @@
 An employee may fill the text fields of a web page the human already opened and signed into (an internal ticket
 form, say) by each field's visible label, read every value back, optionally press Submit, and capture the window.
 Design: P0 r0 (Codex GO 12-09, rulings Q1-Q5). Built in slices: **f1** the helper modes and a localhost fixture
-(this page), f2 the engine tools `form_fill_request` / `form_fill` with the act policy, f3 the live kit.
+(this page), **f2** the engine tools `form_fill_request` / `form_fill` with the act policy, f3 the live kit.
 
 ## What it never does
 
@@ -57,6 +57,44 @@ the list is out of v1.
 Typing uses virtual key 0 with the character set as the event's Unicode string (so the page's own scripts see a
 typed value), and Return (key 36) for a newline in a text area. About 16 ms per character: 2000 characters take
 about 32 s.
+
+## Engine tools (f2): `form_fill_request` and `form_fill`
+
+Offered only to a home whose `deskhand.json` is valid (the same opt-in and helper hash as Deskhand plans).
+Code: `synthetics/formhand.py`.
+
+    form_fill_request {browser: safari|chrome, fields: [{label, value}], why, submit?, out?, work_id?}
+    form_fill {request}
+
+- **Request.** The plan rules above are checked first (1-20 fields, each label once after the label rule, values
+  up to 2000 characters, a line break allowed only for a text area). Then ONE read-only `--fields` launch, under
+  the host-wide screen lock (nothing is typed, so no idle rule). The request is refused, nothing asked, when a
+  label matches no visible enabled field (`no_such_field`) or more than one (`not_unique_field`), a target is a
+  password field (`secure_field`; role or subrole `AXSecureTextField`), the page shows a visible password field
+  (`password_page`; a hidden one doesn't count), the target isn't a text field, text area or combo box
+  (`unsupported_role`), or a value with a line break targets anything but a text area (`role_not_text_area`). A
+  refusal names the field's index and label. Another open app plan or form fill refuses (`request_open`): one
+  screen act at a time.
+- **Act policy** (docs/act-policy.md). `classify` gets the submit name (when given) and, for each field, where
+  the text goes: its label and role (`typed_into`). The values are never word-checked (Codex d11): ticket text
+  such as "please order more paper" is just text. A label with a credentials word (Password, Sign in, ...) asks
+  the human; a payment-like submit name refuses, and the human gets one line. Otherwise auto: no question.
+- **Values stay private.** A value lives only in the home's own record (until the run ends, then it is blanked)
+  and in the approval's args digest (sha256 per value). The action line, the question and every tool result carry
+  labels, roles and lengths, never a value. A question to the human (only when the policy asks) lists "type N
+  characters into <label>" and is approved with "yes Safari" / "yes Chrome".
+- **Run.** `form_fill` runs once, like an app plan: approval checked and used once, the idle rule
+  (nobody touched keyboard or mouse for a minute) before and again under the lock. ONE `--fill` launch for the
+  whole plan (timeout 20 s + 0.03 s per character + 3 s per field). A helper refusal ends the run and is passed
+  on unchanged: `reason`, `field` (its index) and `fields` (the ones already filled). Every field must read back
+  (`value_mismatch` otherwise). Then `--capture` of the browser's front window into the workspace (`out`, default
+  `form-<id>.png`), checked by sha256 like Deskhand's capture; send it with `message_send(image=...)` if useful.
+  A capture failure doesn't undo the fill; it is reported as `capture_reason`.
+- **Submit.** `form_fill` never presses anything. With `submit` named: when this home has clicks set up
+  (`click.json`, which needs Noteling), the result says to call `screen_click_request` with that name next, so
+  the press goes through Noteling's guard, its page and hit tokens and the act policy like any click. Without
+  clicks, the submit is refused in plain words (`no_click_path`): the fields stay filled and the human presses
+  Submit. Filling never needs Noteling (Q3: the corporate Mac may not have it).
 
 ## Fixture (f1)
 

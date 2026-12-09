@@ -36,7 +36,8 @@ a security boundary.
 press label of an app plan). **Typed text is never word-checked** (d11, Codex 12-09): ticket text such as "please
 order more paper", "sign off by Friday" or "remove the old printer" must not refuse or ask. Only where text goes
 counts: typing into a password/secure field, or into a field whose label has a credentials word, asks (step 3).
-A Mac app's type step (Calculator) has no target field, so it is never stopped by what it types.
+A Mac app's type step (Calculator) has no target field, so it is never stopped by what it types. A form fill
+(docs/forms.md) passes each field's label and role as `typed_into`, plus its submit name.
 
 1. **excluded host**: the page's host is on `excluded_hosts`. Refuse.
 2. **pay** (default refuse): pay, purchase, buy, checkout, check out, order, place order, donate, subscribe,
