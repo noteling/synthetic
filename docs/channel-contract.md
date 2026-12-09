@@ -103,8 +103,9 @@ an employee session.
   `provider` field, §3), `identity` (§3.3), and, for remote relays (relay R3),
   `inbound.level` (the inbound `level` field, §3), `hop` (`channel hop`, §4.1)
   `ack.routed_to` (`routed_to` on a delivered question's ack, §4) and `reconcile.routed_to`
-  (`channel reconcile --routed-to`, §4, #188), and `image` (`kind: "image"` rows with
-  an `image` field, §4.2). An adapter uses one only when it is
+  (`channel reconcile --routed-to`, §4, #188), `image` (`kind: "image"` rows with
+  an `image` field, §4.2), and `reconcile.final` (`channel reconcile --final`,
+  §4, synthetics-relay #12). An adapter uses one only when it is
   listed, so the same adapter keeps working against an older Synthetics, whose
   version line has no `features` at all.
 - Every other command needs `--key-file`. The key selects the channel record.
@@ -323,9 +324,23 @@ pending | uncertain | failed | expired claim → (operator drop) failed, never s
 - **No blind resend.** An expired lease, or a claim left by a replaced
   instance, becomes `uncertain`, never `pending`. `channel uncertain` lists
   them; `channel reconcile --message ID --outcome delivered|failed [--receipt R]
-  [--note N] [--by WHO] [--routed-to EMPLOYEE_ID]` is the only way out. `failed`
-  returns the message to pending as a recorded decision. Reconcile also re-opens
-  a final `failed`.
+  [--note N] [--by WHO] [--routed-to EMPLOYEE_ID] [--final]` is the only way out.
+  `failed` returns the message to pending as a recorded decision. Reconcile also
+  re-opens a final `failed`.
+- `--final` (feature `reconcile.final`, synthetics-relay #12): only with
+  `failed`, when the channel knows the message can never be delivered (a relay
+  `expired` or `rejected` it). The message ends final `failed` (reason
+  `final: <note>`, no resend), and in the same transaction the sending employee
+  gets one inbox event: `kind: "delivery_failed"`, sender and source `runtime`,
+  `external_id` `delivery-failed:<message_id>`, with `message_id`, `channel`,
+  `work_id` (the message's, or null) and a short body quoting at most 300
+  characters of the note. It is the runtime's input (like `job_exit`), so it can
+  never verify evidence. At most one notice per message, ever: repeating the
+  same reconcile is `duplicate`, and ending it final again after a plain
+  `failed` re-opened it records the decision without a second notice. A
+  question the employee closed (#182) ends `failed` with no notice. Allowed from
+  `uncertain` or `failed` (a non-retryable `failed` ack is final already; a
+  later `--final` adds the notice). Without `--final` nothing changes.
 - `--routed-to` (feature `reconcile.routed_to`, #188): the same stamp as
   `routed_to` on a delivered ack, for a question whose delivery went `uncertain`
   and is reconciled `delivered`, made in the reconcile's own transaction. The
