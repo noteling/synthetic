@@ -19,8 +19,8 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .projectlog import (BACKLOG_ORIGINS, BACKLOG_STATUSES, CLAIM_RELS, ENTRY_KINDS, FOLD_CODE, SOURCE_ROLES,
-                         fold, split_ref)
+from .projectlog import (ASK_KINDS, ASK_LEVELS, ASK_STEP_KINDS, BACKLOG_ORIGINS, BACKLOG_STATUSES, CLAIM_RELS,
+                         ENTRY_KINDS, FOLD_CODE, SOURCE_ROLES, fold, split_ref)
 
 # Backlog 60: name of the state row that records which fold code wrote the rest (never a fold key).
 FOLD_STAMP = "__fold_code__"
@@ -62,6 +62,11 @@ POST_BODY_MAX = 2048
 POST_LIST_MAX = 8
 BACKLOG_TITLE_MAX = 200
 BACKLOG_WAITING_MAX = 200
+# Team ask T1: the ask needs a post grant (like board_post); claim, pass and answer need any grant (u3: members are
+# every grant holder minus the asker). Lease = the session timeout; the engine passes at session end before that.
+ASK_BODY_MAX = 2048
+ASK_REASON_MAX = 300
+ASK_LEASE_SECONDS = 1800
 
 
 class ProjectError(ValueError):
@@ -267,6 +272,86 @@ class ProjectStore:
             raise ProjectError("run_inactive",
                                "This run is no longer active; stale work cannot modify project memory.", run=run)
 
+    def _members(self, asker: str) -> list[str]:
+        """u3: every employee with any grant on this project, minus the asker (sorted, so the ask is stable)."""
+        return sorted(r[0] for r in self.db.execute("SELECT employee FROM grants") if r[0] != asker)
+
+    def _validate_ask(self, kind: str, body: dict, state: dict, author: str, where: str) -> dict:
+        """Team ask T1 ledger rules. The clock is read here, inside the append's BEGIN IMMEDIATE, so a claim is
+        decided against the live lease atomically across homes."""
+        if kind == "ask":
+            text = body.get("body")
+            if not isinstance(text, str) or not text.strip():
+                raise ProjectError("bad_ask", f"{where}: body is required")
+            _check_text(text, ASK_BODY_MAX, where, "body")
+            level = body.get("level", "normal")
+            if level == "urgent":
+                raise ProjectError("urgent_needs_a_person", f"{where}: a team ask can't be urgent; ask one person "
+                                                            "with question_ask")
+            if level not in ASK_LEVELS:
+                raise ProjectError("bad_ask", f"{where}: level must be one of {ASK_LEVELS}")
+            for f in ("origin_event", "work_id"):
+                if body.get(f) is not None and not isinstance(body[f], str):
+                    raise ProjectError("bad_ask", f"{where}: {f} must be a string")
+            members = self._members(author)
+            if not members:
+                raise ProjectError("no_members", f"{where}: project {self.project} has nobody else to ask")
+            return dict(body, level=level, members=members)
+        ask = state["asks"].get(body.get("ask") or "")
+        if ask is None:
+            raise ProjectError("unknown_ask", f"{where}: {body.get('ask')!r} is not a team ask")
+        if kind == "ask_close":
+            if author != ask["asker"]:
+                raise ProjectError("not_asker", f"{where}: only the asker withdraws a team ask")
+            if ask["state"] in ("answered", "closed"):
+                raise ProjectError("ask_final", f"{where}: {ask['id']} is already {ask['state']}", state=ask["state"])
+            _check_text(body.get("reason") or "", ASK_REASON_MAX, where, "reason")
+            return body
+        if author not in ask["members"]:
+            raise ProjectError("not_member", f"{where}: {author} was not asked {ask['id']}")
+        if ask["state"] == "answered":
+            a = ask["answer"] or {}
+            raise ProjectError("already_answered", f"{where}: {ask['id']} was answered by {a.get('by')} at "
+                               f"{a.get('at')}; send a correction as a Board reply", by=a.get("by"), at=a.get("at"))
+        if ask["state"] == "closed":
+            raise ProjectError("ask_final", f"{where}: {ask['id']} is closed", state="closed")
+        now = _now()
+        live_other = (ask["state"] == "claimed" and ask["holder"] != author
+                      and (ask["lease_until"] or "") > now)
+        passed = {p["by"] for p in ask["passes"]}
+        if kind == "ask_claim":
+            if author in passed:
+                raise ProjectError("already_passed", f"{where}: {author} passed {ask['id']} and isn't asked again")
+            if live_other:
+                raise ProjectError("held", f"{where}: {ask['id']} is held by {ask['holder']} until "
+                                   f"{ask['lease_until']}", holder=ask["holder"], lease_until=ask["lease_until"])
+            lease = int(body.get("lease_s") or ASK_LEASE_SECONDS)
+            if not 60 <= lease <= ASK_LEASE_SECONDS:
+                raise ProjectError("bad_ask", f"{where}: lease_s must be 60..{ASK_LEASE_SECONDS}")
+            until = datetime.now(timezone.utc).timestamp() + lease
+            stamp = datetime.fromtimestamp(until, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+            return {"ask": ask["id"], "lease_until": stamp}
+        if kind == "ask_pass":
+            if ask["state"] != "claimed" or ask["holder"] != author:
+                raise ProjectError("not_holder", f"{where}: only the holder passes {ask['id']}",
+                                   holder=ask["holder"])
+            if body.get("release") is True:
+                return {"ask": ask["id"], "release": True}
+            reason = body.get("reason")
+            if not isinstance(reason, str) or not reason.strip():
+                raise ProjectError("bad_ask", f"{where}: a pass needs a reason (the next member sees it)")
+            _check_text(reason, ASK_REASON_MAX, where, "reason")
+            return {"ask": ask["id"], "reason": reason}
+        # ask_answer: the holder, or any member while nobody holds a live claim (claims and answers in one step).
+        if live_other:
+            raise ProjectError("held", f"{where}: {ask['id']} is held by {ask['holder']} until "
+                               f"{ask['lease_until']}", holder=ask["holder"], lease_until=ask["lease_until"])
+        text = body.get("body")
+        if not isinstance(text, str) or not text.strip():
+            raise ProjectError("bad_ask", f"{where}: an answer needs a body")
+        _check_text(text, ASK_BODY_MAX, where, "body")
+        return {"ask": ask["id"], "body": text}
+
     def _need(self, batch: list[dict]) -> str:
         """Strongest grant the batch needs: post kinds (and retracting a post) need post, the rest write."""
         need = "read"
@@ -278,6 +363,10 @@ class ProjectStore:
                     posts = {e["id"] for e in self.entries() if e["kind"] == "post"}
                     posts |= {r.get("id") for r in batch if r.get("kind") == "post" and r.get("id")}
                 k = "post" if (raw.get("body") or {}).get("target") in posts else "write"
+            elif kind == "ask":
+                k = "post"
+            elif kind in ASK_STEP_KINDS:
+                k = "read"
             else:
                 k = "post" if kind in POST_KINDS else "write"
             if GRANT_RANK[k] > GRANT_RANK[need]:
@@ -493,12 +582,16 @@ class ProjectStore:
                 if kind == "retract" and hit["kind"] == "post" and hit["author"] != author:
                     raise ProjectError("not_author", f"{where}: only the author retracts a post",
                                        target=target, author=hit["author"])
+                if kind == "retract" and hit["kind"] in ASK_KINDS and not operator:
+                    raise ProjectError("ledger_only", f"{where}: a team ask changes only through ask_close, "
+                                                      "ask_pass and ask_answer")
                 if kind == "retract" and hit["kind"] == "backlog" and not operator:
                     raise ProjectError("projection_only",
                                        f"{where}: backlog rows change only through the owner's work record")
                 if kind == "redact":
-                    if hit["kind"] not in ("source", "post"):
-                        raise ProjectError("unknown_target", f"{where}: redact targets a source or post entry",
+                    if hit["kind"] not in ("source", "post", "ask", "ask_answer"):
+                        raise ProjectError("unknown_target", f"{where}: redact targets a source, post, ask or "
+                                                             "ask_answer entry",
                                            target=target, target_kind=hit["kind"])
                     if any(e["kind"] == "redact" and e["body"].get("target") == target for e in sim):
                         raise ProjectError("already_redacted", f"{where}: {target} is already redacted",
@@ -540,6 +633,8 @@ class ProjectStore:
                             or not all(isinstance(v, str) and BLOCKED_BY.fullmatch(v) for v in bb)):
                         raise ProjectError("bad_backlog", f"{where}: blocked_by is a list of "
                                                           f"\"<question ID> <hop>\" lines")
+            elif kind in ASK_KINDS:
+                body = self._validate_ask(kind, body, state, author, where)
             elif kind == "considered":
                 if body.get("source") not in state["sources"]:
                     raise ProjectError("unknown_source", f"{where}: {body.get('source')}")
@@ -827,6 +922,11 @@ def _apply_redaction(db, target: str) -> None:
         return
     if row[0] == "source":
         db.execute("UPDATE source_bytes SET bytes=? WHERE id=?", (b"", target))
+    elif row[0] in ("ask", "ask_answer"):  # team ask T1: the text goes, the ledger shape stays
+        old = json.loads(row[1])
+        keep = ("level", "members", "work_id") if row[0] == "ask" else ("ask",)
+        new = dict({k: old[k] for k in keep if k in old}, body="", redacted=True)
+        db.execute("UPDATE entries SET body=? WHERE id=?", (_canon(new), target))
     elif row[0] == "post":
         old = json.loads(row[1])
         new = {"topic": "", "body": "", "mentions": [], "refs": [], "reply_to": old.get("reply_to"),
