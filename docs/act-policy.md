@@ -33,7 +33,10 @@ a security boundary.
 ## What decides an act
 
 `actpolicy.classify` checks these in order, on every name the act involves (the control's name for a click; every
-press label and typed text of an app plan):
+press label of an app plan). **Typed text is never word-checked** (d11, Codex 12-09): ticket text such as "please
+order more paper", "sign off by Friday" or "remove the old printer" must not refuse or ask. Only where text goes
+counts: typing into a password/secure field, or into a field whose label has a credentials word, asks (step 3).
+A Mac app's type step (Calculator) has no target field, so it is never stopped by what it types.
 
 1. **excluded host**: the page's host is on `excluded_hosts`. Refuse.
 2. **pay** (default refuse): pay, purchase, buy, checkout, check out, order, place order, donate, subscribe,
@@ -41,7 +44,7 @@ press label and typed text of an app plan):
    too. That false positive is accepted and logged.
 3. **credentials** (default ask): log in, login, sign in, signin, sign up, signup, sign, password, passcode,
    forgot, continue with, create account, verify, 2fa. A password field (Noteling's kind "password field",
-   `AXSecureTextField`) counts whatever its name says.
+   `AXSecureTextField`) counts whatever its name says, both as a click target and as a field text is typed into.
 4. **send** (default off): send, reply, reply all, post, publish, submit, share, comment, tweet, plus the other
    words the pre-policy engine refused: approve, accept, agree, confirm, place.
 5. **destructive** (default off): delete, remove, discard, unsubscribe, reject.

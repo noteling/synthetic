@@ -404,8 +404,9 @@ def _result(record, reason=None, **extra):
 
 
 def plan_texts(record):
-    """Every label the plan presses and every text it types: what the act policy classifies (docs/act-policy.md)."""
-    return [s.get("label") or s.get("text") for s in record["plan"] if s["action"] in ("press", "type")]
+    """Every label the plan presses: what the act policy classifies (docs/act-policy.md). Typed text is never
+    classified (d11, Codex event-19918938); an app's type step has no target field to check."""
+    return [s["label"] for s in record["plan"] if s["action"] == "press"]
 
 
 def _stop_line(store, record, stop, work_id=None):

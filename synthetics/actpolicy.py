@@ -9,7 +9,7 @@ Per home, in ``act-policy.json`` (owner-only CLI ``synthetics act-policy``; abse
 mode ``auto``: a request makes no question unless a stop matches. mode ``ask``: every act asks, exactly as before
 this policy (the revoke). An unreadable or invalid file fails closed: mode ``ask``, and ``doctor`` names it.
 
-``classify`` decides one act, in this order: excluded host (refuse) -> pay -> credentials -> send -> destructive ->
+``classify`` decides one act on its names and press labels (never on typed text, d11), in this order: excluded host (refuse) -> pay -> credentials -> send -> destructive ->
 Noteling's guard said "confirm" with no word above (ask) -> auto. A stop set to "off" lets its words through.
 
 Scope (David's constraint, event-61c231c5 via Codex): the policy covers only acts the ENGINE performs
@@ -119,8 +119,8 @@ def write(home, policy):
 
 
 def category(text):
-    """The first word category a name or typed text falls in (pay, pay_ask, credentials, send, destructive), or
-    None."""
+    """The first word category a name or press label falls in (pay, pay_ask, credentials, send, destructive), or
+    None. Never called on typed text (d11)."""
     text = unicodedata.normalize("NFKC", text or "")
     for name, pattern in PATTERNS:
         if pattern.search(text):
@@ -128,12 +128,15 @@ def category(text):
     return None
 
 
-def classify(policy, texts, host=None, guard=None, role=None):
+def classify(policy, texts, host=None, guard=None, role=None, typed_into=()):
     """One act's decision: (action, stop). action is auto | ask | refuse; stop names why (None for auto).
 
-    texts: every name, press label and typed text the act involves. host: the web page's host (clicks). guard:
-    Noteling's class of the control (safe | confirm). role: the target's AX role, when known.
-    Every engine path that presses or types MUST call this before acting (a test pins each call)."""
+    texts: every name and press label the act involves, never typed text (d11, Codex event-19918938: ticket text
+    like "please order more paper" must not refuse or ask). host: the web page's host (clicks). guard: Noteling's
+    class of the control (safe | confirm). role: the target's AX role, when known. typed_into: (label, role) of each
+    field text is typed into, when known; only the credentials stop looks at it (a secure field, or a label with a
+    credentials word, asks). Every engine path that presses or types MUST call this before acting (a test pins
+    each call)."""
     if policy["mode"] == "ask":
         return "ask", "mode"
     if host and host.lower() in policy["excluded_hosts"]:
@@ -144,7 +147,9 @@ def classify(policy, texts, host=None, guard=None, role=None):
         return stops["pay"], "pay"
     if "pay_ask" in found and stops["pay"] != "off":
         return "ask", "pay_ask"
-    if (role in SECURE_ROLES or "credentials" in found) and stops["credentials"] != "off":
+    secret = role in SECURE_ROLES or "credentials" in found or any(
+        r in SECURE_ROLES or category(label) == "credentials" for label, r in typed_into)
+    if secret and stops["credentials"] != "off":
         return stops["credentials"], "credentials"
     for name in ("send", "destructive"):
         if name in found and stops[name] != "off":
