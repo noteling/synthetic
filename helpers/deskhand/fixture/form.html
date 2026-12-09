@@ -1,0 +1,41 @@
+<!doctype html>
+<!-- Formhand fixture (docs/forms.md): one label of each kind the helper must find. Serve on 127.0.0.1 only. -->
+<html lang="en">
+<head><meta charset="utf-8"><title>Formhand fixture: incident</title>
+<style>body{font:15px -apple-system,sans-serif;margin:24px;max-width:640px} label,p{display:block;margin:10px 0 4px}
+input,textarea{width:100%;font:inherit;padding:4px} .hidden{display:none}</style></head>
+<body>
+<h1>New incident</h1>
+<form id="f" action="#" onsubmit="document.getElementById('sent').textContent='Submitted';return false">
+  <label for="caller">Caller *</label>
+  <input id="caller" name="caller" type="text">
+
+  <label for="short">Short description:</label>
+  <input id="short" name="short" type="text" value="old text here">
+
+  <p>Category (aria-label)</p>
+  <input name="category" type="text" aria-label="Category">
+
+  <input name="location" type="text" placeholder="Location">
+
+  <label for="details">Details</label>
+  <textarea id="details" name="details" rows="4"></textarea>
+
+  <label for="assign">Assignment group</label>
+  <input id="assign" name="assign" role="combobox" aria-autocomplete="list" aria-expanded="false" type="text">
+
+  <label for="phone1">Phone</label>
+  <input id="phone1" name="phone1" type="text">
+  <label for="phone2">Phone</label>
+  <input id="phone2" name="phone2" type="text">
+
+  <label for="ticket">Ticket number</label>
+  <input id="ticket" name="ticket" type="text" value="INC0001" disabled>
+
+  <input class="hidden" name="token" type="password" value="not-a-secret">
+
+  <button type="submit">Submit</button>
+</form>
+<p id="sent" role="status"></p>
+</body>
+</html>

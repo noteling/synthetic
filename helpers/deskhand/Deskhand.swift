@@ -17,12 +17,15 @@ struct Policy {
     let labels: Set<String>
     let typeChars: Set<Character>
     let typeMax: Int
+    var forms = false   // a browser: only --fields, --fill and --capture (docs/forms.md); never --open/--press/--type
 }
 
 let POLICIES: [String: Policy] = [
     "com.apple.calculator": Policy(
         labels: ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "All Clear", "Clear", "AC", "C"],
         typeChars: Set("0123456789.+-*/=%"), typeMax: 16),
+    "com.apple.Safari": Policy(labels: [], typeChars: [], typeMax: 0, forms: true),
+    "com.google.Chrome": Policy(labels: [], typeChars: [], typeMax: 0, forms: true),
 ]
 
 // ANSI virtual key codes (Carbon kVK_*) and whether Shift is held, for every character a policy allows.
@@ -99,6 +102,79 @@ func pngSize(_ data: Data) -> (Int, Int)? {
     guard data.count >= 24, Array(data.prefix(8)) == magic else { return nil }
     func be(_ at: Int) -> Int { data[at..<at + 4].reduce(0) { $0 << 8 | Int($1) } }
     return (be(16), be(20))
+}
+
+// MARK: form checks (pure; covered by --selftest). docs/forms.md
+
+let FORM_ROLES: Set<String> = ["AXTextField", "AXTextArea", "AXComboBox"]
+let FORM_FIELDS_MAX = 20
+let FORM_LABEL_MAX = 120
+let FORM_TEXT_MAX = 2000
+let FORM_HOST_MAX = 253
+let FORM_LIST_MAX = 200          // editable elements reported by --fields
+let WEB_DEPTH = 40
+let WEB_NODES = 6000
+// Bidi embedding/override/isolate marks: they make typed text read differently from what was approved.
+let BIDI: Set<Unicode.Scalar> = ["\u{202A}", "\u{202B}", "\u{202C}", "\u{202D}", "\u{202E}", "\u{2066}", "\u{2067}",
+                                 "\u{2068}", "\u{2069}"]
+
+func isForms(_ bundle: String) -> Bool { policyFor(bundle)?.forms ?? false }
+
+/// A label as compared: whitespace runs as one space, trimmed, then one trailing ":" and a trailing required-mark
+/// "*" dropped (in either order), trimmed again. Case and every other character are kept.
+func normalizeLabel(_ raw: String) -> String {
+    var t = raw.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+    for _ in 0..<2 {
+        if t.hasSuffix("*") || t.hasSuffix(":") { t = String(t.dropLast()).trimmingCharacters(in: .whitespaces) }
+    }
+    return t
+}
+
+func labelOK(_ label: String) -> Bool {
+    guard !normalizeLabel(label).isEmpty, label.count <= FORM_LABEL_MAX else { return false }
+    return label.unicodeScalars.allSatisfy { !($0.properties.generalCategory == .control) && !BIDI.contains($0) }
+}
+
+/// What may be typed into a field of `role`: at most FORM_TEXT_MAX characters, no control character except a
+/// newline, and a newline only in a text area (Return in a text field may submit the form). No bidi marks.
+func formTextAllowed(_ text: String, role: String) -> Bool {
+    guard FORM_ROLES.contains(role), text.count <= FORM_TEXT_MAX else { return false }
+    return text.unicodeScalars.allSatisfy { s in
+        if s == "\n" { return role == "AXTextArea" }
+        return s.properties.generalCategory != .control && !BIDI.contains(s)
+    }
+}
+
+func hostOK(_ host: String) -> Bool {
+    !host.isEmpty && host.count <= FORM_HOST_MAX
+        && host.unicodeScalars.allSatisfy { CharacterSet.alphanumerics.contains($0) || "-.:[]".unicodeScalars.contains($0) }
+        && host.unicodeScalars.allSatisfy { $0.isASCII }
+}
+
+/// The read-back as compared with what was typed: CRLF and CR as LF (text areas may store either).
+func normalizeReadBack(_ value: String) -> String {
+    value.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+}
+
+struct FillField { let label: String; let role: String; let text: String }
+
+/// `--fill BUNDLE --host H (--label L --role R --text T){1,20}`: strictly positional, so a label or text that looks
+/// like a flag is still only a label or text.
+func parseFill(_ args: [String]) -> (String, [FillField])? {
+    guard args.count >= 4, args[0] == "--fill", args[2] == "--host" else { return nil }
+    let host = args[3]
+    let rest = Array(args.dropFirst(4))
+    guard hostOK(host), !rest.isEmpty, rest.count % 6 == 0, rest.count / 6 <= FORM_FIELDS_MAX else { return nil }
+    var fields: [FillField] = []
+    var seen = Set<String>()
+    for i in stride(from: 0, to: rest.count, by: 6) {
+        guard rest[i] == "--label", rest[i + 2] == "--role", rest[i + 4] == "--text" else { return nil }
+        let f = FillField(label: rest[i + 1], role: rest[i + 3], text: rest[i + 5])
+        guard labelOK(f.label), formTextAllowed(f.text, role: f.role) else { return nil }
+        guard seen.insert(normalizeLabel(f.label)).inserted else { return nil }   // one entry per label
+        fields.append(f)
+    }
+    return (host, fields)
 }
 
 // MARK: app, AX and window helpers
@@ -272,7 +348,15 @@ func capture(_ bundle: String, _ out: String) -> Never {
     guard outAllowed(out) else { refuse(.usage, "out_not_allowed") }
     if !CGPreflightScreenCaptureAccess() { refuse(.noPermission, "no_screen_recording") }
     let app = runningApp(bundle)
-    let windows = layer0Windows(pid: app.processIdentifier)
+    var windows = layer0Windows(pid: app.processIdentifier)
+    if isForms(bundle) {
+        // A browser may have several windows: take its front one (the list is front to back), and only while the
+        // browser itself is frontmost, so the page just filled is the one captured.
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier else {
+            refuse(.refused, "not_frontmost")
+        }
+        windows = Array(windows.prefix(1))
+    }
     if windows.count != 1 { refuse(.refused, "window_not_unique", ["windows": windows.count]) }
     guard let number = windows[0][kCGWindowNumber as String] as? Int else { refuse(.failed, "no_window_number") }
     let task = Process()
@@ -291,6 +375,231 @@ func capture(_ bundle: String, _ out: String) -> Never {
     let sha = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     emit(.ok, ["path": out, "sha256": sha, "width": size.0, "height": size.1, "window_id": number,
                "pid": Int(app.processIdentifier)])
+}
+
+// MARK: forms (browsers): --fields, --fill. docs/forms.md
+
+/// Chrome builds a page's AX tree only after an assistive client says it listens. AXManualAccessibility is
+/// Chromium's own switch for that and has no other visible effect, so it is set and left on. Safari needs nothing.
+func enableWebAX(_ bundle: String, _ app: NSRunningApplication) {
+    guard bundle == "com.google.Chrome" else { return }
+    let el = AXUIElementCreateApplication(app.processIdentifier)
+    if (attr(el, "AXManualAccessibility") as? Bool) != true {
+        AXUIElementSetAttributeValue(el, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+    }
+}
+
+/// The browser must be frontmost with a focused window; returns that window.
+func frontWindow(_ bundle: String, _ app: NSRunningApplication) -> AXUIElement {
+    guard NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier else {
+        refuse(.refused, "not_frontmost")
+    }
+    guard let w = attr(AXUIElementCreateApplication(app.processIdentifier), kAXFocusedWindowAttribute) else {
+        refuse(.refused, "no_focused_window")
+    }
+    return (w as! AXUIElement)
+}
+
+/// The focused window's top web area (the front tab's page), breadth-first.
+func topWebArea(_ window: AXUIElement) -> AXUIElement? {
+    var level = [window]
+    var depth = 0
+    var seen = 0
+    while !level.isEmpty && depth < WEB_DEPTH && seen < WEB_NODES {
+        for el in level where str(el, kAXRoleAttribute) == "AXWebArea" { return el }
+        seen += level.count
+        level = level.flatMap(children)
+        depth += 1
+    }
+    return nil
+}
+
+func pageHost(_ web: AXUIElement) -> String? {
+    if let url = attr(web, "AXURL") as? URL { return url.host }
+    if let text = attr(web, "AXURL") as? String { return URL(string: text)?.host }
+    return nil
+}
+
+/// Every element under the web area (nested frames included), bounded.
+func webElements(_ web: AXUIElement) -> [AXUIElement] {
+    var out: [AXUIElement] = []
+    var level = children(web)
+    var depth = 0
+    while !level.isEmpty && depth < WEB_DEPTH && out.count < WEB_NODES {
+        out.append(contentsOf: level)
+        level = level.flatMap(children)
+        depth += 1
+    }
+    return Array(out.prefix(WEB_NODES))
+}
+
+func isSecure(_ el: AXUIElement) -> Bool {
+    let secure = kAXSecureTextFieldSubrole as String
+    return str(el, kAXRoleAttribute) == secure || str(el, kAXSubroleAttribute) == secure
+}
+
+func isVisible(_ el: AXUIElement) -> Bool {
+    guard let raw = attr(el, kAXSizeAttribute) else { return false }
+    var size = CGSize.zero
+    guard AXValueGetValue(raw as! AXValue, .cgSize, &size) else { return false }
+    return size.width >= 2 && size.height >= 2
+}
+
+/// A label element's text: its own value, title or description, else its static-text children's values joined
+/// (WebKit exposes a <label> as a group of static texts).
+func elementText(_ el: AXUIElement) -> String? {
+    for name in [kAXValueAttribute, kAXTitleAttribute, kAXDescriptionAttribute] {
+        if let t = str(el, name), !normalizeLabel(t).isEmpty { return t }
+    }
+    let parts = children(el).prefix(20).compactMap { kid -> String? in
+        str(kid, kAXRoleAttribute) == (kAXStaticTextRole as String) ? str(kid, kAXValueAttribute) : nil
+    }
+    return parts.isEmpty ? nil : parts.joined(separator: " ")
+}
+
+/// The label sources of one editable element, each normalized; empty ones dropped.
+func labelSources(_ el: AXUIElement) -> [String: String] {
+    var out: [String: String] = [:]
+    if let t = str(el, kAXTitleAttribute) { out["title"] = t }
+    if let d = str(el, kAXDescriptionAttribute) { out["description"] = d }
+    if let p = str(el, kAXPlaceholderValueAttribute) { out["placeholder"] = p }
+    if let raw = attr(el, kAXTitleUIElementAttribute) {
+        let te = raw as! AXUIElement
+        if let v = elementText(te) { out["title_element"] = v }
+    }
+    return out.mapValues { normalizeLabel(String($0.prefix(FORM_LABEL_MAX * 2))) }.filter { !$0.value.isEmpty }
+}
+
+struct Page {
+    let host: String
+    let editable: [AXUIElement]       // FORM_ROLES, visible or not
+    let secureVisible: Int
+    let secureHidden: Int
+}
+
+func readPage(_ bundle: String, _ app: NSRunningApplication) -> Page {
+    enableWebAX(bundle, app)
+    var web: AXUIElement?
+    var elements: [AXUIElement] = []
+    for _ in 0..<6 {   // a freshly enabled Chrome tree takes a moment to build
+        web = topWebArea(frontWindow(bundle, app))
+        if let w = web { elements = webElements(w) }
+        if !elements.isEmpty { break }
+        usleep(500_000)
+    }
+    guard let area = web else { refuse(.notFound, "no_page") }
+    guard let host = pageHost(area), hostOK(host) else { refuse(.refused, "no_host") }
+    var editable: [AXUIElement] = []
+    var secureVisible = 0, secureHidden = 0
+    for el in elements {
+        if isSecure(el) {
+            if isVisible(el) { secureVisible += 1 } else { secureHidden += 1 }
+        } else if let role = str(el, kAXRoleAttribute), FORM_ROLES.contains(role) {
+            editable.append(el)
+        }
+    }
+    return Page(host: host, editable: editable, secureVisible: secureVisible, secureHidden: secureHidden)
+}
+
+func usable(_ el: AXUIElement) -> Bool { isVisible(el) && (attr(el, kAXEnabledAttribute) as? Bool) != false }
+
+/// The usable editable elements whose normalized label sources include `label` (normalized).
+func matches(_ page: Page, _ label: String) -> [AXUIElement] {
+    let want = normalizeLabel(label)
+    return page.editable.filter { usable($0) && labelSources($0).values.contains(want) }
+}
+
+func fields(_ bundle: String) -> Never {
+    requireTrust()
+    let app = runningApp(bundle)
+    let page = readPage(bundle, app)
+    var items: [[String: Any]] = []
+    for el in page.editable.prefix(FORM_LIST_MAX) {
+        let value = str(el, kAXValueAttribute) ?? ""
+        items.append(["role": str(el, kAXRoleAttribute) ?? "", "subrole": str(el, kAXSubroleAttribute) ?? "",
+                      "labels": labelSources(el), "visible": isVisible(el),
+                      "enabled": (attr(el, kAXEnabledAttribute) as? Bool) != false, "value_len": value.count])
+    }
+    emit(.ok, ["host": page.host, "fields": items, "more": max(0, page.editable.count - FORM_LIST_MAX),
+               "secure_visible": page.secureVisible, "secure_hidden": page.secureHidden])
+}
+
+func post(_ source: CGEventSource?, key: UInt16, flags: CGEventFlags = [], text: String? = nil) -> Bool {
+    guard let down = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: true),
+          let up = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: false) else { return false }
+    for event in [down, up] {
+        event.flags = flags
+        if let t = text {
+            let units = Array(t.utf16)
+            event.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
+        }
+    }
+    down.post(tap: .cghidEventTap)
+    usleep(8_000)
+    up.post(tap: .cghidEventTap)
+    usleep(8_000)
+    return true
+}
+
+/// Before every key: the checks Deskhand's --type makes, and the focus is still on the field being filled.
+func fillTargetOK(_ bundle: String, _ app: NSRunningApplication, _ target: AXUIElement) -> String? {
+    if let why = typingTargetOK(bundle, app) { return why }
+    guard let raw = attr(AXUIElementCreateApplication(app.processIdentifier), kAXFocusedUIElementAttribute),
+          CFEqual(raw, target) else { return "focus_moved" }
+    return nil
+}
+
+func fill(_ bundle: String, _ host: String, _ plan: [FillField]) -> Never {
+    requireTrust()
+    if !CGPreflightPostEventAccess() { refuse(.noPermission, "no_post_event") }
+    let app = runningApp(bundle)
+    let source = CGEventSource(stateID: .hidSystemState)
+    var done: [[String: Any]] = []
+    for (index, field) in plan.enumerated() {
+        func stop(_ code: Exit, _ why: String, _ extra: [String: Any] = [:]) -> Never {
+            var fields = extra
+            fields["field"] = index
+            fields["done"] = done
+            refuse(code, why, fields)
+        }
+        let page = readPage(bundle, app)        // re-read for every field: the page may have changed
+        if page.host != host { stop(.refused, "host_changed") }
+        if page.secureVisible > 0 { stop(.refused, "password_page") }
+        let found = matches(page, field.label)
+        if found.isEmpty { stop(.notFound, "no_such_field") }
+        if found.count > 1 { stop(.refused, "not_unique_field", ["count": found.count]) }
+        let target = found[0]
+        guard str(target, kAXRoleAttribute) == field.role else { stop(.refused, "role_changed") }
+        let prior = str(target, kAXValueAttribute) ?? ""
+        AXUIElementSetAttributeValue(target, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+        usleep(150_000)
+        if let why = fillTargetOK(bundle, app, target) { stop(.refused, why == "focus_moved" ? "focus_failed" : why) }
+        // Select the field's text (Cmd-A inside a focused field), then type over it; an empty value deletes it.
+        guard post(source, key: 0, flags: .maskCommand) else { stop(.failed, "event_failed") }
+        var typed = 0
+        if field.text.isEmpty {
+            if !prior.isEmpty {
+                if let why = fillTargetOK(bundle, app, target) { stop(.refused, why, ["typed": typed]) }
+                guard post(source, key: 51) else { stop(.failed, "event_failed") }
+            }
+        } else {
+            for ch in field.text {
+                if let why = fillTargetOK(bundle, app, target) { stop(.refused, why, ["typed": typed]) }
+                let ok = ch == "\n" ? post(source, key: 36) : post(source, key: 0, text: String(ch))
+                guard ok else { stop(.failed, "event_failed", ["typed": typed]) }
+                typed += 1
+            }
+        }
+        usleep(150_000)
+        let after = normalizeReadBack(str(target, kAXValueAttribute) ?? "")
+        if after != normalizeReadBack(field.text) {
+            stop(.failed, "value_mismatch", ["typed": typed, "read_len": after.count])
+        }
+        done.append(["label": field.label, "role": field.role, "typed": typed, "prior_len": prior.count,
+                     "replaced": !prior.isEmpty && normalizeReadBack(prior) != normalizeReadBack(field.text),
+                     "read_back_ok": true])
+    }
+    emit(.ok, ["host": host, "fields": done])
 }
 
 // MARK: self-test (no AX, no events, no screen): the build script runs it
@@ -320,6 +629,44 @@ func selftest() -> Never {
                     0, 0, 0, 230, 0, 0, 1, 152])
     expect(pngSize(png).map { $0 == (230, 408) } ?? false, "png size")
     expect(pngSize(Data("GIF89a".utf8)) == nil, "not png")
+    // forms (docs/forms.md)
+    let safari = "com.apple.Safari", chrome = "com.google.Chrome"
+    expect(isForms(safari) && isForms(chrome) && !isForms(calc) && !isForms("com.microsoft.edgemac"), "browsers")
+    expect(!labelAllowed(safari, "Submit") && !textAllowed(chrome, "a"), "no press or type in a browser")
+    expect(normalizeLabel("  Short   description: ") == "Short description" && normalizeLabel("Caller *") == "Caller"
+           && normalizeLabel("Caller*:") == "Caller" && normalizeLabel("Name:*") == "Name"
+           && normalizeLabel("a:b") == "a:b" && normalizeLabel("Case") == "Case", "label normalize")
+    expect(labelOK("Short description") && !labelOK("") && !labelOK("  : ") && !labelOK("a\nb")
+           && !labelOK("ab\u{202E}c") && !labelOK(String(repeating: "x", count: 121)) && labelOK(String(repeating: "x", count: 120)),
+           "label rules")
+    expect(formTextAllowed("Printer on 3rd floor is down", role: "AXTextField") && formTextAllowed("", role: "AXTextField"),
+           "text ok")
+    expect(!formTextAllowed("a\nb", role: "AXTextField") && formTextAllowed("a\nb", role: "AXTextArea")
+           && !formTextAllowed("a\rb", role: "AXTextArea") && !formTextAllowed("a\tb", role: "AXTextArea"),
+           "newline only in a text area")
+    expect(!formTextAllowed("x", role: "AXSecureTextField") && !formTextAllowed("x", role: "AXButton")
+           && formTextAllowed("x", role: "AXComboBox"), "roles")
+    expect(formTextAllowed(String(repeating: "y", count: 2000), role: "AXTextArea")
+           && !formTextAllowed(String(repeating: "y", count: 2001), role: "AXTextArea")
+           && !formTextAllowed("pay\u{2066}x", role: "AXTextField"), "length and bidi")
+    expect(hostOK("localhost") && hostOK("the-internet.herokuapp.com") && hostOK("::1") && !hostOK("")
+           && !hostOK("a b") && !hostOK("ex\u{00E4}mple.com"), "host")
+    expect(normalizeReadBack("a\r\nb\rc") == "a\nb\nc", "read-back normalize")
+    let one = ["--fill", safari, "--host", "localhost", "--label", "Caller", "--role", "AXTextField", "--text", "Ann"]
+    expect(parseFill(one).map { $0.0 == "localhost" && $0.1.count == 1 && $0.1[0].text == "Ann" } ?? false, "parse one")
+    expect(parseFill(one + ["--label", "--text", "--role", "AXTextArea", "--text", "--label"])
+           .map { $0.1.count == 2 && $0.1[1].label == "--text" && $0.1[1].text == "--label" } ?? false, "positional")
+    expect(parseFill(Array(one.dropLast())) == nil && parseFill(one + ["--label", "Caller:", "--role", "AXTextField",
+           "--text", "B"]) == nil, "arity and one entry per label")
+    expect(parseFill(["--fill", safari, "--host", "", "--label", "A", "--role", "AXTextField", "--text", "x"]) == nil
+           && parseFill(["--fill", safari, "--host", "h", "--label", "A", "--role", "AXSecureTextField", "--text", "x"]) == nil
+           && parseFill(["--fill", safari, "--host", "h", "--label", "A", "--role", "AXTextField", "--text", "x\ny"]) == nil
+           && parseFill(["--fill", safari, "--host", "h"]) == nil
+           && parseFill(["--fill", safari, "--host", "h", "--label", "A", "--rolx", "AXTextField", "--text", "x"]) == nil,
+           "parse refusals")
+    var many = ["--fill", safari, "--host", "h"]
+    for i in 0..<21 { many += ["--label", "F\(i)", "--role", "AXTextField", "--text", "v"] }
+    expect(parseFill(Array(many.prefix(4 + 20 * 6))) != nil && parseFill(many) == nil, "at most 20 fields")
     emit(.ok, ["selftest": "ok", "checks": checks])
 }
 
@@ -334,13 +681,18 @@ case "--selftest": selftest()
 default:
     guard args.count >= 2, policyFor(args[1]) != nil else { refuse(.usage, "app_not_allowed") }
     let bundle = args[1]
+    let forms = isForms(bundle)
     switch command {
-    case "--open" where args.count == 2: openApp(bundle)
-    case "--read" where args.count == 2: read(bundle)
-    case "--dump" where args.count == 2: dump(bundle)
-    case "--press" where args.count == 4 && args[2] == "--label": press(bundle, args[3])
-    case "--type" where args.count == 4 && args[2] == "--text": type(bundle, args[3])
+    case "--open" where args.count == 2 && !forms: openApp(bundle)
+    case "--read" where args.count == 2 && !forms: read(bundle)
+    case "--dump" where args.count == 2 && !forms: dump(bundle)
+    case "--press" where args.count == 4 && args[2] == "--label" && !forms: press(bundle, args[3])
+    case "--type" where args.count == 4 && args[2] == "--text" && !forms: type(bundle, args[3])
     case "--capture" where args.count == 4 && args[2] == "--out": capture(bundle, args[3])
+    case "--fields" where args.count == 2 && forms: fields(bundle)
+    case "--fill" where forms:
+        guard let (host, plan) = parseFill(args) else { refuse(.usage, "bad_fill") }
+        fill(bundle, host, plan)
     default: refuse(.usage, "bad_arguments")
     }
 }

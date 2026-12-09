@@ -90,6 +90,7 @@ Commands (each prints one JSON line, exit 0 when every check held):
 - `--capture BUNDLE --out PATH`: exactly one on-screen layer-0 window owned by the app's pid, captured with
   `/usr/sbin/screencapture -x -o -t png -l <window number> PATH`; never full screen. Refuses an existing PATH.
 - `--selftest`: the policy and path rules, without AX, events or the screen.
+- Browsers (Safari, Chrome): only `--fields`, `--fill` and `--capture`, for filling web forms; see docs/forms.md.
 
 The helper repeats the allow-list (bundle, labels, characters, length) as a second fence. Build:
 `helpers/deskhand/build.sh OUT_DIR` compiles, ad-hoc signs, runs `--selftest` and prints the binary's SHA-256.
