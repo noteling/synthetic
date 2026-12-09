@@ -2318,6 +2318,87 @@ class Store:
             self._key("feed:" + source, external_id, payload, event["id"])
         return event
 
+    # ---- Team ask T1 (synthetics/asks.py) --------------------------------------------------------------------
+    def team_ask_feed(self, sender, body, *, project, ask_id, role, external_id, level="normal", occurred_at=None):
+        """A team-ask input: role member (the ask, at its level) or answer (to the asker, urgent like every answer).
+        Source board:<project>, so Board rules hold (never human, never captured, no limit bypass). Local only, no
+        auth stamp. Dedup on (source, external_id); created_now is set only on the call that created it."""
+        source = capture.BOARD_SOURCE + _text(project, "project")
+        payload = dict(sender=_text(sender, "sender"), body=_text(body, "body"), kind="message",
+                       thread="ask:%s:%s" % (project, ask_id), reply_to=None, source=source,
+                       external_id="ask:" + _text(external_id, "external_id"),
+                       occurred_at=timestamp(occurred_at) if occurred_at is not None else None)
+        with self._tx():
+            previous = self._once("feed:" + source, payload["external_id"], payload)
+            if previous:
+                return self._get("events", previous)
+            extra = dict(team_ask=dict(project=project, ask=ask_id, role=role))
+            if level in ("urgent", "background"):
+                extra["level"] = level
+            event = self._event(dict(payload, auth=None, **extra))
+            self._key("feed:" + source, payload["external_id"], payload, event["id"])
+        return dict(event, created_now=True)
+
+    def team_ask_settle(self, event_id, why):
+        """Consume a member input whose ask no longer needs this home, with no session (audited, kept)."""
+        from . import asks
+        with self._tx():
+            self.db.execute("UPDATE events SET processed_run=? WHERE id=? AND processed_run IS NULL",
+                            (asks.SETTLED, event_id))
+            self._audit("team_ask.settled", event_id, dict(why=why))
+
+    def team_ask_record(self, project, ask_id, body, work_id=None, key=None):
+        """The asker's question record for a team ask: to team:<project>, no outbox message (the ask lives in the
+        project log). A work waits on it like on question_ask; asks.scan answers it."""
+        from . import asks
+        payload = dict(to=asks.TEAM + project, body=body, work_id=work_id, ask=ask_id)
+        with self._tx():
+            old = self._once("team_ask", ask_id, payload)
+            if old:
+                return self._get("questions", old)
+            work = self._work_view(self._get("works", work_id)) if work_id else None
+            if work is not None:
+                if work["status"] in ("done", "cancelled"):
+                    raise ValueError("Cannot block finished work with a question.")
+                if self._is_routine(work):
+                    raise ValueError(self.ROUTINE_LINK % (work["id"], work["routine"].get("kind"), "a question",
+                                                          "question"))
+                self._run_work(work["id"], "sent")
+            now = timestamp()
+            question = dict(to=payload["to"], body=body, work_id=work_id, id="question-" + uuid.uuid4().hex,
+                            message_id=None, created_at=now, status="open", answer_event_id=None, project=project,
+                            team_ask=dict(project=project, ask=ask_id), hop="with-person", hop_person="team (0 passed)")
+            self._save("questions", question, "question.asked")
+            if work is not None:
+                ids = [qid for qid in self._linked_ids(work)
+                       if (self._find("questions", qid) or {}).get("status") == "open"] + [question["id"]]
+                work.update(status="waiting", waiting_for=", ".join(ids), waiting_question_id=question["id"],
+                            waiting_question_ids=ids, wake_at=None, updated_at=now)
+                self._save("works", work, "work.waiting")
+            self._key("team_ask", ask_id, payload, question["id"])
+        return question
+
+    def team_ask_answered(self, question_id, event_id, outcome):
+        """asks.scan: the team answered (or nobody could, v1): answer the record and wake linked work."""
+        with self._tx():
+            question = self._get("questions", question_id)
+            if question["status"] != "open":
+                return question
+            event = self._get("events", event_id)
+            self._answer(question, event, self._waiting_links(), "question.team_answered", timestamp(),
+                         team_outcome=outcome)
+            return question
+
+    def team_ask_progress(self, question_id, holder, passes):
+        """v3: who holds the ask now and how many passed, on the asker's record (Lookout "now"). Never wakes."""
+        person = "%s (%d passed)" % (holder or "team", passes)
+        with self._tx():
+            question = self._get("questions", question_id)
+            if question["status"] != "open" or question.get("hop_person") == person:
+                return question
+            question.update(hop="with-person", hop_person=person, team_holder=holder, team_passes=passes)
+            return self._save("questions", question, "question.team_progress")
+
     def floor_import_wrap(self, meeting, sender, body, auth):
         """#172 Floor import: the wrap event of an imported transcript. Engine-written only (floorimport.py): source
         ``import:meeting``, external_id ``floor:<meeting>:wrap``, auth stamp channel ``floor-import`` (a reserved
@@ -3271,6 +3352,9 @@ class Store:
     def admission_held(self, event):
         """RTN F1: a work_due input for a routine that is quarantined or no longer ready never starts a session.
         It stays pending (processed_run NULL) as evidence; only routine_rearm consumes it."""
+        if isinstance(event.get("team_ask"), dict):
+            from . import asks  # Team ask T1: a member input runs only while this home holds a live claim
+            return asks.held(self, event)
         if event.get("kind") != "work_due" or not event.get("work_id"):
             return False
         work = self._find("works", event["work_id"])
@@ -4622,7 +4706,23 @@ class Store:
             self._quarantine_left_ready(run, "finished")
             self._compaction_check(run)
             self._run_works_fold(run)
-            return self._save("runs", run, "run.finished")
+            saved = self._save("runs", run, "run.finished")
+        self._team_ask_end(saved, release=False)
+        return saved
+
+    def _team_ask_end(self, run, release):
+        """Team ask T1: a session that ends still holding an ask passes it (session_ended); a session the model
+        never ran (yield, provider refusal) gives it back without a pass. Best effort: the lease is the backstop."""
+        from . import asks
+        try:
+            if release:
+                claimed = [asks.team_of(e)[:2] for e in run.get("events") or [] if asks.team_of(e)]
+                asks.release(self, claimed)
+            else:
+                asks.end_session(self, run)
+        except Exception as exc:  # noqa: BLE001 - never blocks the run record; audited
+            with self._tx():
+                self._audit("team_ask.end_failed", run["id"], dict(error=type(exc).__name__))
 
     # -- #164 P3 overflow compaction (synthetics/compaction.py) ---------------------------------------------
 
@@ -4747,7 +4847,9 @@ class Store:
             if yielded is None and provider is None:
                 self._quarantine_left_ready(run, "failed")
             self._run_works_fold(run)
-            return self._save("runs", run, "run.failed")
+            saved = self._save("runs", run, "run.failed")
+        self._team_ask_end(saved, release=yielded is not None or provider is not None)
+        return saved
 
     def run_cost_backfill(self):
         """Recover cost for failed runs from their retained Claude output. Idempotent."""
@@ -5040,6 +5142,15 @@ class Store:
                                                    error=str(record.get("error") or "")[:200]))
         return result
 
+    def _team_ask_section(self):
+        """Team ask T1 v2: the asks this home holds now, with earlier pass reasons; absent when none."""
+        from . import asks
+        try:
+            lines = asks.snapshot_lines(self)
+        except Exception:  # noqa: BLE001 - a broken project log must not block the session snapshot
+            return {}
+        return {"team_asks_held": lines} if lines else {}
+
     def _board_section(self, run_id):
         """M27 (iv): board/board_open/board_more; absent (zero bytes) when no readable project has posts."""
         try:
@@ -5092,7 +5203,8 @@ class Store:
                     project_bindings=capture.binding_lines(self), project_capture=capture.capture_status(self), publish_failing=board.publish_failing(self),
                     project_uncovered=capture.uncovered_counts(self, capture.home_id(self)),
                     routines_due=self.routines_due(run, now=as_of),
-                    **self._reminder_line(), **self._board_section(run_id), **self._background_line(events),
+                    **self._reminder_line(), **self._board_section(run_id), **self._team_ask_section(),
+                    **self._background_line(events),
                     **self._jobs_line(), **self._approvals_line())
 
     def _approvals_line(self):

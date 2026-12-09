@@ -125,8 +125,75 @@ TOOLS = [
            "backlog_cursor": _text("backlog_next of the previous page; not together with thread or since. Refused "
                                    "once any backlog row has changed: then start again without it.")}),
 ]
+ASK_ID = _text("Team ask ID (pm-…).")
+TOOLS += [
+    _tool("team_ask",
+          "Ask one question to a whole project team (everyone with a grant on it, minus you; you need a post grant). "
+          "Only one member works on it at a time: the first home whose session starts claims it, the others wait "
+          "without spending a session; a member who can't answer passes it on with a reason, and once it's answered "
+          "nobody else is woken. The answer reaches you as the answer to a question record (to team:<project>), "
+          "so work_id waits on it like question_ask; if every member passes you get \"nobody could answer\". Urgent "
+          "is refused: ask one person. The text is visible to every reader of the project.",
+          {"project": PROJECT, "body": _text("≤2 KB."), "level": {"type": "string", "enum": ["normal", "background", "urgent"],
+                     "description": "urgent is refused (urgent_needs_a_person)."},
+           "work_id": _text("Your own work that waits on the answer."),
+           "origin_event": _text("When you ask for a human (e.g. David's \"@here\"), the event with their words."),
+           "key": KEY},
+          ["project", "body", "key"]),
+    _tool("team_answer",
+          "Answer a team ask you were sent (you hold it, or nobody holds it now). The first answer is final; a later "
+          "one is refused (already_answered) and a correction goes as a Board post.",
+          {"project": PROJECT, "ask": ASK_ID, "body": _text("≤2 KB."), "key": KEY}, ["project", "ask", "body", "key"]),
+    _tool("team_pass",
+          "Pass a team ask you hold that you can't answer, with a reason the next member sees. You aren't asked it "
+          "again. Ending your session while holding it passes it for you (reason session_ended).",
+          {"project": PROJECT, "ask": ASK_ID, "reason": _text("≤300 bytes."), "key": KEY},
+          ["project", "ask", "reason", "key"]),
+    _tool("team_close",
+          "Withdraw your own team ask (it is closed for everyone and your question record is withdrawn).",
+          {"project": PROJECT, "ask": ASK_ID, "reason": _text("≤300 bytes."), "key": KEY},
+          ["project", "ask", "reason", "key"]),
+    _tool("team_asks",
+          "Read a project's team asks, newest first: state, asker, holder, passes and the answer. Filter by state, "
+          "asker or text.",
+          {"project": PROJECT, "state": {"type": "string", "enum": ["open", "claimed", "answered", "closed"]},
+           "asker": _text(), "query": _text("Words that must all appear in the ask or its answer."),
+           "limit": _int(1, 50)},
+          ["project"]),
+]
 NAMES = {t["name"] for t in TOOLS}
-MUTATIONS = {"project_memory_append", "project_skip", "project_promote", "board_post"}
+MUTATIONS = {"project_memory_append", "project_skip", "project_promote", "board_post", "team_ask", "team_answer",
+             "team_pass", "team_close"}
+TEAM_ASKS_BYTES = 16000
+
+
+def _team_asks(ps, state=None, asker=None, query=None, limit=10):
+    words = [w.lower() for w in (query or "").split()]
+    rows = []
+    for ask in sorted((ps.state().get("asks") or {}).values(), key=lambda a: -a["seq"]):
+        if ask.get("redacted") or (state and ask["state"] != state) or (asker and ask["asker"] != asker):
+            continue
+        answer = ask.get("answer") or {}
+        text = (ask["body"] + " " + ("" if answer.get("redacted") else answer.get("body", ""))).lower()
+        if any(w not in text for w in words):
+            continue
+        row = {k: ask[k] for k in ("id", "asker", "state", "holder", "lease_until", "at", "level", "body")}
+        row["members"] = len(ask["members"])
+        row["passes"] = [{"by": p["by"], "reason": p["reason"]} for p in ask["passes"]]
+        if answer:
+            row["answer"] = {"by": answer["by"], "at": answer["at"],
+                             "body": "(redacted)" if answer.get("redacted") else answer["body"]}
+        if ask.get("closed"):
+            row["closed"] = {k: ask["closed"].get(k) for k in ("reason", "by", "at")}
+        rows.append(row)
+    out, size = [], 0
+    for row in rows[:limit]:
+        n = len(json.dumps(row, ensure_ascii=False))
+        if out and size + n > TEAM_ASKS_BYTES:
+            break
+        out.append(row)
+        size += n
+    return {"project": ps.project, "asks": out, "total": len(rows), "left_out": len(rows) - len(out)}
 
 
 def _resolve_mentions(store, batch):
@@ -334,6 +401,13 @@ def call(store, name, arguments, notice=None):
         with _open(store, arguments["project"]) as ps:
             return ps.append(batch, author=me, run=run, fence=store.path,
                              key="mcp:%s:%s" % (me, arguments["key"]))
+    if name in ("team_ask", "team_answer", "team_pass", "team_close"):
+        return _team_call(store, me, run, name, arguments)
+    if name == "team_asks":
+        with _open(store, arguments["project"]) as ps:
+            _readable(ps, me)
+            return _team_asks(ps, arguments.get("state"), arguments.get("asker"), arguments.get("query"),
+                              arguments.get("limit", 10))
     if name == "board_read":
         if arguments.get("thread") and arguments.get("since") is not None:
             raise ProjectError("bad_args", "name thread or since, not both")
@@ -344,3 +418,40 @@ def call(store, name, arguments, notice=None):
             _readable(ps, me)
             return _board_read(ps, arguments.get("thread"), arguments.get("since"), cursor, notice)
     raise ValueError("Unknown tool: %s" % name)
+
+
+def _team_call(store, me, run, name, arguments):
+    """Team ask T1 writes: fenced on the session run and attributed to the session's employee, like board_post."""
+    project = _project(arguments["project"])
+    key = "mcp:%s:%s" % (me, arguments["key"])
+    if name == "team_ask":
+        work_id = store._resolve(arguments["work_id"], "works") if arguments.get("work_id") else None
+        origin = store._resolve(arguments["origin_event"], "events") if arguments.get("origin_event") else None
+        body = {"body": arguments["body"], "level": arguments.get("level") or "normal"}
+        if work_id:
+            body["work_id"] = work_id
+        if origin:
+            body["origin_event"] = origin
+        if work_id:
+            store._get("works", work_id)  # an unknown work is refused before anything is asked
+        with _open(store, project) as ps:
+            out = ps.append([{"kind": "ask", "body": body}], author=me, run=run, fence=store.path, key=key)
+            ask_id = out["ids"][0]
+            members = ps.state()["asks"][ask_id]["members"]
+        question = store.team_ask_record(project, ask_id, arguments["body"], work_id=work_id)
+        return {"ask": ask_id, "project": project, "members": members, "question_id": question["id"],
+                "replayed": bool(out.get("replayed"))}
+    kind = {"team_answer": "ask_answer", "team_pass": "ask_pass", "team_close": "ask_close"}[name]
+    body = {"ask": arguments["ask"]}
+    if name == "team_answer":
+        body["body"] = arguments["body"]
+    else:
+        body["reason"] = arguments["reason"]
+    with _open(store, project) as ps:
+        out = ps.append([{"kind": kind, "body": body}], author=me, run=run, fence=store.path, key=key)
+        ask = ps.state()["asks"].get(arguments["ask"]) or {}
+    if name == "team_close":
+        for q in store._all("questions"):
+            if (q.get("team_ask") or {}).get("ask") == arguments["ask"] and q.get("status") == "open":
+                store.question_close(q["id"], "team ask withdrawn: %s" % arguments["reason"])
+    return dict(out, ask=arguments["ask"], state=ask.get("state"), holder=ask.get("holder"))

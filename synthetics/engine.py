@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from . import authmark
+from . import asks
 from . import board
 from . import capture
 from . import click
@@ -614,12 +615,25 @@ class Engine:
                 board.scan(store)
             except Exception:  # noqa: BLE001 - the cursor didn't move; retried next step
                 pass
+            claimed = []
+            try:
+                # Team ask T1: resolve my asks, consume inputs nobody needs, and claim open asks before the start
+                # gate, so a claimed ask can start a session and an unclaimed one never does.
+                asks.scan(store)
+                asks.settle(store)
+                if store.worker_hold() is None and store.meeting_pending() is None and self.pause_state(store) is None:
+                    claimed = asks.claim(store)
+            except Exception:  # noqa: BLE001 - retried next step; held inputs stay pending
+                pass
             self._background_status(store)
             if not store.event_waking(limit=1) and not store.runnable_work():
+                asks.release(store, claimed)
                 return None  # #170: a background input alone (younger than 4 h) starts no session
             if store.worker_hold() is not None:
+                asks.release(store, claimed)
                 return None  # M28 D10c: a delegated worker op (or a floor meeting) holds the idle boundary
             if store.meeting_pending() is not None:
+                asks.release(store, claimed)
                 return None  # MTG F1: a meeting is about to attach; start nothing new
             pause = self.pause_state(store)
             if pause is None:
@@ -629,6 +643,7 @@ class Engine:
                 try:
                     run = store.run_begin(**self._run_executor())
                 except WorkerHeld:
+                    asks.release(store, claimed)
                     return None
             else:
                 self._notify_pause(store, pause)

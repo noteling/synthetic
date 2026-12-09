@@ -35,9 +35,16 @@ FOLD_CODE = code_id(__file__)
 ENTRY_KINDS = (
     "source", "intent", "lesson", "relate", "status", "retract",
     "confirm", "considered", "proposal", "redact", "binding", "post", "backlog",
+    "ask", "ask_claim", "ask_pass", "ask_answer", "ask_close",
 )
 # M27 (iv) Board: discussion posts and the projected backlog (owner work records, never edited here).
 BOARD_KINDS = ("post", "backlog")
+# Team ask T1: one question to a project's members; claims, passes and the answer are ledger entries.
+ASK_KINDS = ("ask", "ask_claim", "ask_pass", "ask_answer", "ask_close")
+ASK_STEP_KINDS = ASK_KINDS[1:]
+ASK_LEVELS = ("normal", "background")
+ASK_STATES = ("open", "claimed", "answered", "closed")
+NOBODY = "nobody_could_answer"
 BACKLOG_STATUSES = ("ready", "waiting", "done", "cancelled", "unpublished")
 BACKLOG_ORIGINS = ("self", "assigned", "meeting")   # MTG F3: "meeting" only via floor_accept
 POST_GIST = 160
@@ -86,6 +93,7 @@ def fold(entries: list[dict]) -> dict:
         "bindings": {},
         "posts": {},       # post id -> {author, topic, gist, mentions, reply_to, root, refs, seq, at, replies}
         "backlog": {},     # "<owner>|<work_id>" -> latest projected row
+        "asks": {},        # team ask id -> {asker, body, level, members, state, holder, lease_until, passes, answer}
         "retracted": sorted(e["body"]["target"] for e in entries if e["kind"] == "retract"),
     }
     live = active_entries(entries)
@@ -170,8 +178,46 @@ def fold(entries: list[dict]) -> dict:
                 state["backlog"].pop(k, None)
             else:
                 state["backlog"][k] = row
+        elif kind == "ask":
+            gone = bool(body.get("redacted")) or e["id"] in redacted
+            state["asks"][e["id"]] = {
+                "id": e["id"], "asker": e["author"], "body": "" if gone else body.get("body", ""),
+                "gist": "" if gone else _post_gist(body.get("body", "")), "level": body.get("level", "normal"),
+                "origin_event": body.get("origin_event"), "work_id": body.get("work_id"),
+                "members": list(body.get("members", [])), "seq": e["seq"], "at": e["at"], "state": "open",
+                "holder": None, "lease_until": None, "passes": [], "answer": None, "closed": None, "redacted": gone,
+            }
+        elif kind in ASK_STEP_KINDS:
+            _apply_ask_step(state["asks"].get(body.get("ask") or ""), kind, body, e, redacted)
     _finish(state)
     return state
+
+
+def _apply_ask_step(ask, kind: str, body: dict, e: dict, redacted: set) -> None:
+    """Team ask T1: claim -> claimed by the author until lease_until; pass -> open again (closed as nobody could
+    answer once every member has passed, v1); answer -> answered (final); close -> closed (final)."""
+    if ask is None or ask["state"] in ("answered", "closed"):
+        return
+    if kind == "ask_claim":
+        ask.update(state="claimed", holder=e["author"], lease_until=body.get("lease_until"))
+    elif kind == "ask_pass":
+        if ask["holder"] == e["author"]:
+            ask.update(state="open", holder=None, lease_until=None)
+        if body.get("release"):
+            return  # the engine gave a claim back because no session started: not a pass (v1)
+        ask["passes"].append({"by": e["author"], "reason": body.get("reason", ""), "at": e["at"]})
+        passed = {p["by"] for p in ask["passes"]}
+        if ask["members"] and set(ask["members"]) <= passed:
+            ask.update(state="closed", holder=None, lease_until=None,
+                       closed={"reason": NOBODY, "by": None, "at": e["at"], "entry": e["id"]})
+    elif kind == "ask_answer":
+        gone = bool(body.get("redacted")) or e["id"] in redacted
+        ask.update(state="answered", holder=e["author"], lease_until=None,
+                   answer={"by": e["author"], "body": "" if gone else body.get("body", ""), "at": e["at"],
+                           "entry": e["id"], "redacted": gone})
+    elif kind == "ask_close":
+        ask.update(state="closed", holder=None, lease_until=None,
+                   closed={"reason": body.get("reason", ""), "by": e["author"], "at": e["at"], "entry": e["id"]})
 
 
 def _post_gist(text: str) -> str:
