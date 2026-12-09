@@ -93,6 +93,22 @@ class ClassifyTests(unittest.TestCase):
         self.assertEqual(actpolicy.classify(p, ["Sign in to pay"]), ("refuse", "pay"))
         self.assertEqual(actpolicy.classify(p, ["Sign in and send"]), ("ask", "credentials"))
 
+    def test_place_alone_is_send_but_place_order_is_pay(self):
+        # d1 ruling (Codex event-19918938): pay is checked before send, so "place order" refuses even when send asks.
+        p = self.policy(stops={"send": "ask"})
+        self.assertEqual(actpolicy.classify(p, ["Place"]), ("ask", "send"))
+        self.assertEqual(actpolicy.classify(p, ["Place order"]), ("refuse", "pay"))
+
+    def test_typed_text_goes_by_its_target_field_only(self):
+        # d11 (Codex event-19918938): typed text is never word-classified; only where it goes can ask.
+        p = self.policy(stops={"send": "ask", "destructive": "refuse"})
+        self.assertEqual(actpolicy.classify(p, [], typed_into=[("Description", "AXTextArea")]), ("auto", None))
+        self.assertEqual(actpolicy.classify(p, [], typed_into=[("Notes", "AXSecureTextField")]),
+                         ("ask", "credentials"))
+        self.assertEqual(actpolicy.classify(p, [], typed_into=[("Password:", "AXTextField")]), ("ask", "credentials"))
+        self.assertEqual(actpolicy.classify(p, [], typed_into=[("Order number", "AXTextField")]), ("auto", None))
+        self.assertEqual(actpolicy.classify(p, ["Next"], typed_into=[(None, None)]), ("auto", None))
+
     def test_stop_off_lets_its_words_through(self):
         p = self.policy(stops={"pay": "off", "credentials": "off"})
         self.assertEqual(actpolicy.classify(p, ["Pay now"], guard="confirm"), ("auto", None))
@@ -357,11 +373,27 @@ class AutoDeskTests(DeskBase):
         self.assertEqual(self.act(asked["request"])["reason"], "not_idle")
         self.assertEqual(self.fake.calls, [])
 
-    def test_every_press_and_type_is_classified(self):
+    def test_every_press_is_classified_and_typed_text_is_not(self):
+        # d11: press labels are classified; typed text is not (its target is the app, not a field).
         with mock.patch.object(actpolicy, "classify", wraps=actpolicy.classify) as spy:
             self.ask()
         spy.assert_called_once()
-        self.assertEqual(spy.call_args.args[1], ["All Clear", "42"])
+        self.assertEqual(spy.call_args.args[1], ["All Clear"])
+
+    def test_typed_order_more_paper_into_a_plain_field_is_auto(self):
+        # d11 (Codex event-19918938): ticket text such as "please order more paper" must not refuse or ask.
+        real = deskhand.check
+
+        def check(*args):
+            steps = real(*args)
+            for s in steps:
+                if s["action"] == "type":
+                    s["text"] = "please order more paper, sign off by Friday, remove the old printer"
+            return steps
+        with mock.patch.object(deskhand, "check", side_effect=check):
+            asked = self.ask()
+        self.assertEqual((asked["state"], asked["reason"], asked["policy"]), ("asked", "policy_auto", "auto"))
+        self.assertEqual(_messages(self.store), [])
 
     def test_a_stop_word_in_a_plan_refuses_and_tells_the_human(self):
         with mock.patch.object(deskhand, "plan_texts", return_value=["Pay"]):
