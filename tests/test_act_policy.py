@@ -98,6 +98,9 @@ class ClassifyTests(unittest.TestCase):
         p = self.policy(stops={"send": "ask"})
         self.assertEqual(actpolicy.classify(p, ["Place"]), ("ask", "send"))
         self.assertEqual(actpolicy.classify(p, ["Place order"]), ("refuse", "pay"))
+        # One act pressing both labels: pay still wins over send (pins the check order, mutant m32).
+        self.assertEqual(actpolicy.classify(p, ["Place", "Place order"]), ("refuse", "pay"))
+        self.assertEqual(actpolicy.classify(p, ["Place order", "Place"]), ("refuse", "pay"))
 
     def test_typed_text_goes_by_its_target_field_only(self):
         # d11 (Codex event-19918938): typed text is never word-classified; only where it goes can ask.
