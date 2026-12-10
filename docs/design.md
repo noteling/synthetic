@@ -142,6 +142,15 @@ fairness guarantee yet.
   and schema as before. Engine code opens, lists and probes projects only through `capture.open_project`,
   `project_names` and `project_exists` (a test refuses `ProjectStore(` or `project_path(` elsewhere), so a
   later company mode can return a remote project there.
+  Storage P2: `PostgresProjectBackend` (`projectstore/postgres.py`, psycopg imported only there) keeps a tenant's
+  projects in the schema `projects` of the relay's database, with the relay's roles. `relay_owner` migrates and
+  does the operator actions (grant, revoke, redaction). `relay_app` may add entries, sources, keys and audit
+  rows but has no DELETE anywhere and no UPDATE on the log, so its login cannot rewrite history. Every table
+  has Row Level Security on `relay.tenant`, FORCEd so it binds the owner's operator actions too. A write locks
+  the project's row (`SELECT ... FOR UPDATE`), which also holds `head_seq`, `redact_gen` and the materialised
+  fold. The run fence reads `runs_live` (lease writing is P3); an unknown, ended or expired run refuses the
+  append, judged by the database's `now()`. Opening refuses unmigrated, newer or changed migrations. Nothing selects this backend yet (company
+  mode is P3); its tests need `SYNTHETICS_TEST_PG_BIN` and skip without it.
   `project_memory_get` includes a lesson's `applies_when`, `uncertainty` and stored evidence alongside its
   statement. A bounded result may omit evidence notes before dropping references: `evidence_truncated`
   flags either omission, and `evidence_count` retains the full stored count. An empty shortened list is
