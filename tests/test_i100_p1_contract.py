@@ -58,9 +58,9 @@ class P1ContractTests(unittest.TestCase):
         self.assertEqual(out.returncode, 0, out.stderr)
         version = json.loads(out.stdout)
         self.assertEqual(version["supported"], [1])
-        self.assertEqual(sorted(version["features"]), ["ack.routed_to", "hop", "identity", "image", "inbound.level",
-                                                     "inbound.provider", "reconcile.final", "reconcile.routed_to",
-                                                     "request_claim", "team_ask"])
+        self.assertEqual(sorted(version["features"]), ["ack.routed_to", "ask_leg_claim", "hop", "identity", "image",
+                                                     "inbound.level", "inbound.provider", "reconcile.final",
+                                                     "reconcile.routed_to", "request_claim", "team_ask"])
 
     def test_provider_is_stored_and_idempotent(self):
         refs = {"message_id": 41, "reply_to_message_id": 40, "chat_id": 777}
