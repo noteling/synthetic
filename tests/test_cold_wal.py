@@ -60,8 +60,10 @@ class ColdWalTests(unittest.TestCase):
         self.assertFalse(missing.exists())
 
     def test_sender_may_write_on_cold_project_db(self):
-        class FakeStore:  # project_path only needs projects_root(store)
+        home = self.dir
+        class FakeStore:  # project_path only needs projects_root(store); a home without company.json is single box
             pass
+        FakeStore.home = home
         db = self.dir / "memory.sqlite3"
         cold_wal(db, grants={"employee-w": "write", "employee-r": "read"})
         orig = capture.project_path

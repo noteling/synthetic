@@ -29,10 +29,12 @@ class FixtureTests(unittest.TestCase):
         # i17: store imports ledgerline. Backlog 40: capture imports sqlro. VIS P1: engine imports sharedstatus -> docket. RW-1: sharedstatus -> glance. Stage 2: sharedstatus -> click.
         # Defaults P1: store.run_begin imports profiles. #144: engine imports authmark. #164: engine -> contextbudget -> promptcontext; P3: contextbudget/store -> compaction.
         # #188: store imports ids. #181: click imports countersign. image-send S1: store imports imagefile. Team ask T1: engine/store import asks. Claim C1: store imports requestclaims.
+        # Storage P3a: capture imports remoteproject; engine imports runlease.
         for name in ("authmark.py", "capture.py", "projects.py", "projectlog.py", "roster.py", "rostertools.py", "board.py",
                      "sqlro.py", "sharedstatus.py", "docket.py", "glance.py", "click.py", "routines.py", "ledgerline.py",
                      "profiles.py", "contextbudget.py", "promptcontext.py", "compaction.py", "ids.py",
-                     "jobs.py", "jobrun.py", "countersign.py", "imagefile.py", "asks.py", "actpolicy.py", "requestclaims.py"):
+                     "jobs.py", "jobrun.py", "countersign.py", "imagefile.py", "asks.py", "actpolicy.py", "requestclaims.py",
+                     "remoteproject.py", "runlease.py"):
             (self.source / "synthetics" / name).write_text((ROOT / "synthetics" / name).read_text())
         # Storage P1: projects imports the projectstore package.
         (self.source / "synthetics" / "projectstore").mkdir()

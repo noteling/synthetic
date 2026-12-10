@@ -16,7 +16,8 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from .projects import QUOTE_MAX, ProjectStore, utf8_cut
+from . import remoteproject
+from .projects import QUOTE_MAX, ProjectError, ProjectStore, utf8_cut
 from .sqlro import connect_ro
 
 SCHEMA = """
@@ -60,12 +61,27 @@ def project_path(store, project: str) -> Path:
 # ---- storage P1 (P0 r0 3.1): the one opener -----------------------------------------------------------------
 # Every engine module opens, lists and probes projects through these three, never through project_path, so a later
 # company mode can return a remote project here without touching the callers.
+# Storage P3a: a home with company.json is in company mode: these three ask the company server and never touch
+# the local project files, even when the server is down or the file is unsafe (G1: no silent fallback).
+def _company(store):
+    if not remoteproject.is_company(store.home):
+        return None
+    return remoteproject.load_config(store.home)  # CompanyConfigError (company_config) if unsafe or malformed
+
+
 def project_exists(store, project: str) -> bool:
+    config = _company(store)
+    if config is not None:
+        return project in remoteproject.project_names(config)
     return project_path(store, project).exists()
 
 
 def project_names(store) -> list[str]:
-    """Every project on this host, sorted (the reserved company log is never one)."""
+    """Every project on this host, sorted (the reserved company log is never one). Company mode: the projects
+    this employee may read on the company server."""
+    config = _company(store)
+    if config is not None:
+        return sorted(n for n in remoteproject.project_names(config) if n not in RESERVED_PROJECTS)
     root = projects_root(store)
     if not root.exists():
         return []
@@ -73,9 +89,18 @@ def project_names(store) -> list[str]:
                   if d.name not in RESERVED_PROJECTS and (d / "memory.sqlite3").exists())
 
 
-def open_project(store, project: str, *, must_exist: bool = False) -> ProjectStore:
+def open_project(store, project: str, *, must_exist: bool = False):
     """Open project ``project``'s memory. ``must_exist``: refuse (LookupError unknown_project) rather than create
-    it; only an operator action (grant, import, bind) creates a project."""
+    it; only an operator action (grant, import, bind) creates a project. Company mode: a RemoteProject (projects
+    are made by the owner on the relay, so a missing one is LookupError unknown_project there too)."""
+    config = _company(store)
+    if config is not None:
+        if project in RESERVED_PROJECTS:
+            raise ValueError("%s is a reserved name, not a project." % project)
+        rp = remoteproject.RemoteProject(config, project, me=home_id(store))
+        if must_exist:
+            rp.meta()  # LookupError unknown_project, or project_unreachable: never a local file
+        return rp
     path = project_path(store, project)
     if must_exist and not path.exists():
         raise LookupError("unknown_project: no project %s" % project)
@@ -84,6 +109,8 @@ def open_project(store, project: str, *, must_exist: bool = False) -> ProjectSto
 
 def import_project(store, project: str, jsonl) -> None:
     """Operator import (owner only, checked by the CLI): load an exported log into a new, empty project."""
+    if _company(store) is not None:
+        raise ProjectError("operator_only", "company mode: the owner imports on the relay, not on a home")
     ProjectStore.import_jsonl(jsonl, project_path(store, project), project).close()
 
 
@@ -327,7 +354,12 @@ TAG_BY = ("feeder", "sender", "work")
 
 
 def sender_may_write(store, project: str, sender: str) -> bool:
-    """Read-only grant check against P's own grants (D7.2); never creates the project file."""
+    """Read-only grant check against P's own grants (D7.2); never creates the project file. Company mode: the
+    server answers (a reader may see another member's grant)."""
+    config = _company(store)
+    if config is not None:
+        meta = remoteproject.RemoteProject(config, project, me=home_id(store)).meta(sender)
+        return not meta.get("grants_enforced") or meta.get("grant_mode") == "write"
     path = project_path(store, project)
     conn = connect_ro(path)
     try:
@@ -660,9 +692,20 @@ def uncovered(store, employee: str, projects: list[str] | None = None, limit: in
 
 def uncovered_counts(store, employee: str) -> dict:
     """Snapshot line. ``project`` is the total over every readable project; ``by_project`` (present only when
-    some project has uncovered sources) splits it, so one project's backlog is not mistaken for another's."""
-    rep = uncovered(store, employee, limit=50, counts=True)
+    some project has uncovered sources) splits it, so one project's backlog is not mistaken for another's.
+    Storage P3a: in company mode a server that can't be reached never blocks the session snapshot (G1); the line
+    then counts private sources only and says ``project_unavailable`` with the error code."""
+    unavailable = None
+    try:
+        rep = uncovered(store, employee, limit=50, counts=True)
+    except (ProjectError, LookupError) as exc:
+        if not remoteproject.is_company(store.home):
+            raise
+        unavailable = getattr(exc, "code", "unknown_project")
+        rep = uncovered(store, employee, limit=50, counts=True, projects=[])
     out = {"project": rep["project_total"]}
+    if unavailable:
+        out["project_unavailable"] = unavailable
     if rep["project_counts"]:
         out["by_project"] = rep["project_counts"]
     out.update(private=len(rep["private"]), private_more=bool(rep["next_cursor"]))

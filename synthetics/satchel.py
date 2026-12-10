@@ -65,6 +65,8 @@ EXCLUDED_FILES = {
     "SEALED.json": "seal of a moved home", ".DS_Store": "Finder metadata",
     # #181 s3: a restored or moved employee never carries standing permissions until the owner re-issues them
     "countersign.json": "owner-written standing grants; the owner re-issues them on the new host",
+    # storage P3a: company mode is the operator's per-host setting and names a token file; never carried
+    "company.json": "company-mode config naming a token file; re-installed by the operator",
 }
 EXCLUDED_PATTERNS = ((re.compile(r"source_manifest_[0-9a-f]+\.json\Z"), "regenerated source manifest"),)
 EXCLUDED_DIRS = {
@@ -76,6 +78,8 @@ EXCLUDED_DIRS = {
     # and may be private, and a moved home must not resend them.
     "attachments": "outbound image snapshots; the sent bytes are with the recipient; an image still queued at move "
                    "fails visibly (load_path)",
+    # storage P3a: run ends not yet delivered to the company server; the server's lease ends them by itself
+    "company-pending": "undelivered company run ends; their leases expire on the server by themselves",
 }
 # #114: `handoff-codex --snapshot` exports of a saved chat kept in the home. They are the employee's own record (a
 # memory cites the snapshot path as its source), so each one is archived masked as JSON under transcripts/; any other
@@ -349,6 +353,27 @@ def _sha256_file(path):
 # ---------------------------------------------------------------------------------------------------------
 # Extract
 
+def _company_files(home):
+    """Storage P3a: the token file company.json names, when it sits at the home root. Fail-closed like
+    _telegram_files: an unreadable company.json refuses, since its token file could not be told apart."""
+    home = Path(home)
+    config = home / "company.json"
+    if not config.exists():
+        return {}
+    try:
+        data = json.loads(config.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise SatchelError("company_config", "cannot read %s to find its token_file: %s" % (config, error))
+    value = data.get("token_file") if isinstance(data, dict) else None
+    if not isinstance(value, str) or not value:
+        return {}
+    path = Path(value).expanduser()
+    path = path if path.is_absolute() else home / path
+    if path.parent.resolve() != home.resolve():
+        return {}
+    return {path.name: "company token (company.json token_file); re-installed by the operator"}
+
+
 def _telegram_files(home):
     """#114: {name: reason} for the Telegram adapter files at the home root that telegram.json names: its state_file
     (with the state's .guard marker, telegram.py) and lock_file. Relative paths are taken from the home, as for
@@ -384,7 +409,7 @@ def _telegram_files(home):
 def inventory(home):
     """(included config names, excluded {name: reason}); refuses an unknown file or directory at the home root."""
     included, excluded, unknown = [], {}, []
-    configured = _telegram_files(home)
+    configured = {**_telegram_files(home), **_company_files(home)}
     for entry in sorted(Path(home).iterdir(), key=lambda p: p.name):
         name = entry.name
         if entry.is_dir() and not entry.is_symlink():

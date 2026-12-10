@@ -1,0 +1,269 @@
+"""Project memory as a service (storage P3a, P0 r0 3.3/4): what the relay's /v1/project and /v1/runs routes run.
+
+Pure functions, no HTTP: the relay authenticates the token, takes the tenant and the employee from it (never from
+the request), and hands ``dispatch`` the method, the path, the query and the parsed JSON body. ``dispatch`` returns
+``(status, payload)``; an error payload is ``{"error": code, "message": text, ...detail}``. The engine's
+``RemoteProject`` (remoteproject.py) is the client of exactly these routes, so the contract lives in one place.
+
+Rules that live here and only here (p6): read and write grants (``ProjectStore`` checks them on Postgres rows), the
+author (always the token's employee; a request naming another is refused ``author_mismatch``), the run fence (a
+fenced append must name a run this employee holds in ``runs_live``, live and not ended; else ``run_inactive``), and
+no operator appends from a token (operator actions are the owner's CLI, ruling D3).
+
+Routes (every one needs a relay token; P is a project name):
+  GET  /v1/project                       {"projects": [readable names]}
+  GET  /v1/project/P?employee=E          {project, grants_enforced, employee, grant_mode, may_read}
+                                         + head_seq, last_at for a reader only (a non-reader asking
+                                         about itself learns its own grant, not the activity)
+  POST /v1/project/P/append              {batch, run?, key?, expected_seq?, fenced?, author?} -> append result
+  GET  /v1/project/P/state?as_of=        the fold
+  GET  /v1/project/P/entries?after=&limit=   {"entries": [...], "head_seq": n}
+  GET  /v1/project/P/get?ref=&history=&cursor=&part=&as_of=
+  GET  /v1/project/P/search?query=&kind=&status=&limit=&as_of=
+  GET  /v1/project/P/quote?id=&cursor=
+  POST /v1/runs/start {run, host}  /v1/runs/renew {run}  /v1/runs/end {run}
+A batch item on the wire is {kind, body} plus either "bytes" (text) or "bytes_b64" (binary source bytes).
+"""
+
+from __future__ import annotations
+
+import base64
+import binascii
+import re
+
+from .projects import ProjectError, ProjectStore
+from .projectstore import postgres as pg
+
+PROJECT_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
+ENTRIES_PAGE_MAX = 1000
+GET_KEYS = ("history", "cursor", "as_of")
+
+STATUS = {
+    "no_grant": 403, "author_mismatch": 403, "operator_only": 403,
+    "not_found": 404, "unknown_project": 404, "unknown_route": 404,
+    "run_inactive": 409, "run_conflict": 409, "stale_seq": 409, "key_conflict": 409,
+    "too_large": 413, "method_not_allowed": 405,
+}
+
+# P0 3.2 L8 (choice p4): no per-copy entry cache. The probe (30k-entry log, PG 18) gave warm 462 ms vs cold 508 ms
+# per append (0.91x, not under the 0.5x bar): the cost is ProjectStore's fold and validation, not the read.
+
+
+class _ServerProject(ProjectStore):
+    """ProjectStore on Postgres rows for one request: no local exports (the mirror is the engine's, P4)."""
+
+    def __init__(self, backend, project: str):
+        self.path = None
+        self.project = project
+        self.backend = backend
+        self.export_path = None
+        self.view_path = None
+
+    def export(self, rebuild: bool = False) -> int:
+        return 0
+
+    def write_view(self) -> bool:
+        return False
+
+
+class _Reply(Exception):
+    def __init__(self, status: int, code: str, message: str, **detail):
+        super().__init__(message)
+        self.status, self.code, self.message, self.detail = status, code, message, detail
+
+
+def _err(code: str, message: str, **detail):
+    return _Reply(STATUS.get(code, 400), code, message, **detail)
+
+
+def _int(query: dict, name: str, default=None, *, lo: int | None = 0):
+    raw = query.get(name)
+    if raw is None or raw == "":
+        return default
+    try:
+        v = int(raw)
+    except (TypeError, ValueError):
+        raise _err("bad_request", "%s must be an integer" % name)
+    if lo is not None and v < lo:
+        raise _err("bad_request", "%s must be >= %d" % (name, lo))
+    return v
+
+
+def _open(conninfo: str, tenant: str, project: str) -> _ServerProject:
+    if not PROJECT_NAME.fullmatch(project or "") or project == "company":
+        raise _err("not_found", "no project %s" % project)
+    be = pg.PostgresProjectBackend(conninfo, tenant, project)
+    if not be._one("SELECT 1 FROM projects WHERE tenant_id = %s AND name = %s", (tenant, project)):
+        be.close()
+        raise _err("unknown_project", "no project %s" % project)  # projects are made by the owner (D3)
+    return _ServerProject(be, project)
+
+
+def _readable(ps: _ServerProject, employee: str) -> None:
+    if not ps.may_read(employee):
+        raise _err("no_grant", "%s has no read grant on project %s" % (employee, ps.project), need="read")
+
+
+def _batch(raw) -> list[dict]:
+    if not isinstance(raw, list) or not raw:
+        raise _err("empty_batch" if raw == [] else "bad_request", "batch must be a non-empty list")
+    out = []
+    for item in raw:
+        if not isinstance(item, dict):
+            raise _err("bad_request", "every batch item is an object")
+        x = {"kind": item.get("kind"), "body": item.get("body", {})}
+        if "bytes_b64" in item:
+            try:
+                x["bytes"] = base64.b64decode(item["bytes_b64"], validate=True)
+            except (binascii.Error, TypeError, ValueError):
+                raise _err("bad_request", "bytes_b64 is not base64")
+        elif "bytes" in item:
+            x["bytes"] = item["bytes"]
+        out.append(x)
+    return out
+
+
+def _fence_guard(tenant: str, employee: str, run: str):
+    """Inside the append transaction, after ProjectStore's own fence check: the run must be this employee's."""
+    def guard(conn):
+        row = conn.execute("SELECT employee FROM runs_live WHERE tenant_id = %s AND run = %s",
+                           (tenant, run)).fetchone()
+        if row is None or row[0] != employee:
+            raise ProjectError("run_inactive",
+                               "This run is no longer active; stale work cannot modify project memory.", run=run)
+    return guard
+
+
+def _append(ps: _ServerProject, tenant: str, employee: str, body: dict) -> dict:
+    if body.get("author") not in (None, employee):
+        raise _err("author_mismatch", "the author is the token's employee (%s)" % employee)
+    if body.get("operator"):
+        raise _err("operator_only", "operator appends are the owner's CLI on the relay, never a token's")
+    run = body.get("run")
+    key = body.get("key")
+    expected = body.get("expected_seq")
+    for name, v in (("run", run), ("key", key)):
+        if v is not None and not isinstance(v, str):
+            raise _err("bad_request", "%s must be a string" % name)
+    if expected is not None and (not isinstance(expected, int) or isinstance(expected, bool)):
+        raise _err("bad_request", "expected_seq must be an integer")
+    fenced = bool(body.get("fenced"))
+    guard = _fence_guard(tenant, employee, run) if fenced and run else None
+    return ps.append(_batch(body.get("batch")), author=employee, run=run, key=key, expected_seq=expected,
+                     guard=guard, fence="runs_live" if fenced else None)
+
+
+def _project_route(conninfo, tenant, employee, method, project, action, query, body):
+    ps = _open(conninfo, tenant, project)
+    try:
+        if action == "":
+            if method != "GET":
+                raise _err("method_not_allowed", "GET only")
+            who = query.get("employee") or employee
+            if who != employee:
+                _readable(ps, employee)  # another member's grant is visible to a reader only
+            out = {"project": project, "grants_enforced": ps.grants_enforced(), "employee": who,
+                   "grant_mode": ps.grant_mode(who), "may_read": ps.may_read(who)}
+            if ps.may_read(employee):  # the project's activity is a read: the same check as every other route
+                out.update(head_seq=ps.head_seq(), last_at=ps.last_at())
+            return out
+        if action == "append":
+            if method != "POST":
+                raise _err("method_not_allowed", "POST only")
+            return _append(ps, tenant, employee, body if isinstance(body, dict) else {})
+        if method != "GET":
+            raise _err("method_not_allowed", "GET only")
+        _readable(ps, employee)
+        if action == "state":
+            return ps.state(_int(query, "as_of"))
+        if action == "entries":
+            after = _int(query, "after", 0)
+            limit = min(_int(query, "limit", ENTRIES_PAGE_MAX, lo=1), ENTRIES_PAGE_MAX)
+            return {"entries": ps.backend.entries_after(after, limit), "head_seq": ps.head_seq()}
+        if action == "get":
+            ref = query.get("ref")
+            if not ref:
+                raise _err("bad_request", "ref is required")
+            kw = {k: _int(query, k) for k in GET_KEYS if query.get(k) not in (None, "")}
+            if query.get("part"):
+                kw["part"] = query["part"]
+            return ps.get(ref, **kw)
+        if action == "search":
+            kw = {k: query[k] for k in ("kind", "status") if query.get(k)}
+            for k in ("limit", "as_of"):
+                if query.get(k) not in (None, ""):
+                    kw[k] = _int(query, k)
+            return ps.search(query.get("query") or "", **kw)
+        if action == "quote":
+            if not query.get("id"):
+                raise _err("bad_request", "id is required")
+            return ps.quote_chunk(query["id"], _int(query, "cursor", 0))
+        raise _err("unknown_route", "no route %s" % action)
+    finally:
+        ps.close()
+
+
+def _runs_route(conninfo, tenant, employee, method, action, body):
+    if method != "POST":
+        raise _err("method_not_allowed", "POST only")
+    body = body if isinstance(body, dict) else {}
+    run = body.get("run")
+    if not isinstance(run, str) or not run:
+        raise _err("bad_request", "run is required")
+    with pg.PostgresRunRegister(conninfo, tenant) as reg:
+        if action == "start":
+            return reg.start(employee, run, str(body.get("host") or "")[:200])
+        if action == "renew":
+            return reg.renew(employee, run)
+        if action == "end":
+            return reg.end(employee, run)
+    raise _err("unknown_route", "no route runs/%s" % action)
+
+
+def _list(conninfo, tenant, employee) -> dict:
+    with pg.PostgresRunRegister(conninfo, tenant) as reg:
+        names = [r[0] for r in reg._q("SELECT name FROM projects WHERE tenant_id = %s ORDER BY name", (tenant,))]
+    out = []
+    for name in names:
+        if name == "company":
+            continue
+        ps = _open(conninfo, tenant, name)
+        try:
+            if ps.may_read(employee):
+                out.append(name)
+        finally:
+            ps.close()
+    return {"projects": out}
+
+
+def dispatch(conninfo: str, tenant: str, employee: str, method: str, path: str, query: dict | None = None,
+             body=None) -> tuple[int, dict]:
+    """Serve one request for ``employee`` of ``tenant`` (both from the token). Never raises for a caller's
+    mistake: every refusal is a (status, {"error": ...}) pair. A database that is down raises (the relay's 5xx)."""
+    query = query or {}
+    if not tenant or not employee:
+        return 401, {"error": "unauthorized", "message": "no tenant or employee"}
+    parts = path.strip("/").split("/")
+    try:
+        if parts[:2] == ["v1", "project"]:
+            if len(parts) == 2:
+                if method != "GET":
+                    raise _err("method_not_allowed", "GET only")
+                return 200, _list(conninfo, tenant, employee)
+            if len(parts) in (3, 4):
+                return 200, _project_route(conninfo, tenant, employee, method, parts[2],
+                                           parts[3] if len(parts) == 4 else "", query, body)
+        if parts[:2] == ["v1", "runs"] and len(parts) == 3:
+            return 200, _runs_route(conninfo, tenant, employee, method, parts[2], body)
+        raise _err("unknown_route", "no route %s" % path)
+    except _Reply as r:
+        return r.status, {"error": r.code, "message": r.message, **r.detail}
+    except pg.RunError as e:
+        return STATUS.get(e.code, 400), {"error": e.code, "message": e.message}
+    except ProjectError as e:
+        text = str(e)
+        if text.startswith(e.code + ": "):
+            text = text[len(e.code) + 2:]
+        return STATUS.get(e.code, 400), {"error": e.code, "message": text, **e.detail}
+    except LookupError as e:
+        return 404, {"error": "unknown_project", "message": str(e)}

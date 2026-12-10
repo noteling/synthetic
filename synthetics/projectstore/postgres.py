@@ -398,3 +398,124 @@ class PostgresProjectBackend(ProjectBackend):
         """Names of this tenant's projects."""
         return [r[0] for r in self._q("SELECT name FROM projects WHERE tenant_id = %s ORDER BY name",
                                       (self.tenant,))]
+
+    # ---- storage P3: the /v1/project/P/entries route pages the log ---------------------------------------
+    def entries_after(self, after: int, limit: int | None = None) -> list[dict]:
+        sql = ("SELECT seq, id, batch, kind, author, run, at, body FROM entries "
+               "WHERE tenant_id = %s AND project = %s AND seq > %s ORDER BY seq")
+        args: tuple = (self.tenant, self.project, after)
+        if limit is not None:
+            sql += " LIMIT %s"
+            args += (limit,)
+        return [{"seq": r[0], "id": r[1], "batch": r[2], "kind": r[3], "author": r[4], "run": r[5],
+                 "at": r[6], "body": json.loads(r[7])} for r in self._q(sql, args)]
+
+
+# ---- storage P3: the run register (P0 4) ------------------------------------------------------------------
+LEASE_SECONDS = 120  # ruling D2: a short lease the engine renews every 40 s
+
+
+class RunError(Exception):
+    def __init__(self, code: str, message: str):
+        super().__init__("%s: %s" % (code, message))
+        self.code = code
+        self.message = message
+
+
+class PostgresRunRegister:
+    """runs_live of one tenant, for the relay's /v1/runs routes. Times come only from the database's now() (p5):
+    a caller's clock never extends a lease. A run belongs to the employee that started it; start and renew of a run
+    another employee holds are refused (run_conflict); end is idempotent."""
+
+    _applied = PostgresProjectBackend._applied
+    _check = staticmethod(PostgresProjectBackend._check)
+
+    def __init__(self, conninfo: str, tenant: str):
+        _require_driver()
+        if not tenant:
+            raise ValueError("tenant is required")
+        self.tenant = tenant
+        self.conn = None
+        try:
+            self.conn = psycopg.connect(conninfo, autocommit=True)
+            self.conn.execute("SELECT set_config('search_path', 'projects, pg_temp', false)")
+            applied = self._applied()
+            self._check(applied)
+            if [v for v, _n, _s in MIGRATIONS if v not in applied]:
+                raise SchemaError("project schema is not migrated; the owner runs migrate")
+        except BaseException:
+            self.close()
+            raise
+
+    def __repr__(self):
+        return "<PostgresRunRegister %s>" % self.tenant
+
+    def close(self) -> None:
+        if self.conn is not None:
+            self.conn.close()
+            self.conn = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+    def _q(self, sql: str, args: tuple = ()):
+        with self.conn.transaction():
+            self.conn.execute("SELECT set_config('relay.tenant', %s, true)", (self.tenant,))
+            cur = self.conn.execute(sql, args)
+            return cur.fetchall() if cur.description else []
+
+    def _owner(self, run: str):
+        rows = self._q("SELECT employee, ended_at IS NOT NULL FROM runs_live WHERE tenant_id = %s AND run = %s",
+                       (self.tenant, run))
+        return rows[0] if rows else None
+
+    def _refuse(self, employee: str, run: str) -> None:
+        row = self._owner(run)
+        if row is not None and row[0] != employee:
+            raise RunError("run_conflict", "run %s belongs to another employee" % run)
+        if row is not None and row[1]:
+            raise RunError("run_inactive", "run %s has ended" % run)
+        raise RunError("run_inactive", "run %s is not running (its lease expired or it never started)" % run)
+
+    def start(self, employee: str, run: str, host: str) -> dict:
+        if not employee or not run:
+            raise ValueError("employee and run are required")
+        rows = self._q(
+            "INSERT INTO runs_live (tenant_id, employee, run, host, started_at, lease_until) "
+            "VALUES (%s, %s, %s, %s, now(), now() + make_interval(secs => %s)) "
+            "ON CONFLICT (tenant_id, run) DO UPDATE SET lease_until = EXCLUDED.lease_until, host = EXCLUDED.host "
+            "WHERE runs_live.employee = EXCLUDED.employee AND runs_live.ended_at IS NULL "
+            "RETURNING lease_until", (self.tenant, employee, run, host or "", LEASE_SECONDS))
+        if not rows:
+            self._refuse(employee, run)
+        return {"run": run, "lease_until": rows[0][0].isoformat(), "lease_seconds": LEASE_SECONDS}
+
+    def renew(self, employee: str, run: str) -> dict:
+        rows = self._q(
+            "UPDATE runs_live SET lease_until = now() + make_interval(secs => %s) WHERE tenant_id = %s AND run = %s "
+            "AND employee = %s AND ended_at IS NULL AND lease_until > now() RETURNING lease_until",
+            (LEASE_SECONDS, self.tenant, run, employee))
+        if not rows:
+            self._refuse(employee, run)
+        return {"run": run, "lease_until": rows[0][0].isoformat(), "lease_seconds": LEASE_SECONDS}
+
+    def end(self, employee: str, run: str) -> dict:
+        rows = self._q("UPDATE runs_live SET ended_at = now() WHERE tenant_id = %s AND run = %s AND employee = %s "
+                       "AND ended_at IS NULL RETURNING 1", (self.tenant, run, employee))
+        if rows:
+            return {"run": run, "ended": True}
+        row = self._owner(run)
+        if row is not None and row[0] != employee:
+            raise RunError("run_conflict", "run %s belongs to another employee" % run)
+        # already ended, or never started (a start that never landed): nothing to do, and a retry is a no-op
+        return {"run": run, "ended": row is not None, "known": row is not None}
+
+    def status(self, employee: str, run: str) -> str | None:
+        rows = self._q("SELECT employee, ended_at IS NOT NULL, lease_until > now() FROM runs_live "
+                       "WHERE tenant_id = %s AND run = %s", (self.tenant, run))
+        if not rows or rows[0][0] != employee:
+            return None
+        return "ended" if rows[0][1] else ("running" if rows[0][2] else "expired")

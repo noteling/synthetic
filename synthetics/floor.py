@@ -22,6 +22,7 @@ import sys
 import threading
 import time
 
+from . import runlease
 from .store import SESSION_ENV, ChannelError, Store, read_credential_file
 
 VERSION = 1
@@ -333,6 +334,7 @@ def _meeting(home, channel, credential, meeting, hold, goal, text_mode, started_
     watcher = threading.Thread(target=watch, name="floor-sheet-watch", daemon=True)
     lines = queue.Queue()
     reader = threading.Thread(target=_stdin_lines, args=(stdin, lines), name="floor-stdin", daemon=True)
+    lease = runlease.begin(home, run["id"])  # storage P3a: company mode only; ended in the finally below
     try:
         try:
             session.start()
@@ -380,6 +382,7 @@ def _meeting(home, channel, credential, meeting, hold, goal, text_mode, started_
             cost = session.stop()
         except Exception:  # noqa: BLE001 - the meeting still closes and the hold is still released
             cost = None
+        lease.end()
         stop.set()
         if renewer.is_alive():
             renewer.join(timeout=5)
