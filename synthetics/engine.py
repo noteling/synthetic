@@ -13,6 +13,7 @@ from . import asks
 from . import board
 from . import capture
 from . import click
+from . import runlease
 from . import sharedstatus
 from .store import SEALED_FILE, Store, WorkerHeld
 
@@ -781,10 +782,14 @@ class Engine:
 
         watcher = threading.Thread(target=watch, name="floor-yield-watch", daemon=True)
         watcher.start()
+        # Storage P3a: in company mode the run holds a lease on the company server while the brain runs (start,
+        # renew every 40 s, end in this finally); a single box starts nothing. Never fails the session (G1).
+        lease = runlease.begin(self.home, run_id)
         before = self._clock_reading()
         try:
             return self.brain.run(context)
         finally:
+            lease.end()
             if measured is not None:
                 measured.update(_host_sleep(before, self._clock_reading()))
             done.set()

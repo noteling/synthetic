@@ -151,6 +151,21 @@ fairness guarantee yet.
   fold. The run fence reads `runs_live` (lease writing is P3); an unknown, ended or expired run refuses the
   append, judged by the database's `now()`. Opening refuses unmigrated, newer or changed migrations. Nothing selects this backend yet (company
   mode is P3); its tests need `SYNTHETICS_TEST_PG_BIN` and skip without it.
+  Storage P3a: a home with `company.json` (0600: `server`, `tenant`, `token_file`, the token file 0600 too) is in
+  company mode. `capture.open_project`, `project_names` and `project_exists` then ask the relay
+  (`remoteproject.RemoteProject`, one HTTPS call per method, http only to localhost, urllib's certificate
+  checks); nothing falls back to local project files, even when the server is down or the file is unsafe
+  (`project_unreachable`, `company_config`). The server side is `projectservice.dispatch`, which the relay's
+  `/v1/project` and `/v1/runs` routes call with the tenant and employee from the token: the author is always
+  the token's employee (`author_mismatch`), operator appends are refused (`operator_only`), grants are checked
+  there only, and a fenced append needs the caller's own live run in `runs_live`. `runlease` registers the
+  session run before the brain runs (engine and floor), renews it every 40 s (lease 120 s on the database clock)
+  and ends it in the same finally; an end that can't be delivered is kept as `company-pending/end-<run>.json`
+  and retried at the next session start. None of this ever fails a session; without `company.json` no lease
+  thread starts and nothing touches the network. No server entry cache: on a 30k-entry log an append costs
+  ~0.5 s, almost all of it the fold and validation, so caching the read saved under 10%. In company mode the snapshot's project lines degrade (`project_unavailable`)
+  rather than block, and operator actions (grant, redaction, export, import, capture and bindings, which append
+  as operator) are the owner's on the relay until P4.
   `project_memory_get` includes a lesson's `applies_when`, `uncertainty` and stored evidence alongside its
   statement. A bounded result may omit evidence notes before dropping references: `evidence_truncated`
   flags either omission, and `evidence_count` retains the full stored count. An empty shortened list is
