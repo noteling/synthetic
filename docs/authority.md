@@ -472,6 +472,9 @@ writes `authority.retire` in the retired home, both before the effect.
 ```sh
 synthetics --home H authority delegate --grantee G --action A [--action …] --scope JSON \
     --source EVENT --excerpt TEXT [--context-ref EVENT] [--note N] --by LABEL [--key K] [--dry-run]   # root, owner
+synthetics --home H authority delegate --grantee G --action A --scope JSON --source EVENT --excerpt TEXT \
+    --export FILE                                          # storage P4b1, owner: verify here, write the root
+                                                           # with verified_on to FILE (0600), append nothing
 synthetics --home H authority delegate --parent ROOT --grantee G --action A --scope JSON           # child, session
 synthetics --home H authority retract ID --reason R
 synthetics --home H authority show [--grantee G]
@@ -484,3 +487,26 @@ synthetics --home H authority preset super --yes           # D2c-1, owner: norma
 synthetics --home H authority preset revoke                # D2c-1, owner: = `setup --revoke-preset`
 synthetics --home H authority preset show                  # read-only: presets, children, last 50 uses
 ```
+
+## Company mode (storage P4b1)
+
+In company mode (a home with `company.json`) the company log is on the company server, not in
+`<root>/company/memory.sqlite3`. What changes for authority:
+
+- `require` decides from the host's mirror of the server's log. Every audit row it writes carries
+  `company_mirror` {synced_at, stale}, and a refusal's text says "company roster read from the host mirror, synced
+  <at>" (", stale" when it was never synced or not for 120 s). The write-time checks (P4b2) are the authority.
+- A root delegation is verified on the host that holds its human events: `authority delegate ... --export FILE`
+  runs the usual source checks (authenticated message, human role in that home's humans.json, exact excerpt) and
+  writes the root with `verified_on: <host>:<home>`. The owner appends FILE on the relay with
+  `company append-root`. `verified_on` is the owner's assertion: the server records it and does not re-verify it.
+- The owner's other writes (people, policies, retracts, grants) are the relay CLI's; from a host they are refused
+  (`operator_only`). A session's own writes (children under a root it holds, its policies, profile_put) go to the
+  server, fenced on its run.
+- A session's `worker.defaults` policy is refused (`operator_only`): a server can't see a host's installed workers.
+- The owner_setup preset is refused (`company_unsupported`), and a preset root in the log is inert: a company has
+  no single owner host.
+- Hire, retire and warrants that write the company log (`company grant`) are refused (`company_unsupported`) until
+  storage P4b2.
+- A host whose own `company/memory.sqlite3` still holds entries is refused company mode (`company_unmigrated`)
+  until `projects push` (storage P4d) can move them.

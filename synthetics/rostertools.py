@@ -98,9 +98,7 @@ def profile_put(store, arguments):
     auth = _source_auth(store, source)
     certainty = arguments.get("certainty", "stated")
     fields = {k: arguments[k] for k in ("name", "kind", "role", "description") if k in arguments}
-    path = roster.company_path(roster.root_of_home(store.home))
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with roster.CompanyStore(path) as cs:
+    with roster.open_company(store.home) as cs:  # P4b1: the company server in company mode
         state = cs.state()
         batch = []
         if fields or arguments["id"] not in state["people"]:

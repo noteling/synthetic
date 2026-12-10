@@ -38,9 +38,8 @@ def _source_auth(store, source):
 
 
 def _company(store):
-    path = roster.company_path(roster.root_of_home(store.home))
-    path.parent.mkdir(parents=True, exist_ok=True)
-    return roster.CompanyStore(path)
+    """Local company log, or the company server in company mode (storage P4b1: roster.open_company)."""
+    return roster.open_company(store.home)
 
 
 def company_command(store, args):
@@ -49,6 +48,11 @@ def company_command(store, args):
     if cmd in ("import", "redact"):
         authority.owner_only("company " + cmd)
     a = authority.actor() if cmd not in ("grants", "state", "export") else None
+    from . import remoteproject
+    if remoteproject.is_company(store.home) and (cmd == "import" or (a is not None and a["owner"])):
+        # P4b1: owner writes to the company log are the relay CLI's (`company append`), never a host's
+        raise ProjectError("operator_only", "in company mode the owner writes the company log with the relay CLI "
+                           "(`company append`), not with `roster company %s` on a host" % cmd)
     # D8a: grants|state|export are read-only and have no --by.
     by = getattr(args, "by", None) if a is None else authority.check_by(a, getattr(args, "by", None),
                                                        roster.company_state_for_home(store.home))

@@ -121,6 +121,8 @@ def company_fold(entries: list[dict]) -> dict:
                 "parent": body.get("parent"), "sources": copy.deepcopy(body.get("sources") or []),
                 "context_refs": list(body.get("context_refs") or []),
                 "note": body.get("note")}
+            if body.get("verified_on") is not None:  # P4b1 (H1): where the owner verified a root's sources
+                state["delegations"][e["id"]]["verified_on"] = body["verified_on"]
         elif kind == "policy":
             state["policies"][body["name"]] = dict(copy.deepcopy(body), id=e["id"], seq=e["seq"], by=e["author"],
                                                    at=e["at"], run=e.get("run"))
@@ -219,9 +221,13 @@ class CompanyStore(ProjectStore):
 
     _fold = staticmethod(company_fold)
     _fold_code = FOLD_CODE
+    # Storage P4b1: True for the company server's copy (projectservice._ServerCompany), whose validation can't read
+    # a host: H1 an owner root carries verified_on (the owner's assertion, not re-verified), H2 a session's
+    # worker.defaults policy is refused, H3 a preset root is refused (a company has no single owner host).
+    company_mode = False
 
-    def __init__(self, path: str | os.PathLike, project: str = COMPANY):
-        super().__init__(path, COMPANY)
+    def __init__(self, path: str | os.PathLike, project: str = COMPANY, backend=None):
+        super().__init__(path, COMPANY, backend=backend)
 
     @classmethod
     def at_root(cls, root: str | os.PathLike) -> "CompanyStore":
@@ -259,9 +265,13 @@ class CompanyStore(ProjectStore):
             eid = raw.get("id") or "co-" + uuid.uuid4().hex
             state = company_fold(sim)
             if kind == "delegation":
-                self._validate_delegation(state, body, where, author=author, operator=operator)
+                self._validate_delegation(state, body, where, author=author, operator=operator,
+                                          company_mode=self.company_mode)
             elif kind == "policy":
                 self._validate_policy(state, body, where, author=author, operator=operator)
+                if not operator and body.get("name") == "worker.defaults" and self.company_mode:
+                    raise ProjectError("operator_only", f"{where}: in company mode worker.defaults is the owner's "
+                                       "(relay CLI): a company server can't see a host's installed workers")
                 if not operator and body.get("name") == "worker.defaults":
                     from . import authority  # D15: bounded by owner-installed workers' published lists
                     try:
@@ -391,7 +401,7 @@ class CompanyStore(ProjectStore):
                                    f"write policy {name}")
 
     @staticmethod
-    def _validate_delegation(state, body, where, *, author, operator):
+    def _validate_delegation(state, body, where, *, author, operator, company_mode=False):
         from . import authority
         try:
             scope = authority.parse_scope(body.get("actions"), body.get("scope"),
@@ -410,6 +420,16 @@ class CompanyStore(ProjectStore):
                 raise ProjectError("root_requires_owner", f"{where}: a root delegation (citing human words) is "
                                    "written by the owner only; sessions record children under a root they hold")
             srcs = body.get("sources")
+            if company_mode and isinstance(srcs, list) and any(
+                    isinstance(s, dict) and s.get("kind") == "owner_setup" for s in srcs):
+                raise ProjectError("company_unsupported", f"{where}: the owner_setup preset is for a single-owner "
+                                   "host; a company has no single owner host")
+            if company_mode:
+                von = body.get("verified_on")
+                if not isinstance(von, str) or not von.strip() or len(von) > 1000:
+                    raise ProjectError("unverified_root", f"{where}: a root on the company server carries "
+                                       "verified_on, from `synthetics authority delegate ... --export` on the host "
+                                       "holding its sources")
             if isinstance(srcs, list) and any(not isinstance(s, dict) or "kind" in s for s in srcs):
                 # D2c-1 (C7, B2): a source with a kind is an owner_setup preset source, never mixed with events.
                 try:
@@ -587,12 +607,37 @@ def validate_private(kind: str, body: dict, *, current: dict, company: dict) -> 
 
 
 def company_state_for_home(home: str | os.PathLike) -> dict:
-    """The company fold visible from a home, without creating the company log when it doesn't exist."""
+    """The company fold visible from a home, without creating the company log when it doesn't exist.
+
+    Storage P4b1 (ruling b2): a home in company mode reads the host's mirror of the server's company log, with
+    ``mirror`` = {synced_at, head_seq, stale}, and never the local file. Its company.json is loaded first, so an
+    unsafe config or a host whose own company log still has entries (b7: company_unmigrated) refuses rather than
+    reading an empty roster."""
+    from . import remoteproject
+    if remoteproject.is_company(home):
+        remoteproject.load_config(home)
+        from . import projectmirror
+        return projectmirror.company_state(home)
     path = company_path(root_of_home(home))
     if not path.exists():
         return company_fold([])
     with CompanyStore(path) as cs:
         return cs.state()
+
+
+def open_company(home: str | os.PathLike):
+    """The one opener for writes to the company log (storage P4b1): the local CompanyStore on a single box, a
+    RemoteCompany (/v1/company on the company server) in company mode. Reads of the fold go through
+    company_state_for_home (the mirror in company mode)."""
+    from . import remoteproject
+    config = remoteproject.load_config(home)
+    if config is not None:
+        from . import authority
+        me = authority.home_identity(home) or Path(home).name
+        return remoteproject.RemoteCompany(config, me=me)
+    path = company_path(root_of_home(home))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return CompanyStore(path)
 
 
 # --- Rendering (step 3) -----------------------------------------------------------------------------------
