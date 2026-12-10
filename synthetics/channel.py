@@ -20,7 +20,7 @@ from .store import EMPLOYEE_ID, SESSION_ENV, ChannelError, Store, read_credentia
 VERSION = 1
 SUPPORTED = (1,)
 INBOUND_FIELDS = ("external_id", "occurred_at", "sender", "body", "source", "thread", "reply_to", "in_reply_to",
-                  "question_id", "recipient_work_id", "project", "kind", "routed", "provider", "level")
+                  "question_id", "recipient_work_id", "project", "kind", "routed", "provider", "level", "team_ask")
 # v1 additive features (#100 P1). An adapter sends `provider` or calls `identity` only when `channel version` lists
 # the feature, so it keeps working unchanged against an older Synthetics.
 # Relay R3 (synthetics-relay P0-r3.1 G1/G2/G4): `level` on inbound lines, `channel hop`, `routed_to` on a delivered
@@ -28,8 +28,10 @@ INBOUND_FIELDS = ("external_id", "occurred_at", "sender", "body", "source", "thr
 # #188: `--routed-to` on `channel reconcile`, so an alias question reconciled delivered is routed too.
 # S5 (synthetics-relay #12): `--final` on `channel reconcile failed`: never resent, one delivery_failed notice.
 # image-send S1: `kind: image` rows carry `image` {sha256, size, type, width, height, name, path} in the pending view.
+# Team ask T2 (Codex t1 R-a, 12-10): `asks-out`, `ask-leg`, `ask-in` for the asker's relay client; `team_ask` on an
+# inbound line, `team_pass` rows in the pending view and `leg-handled` for a member's.
 FEATURES = ("inbound.provider", "identity", "inbound.level", "hop", "ack.routed_to", "reconcile.routed_to", "image",
-            "reconcile.final")
+            "reconcile.final", "team_ask")
 LEVELS = ("urgent", "normal", "background")
 PROVIDER_MAX_BYTES = 256
 PROVIDER_MAX_KEYS = 8
@@ -110,6 +112,25 @@ def _provider(item):
     return value
 
 
+def _team_leg(item):
+    """Team ask T2 (feature team_ask): {project, ask, asker} when this line is a leg of a remote team ask. The asker
+    is the sender (the relay envelope's from); the home then offers team_pass with event=<this event>."""
+    value = item.get("team_ask")
+    if value is None:
+        return None
+    if not isinstance(value, dict) or set(value) != {"project", "ask", "asker"}:
+        raise ChannelError("bad_line", "team_ask must be {project, ask, asker}")
+    for key, text in value.items():
+        if not isinstance(text, str) or not text.strip() or len(text) > PROVIDER_TEXT_MAX * 2:
+            raise ChannelError("bad_line", "team_ask.%s must be nonempty text of at most %d characters"
+                               % (key, PROVIDER_TEXT_MAX * 2))
+    if value["asker"] != item.get("sender"):
+        raise ChannelError("bad_line", "team_ask.asker must be the sender")
+    if item.get("question_id"):
+        raise ChannelError("bad_line", "a team ask leg is not an answer (no question_id)")
+    return dict(value)
+
+
 def _inbound_one(store, channel, credential, item):
     for field in ("external_id", "sender", "body", "source"):
         if not isinstance(item.get(field), str) or not item[field].strip():
@@ -117,6 +138,7 @@ def _inbound_one(store, channel, credential, item):
     for field in ("occurred_at", "thread", "reply_to", "in_reply_to", "question_id", "recipient_work_id", "project"):
         _opt_text(item, field)
     provider = _provider(item)
+    team_leg = _team_leg(item)
     level = item.get("level")
     if level is not None and level not in LEVELS:
         # Relay R3 G1: the sender's level (#170). Unknown values are refused, never read as normal.
@@ -158,7 +180,7 @@ def _inbound_one(store, channel, credential, item):
                            source=item["source"], external_id=item["external_id"],
                            occurred_at=item.get("occurred_at"), in_reply_to=in_reply_to, credential=credential,
                            recipient_work_id=item.get("recipient_work_id"), project=item.get("project"),
-                           route=route, provider=provider, level=level)
+                           route=route, provider=provider, level=level, team_leg=team_leg)
     except ChannelError:
         raise
     except ValueError as exc:
@@ -219,6 +241,23 @@ def _hop_one(store, channel, item):
     return dict(v=VERSION, question_id=item["question_id"], result=result, error=None)
 
 
+def _ask_one(store, item, fn):
+    """Team ask T2: one ask-leg / ask-in line. A ledger refusal is invalid_state with the ledger's reason."""
+    from .projects import ProjectError
+    try:
+        result = fn(store, item)
+    except ProjectError as exc:
+        if exc.code == "unknown_ask":
+            raise ChannelError("unknown_message", str(exc))
+        raise ChannelError("invalid_state", str(exc), reason=exc.code)
+    except LookupError as exc:
+        raise ChannelError("unknown_message", str(exc))
+    except ValueError as exc:
+        raise ChannelError("bad_line", str(exc))
+    return dict(v=VERSION, project=item.get("project"), ask=item.get("ask"), member=item.get("member"),
+                result=result, error=None)
+
+
 def run(args, home, stdin=None, stdout=None):
     """Execute one `channel` contract command. Returns the exit status."""
     stdin, stdout = stdin or sys.stdin, stdout or sys.stdout
@@ -266,6 +305,20 @@ def run(args, home, stdin=None, stdout=None):
                             error = _err(exc.code, exc)
                     _emit(stdout, dict(v=VERSION, question_id=question_id, result="rejected", error=error))
                 return 0
+            if command in ("ask-leg", "ask-in"):
+                from . import asks
+                fn = asks.leg_record if command == "ask-leg" else asks.leg_in
+                for item, error in _lines(stdin):
+                    item_ = item if isinstance(item, dict) else {}
+                    if error is None:
+                        try:
+                            _emit(stdout, _ask_one(store, item, fn))
+                            continue
+                        except ChannelError as exc:
+                            error = _err(exc.code, exc)
+                    _emit(stdout, dict(v=VERSION, project=item_.get("project"), ask=item_.get("ask"),
+                                       member=item_.get("member"), result="rejected", error=error))
+                return 0
             if command == "ack":
                 for item, error in _lines(stdin):
                     message_id = item.get("message_id") if isinstance(item, dict) else None
@@ -298,6 +351,21 @@ def run(args, home, stdin=None, stdout=None):
                     _emit(stdout, store.channel_event_reply(credential, args.event, args.index, args.offset, args.cursor))
                 elif command == "question":
                     _emit(stdout, store.channel_question(credential, args.id))
+                elif command == "asks-out":
+                    from . import asks
+                    members = args.member or []
+                    if not members or not all(EMPLOYEE_ID.fullmatch(m or "") for m in members):
+                        # condition b: the client names the members it routes; never every member
+                        raise ChannelError("bad_line", "--member EMPLOYEE_ID is required (each member the client "
+                                           "routes); asks-out never lists every member")
+                    for line in asks.legs_out(store, members):
+                        _emit(stdout, dict(v=VERSION, **line))
+                elif command == "leg-handled":
+                    for field in ("source", "external_id"):
+                        if not isinstance(getattr(args, field), str) or not getattr(args, field).strip():
+                            raise ChannelError("bad_line", "--%s is required" % field.replace("_", "-"))
+                    event_id, result = store.team_leg_handled(credential, args.source, args.external_id)
+                    _emit(stdout, dict(v=VERSION, event_id=event_id, result=result, error=None))
                 elif command == "identity":
                     # #100 P1 (Codex F11): the employee this home belongs to, from the home's own identity row,
                     # so an adapter can pin a configured home to its employee_id. Keyed, read-only.
@@ -362,6 +430,15 @@ def add_parsers(channel_sub):
                            help="failed only: never deliverable (relay expired/rejected); ends final failed, no "
                            "resend, and the sending employee gets one notice (feature reconcile.final)")
     keyed("uncertain", "this channel's uncertain messages")
+    out = keyed("asks-out", "team ask T2: legs to send to the remote members this client routes (--member, "
+                "repeatable), and legs to stand down once their ask ended (keeps the --member list; feature team_ask)")
+    out.add_argument("--member", action="append", help="employee ID this client routes to another host")
+    keyed("ask-leg", "stdin JSONL {project, ask, member, envelope_id} legs sent (or handled: true) -> ask_leg")
+    keyed("ask-in", "stdin JSONL {project, ask, member, kind answer|pass|failed, body|reason} replies on a leg")
+    handled = keyed("leg-handled", "team ask T2, member side: the asker's ask ended; consume this leg's event "
+                    "(by --source and --external-id it was fed with) if no session took it yet")
+    handled.add_argument("--source")
+    handled.add_argument("--external-id", dest="external_id")
     # Distribution D2b (Codex B1): owner command, not a contract command; it never opens the home given by --home.
     selftest = channel_sub.add_parser("selftest", help="check a channel key file and this install's channel CLI on a "
                                       "scratch home (version, inbound, pending, claim, ack); no real message")

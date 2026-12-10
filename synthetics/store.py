@@ -1533,8 +1533,10 @@ class Store:
         return [work for work in self.work_list("ready") if not (work.get("routine") or {}).get("quarantine")]
 
     def _send(self, to, body, work_id, key, question, thread=None, in_reply_to=None, recipient_work_id=None,
-              project=None, work_ids=None, relays=None, marks=None, level=None, image=None):
-        """marks: engine-only fields stored on the question record (never a model tool argument), e.g. the
+              project=None, work_ids=None, relays=None, marks=None, level=None, image=None, team_pass=None):
+        """team_pass (team ask T2): {project, ask} of a leg this home passes; the row becomes kind "team_pass" (body =
+        the reason, in_reply_to = the leg event) so the relay client sends a structured pass, never text.
+        marks: engine-only fields stored on the question record (never a model tool argument), e.g. the
         click_id and approval_id of an engine-created approval question (synthetics/click.py, countersign.py).
         level (#170): messages only; stored on the outbox row and in the idempotency payload when not normal.
         image (image-send S1): messages only; a PNG/JPEG in this home's workspace, to its default human only. The
@@ -1558,6 +1560,10 @@ class Store:
             if to != human:
                 raise ValueError("An image goes only to this home's default human (%s), not to %s." % (human, to))
             image_data, payload["image"] = imagefile.check(self.workspace, image)
+        if team_pass is not None:
+            if question or in_reply_to is None:
+                raise ValueError("team_pass is a message replying to a team ask leg.")
+            payload["team_pass"] = dict(team_pass)
         if work_ids is not None:
             # Docket P1a (§2a): link several of my works to this one question at ask time (a shared blocker).
             if not question:
@@ -1650,7 +1656,8 @@ class Store:
             now = timestamp()
             question_id = "question-" + uuid.uuid4().hex if question else None
             message = dict(payload, **extra, id="message-" + uuid.uuid4().hex, sender=self.identity()["id"],
-                           kind="image" if image_data is not None else namespace, question_id=question_id,
+                           kind=("image" if image_data is not None else "team_pass" if team_pass is not None
+                                 else namespace), question_id=question_id,
                            created_at=now)
             self._save("messages", message, "outbox.queued")
             if question:
@@ -2172,8 +2179,10 @@ class Store:
 
     def feed(self, sender, body, kind="message", thread=None, reply_to=None, source="manual", external_id=None, occurred_at=None,
              in_reply_to=None, credential=None, recipient_work_id=None, project=None, project_by="feeder",
-             route=None, provider=None, level=None, late_answer=None):
-        """route: the routed_by label of a relayed answer (channel C1). The question_routed stamp is then
+             route=None, provider=None, level=None, late_answer=None, team_leg=None):
+        """team_leg (team ask T2, channel feature team_ask): {project, ask, asker} of a leg a remote asker's relay
+        client sent this home; stored on the event (inside the idempotency payload, present only when given).
+        route: the routed_by label of a relayed answer (channel C1). The question_routed stamp is then
         made inside this feed's transaction, so a rejected feed leaves no stamp (issue #9).
         level (#170): the sender's message level; stored when not normal. late_answer (#170 Q5): a reply fed as a
         plain message because the question it answers is no longer open (its ID). An answer, open or late, is
@@ -2210,6 +2219,8 @@ class Store:
         if recipient_work_id is not None:
             # Present only when supplied, so pre-M23 feed keys still reconcile.
             payload["recipient_work_id"] = _text(recipient_work_id, "recipient_work_id")
+        if team_leg is not None:
+            payload["team_leg"] = {f: _text(team_leg.get(f), "team_ask." + f) for f in ("project", "ask", "asker")}
         if project is not None:
             # M21 phase 2: per-message project tag. Present only when supplied (old feed keys reconcile).
             # project_by: "feeder" (operator/adapter `feed --project`) or "sender" (peer tag, needs a write grant).
@@ -2339,6 +2350,40 @@ class Store:
             event = self._event(dict(payload, auth=None, **extra))
             self._key("feed:" + source, payload["external_id"], payload, event["id"])
         return dict(event, created_now=True)
+
+    def team_leg_pass(self, event_id, reason, key):
+        """Team ask T2: pass a leg a remote asker sent (no local project): queue a team_pass reply to the asker."""
+        from .projects import ASK_REASON_MAX
+        event = self._get("events", self._resolve(_text(event_id, "event"), "events"))
+        leg = event.get("team_leg")
+        if not isinstance(leg, dict):
+            raise ValueError("Event %s is not a team ask leg; pass a local team ask with project and ask." % event["id"])
+        reason = _text(reason, "reason")
+        if len(reason.encode("utf-8")) > ASK_REASON_MAX:
+            raise ValueError("reason is over %d bytes." % ASK_REASON_MAX)
+        return self._send(event["sender"], reason, None, key, False, in_reply_to=event["id"],
+                          team_pass=dict(project=leg["project"], ask=leg["ask"]))
+
+    def team_leg_handled(self, credential, source, external_id):
+        """Team ask T2 (channel leg-handled): the asker's ask ended; consume this leg's event if no session took it
+        yet (no session, audited). Returns settled | late (a session already took it)."""
+        channel = self._channel_by_key(credential)
+        if not any(source.startswith(prefix) for prefix in channel["source_prefixes"]):
+            raise ChannelError("source_not_allowed", "Channel %s may not use source %s." % (channel["id"], source))
+        found = self.db.execute("SELECT record_id FROM idempotency WHERE namespace=? AND key=?",
+                                ("feed:" + source, external_id)).fetchone()
+        if found is None:
+            raise ChannelError("unknown_message", "No event fed from %s with external_id %s." % (source, external_id))
+        event = self._get("events", found[0])
+        if not isinstance(event.get("team_leg"), dict):
+            raise ChannelError("invalid_state", "Event %s is not a team ask leg." % event["id"])
+        from . import asks
+        with self._tx():
+            done = self.db.execute("UPDATE events SET processed_run=? WHERE id=? AND processed_run IS NULL",
+                                   (asks.SETTLED, event["id"])).rowcount
+            if done:
+                self._audit("team_ask.leg_handled", event["id"], dict(ask=event["team_leg"]["ask"]))
+        return event["id"], "settled" if done else "late"
 
     def team_ask_settle(self, event_id, why):
         """Consume a member input whose ask no longer needs this home, with no session (audited, kept)."""
@@ -2652,6 +2697,10 @@ class Store:
                     level=message.get("level") or "normal")  # relay R3 G1 (#170): normal is never stored
         if message.get("kind") == "hop":
             view["hop"] = message.get("hop")  # Docket P1b: structured; an adapter that doesn't know it acks failed
+        if message.get("kind") == "team_pass":
+            # team ask T2 (feature team_ask): a structured pass on a leg; body is the reason. An adapter without the
+            # feature acks failed (kind unknown), so a pass is never delivered as an answer.
+            view["team_pass"] = dict(message.get("team_pass") or {})
         if message.get("kind") == "image":
             # image-send S1 (feature "image"): the snapshot path; an adapter sends only bytes that pass
             # imagefile.load_path (size + sha256). An adapter without the feature acks failed (kind unknown).

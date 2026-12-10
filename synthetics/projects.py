@@ -68,6 +68,11 @@ ASK_BODY_MAX = 2048
 ASK_REASON_MAX = 300
 ASK_LEASE_SECONDS = 1800
 ASK_NOT_ON_THIS_HOST = "not_on_this_host"  # T1 gap: the asker notes a member with no home on this host as passed
+ASK_LEG_FAILED = "leg_failed"  # T2: a routed member whose leg the relay could not deliver (or never got sent)
+# T2 r-1 cap (Codex 12-10): a member on the client's routed list with no leg recorded this long after the ask
+# is passed as leg_failed. Fixed, = the relay's envelope expiry (relay core.EXPIRE_AFTER, 7 days): the engine
+# never talks to the relay, and a leg sent later would be past that expiry anyway (its sent_at is the ask's at).
+ASK_ROUTED_CAP_SECONDS = 7 * 24 * 3600
 
 
 class ProjectError(ValueError):
@@ -308,8 +313,14 @@ class ProjectStore:
                 raise ProjectError("ask_final", f"{where}: {ask['id']} is already {ask['state']}", state=ask["state"])
             _check_text(body.get("reason") or "", ASK_REASON_MAX, where, "reason")
             return body
+        if kind == "ask_leg":
+            return self._validate_leg(body, ask, author, where)
         if kind == "ask_pass" and "member" in body:
+            if (body.get("member") in ask.get("legs", {}) and body.get("reason") != ASK_NOT_ON_THIS_HOST):
+                return self._validate_leg_step(kind, body, ask, author, where)
             return self._validate_offhost_pass(body, ask, author, where)
+        if kind == "ask_answer" and "member" in body:
+            return self._validate_leg_step(kind, body, ask, author, where)
         if author not in ask["members"]:
             raise ProjectError("not_member", f"{where}: {author} was not asked {ask['id']}")
         if ask["state"] == "answered":
@@ -356,32 +367,93 @@ class ProjectStore:
         return {"ask": ask["id"], "body": text}
 
     @staticmethod
+    def _validate_leg(body: dict, ask: dict, author: str, where: str) -> dict:
+        """T2 (Codex t1 R-a, 12-10): only the asker's home records a leg its relay client sent to a remote member
+        (never one that passed, never after the ask ended), and stands it down (handled) once the ask ended."""
+        if author != ask["asker"]:
+            raise ProjectError("not_asker", f"{where}: only the asker's home records a leg")
+        member = body.get("member")
+        if member not in ask["members"]:
+            raise ProjectError("not_member", f"{where}: {member!r} was not asked {ask['id']}")
+        legs = ask.get("legs", {})
+        if body.get("handled") is True:
+            if member not in legs:
+                raise ProjectError("no_leg", f"{where}: {member} has no leg on {ask['id']}")
+            if ask["state"] not in ("answered", "closed"):
+                raise ProjectError("bad_ask", f"{where}: {ask['id']} is still {ask['state']}; a leg is stood down "
+                                              "only once the ask ended")
+            if legs[member].get("handled"):
+                raise ProjectError("already_handled", f"{where}: {member}'s leg on {ask['id']} is already stood down")
+            return {"ask": ask["id"], "member": member, "handled": True}
+        if ask["state"] in ("answered", "closed"):
+            raise ProjectError("ask_final", f"{where}: {ask['id']} is {ask['state']}", state=ask["state"])
+        if member in {p["by"] for p in ask["passes"]}:
+            raise ProjectError("already_passed", f"{where}: {member} passed {ask['id']} and isn't asked again")
+        if member in legs:
+            raise ProjectError("already_legged", f"{where}: {member} already has a leg on {ask['id']}")
+        envelope = body.get("envelope")
+        if not isinstance(envelope, str) or not envelope.strip() or len(envelope) > 128:
+            raise ProjectError("bad_ask", f"{where}: envelope is the relay envelope id (1..128 characters)")
+        return {"ask": ask["id"], "member": member, "envelope": envelope}
+
+    @staticmethod
+    def _validate_leg_step(kind: str, body: dict, ask: dict, author: str, where: str) -> dict:
+        """T2: the asker's home notes a remote member's answer or structured pass that came back on its leg. A
+        remote answer is taken even while a local member holds a claim (no remote lock, P0 u1): first answer wins."""
+        if author != ask["asker"]:
+            raise ProjectError("not_asker", f"{where}: only the asker's home notes a remote member's reply")
+        member = body.get("member")
+        if member not in ask.get("legs", {}):
+            raise ProjectError("no_leg", f"{where}: {member!r} has no leg on {ask['id']}")
+        if ask["state"] == "answered":
+            a = ask["answer"] or {}
+            raise ProjectError("already_answered", f"{where}: {ask['id']} was answered by {a.get('by')} at "
+                               f"{a.get('at')}", by=a.get("by"), at=a.get("at"))
+        if ask["state"] == "closed":
+            raise ProjectError("ask_final", f"{where}: {ask['id']} is closed", state="closed")
+        if member in {p["by"] for p in ask["passes"]}:
+            raise ProjectError("already_passed", f"{where}: {member} already passed {ask['id']}")
+        field, cap = ("body", ASK_BODY_MAX) if kind == "ask_answer" else ("reason", ASK_REASON_MAX)
+        text = body.get(field)
+        if not isinstance(text, str) or not text.strip():
+            raise ProjectError("bad_ask", f"{where}: a remote {'answer' if field == 'body' else 'pass'} needs a {field}")
+        _check_text(text, cap, where, field)
+        return {"ask": ask["id"], "member": member, field: text}
+
+    @staticmethod
     def _validate_offhost_pass(body: dict, ask: dict, author: str, where: str) -> dict:
         """T1 gap (Codex t3, 12-10): the asker's home records that a member with no home on this host passed
         (reason not_on_this_host), so the ask can still close as "nobody could answer". Only the asker, only once
-        the ask is a lease old (a routed leg may claim before that), never over a live claim."""
+        the ask is a lease old (a routed leg may claim before that), never over a live claim. T2 r-1: a routed
+        member that never got a leg is passed instead with reason leg_failed, only once the ask is
+        ASK_ROUTED_CAP_SECONDS old."""
         if author != ask["asker"]:
             raise ProjectError("not_asker", f"{where}: only the asker's home notes a member not on this host")
         member = body.get("member")
         if member not in ask["members"]:
             raise ProjectError("not_member", f"{where}: {member!r} was not asked {ask['id']}")
-        if body.get("reason") != ASK_NOT_ON_THIS_HOST:
-            raise ProjectError("bad_ask", f"{where}: a pass for another member has reason {ASK_NOT_ON_THIS_HOST}")
+        reason = body.get("reason")
+        if reason not in (ASK_NOT_ON_THIS_HOST, ASK_LEG_FAILED):
+            raise ProjectError("bad_ask", f"{where}: a pass for another member has reason {ASK_NOT_ON_THIS_HOST} "
+                                          f"(or {ASK_LEG_FAILED} for a routed member)")
         if ask["state"] == "answered":
             raise ProjectError("already_answered", f"{where}: {ask['id']} is answered")
         if ask["state"] == "closed":
             raise ProjectError("ask_final", f"{where}: {ask['id']} is closed", state="closed")
         if member in {p["by"] for p in ask["passes"]}:
             raise ProjectError("already_passed", f"{where}: {member} already passed {ask['id']}")
+        if member in ask.get("legs", {}):
+            raise ProjectError("has_leg", f"{where}: {member} was sent a leg on {ask['id']}; its reply decides")
         now = _now()
         if ask["state"] == "claimed" and ask["holder"] == member and (ask["lease_until"] or "") > now:
             raise ProjectError("held", f"{where}: {member} holds {ask['id']} until {ask['lease_until']}",
                                holder=member, lease_until=ask["lease_until"])
         made = datetime.strptime(ask["at"], "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=timezone.utc)
-        due = (made + timedelta(seconds=ASK_LEASE_SECONDS)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+        wait = ASK_ROUTED_CAP_SECONDS if reason == ASK_LEG_FAILED else ASK_LEASE_SECONDS
+        due = (made + timedelta(seconds=wait)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
         if now < due:
             raise ProjectError("too_soon", f"{where}: {member} may still be reached until {due}", due=due)
-        return {"ask": ask["id"], "member": member, "reason": ASK_NOT_ON_THIS_HOST}
+        return {"ask": ask["id"], "member": member, "reason": reason}
 
     def _need(self, batch: list[dict]) -> str:
         """Strongest grant the batch needs: post kinds (and retracting a post) need post, the rest write."""

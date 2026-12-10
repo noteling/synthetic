@@ -1,9 +1,9 @@
 # Team ask ("@here")
 
 One question to a whole project team, answered once. Asked by David on 12-08 ("send question to all Synthetics on
-the computer for help"); design P0 r0 with Codex's rulings u1-u6 and additions v1-v3 (12-09). This is slice T1:
-the engine, on one host. T2 (the relay carries the same ledger between hosts) and T3 (a human "@here" adapter)
-come later.
+the computer for help"); design P0 r0 with Codex's rulings u1-u6 and additions v1-v3 (12-09). Slice T1 is
+the engine on one host. T2 (below) reaches members on other hosts through the relay. T3 (a human "@here" adapter)
+comes later.
 
 ## Who is asked
 
@@ -38,6 +38,29 @@ transaction.
 The next holder's snapshot (`team_asks_held`) lists the earlier pass reasons. The asker's question record (to
 `team:<project>`) shows who holds the ask and how many passed, on Lookout too; those updates never wake anyone.
 The answer reaches the asker as an answer (urgent) and wakes the work linked with `work_id`.
+
+## Across hosts (T2)
+
+A member whose home is on another host is reached through the asker's relay client, as one *leg* per member
+(channel feature `team_ask`, docs/channel-contract.md §4.3). The asker's project log stays the only ledger: the
+client records each leg it sent, and brings back the member's answer or pass, which the asker's home records for
+that member. Only the members the client routes get a leg; nobody else gets the text.
+
+- The remote member gets the ask as an ordinary message. Replying answers it. `team_pass` with `event` passes it
+  with a reason; that pass travels as a structured pass, never as text, so a reply from a home without the
+  feature is always an answer.
+- A member that was sent a leg is never counted `not_on_this_host`; its reply decides. If the relay can't deliver
+  the leg, it counts as passed with reason `leg_failed`.
+- A member the client routes (the latest `asks-out --member` list, kept in the asker's home) is never counted
+  `not_on_this_host` either, even before its leg is recorded, so a slow or stopped client doesn't cost a remote
+  teammate the ask. The wait still ends: with no leg recorded 7 days after the ask (the relay's envelope expiry),
+  the member is passed with reason `leg_failed`, so "nobody could answer" still comes. A member that is not on
+  the list keeps the 30-minute `not_on_this_host` rule above.
+- There is no remote lock. A remote answer is taken even while a member on this host holds the ask, and the first
+  answer is final; the other one is refused (`already_answered`) and its text reaches the asker as a plain message.
+- When the ask ends, the client tells each other leg's home that it was handled, and an unstarted leg is
+  consumed with no session. The client runs on a timer. If a remote member's session starts before that pass,
+  it can still spend one session on an ask someone else already answered.
 
 ## Levels
 
