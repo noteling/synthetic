@@ -1199,7 +1199,8 @@ class Store:
     EVIDENCE_LEVELS = ("attempted", "observed", "verified")
     # Inputs from the runtime itself, not from a colleague or operator.
     SYSTEM_SENDERS = ("clock", "runtime", "source-watcher")
-    SYSTEM_EVENT_KINDS = ("reminder", "work_due", "wake", "source_update", "job_exit", "countersign")
+    SYSTEM_EVENT_KINDS = ("reminder", "work_due", "wake", "source_update", "job_exit", "countersign",
+                          "delivery_failed")
 
     def _evidence_item(self, item, work_id):
         """Check one evidence reference and return the stored form.
@@ -2792,8 +2793,15 @@ class Store:
             self._save("messages", message, "message.delivery_acked")
             return "recorded", state["state"]
 
-    def channel_reconcile(self, credential, message_id, outcome, receipt=None, note=None, by=None, routed_to=None):
+    def channel_reconcile(self, credential, message_id, outcome, receipt=None, note=None, by=None, routed_to=None,
+                          final=False):
         """The only exit from uncertain (and the recorded way to retry a failed message).
+
+        final (relay P0 r1 S5, synthetics-relay #12, feature reconcile.final): with outcome failed, the channel
+        knows the message will never be delivered (relay `expired` or `rejected`). It ends final `failed` instead of
+        returning to pending, and the sending employee gets ONE inbox notice (kind delivery_failed, sender runtime)
+        in the same transaction, keyed delivery-failed:<message_id> so no later reconcile notifies twice. No notice
+        for a message whose question was closed (#182): the employee ended it.
 
         routed_to (#188, feature reconcile.routed_to): as on a delivered ack (relay R3 G4), the canonical employee
         ID a question reconciled delivered went to, stamped with question_routed (routed_by channel:<id>) in the
@@ -2801,6 +2809,10 @@ class Store:
         is not a duplicate."""
         if outcome not in ("delivered", "failed"):
             raise ChannelError("bad_line", "reconcile outcome must be delivered or failed.")
+        if final not in (True, False):
+            raise ChannelError("bad_line", "final must be true or false.")
+        if final and outcome != "failed":
+            raise ChannelError("bad_line", "final goes only with outcome failed.")
         if routed_to is not None:
             if not isinstance(routed_to, str) or not EMPLOYEE_ID.fullmatch(routed_to):
                 raise ChannelError("bad_line", "routed_to must be an employee ID (employee-<32 hex>) or null.")
@@ -2824,9 +2836,9 @@ class Store:
                                        "%s." % (question["id"], question["to_id"], routed_to))
             cancelled = message.get("cancelled")
             last = state.get("reconciled") or {}
-            expected = "delivered" if outcome == "delivered" else ("failed" if cancelled else "pending")
-            if (last.get("outcome"), last.get("receipt"), last.get("routed_to")) == (outcome, receipt, routed_to) \
-                    and state["state"] == expected:
+            expected = "delivered" if outcome == "delivered" else ("failed" if cancelled or final else "pending")
+            if (last.get("outcome"), last.get("receipt"), last.get("routed_to"), bool(last.get("final"))) == \
+                    (outcome, receipt, routed_to, final) and state["state"] == expected:
                 return "duplicate", state["state"]
             allowed = ("uncertain",) if outcome == "delivered" or cancelled else ("uncertain", "failed")
             if state["state"] not in allowed:
@@ -2836,10 +2848,16 @@ class Store:
                 self._question_routed(question["id"], routed_to, "channel:%s" % channel["id"])
             record = dict(outcome=outcome, receipt=receipt, note=note, by=by or channel["id"], at=now,
                           from_state=state["state"], routed_to=routed_to)
+            if final:
+                record["final"] = True
             if outcome == "delivered":
                 state.update(state="delivered", receipt=receipt)
             elif cancelled:  # #182: settle an uncertain claim of a closed question's message as final failed
                 state.update(state="failed", reason="cancelled: %s" % cancelled.get("reason"))
+            elif final:  # S5 / relay #12: never resent; the sender hears of it once
+                state.update(state="failed", reason="final: %s" % (note or "no reason given"))
+                state.pop("retry_after", None)
+                self._delivery_failed_notice(message, channel["id"], note)
             else:
                 state.update(state="pending", attempt=state.get("attempt", 0) + 1)
                 state.pop("retry_after", None)
@@ -2848,6 +2866,27 @@ class Store:
                                                              receipt=receipt, detail={"note": note}, at=now))
             self._save("messages", message, "message.delivery_reconciled")
             return "recorded", state["state"]
+
+    NOTICE_NOTE_MAX = 300   # characters of the channel's note quoted in a delivery_failed notice
+
+    def _delivery_failed_notice(self, message, channel_id, note):
+        """S5: one inbox event for this home's employee saying a message it sent will never be delivered. Written in
+        the caller's transaction; at most one per message, whatever later reconciles do (idempotency row)."""
+        key = "delivery-failed:" + message["id"]
+        if self.db.execute("SELECT 1 FROM idempotency WHERE namespace='notice' AND key=?", (key,)).fetchone():
+            return None
+        reason = " ".join(str(note).split()) if note else "no reason given"
+        if len(reason) > self.NOTICE_NOTE_MAX:
+            reason = reason[:self.NOTICE_NOTE_MAX] + "..."
+        what = "question" if message.get("kind") == "question" else "message"
+        body = ("Your %s %s to %s could not be delivered on channel %s and will not be resent. Channel says: %s. "
+                "If it still matters, tell your owner or send it another way." % (
+                    what, message["id"], message.get("to"), channel_id, reason))
+        event = self._event(dict(sender="runtime", body=body, kind="delivery_failed", source="runtime",
+                                 external_id=key, thread=None, reply_to=None, work_id=message.get("work_id"),
+                                 message_id=message["id"], channel=channel_id))
+        self._key("notice", key, dict(message_id=message["id"]), event["id"])
+        return event
 
     def channel_uncertain(self, credential, instance=None):
         with self._tx():

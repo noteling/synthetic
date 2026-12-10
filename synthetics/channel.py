@@ -26,8 +26,10 @@ INBOUND_FIELDS = ("external_id", "occurred_at", "sender", "body", "source", "thr
 # Relay R3 (synthetics-relay P0-r3.1 G1/G2/G4): `level` on inbound lines, `channel hop`, `routed_to` on a delivered
 # ack. The pending view's `level` key is additive and needs no feature check.
 # #188: `--routed-to` on `channel reconcile`, so an alias question reconciled delivered is routed too.
+# S5 (synthetics-relay #12): `--final` on `channel reconcile failed`: never resent, one delivery_failed notice.
 # image-send S1: `kind: image` rows carry `image` {sha256, size, type, width, height, name, path} in the pending view.
-FEATURES = ("inbound.provider", "identity", "inbound.level", "hop", "ack.routed_to", "reconcile.routed_to", "image")
+FEATURES = ("inbound.provider", "identity", "inbound.level", "hop", "ack.routed_to", "reconcile.routed_to", "image",
+            "reconcile.final")
 LEVELS = ("urgent", "normal", "background")
 PROVIDER_MAX_BYTES = 256
 PROVIDER_MAX_KEYS = 8
@@ -287,7 +289,7 @@ def run(args, home, stdin=None, stdout=None):
                 elif command == "reconcile":
                     result, state = store.channel_reconcile(credential, args.message, args.outcome,
                                                             receipt=args.receipt, note=args.note, by=args.by,
-                                                            routed_to=args.routed_to)
+                                                            routed_to=args.routed_to, final=args.final)
                     _emit(stdout, dict(v=VERSION, message_id=args.message, result=result, state=state, error=None))
                 elif command == "event-status":
                     _emit(stdout, store.channel_event_status(credential, args.event, source=args.source,
@@ -348,13 +350,17 @@ def add_parsers(channel_sub):
     claim.add_argument("--message", required=True)
     keyed("ack", "stdin JSONL outcomes for claimed messages (a delivered question may carry routed_to)")
     keyed("hop", "stdin JSONL hop notices for questions this home asked → Store.question_hop (relay R3 G2)")
-    reconcile = keyed("reconcile", "the only exit from uncertain; failed returns the message to pending")
+    reconcile = keyed("reconcile", "the only exit from uncertain; failed returns the message to pending "
+                      "(--final: ends it failed with one notice)")
     reconcile.add_argument("--message", required=True)
     reconcile.add_argument("--outcome", required=True, choices=("delivered", "failed"))
     reconcile.add_argument("--receipt")
     reconcile.add_argument("--note")
     reconcile.add_argument("--by")
     reconcile.add_argument("--routed-to", help="delivered question only: the canonical employee ID it went to (#188)")
+    reconcile.add_argument("--final", action="store_true",
+                           help="failed only: never deliverable (relay expired/rejected); ends final failed, no "
+                           "resend, and the sending employee gets one notice (feature reconcile.final)")
     keyed("uncertain", "this channel's uncertain messages")
     # Distribution D2b (Codex B1): owner command, not a contract command; it never opens the home given by --home.
     selftest = channel_sub.add_parser("selftest", help="check a channel key file and this install's channel CLI on a "
