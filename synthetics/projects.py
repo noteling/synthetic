@@ -97,12 +97,17 @@ class ProjectStore:
     # FOLD_STAMP row of the ``state`` table; state() re-folds when the stamp differs or is missing.
     _fold_code = FOLD_CODE
 
-    def __init__(self, path: str | os.PathLike, project: str):
+    def __init__(self, path: str | os.PathLike, project: str, backend=None):
         # Storage P1: every row lives in ``self.backend``; this class keeps the rules. Single box = one SQLite
-        # file per project, as before.
+        # file per project, as before. Storage P2: ``backend`` injects another one (Postgres in company mode);
+        # ``path`` then only places this host's exports (log.jsonl, view.md).
         self.path = Path(path)
         self.project = project
-        self.backend = SqliteProjectBackend(self.path)
+        if backend is None:
+            backend = SqliteProjectBackend(self.path)
+        else:
+            self.path.parent.mkdir(parents=True, exist_ok=True)  # the exports' folder (SQLite makes it itself)
+        self.backend = backend
         self.export_path = self.path.parent / "log.jsonl"
         self.view_path = self.path.parent / "view.md"
 
