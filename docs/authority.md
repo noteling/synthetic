@@ -443,6 +443,7 @@ writes `authority.retire` in the retired home, both before the effect.
 |---|---|
 | `project import`, `roster company import` | recovery-only: rebuilds an empty store from an export |
 | `roster company redact` | the company log has no source bytes; retract instead |
+| `project mirror-drain` (storage P4a, company mode) | it drops other employees' mirror reader markers on this host (retired, or no home left), so their mirror files can go |
 | `access grant`, `access revoke` | not yet implemented under delegation (owned: Vesper backlog, scoped read-only `access.grant`) |
 | `work … --override` | evidence integrity: it closes work without citable evidence |
 | `handoff-codex` (history import) | fabricated provenance: writes events with chosen senders into a home |

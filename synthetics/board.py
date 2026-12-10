@@ -17,7 +17,7 @@ import json
 import re
 from datetime import datetime, timedelta, timezone
 
-from . import capture
+from . import capture, remoteproject
 from .projects import BACKLOG_TITLE_MAX, BACKLOG_WAITING_MAX, POST_LIST_MAX, utf8_cut
 
 DIRTY_KEY = "publish_dirty"
@@ -179,6 +179,10 @@ OPEN_ITEMS = 5
 
 
 def readable_projects(store, me: str, opener=None):
+    if opener is None and remoteproject.is_company(store.home) and me == capture.home_id(store):
+        # Storage P4a: the company server lists only what this employee may read (or, in a snapshot with the
+        # server down, the mirrors this home reads); no per-project grant call.
+        return capture.project_names(store)
     opener = opener or _default_opener(store)
     out = []
     for name in capture.project_names(store):
@@ -218,9 +222,10 @@ def _meta(store, k):
 
 def section(store, me: str, run_id=None, opener=None) -> dict:
     """Gist-only entries newer than this home's cursor, plus open threads addressed to me. {} when no posts."""
+    given = opener
     opener = opener or _default_opener(store)
     items, open_threads, heads = [], [], {}
-    for name in readable_projects(store, me, opener):
+    for name in readable_projects(store, me, given):
         with opener(name) as ps:
             st = ps.state()
             head = ps.head_seq()
@@ -312,17 +317,23 @@ def _wake_reason(post: dict, entry: dict, posts: dict, owned: set, me: str):
     return None
 
 
-def scan(store, me: str | None = None, opener=None, now: datetime | None = None) -> list:
+def scan(store, me: str | None = None, opener=None, now: datetime | None = None, heads: dict | None = None) -> list:
     """Feed one local event per new post that concerns this employee. Cursor capture_meta board_scan:<p> moves
     past every scanned entry; an irrelevant post never wakes later, and no relevant post is ever skipped (#151).
-    Returns the event ids created."""
+    Returns the event ids created. Storage P4a: ``heads`` ({p: {head_seq, ...}} from the mirror drain's list
+    call) skips a project whose head is at its cursor without opening it; only entries after the cursor are read."""
+    given = opener
     opener = opener or _default_opener(store)
     me = me or store.identity()["id"]
     day = (now or datetime.now(timezone.utc)).strftime("%Y-%m-%d")
     prune(store, day)
     created = []
-    for name in readable_projects(store, me, opener):
+    for name in readable_projects(store, me, given):
         k = "board_scan:" + name
+        known = (heads or {}).get(name)
+        if known is not None and _meta(store, k) is not None and \
+                int(known.get("head_seq") or 0) <= int(_meta(store, k)):
+            continue
         with opener(name) as ps:
             head = ps.head_seq()
             cursor = _meta(store, k)
@@ -333,7 +344,7 @@ def scan(store, me: str | None = None, opener=None, now: datetime | None = None)
             cursor = int(cursor)
             if head <= cursor:
                 continue
-            fresh = [e for e in ps.entries() if e["seq"] > cursor and e["kind"] == "post"]
+            fresh = [e for e in ps.entries_after(cursor) if e["seq"] <= head and e["kind"] == "post"]
             st = ps.state() if fresh else {}
         posts = st.get("posts") or {}
         owned = {r["work_id"] for r in (st.get("backlog") or {}).values() if r["owner"] == me}

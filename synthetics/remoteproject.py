@@ -187,9 +187,16 @@ def _wire_item(item: dict) -> dict:
     return x
 
 
+def project_list(config: CompanyConfig, transport=None, timeout: float = TIMEOUT) -> dict:
+    """The list route (P4 k1): {"projects": [readable names], "heads": {name: {head_seq, redact_gen, last_at}}}."""
+    out = call(config, "GET", "/v1/project", transport=transport, timeout=timeout)
+    heads = out.get("heads")
+    return {"projects": list(out.get("projects") or []), "heads": heads if isinstance(heads, dict) else {}}
+
+
 def project_names(config: CompanyConfig, transport=None) -> list[str]:
     """Projects this employee may read, as the server says."""
-    return list(call(config, "GET", "/v1/project", transport=transport).get("projects") or [])
+    return project_list(config, transport)["projects"]
 
 
 class RemoteProject:
@@ -253,14 +260,20 @@ class RemoteProject:
         return self._call("GET", "state", {"as_of": as_of})
 
     def entries(self, as_of: int | None = None) -> list[dict]:
+        return self.entries_after(0, as_of=as_of)
+
+    def entries_after(self, after: int, as_of: int | None = None, *, with_bytes: bool = False) -> list[dict]:
+        """Entries with seq > ``after`` (P4: the board scan and the mirror read only what is new), as
+        ProjectStore.entries gives them. ``with_bytes``: a source line keeps its bytes, as in log.jsonl (mirror)."""
         out: list[dict] = []
-        after = 0
         while True:
             page = self._call("GET", "entries", {"after": after})
             rows = page.get("entries") or []
             for e in rows:
                 if as_of is not None and e["seq"] > as_of:
                     return out
+                if not with_bytes:
+                    e.pop("bytes", None)
                 out.append(e)
             if not rows:
                 return out
@@ -298,6 +311,13 @@ class RemoteProject:
         body = {"batch": [_wire_item(i) for i in batch], "run": run, "key": key, "expected_seq": expected_seq,
                 "fenced": fence is not None}
         return self._call("POST", "append", body=body)
+
+    def ingest(self, batch: list[dict], *, key: str | None = None) -> dict:
+        """The capture drain's append (P4 k3): source items from this home; the server sets the ingest author."""
+        if not batch:
+            raise ProjectError("empty_batch", "batch has no entries")
+        return self._call("POST", "append", body={"batch": [_wire_item(i) for i in batch], "key": key,
+                                                  "ingest": True})
 
     # ---- operator actions: the owner's CLI on the relay (D3) ------------------------------------------------
     def _operator(self, *args, **kwargs):

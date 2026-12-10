@@ -78,6 +78,8 @@ def active_entries(entries: list[dict]) -> list[dict]:
 def _ceiling(source: dict) -> str:
     if source.get("redacted"):
         return "none"
+    if source.get("via"):  # P4 k3(b): a token's claim is never better than observed
+        return "observed"
     if source.get("quote_source") == "event" and source.get("auth"):
         return "verified"
     return "observed"
@@ -104,6 +106,15 @@ def fold(entries: list[dict]) -> dict:
         if kind == "source":
             origin = body.get("origin", {})
             role = origin.get("role", "other")
+            # P4 k3(b): a source a company server took in through an employee's token carries capture.via (the
+            # server stamps it and overwrites any client value). It is judged on that employee, never on the role
+            # it claims: it is never a human-role source. The claimed role stays visible as claimed_role.
+            cap = body.get("capture")
+            via = cap.get("via") if isinstance(cap, dict) and isinstance(cap.get("via"), str) and cap.get("via") \
+                else None
+            claimed = None
+            if via is not None:
+                claimed, role = role, "other"
             qs = body.get("quote_source", "event")
             if role == "secretary":
                 qs = "secondhand"
@@ -114,6 +125,8 @@ def fold(entries: list[dict]) -> dict:
                 "quote_source": qs, "capture": copy.deepcopy(body.get("capture", {})),
                 "part": copy.deepcopy(body.get("part")), "redacted": e["id"] in redacted,
             }
+            if via is not None:
+                src["via"], src["claimed_role"] = via, claimed
             src["ceiling"] = _ceiling(src)
             state["sources"][e["id"]] = src
             state["coverage"].setdefault(e["id"], [])
@@ -295,6 +308,8 @@ def _finish(state: dict) -> None:
             flags.add("withdrawn")
         if any(s["quote_source"] == "secondhand" for s in cited):
             flags.add("secondhand")
+        if rec["kind"] == "intent" and any(s.get("via") for s in cited):
+            flags.add("token-claimed-source")  # P4 k3(b): never written now; kept visible if a log holds one
         live = [s for s in cited if not s["redacted"]]
         rec["ceiling"] = "verified" if live and all(s["ceiling"] == "verified" for s in live) else (
             "observed" if live else "none")

@@ -13,6 +13,7 @@ from . import asks
 from . import board
 from . import capture
 from . import click
+from . import projectmirror
 from . import runlease
 from . import sharedstatus
 from .store import SEALED_FILE, Store, WorkerHeld
@@ -612,10 +613,16 @@ class Engine:
                 except Exception:  # noqa: BLE001 - dirty flag stays; retried next step
                     pass
             try:
-                # M27 (iv): wake only for posts that mention me, reply to my post or ref my published work.
-                board.scan(store)
-            except Exception:  # noqa: BLE001 - the cursor didn't move; retried next step
-                pass
+                # Storage P4a: company mode keeps the host mirror and polls heads at most every 30 s (D4).
+                mirror = projectmirror.drain(store)
+            except Exception:  # noqa: BLE001 - the mirror stays as it was; retried at the next poll
+                mirror = {"error": "drain"}
+            if mirror.get("mode") == "single" or "heads" in mirror:
+                try:
+                    # M27 (iv): wake only for posts that mention me, reply to my post or ref my published work.
+                    board.scan(store, heads=mirror.get("heads"))
+                except Exception:  # noqa: BLE001 - the cursor didn't move; retried next step
+                    pass
             claimed = []
             try:
                 # Team ask T1: resolve my asks, consume inputs nobody needs, and claim open asks before the start

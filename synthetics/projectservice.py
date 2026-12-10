@@ -11,13 +11,15 @@ fenced append must name a run this employee holds in ``runs_live``, live and not
 no operator appends from a token (operator actions are the owner's CLI, ruling D3).
 
 Routes (every one needs a relay token; P is a project name):
-  GET  /v1/project                       {"projects": [readable names]}
+  GET  /v1/project                       {"projects": [readable names], "heads": {name: {head_seq, redact_gen,
+                                         last_at}}} (P4 k1: the board wake and the host mirror poll this)
   GET  /v1/project/P?employee=E          {project, grants_enforced, employee, grant_mode, may_read}
                                          + head_seq, last_at for a reader only (a non-reader asking
                                          about itself learns its own grant, not the activity)
   POST /v1/project/P/append              {batch, run?, key?, expected_seq?, fenced?, author?} -> append result
+                                         {batch, key?, ingest: true}: capture over a token (P4 k3, _ingest)
   GET  /v1/project/P/state?as_of=        the fold
-  GET  /v1/project/P/entries?after=&limit=   {"entries": [...], "head_seq": n}
+  GET  /v1/project/P/entries?after=&limit=   {"entries": [...], "head_seq": n}; a source carries "bytes" (P4 k2)
   GET  /v1/project/P/get?ref=&history=&cursor=&part=&as_of=
   GET  /v1/project/P/search?query=&kind=&status=&limit=&as_of=
   GET  /v1/project/P/quote?id=&cursor=
@@ -36,11 +38,13 @@ from .projectstore import postgres as pg
 
 PROJECT_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 ENTRIES_PAGE_MAX = 1000
+ENTRIES_PAGE_BYTES = 4 * 1024 * 1024  # P4 k2: a page stops after this many source bytes (at least one entry)
+INGEST_SOURCE_MAX = 200
 GET_KEYS = ("history", "cursor", "as_of")
 
 STATUS = {
     "no_grant": 403, "author_mismatch": 403, "operator_only": 403,
-    "not_found": 404, "unknown_project": 404, "unknown_route": 404,
+    "not_found": 404, "unknown_project": 404, "unknown_route": 404, "ingest_home_mismatch": 403,
     "run_inactive": 409, "run_conflict": 409, "stale_seq": 409, "key_conflict": 409,
     "too_large": 413, "method_not_allowed": 405,
 }
@@ -149,8 +153,74 @@ def _append(ps: _ServerProject, tenant: str, employee: str, body: dict) -> dict:
         raise _err("bad_request", "expected_seq must be an integer")
     fenced = bool(body.get("fenced"))
     guard = _fence_guard(tenant, employee, run) if fenced and run else None
-    return ps.append(_batch(body.get("batch")), author=employee, run=run, key=key, expected_seq=expected,
+    batch = _batch(body.get("batch"))
+    _stamp_via(batch, employee)
+    return ps.append(batch, author=employee, run=run, key=key, expected_seq=expected,
                      guard=guard, fence="runs_live" if fenced else None)
+
+
+def _stamp_via(batch: list[dict], employee: str) -> None:
+    """P4 k3(b): every source a token appends (plain or ingest) records the token's employee as capture.via,
+    overwriting whatever the client sent. The fold then judges that source on via: never a human-role source.
+    Only the owner's CLI (operator appends on the relay, D3) writes sources without it."""
+    for item in batch:
+        if item["kind"] == "source" and isinstance(item["body"], dict):
+            cap = item["body"].get("capture")
+            if cap is None:
+                cap = item["body"]["capture"] = {}
+            if not isinstance(cap, dict):
+                raise _err("bad_request", "capture must be an object")
+            cap["via"] = employee
+
+
+def _ingest(ps: _ServerProject, employee: str, body: dict) -> dict:
+    """P4 k3 (P3a ruling o1): the capture drain of a company-mode home. Only ``source`` items, each from this
+    token's own home (origin.home), one source channel per batch. The author is ``ingest:<source>`` as on one box,
+    and ``capture.via`` records the employee whose token claimed it. The token's employee needs a write grant,
+    checked inside the append transaction. The key, if any, is this employee's own capture key."""
+    if body.get("operator") or body.get("author") is not None or body.get("run") is not None \
+            or body.get("fenced") or body.get("expected_seq") is not None:
+        raise _err("bad_ingest", "an ingest append takes only batch and key")
+    batch = _batch(body.get("batch"))
+    sources = set()
+    for item in batch:
+        if item["kind"] != "source" or not isinstance(item["body"], dict):
+            raise _err("bad_ingest", "an ingest batch holds source items only")
+        origin = item["body"].get("origin")
+        if not isinstance(origin, dict) or origin.get("home") != employee:
+            raise _err("ingest_home_mismatch", "a capture comes from the token's own home (%s)" % employee)
+        sources.add(origin.get("source") if origin.get("source") is not None else "")
+        if not isinstance(item["body"].get("capture", {}), dict):
+            raise _err("bad_ingest", "capture must be an object")
+    _stamp_via(batch, employee)
+    if len(sources) != 1:
+        raise _err("bad_ingest", "one source channel per ingest batch")
+    source = sources.pop()
+    if not isinstance(source, str) or len(source) > INGEST_SOURCE_MAX or any(ord(c) < 32 for c in source):
+        raise _err("bad_ingest", "origin.source must be a short printable string")
+    key = body.get("key")
+    if key is not None and (not isinstance(key, str) or not key.startswith("capture:%s:" % employee)):
+        raise _err("bad_ingest", "an ingest key is this employee's capture key (capture:%s:...)" % employee)
+
+    def guard(conn):
+        ps._check_grant(ps.backend, employee, "write")
+
+    return ps.append(batch, author="ingest:" + source, key=key, operator=True, guard=guard)
+
+
+def _entries_page(ps: _ServerProject, after: int, limit: int) -> list[dict]:
+    """P4 k2: export lines as log.jsonl has them, source bytes included ("" once redacted), so a host mirror can
+    be rebuilt from the server alone."""
+    out, size = [], 0
+    for e in ps.backend.entries_after(after, limit):
+        if e["kind"] == "source":
+            data = ps.backend.source_get(e["id"]) or b""
+            if out and size + len(data) > ENTRIES_PAGE_BYTES:
+                break
+            size += len(data)
+            e["bytes"] = data.decode("utf-8")
+        out.append(e)
+    return out
 
 
 def _project_route(conninfo, tenant, employee, method, project, action, query, body):
@@ -170,7 +240,10 @@ def _project_route(conninfo, tenant, employee, method, project, action, query, b
         if action == "append":
             if method != "POST":
                 raise _err("method_not_allowed", "POST only")
-            return _append(ps, tenant, employee, body if isinstance(body, dict) else {})
+            body = body if isinstance(body, dict) else {}
+            if body.get("ingest"):
+                return _ingest(ps, employee, body)
+            return _append(ps, tenant, employee, body)
         if method != "GET":
             raise _err("method_not_allowed", "GET only")
         _readable(ps, employee)
@@ -179,7 +252,7 @@ def _project_route(conninfo, tenant, employee, method, project, action, query, b
         if action == "entries":
             after = _int(query, "after", 0)
             limit = min(_int(query, "limit", ENTRIES_PAGE_MAX, lo=1), ENTRIES_PAGE_MAX)
-            return {"entries": ps.backend.entries_after(after, limit), "head_seq": ps.head_seq()}
+            return {"entries": _entries_page(ps, after, limit), "head_seq": ps.head_seq()}
         if action == "get":
             ref = query.get("ref")
             if not ref:
@@ -222,18 +295,21 @@ def _runs_route(conninfo, tenant, employee, method, action, body):
 
 def _list(conninfo, tenant, employee) -> dict:
     with pg.PostgresRunRegister(conninfo, tenant) as reg:
-        names = [r[0] for r in reg._q("SELECT name FROM projects WHERE tenant_id = %s ORDER BY name", (tenant,))]
-    out = []
-    for name in names:
+        rows = reg._q("SELECT name, head_seq, redact_gen FROM projects WHERE tenant_id = %s ORDER BY name",
+                      (tenant,))
+    out, heads = [], {}
+    for name, head, gen in rows:
         if name == "company":
             continue
         ps = _open(conninfo, tenant, name)
         try:
             if ps.may_read(employee):
                 out.append(name)
+                # k1: head and redact_gen from one row read; a redaction after it shows on the next poll.
+                heads[name] = {"head_seq": int(head), "redact_gen": int(gen), "last_at": ps.last_at()}
         finally:
             ps.close()
-    return {"projects": out}
+    return {"projects": out, "heads": heads}
 
 
 def dispatch(conninfo: str, tenant: str, employee: str, method: str, path: str, query: dict | None = None,

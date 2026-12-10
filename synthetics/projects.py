@@ -133,6 +133,10 @@ class ProjectStore:
     def head_seq(self) -> int:
         return self.backend.head_seq()
 
+    def entries_after(self, after: int) -> list[dict]:
+        """Entries with seq > ``after`` (the board scan's read; RemoteProject has the same method)."""
+        return [e for e in self.entries() if e["seq"] > after]
+
     def last_at(self) -> str | None:
         """Time of the newest entry, or None for an empty log."""
         return self.backend.last_at()
@@ -646,6 +650,12 @@ class ProjectStore:
                     src = state["sources"].get(s)
                     if src is None:
                         raise ProjectError("unknown_source", f"{where}: {s} is not a source entry")
+                    if src.get("via"):
+                        raise ProjectError("not_human_source",
+                                           f"{where}: {s} was taken in through {src['via']}'s token (it claims role "
+                                           f"{src.get('claimed_role')}); only the owner's own sources count as "
+                                           "human here. Cite it as context instead",
+                                           source=s, role=src["role"], via=src["via"])
                     if src["role"] != "human":
                         raise ProjectError("not_human_source",
                                            f"{where}: {s} has role {src['role']}; cite it as context instead",

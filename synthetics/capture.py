@@ -13,6 +13,7 @@ import os
 import re
 import sqlite3
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -69,6 +70,40 @@ def _company(store):
     return remoteproject.load_config(store.home)  # CompanyConfigError (company_config) if unsafe or malformed
 
 
+# ---- storage P4a: the snapshot's stale fallback (P0 3.4) --------------------------------------------------------
+# Only while a session snapshot is being built (Store.context, the context budget's project digests): in company
+# mode a server that can't be reached makes the snapshot read the host mirror (projectmirror) and say
+# projects_stale_since. Everything else (tool calls, drains, the CLI) never falls back: project_unreachable.
+@contextmanager
+def snapshot_reads(store):
+    state = getattr(store, "_snapshot_reads", None)
+    if state is not None:  # nested: the outer one reports
+        yield state
+        return
+    state = {"down": False, "stale_since": None}
+    store._snapshot_reads = state
+    try:
+        yield state
+    finally:
+        store._snapshot_reads = None
+
+
+def _fallback(store):
+    """The snapshot-read state when the server is known to be down in this snapshot, else None."""
+    state = getattr(store, "_snapshot_reads", None)
+    return state if state is not None and state["down"] else None
+
+
+def _went_down(store, exc) -> bool:
+    state = getattr(store, "_snapshot_reads", None)
+    if state is None or getattr(exc, "code", None) != "project_unreachable":
+        return False
+    from . import projectmirror
+    state["down"] = True
+    state["stale_since"] = projectmirror.synced_at(store) or "never"
+    return True
+
+
 def project_exists(store, project: str) -> bool:
     config = _company(store)
     if config is not None:
@@ -81,7 +116,14 @@ def project_names(store) -> list[str]:
     this employee may read on the company server."""
     config = _company(store)
     if config is not None:
-        return sorted(n for n in remoteproject.project_names(config) if n not in RESERVED_PROJECTS)
+        if _fallback(store) is None:
+            try:
+                return sorted(n for n in remoteproject.project_names(config) if n not in RESERVED_PROJECTS)
+            except ProjectError as exc:
+                if not _went_down(store, exc):
+                    raise
+        from . import projectmirror
+        return projectmirror.mirror_names(store)
     root = projects_root(store)
     if not root.exists():
         return []
@@ -97,6 +139,9 @@ def open_project(store, project: str, *, must_exist: bool = False):
     if config is not None:
         if project in RESERVED_PROJECTS:
             raise ValueError("%s is a reserved name, not a project." % project)
+        if _fallback(store) is not None:
+            from . import projectmirror
+            return projectmirror.open_mirror(store, project)
         rp = remoteproject.RemoteProject(config, project, me=home_id(store))
         if must_exist:
             rp.meta()  # LookupError unknown_project, or project_unreachable: never a local file
@@ -304,6 +349,11 @@ def bind(store, project: str, *, thread: str | None, source_prefixes: list[str],
         raise ValueError("A binding needs --thread or at least one --source-prefix.")
     if not by or not reason:
         raise ValueError("A binding needs --by and --reason.")
+    if _company(store) is not None:
+        # P4: a binding's log entry is an operator append, which company mode leaves to the owner (D3). Refuse
+        # before the home row is written, so a live binding never exists without its entry in P's log.
+        raise ProjectError("operator_only", "company mode: bindings are not available on a company home yet; "
+                           "tag messages with a project instead")
     at = _now()
     with store._tx():
         b = {"id": "pb-" + uuid.uuid4().hex, "project": project, "thread": thread or None,
@@ -473,7 +523,11 @@ def capture_drain(store, limit: int = 50, opener=None, backoff: float = 0.0) -> 
         author = "ingest:" + (event.get("source") or "")
         try:
             with opener(row["project"]) as ps:
-                out = ps.append(_source_items(store, event, row), author=author, key=key, operator=True)
+                if isinstance(ps, remoteproject.RemoteProject):
+                    # P4 k3: company mode; the server sets the same ingest author and checks our write grant.
+                    out = ps.ingest(_source_items(store, event, row), key=key)
+                else:
+                    out = ps.append(_source_items(store, event, row), author=author, key=key, operator=True)
         except Exception as exc:  # noqa: BLE001 - every failure is recorded and retried
             failed += 1
             err = "%s: %s" % (type(exc).__name__, exc)
@@ -661,7 +715,9 @@ def uncovered(store, employee: str, projects: list[str] | None = None, limit: in
             for e in ps.entries():
                 if e["kind"] == "source" and e["id"] in st["sources"] and not st["coverage"].get(e["id"]):
                     o = e["body"].get("origin", {})
-                    project_part.append({"project": name, "id": e["id"], "seq": e["seq"], "role": o.get("role"),
+                    # P4 k3(b): the folded role (a token-claimed source is judged on its via, never "human")
+                    project_part.append({"project": name, "id": e["id"], "seq": e["seq"],
+                                         "role": st["sources"][e["id"]]["role"],
                                          "event_id": o.get("event_id"), "at": o.get("occurred_at")})
     start = int(store.db.execute("SELECT v FROM capture_meta WHERE k='uncovered_from_seq'").fetchone()[0])
     captured = {r[0] for r in store.db.execute("SELECT event_id FROM capture_outbox")}

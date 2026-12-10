@@ -320,8 +320,12 @@ def layered(store, full, config, demand=None, fit=None):
     # Project knowledge: per relevant readable project (max 3), the dream's project_digest IDs looked up in the
     # current fold (P2 D1), then the deterministic digest in any room left.
     refit = config.get("refit") or {}
-    view["project_knowledge"], project_cuts = _project_digests(store, full, caps["project"] * r, views_state, need,
-                                                               note=_refit_note(refit, "project"))
+    from . import capture
+    with capture.snapshot_reads(store) as reads:  # storage P4a: the mirror when the server is down
+        view["project_knowledge"], project_cuts = _project_digests(store, full, caps["project"] * r, views_state,
+                                                                   need, note=_refit_note(refit, "project"))
+    if reads["down"] and "projects_stale_since" not in view:
+        view["projects_stale_since"] = reads["stale_since"]
     cuts.extend(project_cuts)
 
     # Retrieval index: compact one-line pointers to active memories not shown, ranked by task use (P2 D2: distinct

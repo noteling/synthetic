@@ -234,13 +234,18 @@ def messages(entries, texts, canon=None):
         text = texts.get(e["id"])
         heads, shown = _headers(text) if text is not None else ({}, None)
         direction = origin.get("direction", "in")
+        cap = body.get("capture") if isinstance(body.get("capture"), dict) else {}
+        via = cap.get("via") if isinstance(cap.get("via"), str) and cap.get("via") else None
         mid = heads.get("message-id") or (origin.get("event_id") if direction == "out" else None) \
             or origin.get("external_id") or e["id"]
         row = dict(id=mid, entry=e["id"], seq=e["seq"], at=heads.get("sent-at") or origin.get("occurred_at") or e.get("at"),
                    sender=canon(heads.get("from") or origin.get("sender")), to=canon(heads.get("to")),
                    works=sorted({w for w in (heads.get("work-id"), heads.get("for-work")) if w and w.startswith("work-")}),
                    question=heads.get("question-id") or None, thread=origin.get("thread"),
-                   source=origin.get("source"), role=origin.get("role"), auth=(origin.get("auth") or {}).get("channel"),
+                   source=origin.get("source"),
+                   # P4 k3(b): a token-claimed source shows its via, never the human role it claims
+                   role=("other" if via else origin.get("role")), via=via,
+                   claimed_role=(origin.get("role") if via else None), auth=(origin.get("auth") or {}).get("channel"),
                    captured_by=origin.get("home"), text=shown, redacted=text is None and e["id"] in texts,
                    entries=[e["id"]])
         prior = out.get(mid)
@@ -1470,7 +1475,8 @@ def sources_table(root, project, entries, texts):
                    "<td>%s</td><td>%s</td></tr>" % (
                        E(s["id"]), E(s["id"]), " <span class='muted'>(redacted)</span>" if s["redacted"] else "",
                        s["seq"], _rel(origin.get("occurred_at"), now), _who(people, canon(origin.get("sender"))),
-                       _v(s["role"]),
+                       (_v(s["role"]) if not s.get("via") else "%s <span class='muted'>(claims %s, via %s)</span>"
+                        % (E(s["role"]), E(s.get("claimed_role") or "?"), _who(people, s["via"]))),
                        _v((s.get("auth") or {}).get("channel")),
                        "considered ×%d" % n if n else "<span class='bad'>not considered</span>", link))
     out.append("</table>")

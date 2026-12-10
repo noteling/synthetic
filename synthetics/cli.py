@@ -607,6 +607,10 @@ def project_command(store, args):
         return capture.bindings(store, include_ended=args.all)
     if cmd == "capture-drain":
         return capture.capture_drain(store, limit=args.limit)
+    if cmd == "mirror-drain":
+        from . import projectmirror
+        authority.owner_only("project mirror-drain")
+        return {"drain": projectmirror.drain(store, force=True), "prune": projectmirror.prune(store)}
     if not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", args.project or ""):
         raise ValueError("Project names are lower-case letters, digits, dash or underscore.")
     exists = capture.project_exists(store, args.project)
@@ -1057,6 +1061,8 @@ def parser():
     pbindings.add_argument("--all", action="store_true", help="include ended bindings")
     pdrain = ps.add_parser("capture-drain", help="retry pending captures from this home's outbox")
     pdrain.add_argument("--limit", type=int, default=50)
+    ps.add_parser("mirror-drain", help="owner only, company mode: drain the host mirror now, then drop the reader "
+                                       "markers of retired or removed employees (storage P4a)")
     from .projects import GRANT_MODES
     pgrant = ps.add_parser("grant", help="owner, or a session holding project.grant (docs/authority.md): grant an employee " + ", ".join(GRANT_MODES)
                            + " on project P")
