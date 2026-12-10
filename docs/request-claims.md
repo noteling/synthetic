@@ -86,7 +86,9 @@ reach every addressee; each employee may still do its own non-outward work on th
 A company names one **claims coordinator** in its relay client config (`claims_via`, an employee ID). The
 coordinator's host ledger is the one ledger for the company's human requests. The relay client tells each home who
 it is on every pass (`channel claims-via`, feature `request_claim`, channel-contract.md §4.4). With no coordinator
-set, nothing hops: each host's own gate (above) is all there is.
+set, nothing hops: each host's own gate (above) is all there is. `synthetics doctor` notes this (`claims_via_unset`,
+info) on a home that has the relay client's channel record but no coordinator, because two hosts can then both
+follow up one shared request.
 
 - **On the coordinator's host:** the gate works as above, and a follow-up to a request no colleague here received
   is still *recorded* as a claim (never refused for that), so a claim from another host later finds it taken.
