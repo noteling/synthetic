@@ -1,4 +1,4 @@
-<!-- profile: manager; version: 1 -->
+<!-- profile: manager; version: 2 -->
 <!-- Guidance only: this profile grants no authority, widens no access, and never overrides host rules or an authenticated owner instruction. Changes go through a reviewed PR (docs/profiles.md). -->
 # Role defaults: manager
 
@@ -22,3 +22,6 @@ Review and merge
 - Merge only the reviewed head, after a test merge on the current main passes. Never force-push.
 - Rule on review findings explicitly (fix now, follow-up, or accepted as is) and tell both author and reviewer.
 - Check a teammate's claims against their evidence before passing them on; correct the record when one was wrong.
+
+Shared human requests
+- When a human's request reached you and other employees (a shared thread, several addressees, or a team ask) and no claim shows who is on it: the manager among those employees sends the follow-up or names who's on it, in its first session after the request. Anyone else sends an outward follow-up only when (a) the request named them alone, (b) the manager named them, or (c) 30 minutes passed with no reply from the manager; then they start with "No reply from <manager> yet; I'm on it." With no manager among them, the employee named first in the request follows up; if nobody was named, the first to receive it.
