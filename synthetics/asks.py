@@ -23,8 +23,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from . import capture, sharedstatus
-from .projects import (ASK_LEASE_SECONDS, ASK_LEG_FAILED, ASK_NOT_ON_THIS_HOST, ASK_ROUTED_CAP_SECONDS, ProjectError,
-                       ProjectStore)
+from .projects import ASK_LEASE_SECONDS, ASK_LEG_FAILED, ASK_NOT_ON_THIS_HOST, ASK_ROUTED_CAP_SECONDS, ProjectError
 
 SETTLED = "team-ask-settled"  # processed_run of a member input consumed without a session
 TEAM = "team:"
@@ -40,10 +39,7 @@ def _now() -> str:
 
 def _opener(store):
     def opener(project):
-        path = capture.project_path(store, project)
-        if not path.exists():
-            raise LookupError("unknown_project: no project %s" % project)
-        return ProjectStore(path, project)
+        return capture.open_project(store, project, must_exist=True)
     return opener
 
 

@@ -14,13 +14,13 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import sqlite3
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from .projectlog import (ASK_KINDS, ASK_LEVELS, ASK_STEP_KINDS, BACKLOG_ORIGINS, BACKLOG_STATUSES, CLAIM_RELS,
                          ENTRY_KINDS, FOLD_CODE, SOURCE_ROLES, fold, split_ref)
+from .projectstore import SCHEMA, SqliteProjectBackend  # noqa: F401 (SCHEMA re-exported for older importers)
 
 # Backlog 60: name of the state row that records which fold code wrote the rest (never a fold key).
 FOLD_STAMP = "__fold_code__"
@@ -38,20 +38,6 @@ SCOPE_MAX = 300
 MAX_RELATIONS = 16
 AS_OF_CAP = 20000
 OPERATOR_KINDS = ("redact", "binding")
-
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS entries (
-  seq INTEGER PRIMARY KEY, id TEXT UNIQUE NOT NULL, batch TEXT NOT NULL, kind TEXT NOT NULL,
-  author TEXT NOT NULL, run TEXT, at TEXT NOT NULL, body TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS source_bytes (id TEXT PRIMARY KEY, bytes BLOB NOT NULL);
-CREATE TABLE IF NOT EXISTS keys (key TEXT PRIMARY KEY, payload TEXT NOT NULL, ids TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS audit (
-  seq INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, action TEXT NOT NULL, detail TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS state (name TEXT PRIMARY KEY, value TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS grants (
-  employee TEXT PRIMARY KEY, mode TEXT NOT NULL, granted_by TEXT NOT NULL, at TEXT NOT NULL);
-"""
 
 GRANT_MODES = ("read", "post", "write")
 GRANT_RANK = {"read": 0, "post": 1, "write": 2}
@@ -112,17 +98,22 @@ class ProjectStore:
     _fold_code = FOLD_CODE
 
     def __init__(self, path: str | os.PathLike, project: str):
+        # Storage P1: every row lives in ``self.backend``; this class keeps the rules. Single box = one SQLite
+        # file per project, as before.
         self.path = Path(path)
         self.project = project
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.db = sqlite3.connect(str(self.path), isolation_level=None, timeout=10)
-        self.db.execute("PRAGMA journal_mode=WAL")
-        self.db.executescript(SCHEMA)
+        self.backend = SqliteProjectBackend(self.path)
         self.export_path = self.path.parent / "log.jsonl"
         self.view_path = self.path.parent / "view.md"
 
+    @property
+    def db(self):
+        """The SQLite connection of the single-box backend: ATTACH-based fences and warrants (authority.py) and
+        tests use it. Not part of the backend contract."""
+        return self.backend.conn
+
     def close(self) -> None:
-        self.db.close()
+        self.backend.close()
 
     def __enter__(self):
         return self
@@ -132,27 +123,23 @@ class ProjectStore:
 
     # ---- log access -------------------------------------------------------------------------
     def entries(self, as_of: int | None = None) -> list[dict]:
-        sql = "SELECT seq,id,batch,kind,author,run,at,body FROM entries"
-        args: tuple = ()
-        if as_of is not None:
-            sql += " WHERE seq <= ?"
-            args = (as_of,)
-        rows = self.db.execute(sql + " ORDER BY seq", args).fetchall()
-        return [{"seq": r[0], "id": r[1], "batch": r[2], "kind": r[3], "author": r[4], "run": r[5],
-                 "at": r[6], "body": json.loads(r[7])} for r in rows]
+        return self.backend.entries(as_of)
 
     def head_seq(self) -> int:
-        return self.db.execute("SELECT COALESCE(MAX(seq),0) FROM entries").fetchone()[0]
+        return self.backend.head_seq()
+
+    def last_at(self) -> str | None:
+        """Time of the newest entry, or None for an empty log."""
+        return self.backend.last_at()
 
     def source_bytes(self, entry_id: str) -> bytes:
-        row = self.db.execute("SELECT bytes FROM source_bytes WHERE id=?", (entry_id,)).fetchone()
-        if row is None:
+        data = self.backend.source_get(entry_id)
+        if data is None:
             raise ProjectError("not_found", f"no source entry {entry_id}")
-        return bytes(row[0])
+        return data
 
     def _materialised_rows(self) -> tuple[dict, str | None]:
-        rows = self.db.execute("SELECT name,value FROM state").fetchall()
-        st = {name: json.loads(value) for name, value in rows}
+        st = {name: json.loads(value) for name, value in self.backend.state_rows()}
         return st, st.pop(FOLD_STAMP, None)
 
     def materialised(self) -> dict:
@@ -192,50 +179,50 @@ class ProjectStore:
         if not batch:
             raise ProjectError("empty_batch", "batch has no entries")
         payload = _canon({"author": author, "run": run, "batch": batch_payload(batch)})
-        db = self.db
+        be = self.backend
         if warrant is not None:  # M28 D4: re-check the delegated actor inside this write transaction
             guard = self._warrant_guard(warrant, guard)
             self._warrant_attach(warrant)
         if fence is not None:
-            # r6 5.1: ATTACH the caller's employee Store before BEGIN IMMEDIATE so the write lock is taken on
-            # both files; the run-active check and the project write then share one transaction.
-            db.execute("ATTACH DATABASE ? AS emp", (str(fence),))
+            # r6 5.1: the caller's run register is opened before the write transaction, so the run-active check
+            # and the project write share one transaction (SQLite: ATTACH before BEGIN IMMEDIATE).
+            be.fence_open(fence)
         try:
-            self._append_tx(db, batch, payload, author=author, run=run, key=key, operator=operator,
+            self._append_tx(be, batch, payload, author=author, run=run, key=key, operator=operator,
                             expected_seq=expected_seq, guard=guard, fenced=fence is not None)
             result = self._last_result
         finally:
             if fence is not None:
-                db.execute("DETACH DATABASE emp")
+                be.fence_close()
             if warrant is not None:
                 self._warrant_detach(warrant)
         if not result.get("replayed"):
             self.export()
         return result
 
-    def _append_tx(self, db, batch, payload, *, author, run, key, operator, expected_seq, guard, fenced):
-        db.execute("BEGIN IMMEDIATE")
+    def _append_tx(self, be, batch, payload, *, author, run, key, operator, expected_seq, guard, fenced):
+        be.begin()
         try:
             if fenced:
-                self._check_fence(db, author, run)
+                self._check_fence(be, author, run)
             elif run and any(item.get("kind") == "post" for item in batch):
                 # M27 Q4: a post's run marks it fenced (the board wake event is then auth {channel: board}).
                 raise ProjectError("not_fenced", "a post carrying a run must be a fenced append")
             if not operator:
-                self._check_grant(db, author, self._need(batch))
+                self._check_grant(be, author, self._need(batch))
             if guard is not None:
-                guard(db)
+                guard(self.db)  # test hook and M28 warrant re-check: SQLite connection inside the transaction
             if key is not None:
-                row = db.execute("SELECT payload, ids FROM keys WHERE key=?", (key,)).fetchone()
+                row = be.key_get(key)
                 if row is not None:
                     if row[0] != payload and row[0] != _hashed(payload):
                         raise ProjectError("key_conflict", f"key {key} was used with a different payload")
-                    db.execute("ROLLBACK")
+                    be.rollback()
                     out = json.loads(row[1])
                     out["replayed"] = True
                     self._last_result = out
                     return
-            head = db.execute("SELECT COALESCE(MAX(seq),0) FROM entries").fetchone()[0]
+            head = be.head_seq()
             if expected_seq is not None and expected_seq != head:
                 raise ProjectError("stale_seq", "log moved", expected=expected_seq, actual=head)
             existing = self.entries()
@@ -246,41 +233,38 @@ class ProjectStore:
             for i, (item, body, data) in enumerate(staged):
                 seq = head + 1 + i
                 eid = item["id"]
-                db.execute("INSERT INTO entries(seq,id,batch,kind,author,run,at,body) VALUES (?,?,?,?,?,?,?,?)",
-                           (seq, eid, batch_id, item["kind"], author, run, at, _canon(body)))
+                be.insert_entry(seq, eid, batch_id, item["kind"], author, run, at, _canon(body))
                 if data is not None:
-                    db.execute("INSERT INTO source_bytes(id,bytes) VALUES (?,?)", (eid, data))
+                    be.source_put(eid, data)
                 if item["kind"] == "redact":
-                    _apply_redaction(db, body["target"])
+                    _apply_redaction(be, body["target"])
                 ids.append(eid)
-            self._materialise(db)
+            self._materialise(be)
             counts: dict[str, int] = {}
             for item, _, _ in staged:
                 counts[item["kind"]] = counts.get(item["kind"], 0) + 1
             result = {"batch": batch_id, "ids": ids, "seq_from": head + 1, "seq_to": head + len(ids)}
-            db.execute("INSERT INTO audit(at,action,detail) VALUES (?,?,?)",
-                       (at, "append", _canon({**result, "author": author, "run": run, "kinds": counts})))
+            be.audit(at, "append", _canon({**result, "author": author, "run": run, "kinds": counts}))
             if key is not None:
-                db.execute("INSERT INTO keys(key,payload,ids) VALUES (?,?,?)", (key, payload, _canon(result)))
-            db.execute("COMMIT")
+                be.key_put(key, payload, _canon(result))
+            be.commit()
         except BaseException:
-            if db.in_transaction:
-                db.execute("ROLLBACK")
+            if be.in_transaction:
+                be.rollback()
             raise
         self._last_result = result
 
     @staticmethod
-    def _check_fence(db, author: str, run: str | None) -> None:
+    def _check_fence(be, author: str, run: str | None) -> None:
         if not run:
             raise ProjectError("not_fenced", "a fenced append needs the session run ID")
-        row = db.execute("SELECT data FROM emp.runs WHERE id=?", (run,)).fetchone()
-        if row is None or json.loads(row[0]).get("status") != "running":
+        if be.fence_run_status(run) != "running":
             raise ProjectError("run_inactive",
                                "This run is no longer active; stale work cannot modify project memory.", run=run)
 
     def _members(self, asker: str) -> list[str]:
         """u3: every employee with any grant on this project, minus the asker (sorted, so the ask is stable)."""
-        return sorted(r[0] for r in self.db.execute("SELECT employee FROM grants") if r[0] != asker)
+        return sorted(g[0] for g in self.backend.grants() if g[0] != asker)
 
     def _validate_ask(self, kind: str, body: dict, state: dict, author: str, where: str) -> dict:
         """Team ask T1 ledger rules. The clock is read here, inside the append's BEGIN IMMEDIATE, so a claim is
@@ -502,18 +486,22 @@ class ProjectStore:
                 need = k
         return need
 
-    def _check_grant(self, db, employee: str, need: str) -> None:
-        if not self.grants_enforced(db):
+    def _check_grant(self, be, employee: str, need: str) -> None:
+        if not self.grants_enforced():
             return
-        row = db.execute("SELECT mode FROM grants WHERE employee=?", (employee,)).fetchone()
-        if row is None or GRANT_RANK.get(row[0], -1) < GRANT_RANK[need]:
+        mode = be.grant_mode(employee)
+        if mode is None or GRANT_RANK.get(mode, -1) < GRANT_RANK[need]:
             raise ProjectError("no_grant", f"{employee} has no {need} grant on project {self.project}",
                                employee=employee, need=need)
 
+    def grant_mode(self, employee: str) -> str | None:
+        """The employee's grant mode on this project, or None (whether or not grants are enforced)."""
+        return self.backend.grant_mode(employee)
+
     def grants_enforced(self, db=None) -> bool:
-        """Grants are enforced once the operator has provisioned the project (meta grants=on)."""
-        row = (db or self.db).execute("SELECT v FROM meta WHERE k='grants'").fetchone()
-        return row is not None and row[0] == "on"
+        """Grants are enforced once the operator has provisioned the project (meta grants=on). ``db`` is
+        accepted for older callers and ignored: the backend's connection is the transaction's."""
+        return self.backend.meta_get("grants") == "on"
 
     # ---- grants (operator only; never via MCP) -----------------------------------------------
     # ---- M28 D4: delegated writes re-check run + delegation chain inside the target transaction --------
@@ -533,28 +521,28 @@ class ProjectStore:
 
         def guard(db):
             authority.recheck(db, warrant, company_is_main=self._company_is_main(warrant))
-            db.execute("INSERT INTO audit(at,action,detail) VALUES (?,?,?)",
-                       (_now(), "warrant", _canon(authority.receipt(warrant, key))))
+            self.backend.audit(_now(), "warrant", _canon(authority.receipt(warrant, key)))
             if inner is not None:
                 inner(db)
         return guard
 
     def _warranted(self, warrant, body, key=None):
-        """Run body(db) in BEGIN IMMEDIATE; with a warrant, attach + re-check + receipt in the same transaction."""
-        db = self.db
+        """Run body(backend) in a write transaction; with a warrant, attach + re-check + receipt in the same
+        transaction."""
+        be = self.backend
         if warrant is not None:
             self._warrant_attach(warrant)
         try:
-            db.execute("BEGIN IMMEDIATE")
+            be.begin()
             try:
                 if warrant is not None:
-                    self._warrant_guard(warrant, key=key)(db)
-                out = body(db)
-                db.execute("COMMIT")
+                    self._warrant_guard(warrant, key=key)(self.db)
+                out = body(be)
+                be.commit()
                 return out
             except BaseException:
-                if db.in_transaction:
-                    db.execute("ROLLBACK")
+                if be.in_transaction:
+                    be.rollback()
                 raise
         finally:
             if warrant is not None:
@@ -565,40 +553,34 @@ class ProjectStore:
             raise ProjectError("bad_mode", f"mode must be one of {GRANT_MODES}")
         at = _now()
 
-        def body(db):
-            db.execute("INSERT OR REPLACE INTO meta(k,v) VALUES ('grants','on')")
-            db.execute("INSERT OR REPLACE INTO grants(employee,mode,granted_by,at) VALUES (?,?,?,?)",
-                       (employee, mode, by, at))
-            db.execute("INSERT INTO audit(at,action,detail) VALUES (?,?,?)",
-                       (at, "grant", _canon({"employee": employee, "mode": mode, "by": by})))
+        def body(be):
+            be.meta_put("grants", "on")
+            be.grant_put(employee, mode, by, at)
+            be.audit(at, "grant", _canon({"employee": employee, "mode": mode, "by": by}))
         self._warranted(warrant, body)
         return {"project": self.project, "employee": employee, "mode": mode, "by": by, "at": at}
 
     def revoke(self, employee: str, *, by: str, warrant: dict | None = None) -> bool:
         at = _now()
 
-        def body(db):
-            cur = db.execute("DELETE FROM grants WHERE employee=?", (employee,))
-            db.execute("INSERT INTO audit(at,action,detail) VALUES (?,?,?)",
-                       (at, "revoke", _canon({"employee": employee, "by": by, "existed": cur.rowcount > 0})))
-            return cur.rowcount > 0
+        def body(be):
+            existed = be.grant_del(employee)
+            be.audit(at, "revoke", _canon({"employee": employee, "by": by, "existed": existed}))
+            return existed
         return self._warranted(warrant, body)
 
     def grants(self) -> list[dict]:
-        rows = self.db.execute("SELECT employee,mode,granted_by,at FROM grants ORDER BY employee").fetchall()
-        return [{"employee": r[0], "mode": r[1], "by": r[2], "at": r[3]} for r in rows]
+        return [{"employee": r[0], "mode": r[1], "by": r[2], "at": r[3]} for r in self.backend.grants()]
 
     def may_read(self, employee: str) -> bool:
         if not self.grants_enforced():
             return True
-        return self.db.execute("SELECT 1 FROM grants WHERE employee=?", (employee,)).fetchone() is not None
+        return self.backend.grant_mode(employee) is not None
 
-    def _materialise(self, db) -> None:
+    def _materialise(self, be) -> None:
         st = self._fold(self.entries())
-        db.execute("DELETE FROM state")
-        for name, value in st.items():
-            db.execute("INSERT INTO state(name,value) VALUES (?,?)", (name, _canon(value)))
-        db.execute("INSERT INTO state(name,value) VALUES (?,?)", (FOLD_STAMP, _canon(self._fold_code)))
+        be.replace_state([(name, _canon(value)) for name, value in st.items()]
+                         + [(FOLD_STAMP, _canon(self._fold_code))])
 
     def _validate(self, existing: list[dict], batch: list[dict], *, author: str, operator: bool):
         sim = list(existing)
@@ -790,7 +772,7 @@ class ProjectStore:
         For a post, sha256/size are over the exact canonical bytes stored in ``entries.body`` (B1)."""
         if not reason or not by:
             raise ProjectError("bad_redact", "redact needs --reason and --by")
-        row = self.db.execute("SELECT kind, body FROM entries WHERE id=?", (entry_id,)).fetchone()
+        row = self.backend.entry_raw(entry_id)
         if row is not None and row[0] == "post":
             data = row[1].encode("utf-8")
         elif row is not None and row[0] == "source":
@@ -833,8 +815,8 @@ class ProjectStore:
     # ---- export / import --------------------------------------------------------------------
     def export(self, rebuild: bool = False) -> int:
         """Append entries after export_through to log.jsonl. Returns the new export_through."""
-        row = self.db.execute("SELECT v FROM meta WHERE k='export_through'").fetchone()
-        through = 0 if (rebuild or row is None) else int(row[0])
+        row = self.backend.meta_get("export_through")
+        through = 0 if (rebuild or row is None) else int(row)
         mode = "w" if through == 0 else "a"
         new = [e for e in self.entries() if e["seq"] > through]
         try:
@@ -848,7 +830,7 @@ class ProjectStore:
             self.write_view()
             return through
         last = new[-1]["seq"] if new else through
-        self.db.execute("INSERT OR REPLACE INTO meta(k,v) VALUES ('export_through',?)", (str(last),))
+        self.backend.meta_put("export_through", str(last))
         self.write_view()
         return last
 
@@ -858,14 +840,12 @@ class ProjectStore:
         from .projectview import render
         if as_of is not None and as_of < 0:
             raise ProjectError("bad_as_of", "as_of must be >= 0")
-        gone = {t for (t,) in self.db.execute(
-            "SELECT json_extract(body,'$.target') FROM entries WHERE kind='redact'").fetchall()}
+        gone = set(self.backend.redact_targets())
 
         def excerpt(entry_id: str):
             if entry_id in gone:
                 return None
-            row = self.db.execute("SELECT bytes FROM source_bytes WHERE id=?", (entry_id,)).fetchone()
-            return None if row is None else bytes(row[0])
+            return self.backend.source_get(entry_id)
         return render(self.entries(as_of), self.project, excerpt)
 
     def write_view(self) -> bool:
@@ -893,30 +873,26 @@ class ProjectStore:
         if store.head_seq():
             store.close()
             raise ProjectError("not_empty", "import target must be empty")
-        db = store.db
-        db.execute("BEGIN IMMEDIATE")
+        be = store.backend
+        be.begin()
         try:
             with open(jsonl, encoding="utf-8") as fh:
                 for line in fh:
                     if not line.strip():
                         continue
                     e = json.loads(line)
-                    db.execute("INSERT INTO entries(seq,id,batch,kind,author,run,at,body) VALUES (?,?,?,?,?,?,?,?)",
-                               (e["seq"], e["id"], e["batch"], e["kind"], e["author"], e["run"], e["at"],
-                                _canon(e["body"])))
+                    be.insert_entry(e["seq"], e["id"], e["batch"], e["kind"], e["author"], e["run"], e["at"],
+                                    _canon(e["body"]))
                     if e["kind"] == "source":
-                        db.execute("INSERT INTO source_bytes(id,bytes) VALUES (?,?)",
-                                   (e["id"], e.get("bytes", "").encode("utf-8")))
+                        be.source_put(e["id"], e.get("bytes", "").encode("utf-8"))
             # B5: an older export may predate a tombstone it carries; apply every redaction after loading.
-            for (target,) in db.execute(
-                    "SELECT json_extract(body,'$.target') FROM entries WHERE kind='redact' ORDER BY seq").fetchall():
-                _apply_redaction(db, target)
-            store._materialise(db)
-            db.execute("INSERT INTO audit(at,action,detail) VALUES (?,?,?)",
-                       (_now(), "import", _canon({"from": str(jsonl), "head": store.head_seq()})))
-            db.execute("COMMIT")
+            for target in be.redact_targets():
+                _apply_redaction(be, target)
+            store._materialise(be)
+            be.audit(_now(), "import", _canon({"from": str(jsonl), "head": store.head_seq()}))
+            be.commit()
         except BaseException:
-            db.execute("ROLLBACK")
+            be.rollback()
             store.close()
             raise
         store.export(rebuild=True)
@@ -987,8 +963,8 @@ class ProjectStore:
         """The lesson fields project_memory_get shows besides the folded statement: applies_when, uncertainty
         and evidence. Evidence keeps its stored shape: a list of {ref, level?, note?} (only those keys), or one
         line of free text (as projectview shows it). Each text is cut to LESSON_TEXT_GET characters."""
-        row = self.db.execute("SELECT body FROM entries WHERE id=?", (entry_id,)).fetchone()
-        body = json.loads(row[0]) if row else {}
+        row = self.backend.entry_raw(entry_id)
+        body = json.loads(row[1]) if row else {}
         out = {f: _cut_text(body.get(f) or "", LESSON_TEXT_GET) for f in ("applies_when", "uncertainty")}
         ev = body.get("evidence")
         if isinstance(ev, str):
@@ -1042,29 +1018,28 @@ def _hashed(payload: str) -> str:
     return "sha256:" + hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
-def _apply_redaction(db, target: str) -> None:
+def _apply_redaction(be, target: str) -> None:
     """Remove the target's text inside the open transaction: a source's bytes, or a post's body (rewritten to an
     empty placeholder keeping reply_to, so replies keep their parent). Any keys.payload whose batch produced the
     target is replaced by its sha256, so key replay still matches but the text is gone (B2)."""
-    row = db.execute("SELECT kind, body FROM entries WHERE id=?", (target,)).fetchone()
+    row = be.entry_raw(target)
     if row is None:
         return
     if row[0] == "source":
-        db.execute("UPDATE source_bytes SET bytes=? WHERE id=?", (b"", target))
+        be.source_clear(target)
     elif row[0] in ("ask", "ask_answer"):  # team ask T1: the text goes, the ledger shape stays
         old = json.loads(row[1])
         keep = ("level", "members", "work_id") if row[0] == "ask" else ("ask",)
         new = dict({k: old[k] for k in keep if k in old}, body="", redacted=True)
-        db.execute("UPDATE entries SET body=? WHERE id=?", (_canon(new), target))
+        be.entry_set_body(target, _canon(new))
     elif row[0] == "post":
         old = json.loads(row[1])
         new = {"topic": "", "body": "", "mentions": [], "refs": [], "reply_to": old.get("reply_to"),
                "redacted": True}
-        db.execute("UPDATE entries SET body=? WHERE id=?", (_canon(new), target))
-    like = "%" + json.dumps(target) + "%"
-    for key, payload in db.execute("SELECT key, payload FROM keys WHERE ids LIKE ?", (like,)).fetchall():
+        be.entry_set_body(target, _canon(new))
+    for key, payload in be.keys_naming(target):
         if not payload.startswith("sha256:"):
-            db.execute("UPDATE keys SET payload=? WHERE key=?", (_hashed(payload), key))
+            be.key_set_payload(key, _hashed(payload))
 
 
 def batch_payload(batch: list[dict]) -> list[dict]:

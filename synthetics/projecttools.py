@@ -12,7 +12,7 @@ import json
 import re
 
 from . import capture, projectview, roster
-from .projects import POST_LIST_MAX, ProjectError, ProjectStore, utf8_cut
+from .projects import POST_LIST_MAX, ProjectError, utf8_cut
 
 PROJECT_NAME = re.compile(r"[a-z0-9][a-z0-9_-]*")
 APPEND_KINDS = ("intent", "lesson", "relate", "status", "retract", "confirm", "considered", "post")
@@ -331,10 +331,10 @@ def _me(store):
 
 
 def _open(store, project, *, must_exist=True):
-    path = capture.project_path(store, _project(project))
-    if must_exist and not path.exists():
+    name = _project(project)
+    if must_exist and not capture.project_exists(store, name):
         raise ProjectError("not_found", "no project %s" % project)
-    return ProjectStore(path, project)
+    return capture.open_project(store, project)
 
 
 def _readable(ps, me):

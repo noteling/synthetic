@@ -18,7 +18,7 @@ import re
 from datetime import datetime, timedelta, timezone
 
 from . import capture
-from .projects import BACKLOG_TITLE_MAX, BACKLOG_WAITING_MAX, POST_LIST_MAX, ProjectStore, utf8_cut
+from .projects import BACKLOG_TITLE_MAX, BACKLOG_WAITING_MAX, POST_LIST_MAX, utf8_cut
 
 DIRTY_KEY = "publish_dirty"
 RETRY_BACKOFF = 60.0
@@ -90,10 +90,7 @@ def _set_dirty(store, value: str) -> None:
 
 def _default_opener(store):
     def opener(project):
-        path = capture.project_path(store, project)
-        if not path.exists():
-            raise LookupError("unknown_project: no project %s" % project)
-        return ProjectStore(path, project)
+        return capture.open_project(store, project, must_exist=True)
     return opener
 
 
@@ -183,17 +180,12 @@ OPEN_ITEMS = 5
 
 def readable_projects(store, me: str, opener=None):
     opener = opener or _default_opener(store)
-    root = capture.projects_root(store)
-    if not root.exists():
-        return []
     out = []
-    for d in sorted(root.iterdir()):
-        if d.name in capture.RESERVED_PROJECTS or not (d / "memory.sqlite3").exists():
-            continue
+    for name in capture.project_names(store):
         try:
-            with opener(d.name) as ps:
+            with opener(name) as ps:
                 if ps.may_read(me):
-                    out.append(d.name)
+                    out.append(name)
         except Exception:  # noqa: BLE001 - an unreadable project is not the reader's problem here
             continue
     return out
@@ -204,22 +196,16 @@ def write_projects(store, me: str, opener=None) -> dict:
     and where ``me`` holds an explicit write row. Read/post rows and unenforced projects don't count. Never raises:
     a broken project is skipped, as in readable_projects."""
     opener = opener or _default_opener(store)
-    root = capture.projects_root(store)
-    if not root.exists():
-        return {}
     out = {}
-    for d in sorted(root.iterdir()):
-        if d.name in capture.RESERVED_PROJECTS or not (d / "memory.sqlite3").exists():
-            continue
+    for name in capture.project_names(store):
         try:
-            with opener(d.name) as ps:
+            with opener(name) as ps:
                 if not ps.grants_enforced():
                     continue
-                row = ps.db.execute("SELECT mode FROM grants WHERE employee=?", (me,)).fetchone()
-                if row is None or row[0] != "write":
+                if ps.grant_mode(me) != "write":
                     continue
-                last = ps.db.execute("SELECT at FROM entries ORDER BY seq DESC LIMIT 1").fetchone()
-                out[d.name] = str(last[0]) if last else ""
+                last = ps.last_at()
+                out[name] = str(last) if last is not None else ""
         except Exception:  # noqa: BLE001 - an unreadable project is not the reader's problem here
             continue
     return out

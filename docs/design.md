@@ -137,6 +137,11 @@ fairness guarantee yet.
   lessons by status, history, open Board backlog), rewritten after each write; a failed rewrite never fails the
   write. `synthetics project view P [--as-of N] [--out F | --write]` renders it; a session needs read access.
   Corrections go through the log, never into the view.
+  Storage P1: `ProjectStore` keeps every rule (validation, fold, grants, asks, redaction, export) and stores rows
+  through a `ProjectBackend` (`synthetics/projectstore/`); single box is `SqliteProjectBackend`, the same file
+  and schema as before. Engine code opens, lists and probes projects only through `capture.open_project`,
+  `project_names` and `project_exists` (a test refuses `ProjectStore(` or `project_path(` elsewhere), so a
+  later company mode can return a remote project there.
   `project_memory_get` includes a lesson's `applies_when`, `uncertainty` and stored evidence alongside its
   statement. A bounded result may omit evidence notes before dropping references: `evidence_truncated`
   flags either omission, and `evidence_count` retains the full stored count. An empty shortened list is

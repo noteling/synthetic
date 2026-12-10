@@ -34,6 +34,11 @@ class FixtureTests(unittest.TestCase):
                      "profiles.py", "contextbudget.py", "promptcontext.py", "compaction.py", "ids.py",
                      "jobs.py", "jobrun.py", "countersign.py", "imagefile.py", "asks.py", "actpolicy.py", "requestclaims.py"):
             (self.source / "synthetics" / name).write_text((ROOT / "synthetics" / name).read_text())
+        # Storage P1: projects imports the projectstore package.
+        (self.source / "synthetics" / "projectstore").mkdir()
+        for name in ("__init__.py", "base.py", "sqlite.py"):
+            (self.source / "synthetics" / "projectstore" / name).write_text(
+                (ROOT / "synthetics" / "projectstore" / name).read_text())
         (self.source / "synthetics" / "prompts" / "employee.md").write_text(
             "Persistent employee.\n- Original directory /Users/someone/projects/synthetics is special.\n")
         (self.source / "tests" / "test_example.py").write_text("# neutral source test\n")

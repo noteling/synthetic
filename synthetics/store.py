@@ -1596,7 +1596,7 @@ class Store:
             project = _text(project, "project")
             if not capture.is_project_name(project):
                 raise ValueError("project must be a project name (lowercase letters, digits, - and _).")
-            if not capture.project_path(self, project).exists():
+            if not capture.project_exists(self, project):
                 raise ValueError("No project %s." % project)
             if not capture.sender_may_write(self, project, self.identity()["id"]):
                 raise ValueError("You have no write grant on project %s, so you cannot tag a message for it."
@@ -1712,7 +1712,7 @@ class Store:
         if not project:
             return None
         note = {"work_id": work["id"], "project": project, "applied": False}
-        if not capture.is_project_name(project) or not capture.project_path(self, project).exists():
+        if not capture.is_project_name(project) or not capture.project_exists(self, project):
             return dict(note, reason="unknown-project")
         if not capture.sender_may_write(self, project, self.identity()["id"]):
             return dict(note, reason="no-write-grant")
