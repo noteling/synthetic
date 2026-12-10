@@ -31,7 +31,7 @@ INBOUND_FIELDS = ("external_id", "occurred_at", "sender", "body", "source", "thr
 # Team ask T2 (Codex t1 R-a, 12-10): `asks-out`, `ask-leg`, `ask-in` for the asker's relay client; `team_ask` on an
 # inbound line, `team_pass` rows in the pending view and `leg-handled` for a member's.
 FEATURES = ("inbound.provider", "identity", "inbound.level", "hop", "ack.routed_to", "reconcile.routed_to", "image",
-            "reconcile.final", "team_ask", "request_claim")
+            "reconcile.final", "team_ask", "request_claim", "ask_leg_claim")
 LEVELS = ("urgent", "normal", "background")
 PROVIDER_MAX_BYTES = 256
 PROVIDER_MAX_KEYS = 8
@@ -254,8 +254,9 @@ def _ask_one(store, item, fn):
         raise ChannelError("unknown_message", str(exc))
     except ValueError as exc:
         raise ChannelError("bad_line", str(exc))
-    return dict(v=VERSION, project=item.get("project"), ask=item.get("ask"), member=item.get("member"),
-                result=result, error=None)
+    out = dict(v=VERSION, project=item.get("project"), ask=item.get("ask"), member=item.get("member"), error=None)
+    out.update(result if isinstance(result, dict) else {"result": result})   # ask-claim-in returns a dict (C2b)
+    return out
 
 
 def run(args, home, stdin=None, stdout=None):
@@ -327,9 +328,9 @@ def run(args, home, stdin=None, stdout=None):
                     _emit(stdout, dict(v=VERSION, ref=item_.get("ref"), message_id=item_.get("message_id"),
                                        result="rejected", error=error))
                 return 0
-            if command in ("ask-leg", "ask-in"):
+            if command in ("ask-leg", "ask-in", "ask-claim-in"):
                 from . import asks
-                fn = asks.leg_record if command == "ask-leg" else asks.leg_in
+                fn = {"ask-leg": asks.leg_record, "ask-in": asks.leg_in, "ask-claim-in": asks.leg_claim}[command]
                 for item, error in _lines(stdin):
                     item_ = item if isinstance(item, dict) else {}
                     if error is None:
@@ -468,6 +469,8 @@ def add_parsers(channel_sub):
                 "repeatable), and legs to stand down once their ask ended (keeps the --member list; feature team_ask)")
     out.add_argument("--member", action="append", help="employee ID this client routes to another host")
     keyed("ask-leg", "stdin JSONL {project, ask, member, envelope_id} legs sent (or handled: true) -> ask_leg")
+    keyed("ask-claim-in", "claim C2b, asker: stdin JSONL {project, ask, member} a remote member's claim on its leg "
+          "-> granted (lease_until) | held_by | final (feature ask_leg_claim)")
     keyed("ask-in", "stdin JSONL {project, ask, member, kind answer|pass|failed, body|reason} replies on a leg")
     handled = keyed("leg-handled", "team ask T2, member side: the asker's ask ended; consume this leg's event "
                     "(by --source and --external-id it was fed with) if no session took it yet")

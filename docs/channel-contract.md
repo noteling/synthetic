@@ -465,6 +465,12 @@ Asker's home:
   answer is taken even while a local member holds the ask: the first answer is final. Result `recorded`,
   `duplicate`, or `late` when the ask had already ended: feed the reply as a plain message instead.
   A text reply from a home without the feature is always `kind: answer`.
+- `channel ask-claim-in` (feature `ask_leg_claim`, claim C2b; stdin JSONL): `{v, project, ask, member}`, a remote
+  member's claim on its leg, which its client asks for before feeding the leg. The asker's home notes it in the
+  project log as that member's claim (`ask_claim` with `member`), under the same rules as a local claim. Result
+  `granted` with `lease_until` (again while that member holds), `held_by` with `held_by: {employee, until}` (another
+  live holder: the member's client leaves the leg unacked and asks again next pass), or `final` with `state`
+  (`answered`, `closed`, or `passed` for a member that passed: the leg is stood down as usual).
 - Ledger refusals are `invalid_state` with the ledger's `reason` (`no_leg`, `not_member`, `already_legged`, …);
   an unknown project or ask is `unknown_message`.
 

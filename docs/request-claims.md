@@ -107,6 +107,10 @@ set, nothing hops: each host's own gate (above) is all there is.
 - Hand-off works only between homes on the coordinator's host. `request_hand_off` refuses ("… hand-off across hosts
   isn't supported yet") when the holder, the coordinator or the new holder is on another host; nothing is recorded.
 - A remote claimant's `seen` row and every claim the coordinator records fall under the same 7-day prune as C1's rows.
+- **Team-ask legs (C2b):** a remote member's relay client claims the ask from the asker's home before it feeds the
+  leg (`channel ask-claim-in`), so a remote member never starts while a local member holds the ask, and the reverse.
+  An asker host that stays silent for the client's `claim_wait_seconds` doesn't freeze remote members: the leg is
+  fed with `claim_unconfirmed` noted (synthetics-relay docs/client.md).
 - A team ask keeps its own claim in the asker's project log. The two claims are separate: a human request that
   also became a team ask has a follow-up (this claim) and an answer (the ask's claim), and neither blocks the
   other.

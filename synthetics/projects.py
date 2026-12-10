@@ -321,6 +321,8 @@ class ProjectStore:
             return self._validate_offhost_pass(body, ask, author, where)
         if kind == "ask_answer" and "member" in body:
             return self._validate_leg_step(kind, body, ask, author, where)
+        if kind == "ask_claim" and "member" in body:
+            return self._validate_leg_claim(body, ask, author, where)
         if author not in ask["members"]:
             raise ProjectError("not_member", f"{where}: {author} was not asked {ask['id']}")
         if ask["state"] == "answered":
@@ -419,6 +421,30 @@ class ProjectStore:
             raise ProjectError("bad_ask", f"{where}: a remote {'answer' if field == 'body' else 'pass'} needs a {field}")
         _check_text(text, cap, where, field)
         return {"ask": ask["id"], "member": member, field: text}
+
+    @staticmethod
+    def _validate_leg_claim(body: dict, ask: dict, author: str, where: str) -> dict:
+        """C2b (Codex e3, 12-10): the asker's home notes a remote member's claim on its leg, which that member's relay
+        client asks for before feeding the leg. Same rules as a member's own claim: never over another live holder,
+        never after a pass, never once the ask ended."""
+        if author != ask["asker"]:
+            raise ProjectError("not_asker", f"{where}: only the asker's home notes a remote member's claim")
+        member = body.get("member")
+        if member not in ask.get("legs", {}):
+            raise ProjectError("no_leg", f"{where}: {member!r} has no leg on {ask['id']}")
+        if ask["state"] == "answered":
+            a = ask["answer"] or {}
+            raise ProjectError("already_answered", f"{where}: {ask['id']} was answered by {a.get('by')} at "
+                               f"{a.get('at')}", by=a.get("by"), at=a.get("at"))
+        if ask["state"] == "closed":
+            raise ProjectError("ask_final", f"{where}: {ask['id']} is closed", state="closed")
+        if member in {p["by"] for p in ask["passes"]}:
+            raise ProjectError("already_passed", f"{where}: {member} passed {ask['id']} and isn't asked again")
+        if ask["state"] == "claimed" and ask["holder"] != member and (ask["lease_until"] or "") > _now():
+            raise ProjectError("held", f"{where}: {ask['id']} is held by {ask['holder']} until "
+                               f"{ask['lease_until']}", holder=ask["holder"], lease_until=ask["lease_until"])
+        until = datetime.now(timezone.utc) + timedelta(seconds=ASK_LEASE_SECONDS)
+        return {"ask": ask["id"], "member": member, "lease_until": until.strftime("%Y-%m-%dT%H:%M:%S.%fZ")}
 
     @staticmethod
     def _validate_offhost_pass(body: dict, ask: dict, author: str, where: str) -> dict:
