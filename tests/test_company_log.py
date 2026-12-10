@@ -506,7 +506,9 @@ class ServerRoutes(Server):
     def test_check_exported_root(self):
         good = root(self.me, ["runtime.request"], {"runtime.request": {"homes": ["employees"]}})["body"]
         self.assertEqual(projectservice.check_exported_root(dict(good)), good)
-        for bad in (dict(good, parent="co-1"), {k: v for k, v in good.items() if k != "verified_on"},
+        # dict(good, parent=...) is refused as an extra key: "parent" is not in ROOT_KEYS (P4c dropped the separate
+        # parent clause, which no input could reach: P4b1 mutant s12 was equivalent).
+        for bad in (dict(good, parent="co-1"), dict(good, parent=None), {k: v for k, v in good.items() if k != "verified_on"},
                     dict(good, sources=[]), dict(good, sources=[{"event": "e", "excerpt": "x"}]), []):
             with self.assertRaises(ProjectError, msg=bad):
                 projectservice.check_exported_root(bad)

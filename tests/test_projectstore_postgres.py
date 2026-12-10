@@ -343,9 +343,9 @@ class Migrations(PgDatabase, unittest.TestCase):
     def test_migrate_once_then_nothing(self):
         be = self.owner(create=False, migrating=True)
         self.assertEqual(be.schema_version(), 0)
-        self.assertEqual(be.migrate(), [1])
+        self.assertEqual(be.migrate(), [1, 2])  # 2: P4c, relay_app may not insert an operator:* entry
         self.assertEqual(be.migrate(), [])
-        self.assertEqual(be.schema_version(), 1)
+        self.assertEqual(be.schema_version(), 2)
         self.app()  # opens
 
     def test_changed_or_newer_migration_refused(self):
