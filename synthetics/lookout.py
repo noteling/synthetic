@@ -1163,6 +1163,7 @@ def overview_page(root, agents=None, now=None, desk=None):
         out.append("<ul>%s</ul>" % "".join(rows))
     else:
         out.append("<p>Nothing is waiting on %s.</p>" % E(_name(people, human) if human else "you"))
+    out.extend(_claim_lines(root, people, now))
     manager = _manager(members, canon)
     if manager is None:
         out.append("<h2>Goals</h2><p class='muted'>No manager resolved: no home's runtime names another employee "
@@ -1204,6 +1205,30 @@ def overview_page(root, agents=None, now=None, desk=None):
     return page("Overview", "\n".join(out), plist,
                 caption="For David: what needs you, where the goals stand, and who is doing what. "
                         "Details and diagnostics are one click away.")
+
+
+def _claim_lines(root, people, now):
+    """Claim C1: one line per human request that reached several employees in the last 24 h: who is on it, who
+    stood down. Never the body. Nothing when there were none; a broken ledger shows nothing (never blocks the page)."""
+    from . import requestclaims
+    try:
+        lines = requestclaims.lookout_lines(root, now=now, name=lambda e: _name(people, e))
+    except Exception:  # noqa: BLE001
+        return []
+    if not lines:
+        return []
+    rows = []
+    for line in lines:
+        down = " — stood down: " + E(", ".join(line["stood_down"])) if line["stood_down"] else ""
+        if line["state"] == requestclaims.FOLLOWED_UP:
+            who = "%s followed up %s" % (E(line["holder"]), _rel(line["at"], now))
+        elif line["state"]:
+            who = "%s is on it since %s" % (E(line["holder"]), _rel(line["since"], now))
+        else:
+            who = "nobody yet"
+        rows.append("<li>%s's request (%s, received %s): %s%s</li>" % (
+            E(_name(people, line["sender"])), E(line["channel"] or "?"), _rel(line["received"], now), who, down))
+    return ["<h2>Who's on your requests (%d)</h2><ul>%s</ul>" % (len(lines), "".join(rows))]
 
 
 def _background_words(status, now):

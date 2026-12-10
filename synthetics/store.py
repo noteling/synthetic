@@ -17,6 +17,7 @@ from . import board
 from . import capture
 from . import imagefile
 from . import ledgerline
+from . import requestclaims
 from . import roster
 from .ids import EMPLOYEE_ID  # #188 d2: one pattern (also used by telegram_homes); channel.py imports it here
 
@@ -1620,6 +1621,8 @@ class Store:
         if image_data is not None:
             # Snapshot before the row exists: a row never points at bytes that aren't on disk. Same bytes = same file.
             imagefile.snapshot(self.home, image_data, payload["image"])
+        # Claim C1: a follow-up to a shared human request claims it first, or is refused (ClaimHeld, held_by).
+        claimed = requestclaims.gate(self, to, in_reply_to) if team_pass is None else None
         with self._tx():
             old = self._once(namespace, key, payload)
             if old:
@@ -1691,6 +1694,8 @@ class Store:
                 capture.capture_drain(self)
             except Exception:  # noqa: BLE001 - the message is queued; pending rows retry and stay visible
                 pass
+        if claimed is not None:
+            requestclaims.sent(self, claimed)
         if default is not None:
             result = dict(result, project_default=default)
         return result
@@ -2299,6 +2304,7 @@ class Store:
             captured = capture.enqueue(self, event, "in", tag)
             if tag is not None:
                 self.db.execute("UPDATE events SET data=? WHERE id=?", (_json(event), event["id"]))
+        requestclaims.note_events(self, [event])  # claim C1: seen on this host (best effort; run_begin repeats it)
         if captured:
             try:
                 capture.capture_drain(self)
@@ -4717,7 +4723,9 @@ class Store:
                 for work_id in named:
                     if isinstance(work_id, str) and work_id:  # found refs and clock work_ids name this home's works
                         self._run_work(work_id, "woke", record["id"])
-            return self._save("runs", record, "run.started")
+            saved = self._save("runs", record, "run.started")
+        requestclaims.note_events(self, saved["events"])  # claim C1: covers a feed whose seen write failed
+        return saved
 
     def run_get(self, id):
         return self._get("runs", id)
@@ -4796,6 +4804,7 @@ class Store:
             self._run_works_fold(run)
             saved = self._save("runs", run, "run.finished")
         self._team_ask_end(saved, release=False)
+        requestclaims.end_session(self, saved)
         return saved
 
     def _team_ask_end(self, run, release):
@@ -5255,6 +5264,7 @@ class Store:
         run_id = run_id or self.run_id
         run = self.run_get(run_id) if run_id else None
         events = [self._with_auth(e) for e in (run["events"] if run else self.event_pending())]
+        events = requestclaims.annotate(self, events)  # claim C1: who's on each shared human request
         thread_ids = sorted({event["thread"] for event in events
                              if isinstance(event.get("thread"), str) and event["thread"].strip()})
         # Only currently captured conversations belong in a fresh session. The

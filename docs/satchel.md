@@ -35,7 +35,7 @@ Never archived: channel key files, the Telegram token file and `telegram.json` /
 state (`~/.claude`, `~/.codex`), answer-desk pairing, raw `runs/` side files, `workspace/`, per-process state and
 locks, the owner's standing grants `countersign.json` (the owner re-issues them on the new host with
 `synthetics countersign grants set`), sent image snapshots under `attachments/` (the recipient already has the
-bytes; an image still queued when the home moves fails visibly at send rather than going out wrong), other homes, the company and project stores. Oversized tool results that Claude Code saved under `~/.claude`
+bytes; an image still queued when the home moves fails visibly at send rather than going out wrong), other homes, the company and project stores, and the host's who's-on-it ledger `requests/claims.sqlite3` (host state kept 7 days, beside `projects/`; a moved home starts with no claims on the new host, docs/request-claims.md). Oversized tool results that Claude Code saved under `~/.claude`
 (README, "Execution and limits") are therefore neither archived nor moved: after `--move` they stay on the old host. Satchel does not open the key or token files at all.
 
 A file or directory at the home root that Satchel does not know, or a database table it does not know, makes the
