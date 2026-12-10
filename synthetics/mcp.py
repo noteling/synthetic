@@ -240,12 +240,15 @@ TOOLS.extend(homeread.TOOLS)
 from . import hire  # noqa: E402  (D2c-3: hire and retire employees under the owner's preset)
 
 TOOLS.extend(hire.TOOLS)
+from . import requestclaims  # noqa: E402  (claim C1: who's on a shared human request)
+
+TOOLS.extend(requestclaims.TOOLS)
 from . import floortools  # noqa: E402  (MTG F2: meeting runs only)
 
 METHODS = {entry["name"]: entry for entry in TOOLS + floortools.TOOLS}
 MUTATIONS = {"entity_put", "memory_put", "work_put", "floor_accept", "question_ask", "question_resolve", "question_close", "question_relays", "message_send", "reminder_set", "reminder_cancel", "routine_rearm",
              "runtime_restart"} | projecttools.MUTATIONS | rostertools.MUTATIONS | glance.MUTATIONS \
-    | click.MUTATIONS | deskhand.MUTATIONS | formhand.MUTATIONS | floortools.MUTATIONS | {"page_read"}
+    | click.MUTATIONS | deskhand.MUTATIONS | formhand.MUTATIONS | floortools.MUTATIONS | requestclaims.MUTATIONS | {"page_read"}
 
 
 def validate_arguments(specification, arguments):
@@ -353,6 +356,8 @@ class Server:
                                           notice=early if name == "board_read" else None)
             elif name in rostertools.NAMES:
                 value = rostertools.call(self.store, name, arguments)
+            elif name in requestclaims.NAMES:
+                value = requestclaims.call(self.store, name, arguments)
             elif name in glance.NAMES:
                 value = glance.call(self.store, name, arguments)
             elif name in click.NAMES:

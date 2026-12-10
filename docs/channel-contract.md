@@ -182,6 +182,12 @@ Every accepted event is stamped `auth: {channel: …}`. Redelivering the same
 original `event_id`; different content returns `conflict`. Adapters may
 therefore retry a whole file safely.
 
+**One conversation, one `source` (claim C1).** When two homes read the same provider conversation (a shared
+group chat, channel or thread), their adapters must feed it with the same `source` and the provider's own message
+ID as `external_id`. The engine then knows both homes received one human request, and only one employee sends the
+outward follow-up (docs/request-claims.md). Under different `source` names the request is still matched by its
+words within 10 minutes, but only when the words are the same; see the known misses in docs/request-claims.md.
+
 `channel event-status --event ID` prints one line, written by `json.dumps` with
 its default separators (a space after each `:` and `,`), for example
 
