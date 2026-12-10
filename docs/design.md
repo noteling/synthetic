@@ -189,8 +189,11 @@ fairness guarantee yet.
   (`authority delegate ... --export FILE` writes it with `verified_on`; the relay's `company append-root FILE`
   appends it). `verified_on` is the owner's assertion, and the server does not re-verify it. A session's
   `worker.defaults` policy is refused, and so is the owner_setup preset (a company has no single owner host). A
-  preset root in a company-mode fold is inert. Hire and retire, and warrants on the company log, wait for P4b2
-  (`company_unsupported`). Until `projects push` exists (P4d), a host whose own `company/memory.sqlite3` holds
+  preset root in a company-mode fold is inert. Hire and retire are refused (`company_unsupported`):
+  people are the owner's. Storage P4b2: a warranted local write re-checks its chain on the server
+  (`/v1/company/recheck`) in the local transaction and audits the server's head seq (`company_seq`); a session's
+  delegated grant, revoke or redaction is refused on the host (`company_owner_only`, with the owner's relay command),
+  because the relay's app login never changes access. Until `projects push` exists (P4d), a host whose own `company/memory.sqlite3` holds
   entries is refused company mode (`company_unmigrated`, naming the missing push), so no home silently reads an
   empty roster; a fresh company with no local entries is fine.
   Storage P4c (trust): the owner may vouch for an employee in one project (a `vouch` entry in the company log,

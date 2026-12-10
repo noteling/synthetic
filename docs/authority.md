@@ -495,7 +495,7 @@ In company mode (a home with `company.json`) the company log is on the company s
 
 - `require` decides from the host's mirror of the server's log. Every audit row it writes carries
   `company_mirror` {synced_at, stale}, and a refusal's text says "company roster read from the host mirror, synced
-  <at>" (", stale" when it was never synced or not for 120 s). The write-time checks (P4b2) are the authority.
+  <at>" (", stale" when it was never synced or not for 120 s). The write-time checks (P4b2, below) are the authority.
 - A root delegation is verified on the host that holds its human events: `authority delegate ... --export FILE`
   runs the usual source checks (authenticated message, human role in that home's humans.json, exact excerpt) and
   writes the root with `verified_on: <host>:<home>`. The owner appends FILE on the relay with
@@ -506,7 +506,27 @@ In company mode (a home with `company.json`) the company log is on the company s
 - A session's `worker.defaults` policy is refused (`operator_only`): a server can't see a host's installed workers.
 - The owner_setup preset is refused (`company_unsupported`), and a preset root in the log is inert: a company has
   no single owner host.
-- Hire, retire and warrants that write the company log (`company grant`) are refused (`company_unsupported`) until
-  storage P4b2.
+- Hire and retire are refused (`company_unsupported`): adding or removing a person is the owner's, with the relay
+  CLI.
+
+## Company mode warrants (storage P4b2)
+
+- A warranted local write (a home, a worker, a kit, a file under a fence) re-checks its delegation on the company
+  server inside the local write transaction (`POST /v1/company/recheck`): the run is the token's and live on the
+  server, every delegation of the chain is active in the server's log, the chain is the token's,
+  and it holds the action. A refusal has the same code as on one box (`run_inactive`, `delegation_retracted`,
+  `not_delegated`) and is audited at stage write. An unreachable server refuses
+  (`project_unreachable`); the host's mirror is never the authority for a write, and no local company file is read
+  or made.
+- A successful write audits `authority.fenced` with `company_seq`, the server's company log head at the re-check, and
+  the receipt carries it too. The window: a retract that commits on the server after it answered and before the
+  local commit is not seen. A retract with a seq above the write's `company_seq` finds such a write.
+- Only the owner changes access. A session's delegated `project grant`, `project redact`, `roster company grant`
+  and `roster company revoke` are refused on the host before anything is written (`company_owner_only`, audited).
+  The text gives the owner's relay CLI command to run instead (`python -m relay --pg-conninfo-file owner.conninfo
+  project grant TENANT P EMPLOYEE MODE`, and so on). Why: the relay's app login (the one a token's request runs as)
+  can add to a log but never rewrite it or change who may read it. A stolen app login then cannot widen access.
+  The server has no token route for grant, revoke or redact. Single-box mode is unchanged: there, a delegation still
+  lets a session grant and redact.
 - A host whose own `company/memory.sqlite3` still holds entries is refused company mode (`company_unmigrated`)
   until `projects push` (storage P4d) can move them.

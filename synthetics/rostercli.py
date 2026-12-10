@@ -57,6 +57,8 @@ def company_command(store, args):
     by = getattr(args, "by", None) if a is None else authority.check_by(a, getattr(args, "by", None),
                                                        roster.company_state_for_home(store.home))
     if cmd in ("grant", "revoke"):
+        authority.company_owner_only(a, store.home, "company " + cmd, employee=args.employee,
+                                     mode=getattr(args, "mode", None))
         # M28 item 4: owner, or company.grant covering the mode; never to the actor itself (self_promotion).
         if not a["owner"]:
             grantee = roster.resolve(roster.company_state_for_home(store.home), args.employee)["id"] or args.employee

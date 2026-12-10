@@ -622,6 +622,7 @@ def project_command(store, args):
         by, warrant = _delegated_project_grant(store, args)
     elif cmd == "redact":
         a = authority.actor()
+        authority.company_owner_only(a, store.home, "project redact", project=args.project, entry=args.entry)
         by = authority.check_by(a, by)
         warrant = authority.require("project.redact", home=store.home,
                                     what="project redact %s %s" % (args.project, args.entry),
@@ -667,6 +668,8 @@ def _delegated_project_grant(store, args):
     """M28 item 1: owner, or a session holding project.grant for this project and mode; never to itself."""
     from . import authority, roster
     a = authority.actor()
+    authority.company_owner_only(a, store.home, "project grant", project=args.project, employee=args.employee,
+                                 mode=args.mode)
     company = roster.company_state_for_home(store.home)
     by = authority.check_by(a, args.by, company)
     if not a["owner"]:

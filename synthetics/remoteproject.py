@@ -352,6 +352,8 @@ class RemoteProject:
     def _operator(self, *args, **kwargs):
         raise ProjectError("operator_only", "company mode: the owner runs this on the relay, not on a home")
 
+    # P4b2 ruling A (event-edb0b446): grant, revoke and redact stay the owner's relay CLI (D3), for a session too:
+    # the host refuses a delegated one before this (authority.company_owner_only); no warrant reaches a server route.
     grant = revoke = redact = export = view = write_view = grants = _operator
 
     @property
@@ -362,8 +364,9 @@ class RemoteProject:
 class RemoteCompany(RemoteProject):
     """Storage P4b1 (ruling b1): the company log on the company server, /v1/company. Every token of the tenant reads
     it; a write is a session's (the token's employee, a run held in runs_live, the company write grant: checked by
-    the server). Owner writes are the relay CLI's (`company append`, `company append-root`); warrants on it come with
-    P4b2. Hosts read it through the drain's mirror (roster.company_state_for_home), and the drain renders it."""
+    the server). Owner writes are the relay CLI's (`company append`, `company append-root`). P4b2: warrants on
+    local writes are re-checked here (recheck); grants stay the owner's (ruling A). Hosts read it through the
+    drain's mirror (roster.company_state_for_home), and the drain renders it."""
 
     def __init__(self, config: CompanyConfig, *, me: str, transport=None, timeout: float = TIMEOUT):
         super().__init__(config, "company", me=me, transport=transport, timeout=timeout)
@@ -386,8 +389,9 @@ class RemoteCompany(RemoteProject):
             raise ProjectError("operator_only", "in company mode the owner writes the company log with the relay "
                                "CLI (`company append` / `company append-root`), not from a host")
         if guard is not None or warrant is not None:
-            raise ProjectError("company_unsupported", "warrants on the company log in company mode come with "
-                               "storage P4b2")
+            raise ProjectError("company_unsupported", "a company log append takes no warrant in company mode: a "
+                               "session's append is fenced on the server's run register, and only the owner changes "
+                               "grants, with the relay CLI")
         if author != self.me:
             raise ProjectError("author_mismatch", "in company mode the author is this home's employee (%s)" % self.me)
         if not run or fence is None:
@@ -397,3 +401,8 @@ class RemoteCompany(RemoteProject):
 
     def render(self):
         return None  # the drain renders <root>/company/people from the mirror
+
+    def recheck(self, run: str, chain: list, action: str) -> dict:
+        """P4b2 (b4): the server re-checks a warrant (run in runs_live, the chain active in its fold and the
+        token's, the action in it). {ok: true, head_seq} or a ProjectError with the refusal's code."""
+        return self._call("POST", "recheck", body={"run": run, "chain": list(chain), "action": action})
