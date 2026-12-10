@@ -1244,6 +1244,8 @@ class OutboxDelivery:
                 continue
             if msg.get("cancelled") or msg.get("dropped"):
                 continue   # #182/#140: a closed question's message or an operator drop is never sent
+            if msg.get("awaiting_claim"):
+                continue   # claim C2: waits for the claims coordinator's answer
             if not self._is_new(msg):
                 continue
 

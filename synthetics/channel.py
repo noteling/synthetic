@@ -31,7 +31,7 @@ INBOUND_FIELDS = ("external_id", "occurred_at", "sender", "body", "source", "thr
 # Team ask T2 (Codex t1 R-a, 12-10): `asks-out`, `ask-leg`, `ask-in` for the asker's relay client; `team_ask` on an
 # inbound line, `team_pass` rows in the pending view and `leg-handled` for a member's.
 FEATURES = ("inbound.provider", "identity", "inbound.level", "hop", "ack.routed_to", "reconcile.routed_to", "image",
-            "reconcile.final", "team_ask")
+            "reconcile.final", "team_ask", "request_claim")
 LEVELS = ("urgent", "normal", "background")
 PROVIDER_MAX_BYTES = 256
 PROVIDER_MAX_KEYS = 8
@@ -305,6 +305,28 @@ def run(args, home, stdin=None, stdout=None):
                             error = _err(exc.code, exc)
                     _emit(stdout, dict(v=VERSION, question_id=question_id, result="rejected", error=error))
                 return 0
+            if command in ("claim-in", "claim-result"):
+                # Claim C2 (feature request_claim): the coordinator takes a remote claim; a member home takes the answer.
+                from . import requestclaims
+                for item, error in _lines(stdin):
+                    item_ = item if isinstance(item, dict) else {}
+                    if error is None:
+                        try:
+                            if command == "claim-in":
+                                try:
+                                    _emit(stdout, requestclaims.claim_in(store, item))
+                                except ChannelError:
+                                    raise
+                                except ValueError as exc:
+                                    raise ChannelError("bad_line", str(exc))
+                            else:
+                                _emit(stdout, requestclaims.claim_result(store, item))
+                            continue
+                        except ChannelError as exc:
+                            error = _err(exc.code, exc)
+                    _emit(stdout, dict(v=VERSION, ref=item_.get("ref"), message_id=item_.get("message_id"),
+                                       result="rejected", error=error))
+                return 0
             if command in ("ask-leg", "ask-in"):
                 from . import asks
                 fn = asks.leg_record if command == "ask-leg" else asks.leg_in
@@ -360,6 +382,18 @@ def run(args, home, stdin=None, stdout=None):
                                            "routes); asks-out never lists every member")
                     for line in asks.legs_out(store, members):
                         _emit(stdout, dict(v=VERSION, **line))
+                elif command == "claims-via":
+                    from . import requestclaims
+                    if bool(args.employee) == bool(args.none):
+                        raise ChannelError("bad_line", "give --employee EMPLOYEE_ID or --none")
+                    try:
+                        _emit(stdout, dict(v=VERSION, error=None, **requestclaims.set_via(store, args.employee)))
+                    except ValueError as exc:
+                        raise ChannelError("bad_line", str(exc))
+                elif command == "claims-out":
+                    from . import requestclaims
+                    for line in requestclaims.claims_out(store):
+                        _emit(stdout, line)
                 elif command == "leg-handled":
                     for field in ("source", "external_id"):
                         if not isinstance(getattr(args, field), str) or not getattr(args, field).strip():
@@ -439,6 +473,14 @@ def add_parsers(channel_sub):
                     "(by --source and --external-id it was fed with) if no session took it yet")
     handled.add_argument("--source")
     handled.add_argument("--external-id", dest="external_id")
+    via = keyed("claims-via", "claim C2: the claims coordinator this client names (--employee ID), or --none; kept "
+                "in the home (feature request_claim)")
+    via.add_argument("--employee")
+    via.add_argument("--none", action="store_true")
+    keyed("claims-out", "claim C2: held follow-ups waiting for the coordinator ({message_id, k1, k2, at}; no body)")
+    keyed("claim-in", "claim C2, coordinator: stdin JSONL {claimant, ref, k1|k2, at} -> granted | held_by")
+    keyed("claim-result", "claim C2, member: stdin JSONL {message_id, result granted|held_by|unconfirmed, "
+          "held_by?} -> granted | cancelled | released | duplicate")
     # Distribution D2b (Codex B1): owner command, not a contract command; it never opens the home given by --home.
     selftest = channel_sub.add_parser("selftest", help="check a channel key file and this install's channel CLI on a "
                                       "scratch home (version, inbound, pending, claim, ack); no real message")

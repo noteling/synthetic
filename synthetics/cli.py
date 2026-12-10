@@ -553,7 +553,8 @@ def _delegated_adapter(home, args):
 
 
 CONTRACT_COMMANDS = ("version", "inbound", "event-status", "event-reply", "question", "identity", "pending", "claim", "ack", "hop", "reconcile", "uncertain",
-                     "asks-out", "ask-leg", "ask-in", "leg-handled")
+                     "asks-out", "ask-leg", "ask-in", "leg-handled",
+                     "claims-via", "claims-out", "claim-in", "claim-result")
 
 
 def _refuse_in_session(what):

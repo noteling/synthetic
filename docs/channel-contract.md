@@ -105,7 +105,8 @@ an employee session.
   `ack.routed_to` (`routed_to` on a delivered question's ack, §4) and `reconcile.routed_to`
   (`channel reconcile --routed-to`, §4, #188), `image` (`kind: "image"` rows with
   an `image` field, §4.2), `reconcile.final` (`channel reconcile --final`,
-  §4, synthetics-relay #12), and `team_ask` (team asks across hosts, §4.3). An adapter uses one only when it is
+  §4, synthetics-relay #12), `team_ask` (team asks across hosts, §4.3), and `request_claim` (who's on it across hosts, §4.4). An adapter
+  uses one only when it is
   listed, so the same adapter keeps working against an older Synthetics, whose
   version line has no `features` at all.
 - Every other command needs `--key-file`. The key selects the channel record.
@@ -477,6 +478,26 @@ Member's home:
 - `channel leg-handled --source S --external-id X` (the source and external_id the leg was fed with): the ask
   ended elsewhere. The leg's event is consumed with no session (`settled`), or `late` when a session already
   took it. Between two client passes a member may still spend one session on an ask someone else answered.
+
+### 4.4 Who's on it across hosts (feature `request_claim`, claim C2)
+
+The relay client carries a human request's claim between a member home and the company's claims coordinator
+(docs/request-claims.md, "Across hosts"). Keys and IDs only; no body ever leaves the home for a claim.
+
+- `channel claims-via --employee ID | --none`: the coordinator this client names. The home keeps the latest value
+  (rewritten only when it changes) and prints `{v, claims_via, here, error}`; `here` is true when the coordinator
+  is this home or a sibling home on this host (no hop then). Anything but an employee ID is `bad_line`.
+- `channel claims-out`: one line per follow-up waiting for the coordinator, `{v, message_id, k1?, k2?, at, via}`
+  (`at` = when the request arrived here). Such a row is never listed by `pending` and `claim` refuses it
+  (`invalid_state`).
+- `channel claim-in` (the coordinator's home, stdin JSONL): `{v, claimant, ref, k1|k2, at}`, where `claimant` is the
+  envelope's sender and `ref` its message id. Answers `{v, ref, result: "granted"}` or `{v, ref, result: "held_by",
+  held_by: {employee, until, state}}`; the same claimant gets the same answer again. `bad_line` when the shape is
+  wrong, the claimant is this home, or this home is not the coordinator.
+- `channel claim-result` (the member's home, stdin JSONL): `{v, message_id, result: granted|held_by|unconfirmed,
+  held_by?}` (held_by exactly with result held_by). Answers `granted` (released), `cancelled` (never sent; one
+  `claim_held` notice), `released` (with `claim_unconfirmed`) or `duplicate`; `unknown_message`, or
+  `invalid_state` for a row that never waited.
 
 Receipts are free text supplied by the adapter (e.g. `telegram:chat:ids`,
 `file:<sha256>`). A receipt reference cited as work evidence counts at most as

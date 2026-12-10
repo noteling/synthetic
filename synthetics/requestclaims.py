@@ -173,9 +173,14 @@ def note_seen(conn, employee: str, event: dict, now=None):
     if k1 is None and k2 is None:
         return None
     at = _stamp(_now(event.get("occurred_at") or now))
+    return _record_seen(conn, employee, event["id"], str(event.get("sender") or ""), event.get("source"), k1, k2, at)
 
+
+def _record_seen(conn, employee, event_id, sender, source, k1, k2, at):
+    """One seen row, matched to an existing request by K1, else by K2 within the window (C2: also for a remote
+    claimant, whose event is its outbox message id)."""
     def run():
-        row = conn.execute("SELECT req FROM seen WHERE employee=? AND event=?", (employee, event["id"])).fetchone()
+        row = conn.execute("SELECT req FROM seen WHERE employee=? AND event=?", (employee, event_id)).fetchone()
         if row is not None:
             return row["req"]
         req = None
@@ -190,7 +195,7 @@ def note_seen(conn, employee: str, event: dict, now=None):
             req = hit["req"] if hit else None
         req = req or "req-" + (k1 or k2)[:32]
         conn.execute("INSERT INTO seen(employee,event,req,sender,source,k1,k2,at) VALUES (?,?,?,?,?,?,?,?)",
-                     (employee, event["id"], req, str(event.get("sender") or ""), event.get("source"), k1, k2, at))
+                     (employee, event_id, req, sender, source, k1, k2, at))
         return req
     return _tx(conn, run)
 
@@ -393,7 +398,7 @@ def _run_events(store):
     return run.get("events") or [] if run.get("status") == "running" else []
 
 
-def target(store, conn, to, in_reply_to, now=None):
+def target(store, conn, to, in_reply_to, now=None, require_shared=True):
     """The shared request a send follows up, or None (c3). Route A: in_reply_to is an inbound event of a shared
     request and to is its sender. Route B: to is the request's sender and exactly one shared request from that sender is in this run."""
     me = _me(store)
@@ -402,14 +407,14 @@ def target(store, conn, to, in_reply_to, now=None):
         if req:
             # An outward follow-up (to the human who asked, or to a third party) is gated; news to a colleague
             # never is (P0 §2.2, §7). An explicit reply to an unshared request is never gated (c3 i).
-            return req if shared(conn, req) and not colleague(store, to) else None
+            return req if (shared(conn, req) or not require_shared) and not colleague(store, to) else None
     cfg = _humans(store)
     reqs = []
     for event in _run_events(store):
         if cfg is None or not is_request(event, cfg) or event.get("sender") != to:
             continue
         req, _sender = request_of(conn, me, event["id"])
-        if req and req not in reqs and shared(conn, req):
+        if req and req not in reqs and (shared(conn, req) or not require_shared):
             reqs.append(req)
     return reqs[0] if len(reqs) == 1 else None
 
@@ -422,7 +427,10 @@ def gate(store, to, in_reply_to=None, now=None):
         return None
     conn = connect(store.home, now)
     try:
-        req = target(store, conn, to, in_reply_to, now)
+        # C2 e2: on the coordinator's host a follow-up to an unshared request is still recorded (claimed, never
+        # refused unless a colleague, perhaps remote, already holds it), so a later remote claim finds it taken.
+        recording = coordinator_host(store)
+        req = target(store, conn, to, in_reply_to, now, require_shared=not recording)
         if req is None:
             return None
         me = _me(store)
@@ -534,10 +542,30 @@ def tool_stand_down(store, event_id, reason, now=None) -> dict:
         conn.close()
 
 
+CROSS_HOST = "hand-off across hosts isn't supported yet"
+
+
+def _no_cross_host_hand_off(store, conn, req, to_employee, now=None):
+    """C2 e4 (Codex): with claims_via set, a hand-off is refused, never recorded here only, when the holder, the
+    ledger (the coordinator) or the new holder is on another host."""
+    employee = via(store)
+    if not employee:
+        return
+    row = _claim_row(conn, req)
+    if row is not None and _live(row, _now(now)) and not _here(store, row["holder"]):
+        raise ValueError("The holder is on another host; %s." % CROSS_HOST)
+    if not _here(store, employee):
+        raise ValueError("Claims for this request are kept on another host (the coordinator %s); %s."
+                         % (employee, CROSS_HOST))
+    if not _here(store, to_employee):
+        raise ValueError("%s is on another host; %s." % (to_employee, CROSS_HOST))
+
+
 def tool_hand_off(store, event_id, to_employee, now=None) -> dict:
     conn = connect(store.home, now)
     try:
         req = _event_req(store, conn, event_id)
+        _no_cross_host_hand_off(store, conn, req, to_employee, now)
         if to_employee not in seen_by(conn, req):
             from . import roster
             try:
@@ -619,3 +647,221 @@ def call(store, name, arguments):
     if name == "request_hand_off":
         return tool_hand_off(store, arguments["event_id"], arguments["to_employee"])
     raise ValueError("Unknown tool: %s" % name)
+
+
+# ---- C2: across hosts (claims_via, the coordinator's ledger as a hop; relay kind `claim`) -------------------------
+#
+# The relay client tells every home which employee coordinates (`channel claims-via`). On the coordinator's host the
+# C1 gate applies and also records unshared follow-ups (e2). On any other host a follow-up to a human request waits
+# in the outbox (`awaiting_claim`; channel pending/claim skip it) until the coordinator answers: granted -> sent;
+# held_by -> cancelled, stood down, one notice; no answer within the client's wait -> released, claim_unconfirmed.
+
+VIA_KEY = "claims_via"
+_MESSAGE = re.compile(r"^message-[0-9a-f]{32}$")
+_KEY = re.compile(r"^[0-9a-f]{64}$")
+REMOTE_STOOD_DOWN = "held_by_remote"
+
+
+def _meta(store):
+    store.db.execute("CREATE TABLE IF NOT EXISTS capture_meta (k TEXT PRIMARY KEY, v TEXT NOT NULL)")
+    return store.db
+
+
+def via(store):
+    """The coordinator employee this home's relay client last named, or None."""
+    import json
+    row = _meta(store).execute("SELECT v FROM capture_meta WHERE k=?", (VIA_KEY,)).fetchone()
+    try:
+        value = json.loads(row[0]).get("employee") if row is not None else None
+    except (ValueError, AttributeError):
+        return None
+    return value if isinstance(value, str) else None
+
+
+def _here(store, employee) -> bool:
+    from . import asks
+    return employee == _me(store) or employee in asks.hosted_members(store)
+
+
+def set_via(store, employee) -> dict:
+    """channel claims-via: keep the client's coordinator (None clears it). Rewritten only when it changes."""
+    import json
+    from .ids import EMPLOYEE_ID
+    if employee is not None and (not isinstance(employee, str) or not EMPLOYEE_ID.fullmatch(employee)
+                                 or employee != employee.strip()):
+        raise ValueError("claims_via must be an employee ID (employee-<32 hex>).")
+    if via(store) != employee:
+        with store._tx():
+            if employee is None:
+                store.db.execute("DELETE FROM capture_meta WHERE k=?", (VIA_KEY,))
+            else:
+                store.db.execute("INSERT INTO capture_meta(k,v) VALUES (?,?) ON CONFLICT(k) DO UPDATE SET "
+                                 "v=excluded.v", (VIA_KEY, json.dumps({"employee": employee, "at": _stamp(_now())})))
+            store._audit("request.claims_via", employee or "none", {"employee": employee})
+    return {"claims_via": employee, "here": bool(employee) and _here(store, employee)}
+
+
+def coordinator_host(store) -> bool:
+    employee = via(store)
+    return bool(employee) and _here(store, employee)
+
+
+def hold_for(store, to, in_reply_to=None, now=None):
+    """The awaiting_claim record for a follow-up on a host whose coordinator is elsewhere, or None. e1: any human
+    request, shared here or not, because only the coordinator knows whether another host got it too."""
+    employee = via(store)
+    if not employee or _here(store, employee) or not ledger_path(store.home).exists():
+        return None
+    conn = connect(store.home, now)
+    try:
+        req = target(store, conn, to, in_reply_to, now, require_shared=False)
+        if req is None:
+            return None
+        row = conn.execute("SELECT k1, k2, at FROM seen WHERE employee=? AND req=? ORDER BY at LIMIT 1",
+                           (_me(store), req)).fetchone()
+        if row is None:
+            return None
+        return {"req": req, "k1": row["k1"], "k2": row["k2"], "at": row["at"], "via": employee}
+    finally:
+        conn.close()
+
+
+def claims_out(store) -> list:
+    """channel claims-out: one line per held row. Keys and IDs only, never a body."""
+    out = []
+    for message in store._all("messages"):
+        hold = message.get("awaiting_claim")
+        if not hold or message.get("cancelled") or message.get("dropped"):
+            continue
+        line = {"v": 1, "message_id": message["id"], "at": hold["at"], "via": hold.get("via")}
+        for k in ("k1", "k2"):
+            if hold.get(k):
+                line[k] = hold[k]
+        out.append(line)
+    out.sort(key=lambda line: line["at"])
+    return out
+
+
+def _stamp_ok(value) -> bool:
+    try:
+        _parse(value)
+        return True
+    except (TypeError, ValueError):
+        return False
+
+
+def claim_in(store, item, now=None) -> dict:
+    """channel claim-in (the coordinator): a remote employee's claim. The claimant is recorded as having seen the
+    request (so it counts toward shared), then C1's claim() decides: granted (and followed_up, since the held row
+    goes out next) or held_by."""
+    from .ids import EMPLOYEE_ID
+    if not isinstance(item, dict):
+        raise ValueError("a claim line is an object")
+    claimant, ref, at = item.get("claimant"), item.get("ref"), item.get("at")
+    if not isinstance(claimant, str) or not EMPLOYEE_ID.fullmatch(claimant) or claimant == _me(store):
+        raise ValueError("claimant must be another employee's ID")
+    if not isinstance(ref, str) or not _MESSAGE.fullmatch(ref):
+        raise ValueError("ref must be the claimant's message id")
+    found = {k: item.get(k) for k in ("k1", "k2") if item.get(k) is not None}
+    if not found or any(not isinstance(v, str) or not _KEY.fullmatch(v) for v in found.values()):
+        raise ValueError("k1 and/or k2 must be sha256 hex")
+    if not isinstance(at, str) or not _stamp_ok(at):
+        raise ValueError("at must be a timestamp like 2026-12-10T08:00:00.000000Z")
+    if via(store) != _me(store):
+        raise ValueError("this home is not the claims coordinator (claims-via names %s)" % (via(store) or "nobody"))
+    conn = connect(store.home, now)
+    try:
+        req = _record_seen(conn, claimant, ref, "", "relay", found.get("k1"), found.get("k2"), at)
+        try:
+            got = claim(conn, req, claimant, now, name_of(store))
+        except ClaimHeld as exc:
+            held = {k: exc.held_by[k] for k in ("employee", "until", "state")}
+            _audit(store, "request.remote_refused", req, {"claimant": claimant, "holder": held["employee"]})
+            return {"v": 1, "ref": ref, "result": "held_by", "held_by": held}
+        followed_up(conn, req, claimant, now)
+        _audit(store, "request.remote_claimed", req, {"claimant": claimant, "lease_lost": got.get("lease_lost")})
+        return {"v": 1, "ref": ref, "result": "granted"}
+    finally:
+        conn.close()
+
+
+def _held_shape(value) -> bool:
+    from .ids import EMPLOYEE_ID
+    return (isinstance(value, dict) and set(value) == {"employee", "until", "state"}
+            and isinstance(value["employee"], str) and bool(EMPLOYEE_ID.fullmatch(value["employee"]))
+            and _stamp_ok(value["until"]) and value["state"] in (CLAIMED, FOLLOWED_UP))
+
+
+def _mirror_holder(conn, req, me, held, now=None):
+    """Member host: the coordinator says held_by. Its answer is the truth for this request, so the local claim row
+    names the remote holder, and this employee's stand-down is logged."""
+    stamp = _stamp(_now(now))
+
+    def run():
+        conn.execute("INSERT INTO claims(req,holder,state,since,until,at) VALUES (?,?,?,?,?,?) ON CONFLICT(req) DO "
+                     "UPDATE SET holder=excluded.holder, state=excluded.state, since=excluded.since,"
+                     " until=excluded.until, at=excluded.at",
+                     (req, held["employee"], held["state"], stamp, held["until"], stamp))
+        if not conn.execute("SELECT 1 FROM log WHERE req=? AND employee=? AND what='stood_down'",
+                            (req, me)).fetchone():
+            conn.execute("INSERT INTO log(req,employee,what,reason,other,at) VALUES (?,?,?,?,?,?)",
+                         (req, me, "stood_down", REMOTE_STOOD_DOWN, held["employee"], stamp))
+    _tx(conn, run)
+
+
+def claim_result(store, item, now=None) -> dict:
+    """channel claim-result (member host): granted -> the row is released and sent; held_by -> cancelled (never
+    sent), stood down, one notice to this employee; unconfirmed -> released with claim_unconfirmed (c5)."""
+    from .store import ChannelError, timestamp
+    if not isinstance(item, dict) or item.get("result") not in ("granted", "held_by", "unconfirmed"):
+        raise ChannelError("bad_line", "result must be granted, held_by or unconfirmed")
+    held = item.get("held_by")
+    if (item["result"] == "held_by") != (held is not None) or (held is not None and not _held_shape(held)):
+        raise ChannelError("bad_line", "held_by {employee, until, state} goes with result held_by only")
+    mid = item.get("message_id")
+    if not isinstance(mid, str) or not _MESSAGE.fullmatch(mid):
+        raise ChannelError("bad_line", "message_id must be a message id")
+    with store._tx():
+        message = store._find("messages", mid)
+        if message is None:
+            raise ChannelError("unknown_message", "No message %s." % mid)
+        if message.get("claim_result"):
+            return {"v": 1, "message_id": mid, "result": "duplicate"}
+        hold = message.get("awaiting_claim")
+        if not hold:
+            raise ChannelError("invalid_state", "Message %s is not waiting for a claim." % mid)
+        at = timestamp()
+        message.pop("awaiting_claim")
+        message["claim_result"] = dict(result=item["result"], at=at, via=hold.get("via"))
+        if item["result"] == "held_by":
+            message["cancelled"] = dict(by="claim", at=at, reason="held_by", holder=held["employee"])
+            out = "cancelled"
+            name = name_of(store)(held["employee"])
+            key = "claim-held:" + mid
+            body = ("%s is on it, so your follow-up %s to %s was not sent. %s" % (
+                name, mid, message.get("to"), refusal_text(name).split(". ", 1)[1]))
+            event = store._event(dict(sender="runtime", body=body, kind="claim_held", source="runtime",
+                                      external_id=key, thread=None, reply_to=None, work_id=message.get("work_id"),
+                                      message_id=mid))
+            store._key("notice", key, dict(message_id=mid), event["id"])
+        elif item["result"] == "unconfirmed":
+            message["claim_unconfirmed"] = dict(reason="coordinator_silent", at=at)
+            out = "released"
+        else:
+            out = "granted"
+        store._save("messages", message, "message.claim_" + out)
+    conn = connect(store.home, now)
+    try:
+        me = _me(store)
+        if item["result"] == "held_by":
+            _mirror_holder(conn, hold["req"], me, held, now)
+        else:
+            try:
+                claim(conn, hold["req"], me, now)
+                followed_up(conn, hold["req"], me, now)
+            except ClaimHeld:
+                pass   # a colleague here took it meanwhile; the coordinator's grant already decided this send
+    finally:
+        conn.close()
+    _audit(store, "request.claim_result", hold["req"], {"message_id": mid, "result": item["result"]})
+    return {"v": 1, "message_id": mid, "result": out}
