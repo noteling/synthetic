@@ -5,6 +5,11 @@ Countersign is the general form of the click's request → answer → act flow. 
 adds one record per request, a decision written once, an event for every outcome, and (in later slices) cheaper
 ways to give the same authenticated answer. Module `synthetics/countersign.py`.
 
+Since the act policy (docs/act-policy.md), a click or app plan that the policy allows writes an approval that is
+already `approved` (`decided_by_event` "policy:auto") with no question. A stop's refusal writes one that is
+already `declined` (reason `stop_<name>`). Both carry `policy` {mode, stop}. Asking stops use the question flow
+below, unchanged.
+
 ## The record
 
 Store table `approvals`, written only by engine code (no model tool writes it):

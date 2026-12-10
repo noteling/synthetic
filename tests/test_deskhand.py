@@ -124,6 +124,9 @@ class DeskBase(unittest.TestCase):
                  "sha256": sha or hashlib.sha256(self.binary.read_bytes()).hexdigest()}
         value.update(changes)
         (self.home / OPT_IN).write_text(json.dumps(value), encoding="utf-8")
+        # Act policy: these tests pin the ask flow (mode ask, the owner's revoke); tests/test_act_policy.py covers
+        # the default, auto.
+        (self.home / "act-policy.json").write_text(json.dumps({"mode": "ask"}), encoding="utf-8")
 
     def ask(self, steps=None, app="calculator", **extra):
         return self.server.call("app_act_request", dict({"app": app, "steps": steps if steps is not None else plan(),

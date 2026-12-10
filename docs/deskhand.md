@@ -5,6 +5,10 @@ back and capture its one window, as ONE plan that the home's human approves once
 (the engine's guard) and `helpers/deskhand/` (the helper app). Slice B of the 12-07 goal "open a Mac app, type a
 number, send a picture of that window"; the picture is sent with slice A's `message_send(image=...)`.
 
+**Act policy.** By default a home's act policy (docs/act-policy.md, `act-policy.json`) decides each plan with no
+question: most go ahead at once, pay words are refused, and sign-in/password (and other confirm-class) steps ask as
+described below. The question flow on this page is what mode `ask` (the owner's revoke) and the asking stops use.
+
 ## Why a helper app
 
 macOS attributes a process to its responsible app. Anything an employee runs as a plain child (python, osascript,

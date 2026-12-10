@@ -49,6 +49,7 @@ KNOWN_TABLES = frozenset(DATA_TABLES + OTHER_TABLES)
 # masked like the other config files so a recreated employee keeps it.
 CONFIG_JSON = ("profile.json", "attribution.json", "appearance.json", "humans.json", "floor.json", "click.json", "glance.json",
                "runtime.json", "name-choice.json", "deskhand.json",  # slice B: Deskhand opt-in (helper path + sha256)
+               "act-policy.json",  # act policy: the owner's setting, carried as-is
                "hire.json")  # D2c-3 C9: who hired this employee and the owner's pending setup step
 CONFIG_TEXT = ("prompt.local.md",)
 EXCLUDED_FILES = {

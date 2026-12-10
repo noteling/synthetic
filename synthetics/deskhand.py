@@ -34,7 +34,7 @@ import unicodedata
 import uuid
 from datetime import datetime, timedelta, timezone
 
-from . import countersign, glance
+from . import actpolicy, countersign, glance
 
 OPT_IN = "deskhand.json"
 TABLE = "app_acts"
@@ -87,6 +87,15 @@ SENTENCES = {
     "capture_mismatch": "The captured file isn't the PNG the helper reported, so it is not offered for sending.",
     "unknown": "A run started but its outcome was never recorded (crash or timeout). It is never retried; tell the "
                "human.",
+    # Act policy (docs/act-policy.md)
+    "policy_auto": "This home's act policy allows this plan without a question. Call app_act with the request "
+                   "within 10 minutes to run it.",
+    "stop_pay": "Payments are a hard stop, so this plan is refused whatever anyone answers. Nothing was done, and "
+                "the human was told in one line.",
+    "stop_credentials": "This home refuses sign-in and password steps. Nothing was done, and the human was told.",
+    "stop_send": "This home refuses steps that send or commit something. Nothing was done, and the human was told.",
+    "stop_destructive": "This home refuses steps that delete or remove something. Nothing was done, and the human "
+                        "was told.",
 }
 
 
@@ -394,11 +403,30 @@ def _result(record, reason=None, **extra):
     return out
 
 
+def plan_texts(record):
+    """Every label the plan presses: what the act policy classifies (docs/act-policy.md). Typed text is never
+    classified (d11, Codex event-19918938); an app's type step has no target field to check."""
+    return [s["label"] for s in record["plan"] if s["action"] == "press"]
+
+
+def _stop_line(store, record, stop, work_id=None):
+    """Act policy: the one engine-made line to the default human when a stop refuses a plan (best effort)."""
+    identity = store.identity()
+    body = ("%s was stopped before using %s: %s. Nothing was done."
+            % (identity.get("name") or identity["id"], APPS[record["app"]]["name"],
+               actpolicy.REASONS.get(stop, stop)))
+    try:
+        return store._send(countersign.approver(store), body, work_id, "act-stop-" + record["id"], False).get("id")
+    except Exception:  # noqa: BLE001 - the refusal stands either way
+        return None
+
+
 def app_act_request(store, app, steps, why, work_id=None):
     cfg = config(store.home)
     if cfg is None:
         raise ValueError("Unknown tool: app_act_request")
     plan = check(store, app, steps, why)
+    policy, _ = actpolicy.read(store.home)
     from .store import timestamp
     record = dict(id="appact-" + uuid.uuid4().hex, run_id=store.run_id, app=app, plan=plan, why=why,
                   state="refused", reason=None, created_at=timestamp())
@@ -415,18 +443,39 @@ def app_act_request(store, app, steps, why, work_id=None):
             _save(store, record, "appact.refused")
             return _result(record)
         record["state"] = "asked"
-        grants = countersign.app_grants_for(store, app, {s["action"] for s in plan})
+        owned = work_id if store._find("works", work_id or "") else None
+        decision, stop = actpolicy.classify(policy, plan_texts(record))
+        if policy["mode"] == "auto":
+            record["policy"] = {"mode": "auto", "decision": decision, "stop": stop}
+        if decision == "refuse":
+            approval = countersign.by_policy(store, KIND, record["id"], action_line(record), fire_args(record), stop,
+                                             owned)
+            record.update(state="refused", reason="stop_" + stop, approval_id=approval["id"])
+            _save(store, record, "appact.refused")
+        elif decision == "auto":
+            approval = countersign.by_policy(store, KIND, record["id"], action_line(record), fire_args(record), None,
+                                             owned)
+            record.update(question_id=None, asked_at=approval["asked_at"], approval_id=approval["id"])
+            _save(store, record, "appact.asked")
+            return _result(record, reason="policy_auto", policy="auto")
+        grants = countersign.app_grants_for(store, app, {s["action"] for s in plan}) \
+            if policy["mode"] == "ask" else None
         if grants:
-            owned = work_id if store._find("works", work_id or "") else None
             approval = countersign.granted(store, KIND, record["id"], action_line(record), fire_args(record),
                                            grants, owned)
             record.update(question_id=None, asked_at=approval["asked_at"], approval_id=approval["id"],
                           granted=[g["id"] for g in grants])
             _save(store, record, "appact.asked")
             return _result(record, granted=record["granted"])
-    approval, question = countersign.ask(store, KIND, record["id"], action_line(record), fire_args(record),
-                                         question_body(store.identity(), record), "appact-question-" + record["id"],
-                                         work_id)
+    if record["state"] == "refused":
+        line = _stop_line(store, record, stop, owned)
+        return _result(record, policy="stopped", stop=stop, told_human=line is not None)
+    body = question_body(store.identity(), record)
+    if stop not in (None, "mode"):
+        body += "\nIt asks because %s." % actpolicy.REASONS.get(stop, stop)
+    approval, question = countersign.ask(store, KIND, record["id"], action_line(record), fire_args(record), body,
+                                         "appact-question-" + record["id"], work_id,
+                                         policy={"mode": policy["mode"], "stop": stop})
     record.update(question_id=question["id"], asked_at=question["created_at"], approval_id=approval["id"])
     with store._tx():
         if _open_record(store, _now()) is not None:
@@ -611,8 +660,10 @@ TOOLS = [{
     "name": "app_act_request",
     "description": "Ask to use ONE allow-listed Mac app (v1: calculator) once, as a plan of steps: open first, then "
                    "press / type / read, and optionally capture the app's one window last (after a read that checks "
-                   "the display). The human approves the whole plan with one reply (\"yes Calculator\"), or an owner "
-                   "grant approves it. Nothing is done now. Returns a request ID for app_act.",
+                   "the display). Nothing is done now. This home's act policy decides: by default the plan needs no "
+                   "question (policy auto: call app_act next), a pay word refuses it and a sign-in or password step "
+                   "asks. If the owner set the policy to ask, the human approves the whole plan with one reply "
+                   "(\"yes Calculator\"), or an owner grant approves it. Returns a request ID for app_act.",
     "inputSchema": {"type": "object", "additionalProperties": False, "required": ["app", "steps", "why"],
                     "properties": {
                         "app": _text("The app key: calculator."),

@@ -104,6 +104,9 @@ OWNER_ONLY = {
                               "consent (#181 s3)",
     "countersign grants clear": "countersign.json approves fixture clicks without asking: the owner's standing "
                                 "consent (#181 s3)",
+    "act-policy mode": "act-policy.json is the owner's choice of which acts need a question (act policy)",
+    "act-policy stop": "act-policy.json is the owner's choice of which acts need a question (act policy)",
+    "act-policy hosts": "act-policy.json is the owner's choice of which acts need a question (act policy)",
     "roster delegate (root)": "the owner's judgement that a human's words authorize this scope (D1)",
     "authority preset": "the owner's choice, at the terminal, to give this home's employee every delegable action "
                         "(D2c preset, `synthetics setup --preset super`)",

@@ -32,7 +32,7 @@ class FixtureTests(unittest.TestCase):
         for name in ("authmark.py", "capture.py", "projects.py", "projectlog.py", "roster.py", "rostertools.py", "board.py",
                      "sqlro.py", "sharedstatus.py", "docket.py", "glance.py", "click.py", "routines.py", "ledgerline.py",
                      "profiles.py", "contextbudget.py", "promptcontext.py", "compaction.py", "ids.py",
-                     "jobs.py", "jobrun.py", "countersign.py", "imagefile.py", "asks.py"):
+                     "jobs.py", "jobrun.py", "countersign.py", "imagefile.py", "asks.py", "actpolicy.py"):
             (self.source / "synthetics" / name).write_text((ROOT / "synthetics" / name).read_text())
         (self.source / "synthetics" / "prompts" / "employee.md").write_text(
             "Persistent employee.\n- Original directory /Users/someone/projects/synthetics is special.\n")

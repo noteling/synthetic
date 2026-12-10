@@ -85,6 +85,9 @@ class ClickBase(unittest.TestCase):
         click.reader = self.fake
         self.addCleanup(setattr, click, "reader", None)
         self.opt_in(True)
+        # Act policy: these tests pin the ask flow, so this home uses the owner's revoke, mode ask (the default
+        # with no file is auto; tests/test_act_policy.py covers that).
+        (self.home / "act-policy.json").write_text(json.dumps({"mode": "ask"}), encoding="utf-8")
         self.n = 0
 
     def opt_in(self, on):

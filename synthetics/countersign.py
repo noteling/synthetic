@@ -108,9 +108,10 @@ def get(store, approval_id):
     return store._find(TABLE, approval_id or "")
 
 
-def ask(store, kind, subject_id, action, args, body, key, work_id=None, marks=None):
+def ask(store, kind, subject_id, action, args, body, key, work_id=None, marks=None, policy=None):
     """Send the engine-made question and return (approval, question). The approval record is NOT saved: the caller
-    saves it with ``save`` inside the transaction that commits its own record (so a lost race leaves none)."""
+    saves it with ``save`` inside the transaction that commits its own record (so a lost race leaves none).
+    policy: the act policy's {mode, stop} that made this act ask (docs/act-policy.md), kept on the record."""
     if kind not in KINDS:
         raise ValueError("Unknown guarded kind %r." % kind)
     human = approver(store)
@@ -124,6 +125,8 @@ def ask(store, kind, subject_id, action, args, body, key, work_id=None, marks=No
                   asked_at=question["created_at"], answer_by=_stamp(asked + answer_window), use_by=None,
                   state="asked", reason=None, decided_at=None, decided_by_event=None, event_id=None,
                   run_id=store.run_id)
+    if policy is not None:
+        record["policy"] = dict(policy)
     return record, question
 
 
@@ -254,6 +257,27 @@ def granted(store, kind, subject_id, action, args, grant, work_id=None):
     if len(group) > 1:
         record["grants"] = [g["id"] for g in group]
     save(store, record, "approval.granted")
+    return record
+
+
+def by_policy(store, kind, subject_id, action, args, stop=None, work_id=None, mode="auto"):
+    """Act policy (docs/act-policy.md): an approval decided at ask time by the home's act-policy.json, with no
+    question, message or event. stop None: ``approved`` (decided_by_event "policy:auto"), used or lapsing exactly like
+    an answered approval. stop set: ``declined`` with reason "stop_<stop>" (decided_by_event "policy:stop:<stop>"),
+    a refusal on record. Saved and audited (approval.granted / approval.refused) inside the caller's transaction."""
+    from .store import timestamp
+    if kind not in KINDS:
+        raise ValueError("Unknown guarded kind %r." % kind)
+    human = approver(store)
+    now = timestamp()
+    refused = stop is not None
+    record = dict(id="approval-" + uuid.uuid4().hex, kind=kind, subject_id=subject_id, action=action,
+                  args_digest=digest(args), approver=human, work_id=work_id, question_id=None, asked_at=now,
+                  answer_by=now, use_by=None if refused else _stamp(_parse(now) + windows(kind)[1]),
+                  state="declined" if refused else "approved", reason="stop_" + stop if refused else None,
+                  decided_at=now, decided_by_event="policy:stop:" + stop if refused else "policy:auto",
+                  policy={"mode": mode, "stop": stop}, event_id=None, run_id=store.run_id)
+    save(store, record, "approval.refused" if refused else "approval.granted")
     return record
 
 
