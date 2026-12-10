@@ -55,7 +55,9 @@ that member. Only the members the client routes get a leg; nobody else gets the 
   `not_on_this_host` either, even before its leg is recorded, so a slow or stopped client doesn't cost a remote
   teammate the ask. The wait still ends: with no leg recorded 7 days after the ask (the relay's envelope expiry),
   the member is passed with reason `leg_failed`, so "nobody could answer" still comes. A member that is not on
-  the list keeps the 30-minute `not_on_this_host` rule above.
+  the list keeps the 30-minute `not_on_this_host` rule above. Only the latest list counts, not every list ever
+  recorded: taking a member off it says this relay can't reach them from here, so a removed member can't hold
+  an ask open for 7 days.
 - There is no remote lock. A remote answer is taken even while a member on this host holds the ask, and the first
   answer is final; the other one is refused (`already_answered`) and its text reaches the asker as a plain message.
 - When the ask ends, the client tells each other leg's home that it was handled, and an unstarted leg is
