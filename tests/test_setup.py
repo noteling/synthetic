@@ -245,9 +245,24 @@ class RefusalTests(SetupCase):
     def test_setup_run_refuses_a_session_env_even_when_called_directly(self):
         os.environ[SESSION_ENV] = "run-x"
         self.addCleanup(os.environ.pop, SESSION_ENV, None)
+        calls = []
+
+        def runner(cmd, **kw):
+            calls.append(cmd)
+            return subprocess.CompletedProcess(cmd, 1, "", "test runner: no child commands expected")
+
+        # Same isolated dirs as run_setup, start=False and a refusing runner:
+        # if the session guard ever stops refusing, this run must not reach
+        # ~/Library/LaunchAgents, the real key dir or a live launchctl.
         with self.assertRaises(setup.SetupError):
-            setup.Setup(self.home, "alex", name="Ada", role="helper", executor=self.claude).run()
+            setup.Setup(self.home, "alex", name="Ada", role="helper", executor=self.claude,
+                        postern_dir=self.postern, key_dir=self.keys, launch_agents_dir=self.agents,
+                        start=False, runner=runner).run()
+        self.assertEqual(calls, [])
         self.assertFalse(self.home.exists())
+        self.assertFalse(self.agents.exists())
+        self.assertFalse(self.keys.exists())
+        self.assertFalse(self.postern.exists())
 
 
 class HelperTests(unittest.TestCase):
