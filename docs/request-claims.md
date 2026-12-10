@@ -2,7 +2,7 @@
 
 When a human's request reaches several employees, only one of them should send the outward follow-up. In real
 use at a company, a manager employee and a developer employee both sent the same follow-up to one human request
-at the same moment. C1 makes that impossible for employees on the same host. C2 (later) carries the same claim
+at the same moment. C1 makes that impossible for employees on the same host. C2 carries the same claim
 across hosts through the relay.
 
 Module `synthetics/requestclaims.py`; design P0 r0 with Codex's rulings c1-c7 and c3b (12-10).
@@ -78,13 +78,45 @@ when a session starts, so a failed write at feed time is repaired; failures are 
 audited as `request.claimed`, `request.refused`, `request.stood_down` and `request.handed_off`. The ledger is
 host state, not part of any home: Satchel doesn't archive it (docs/satchel.md).
 
-Advisory: there is no lock across hosts in C1, and only the outward follow-up is gated. A human's words always
+Advisory: there is no lock across hosts, and only the outward follow-up is gated. A human's words always
 reach every addressee; each employee may still do its own non-outward work on the request.
+
+## Across hosts (C2)
+
+A company names one **claims coordinator** in its relay client config (`claims_via`, an employee ID). The
+coordinator's host ledger is the one ledger for the company's human requests. The relay client tells each home who
+it is on every pass (`channel claims-via`, feature `request_claim`, channel-contract.md §4.4). With no coordinator
+set, nothing hops: each host's own gate (above) is all there is.
+
+- **On the coordinator's host:** the gate works as above, and a follow-up to a request no colleague here received
+  is still *recorded* as a claim (never refused for that), so a claim from another host later finds it taken.
+- **On any other host:** a follow-up to a human request waits in the outbox (`awaiting_claim`; no channel lists or
+  claims it). This applies to every request, not only ones shared here, because only the coordinator can know that
+  another host received it too. A local claim is still taken first; if a colleague here holds it, the send is
+  refused at once, as above. The client sends a `claim` (the request's keys and the time it arrived, never the
+  words) to the coordinator, whose home records the claimant as having received it and runs the same claim:
+  - **granted:** the follow-up is released and sent (usually one or two client passes, about 1-2 minutes at a
+    1-minute timer);
+  - **held_by:** the follow-up is cancelled and never sent. The employee gets one notice: "<holder> is on it, so
+    your follow-up … was not sent", with the same advice as a refusal. Its stand-down is logged
+    (`held_by_remote`), and the host's ledger shows the remote holder.
+  - **no answer** within the client's wait (`claim_wait_seconds`, default 600): the follow-up is released and
+    marked `claim_unconfirmed`. A follow-up is late, never lost. Once a claim has timed out, the client treats
+    the coordinator as **known silent** (its host may simply be asleep): later follow-ups still send their claim
+    but are released at once, until the coordinator answers again (synthetics-relay docs/client.md).
+- Hand-off works only between homes on the coordinator's host. `request_hand_off` refuses ("… hand-off across hosts
+  isn't supported yet") when the holder, the coordinator or the new holder is on another host; nothing is recorded.
+- A remote claimant's `seen` row and every claim the coordinator records fall under the same 7-day prune as C1's rows.
+- A team ask keeps its own claim in the asker's project log. The two claims are separate: a human request that
+  also became a team ask has a follow-up (this claim) and an answer (the ask's claim), and neither blocks the
+  other.
+
+The relay sees only keys (sha256), message IDs, employee IDs and times in a claim, never a body.
 
 ## Fallback rule
 
-Where no claim applies (a miss above, another host before C2), the tie-break in roles/manager.md and
+Where no claim applies (a miss above, or no `claims_via` across hosts), the tie-break in roles/manager.md and
 roles/developer.md decides: the manager among the addressees follows up or names who's on it. When two managers
-are both addressed (for example Quill and Codex), "the manager" is ambiguous: the company must say explicitly
-which one follows up, as C2's `claims_via` setting will. Until then, the human names one, or the managers agree
-between themselves before either sends.
+are both addressed (for example Quill and Codex), "the manager" is ambiguous: the company names one as its
+`claims_via` coordinator, and whoever claims first then holds the request across hosts. Without it, the human names
+one, or the managers agree between themselves before either sends.

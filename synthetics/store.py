@@ -1623,6 +1623,8 @@ class Store:
             imagefile.snapshot(self.home, image_data, payload["image"])
         # Claim C1: a follow-up to a shared human request claims it first, or is refused (ClaimHeld, held_by).
         claimed = requestclaims.gate(self, to, in_reply_to) if team_pass is None else None
+        # Claim C2: on a host whose coordinator (claims_via) is elsewhere, the follow-up waits for its answer.
+        hold = requestclaims.hold_for(self, to, in_reply_to) if team_pass is None else None
         with self._tx():
             old = self._once(namespace, key, payload)
             if old:
@@ -1662,6 +1664,9 @@ class Store:
                            kind=("image" if image_data is not None else "team_pass" if team_pass is not None
                                  else namespace), question_id=question_id,
                            created_at=now)
+            if hold is not None:
+                # Set only on a new row: a keyed replay returned above, so it never holds or hops twice (C2 item 2).
+                message["awaiting_claim"] = dict(hold, since=now)
             self._save("messages", message, "outbox.queued")
             if question:
                 result = dict(payload, **extra, **(marks or {}), id=question_id, message_id=message["id"],
@@ -1694,8 +1699,8 @@ class Store:
                 capture.capture_drain(self)
             except Exception:  # noqa: BLE001 - the message is queued; pending rows retry and stay visible
                 pass
-        if claimed is not None:
-            requestclaims.sent(self, claimed)
+        if claimed is not None and hold is None:
+            requestclaims.sent(self, claimed)  # a held row is followed up only once the coordinator grants it
         if default is not None:
             result = dict(result, project_default=default)
         return result
@@ -2745,6 +2750,8 @@ class Store:
                     continue
                 if message.get("held") or message.get("dropped") or message.get("cancelled"):
                     continue  # Satchel P2: held after a backup restore until the operator releases it
+                if message.get("awaiting_claim"):
+                    continue  # claim C2: waits for the claims coordinator's answer (channel claim-result)
                 state = self._chan_state(dict(message), channel["id"])
                 if state["state"] == "pending" and state.get("retry_after", "") <= now:
                     out.append(self._contract_view(message, channel["id"]))
@@ -2764,6 +2771,9 @@ class Store:
                                    % (message["id"], message["held"].get("reason")))
             if message.get("dropped"):
                 raise ChannelError("invalid_state", "Message %s was dropped by the operator." % message["id"])
+            if message.get("awaiting_claim"):
+                raise ChannelError("invalid_state", "Message %s waits for the claims coordinator (%s)."
+                                   % (message["id"], message["awaiting_claim"].get("via")))
             if message.get("cancelled"):
                 raise ChannelError("invalid_state", "Message %s was cancelled: %s." % (
                     message["id"], message["cancelled"].get("reason")))
