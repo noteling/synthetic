@@ -166,6 +166,18 @@ fairness guarantee yet.
   ~0.5 s, almost all of it the fold and validation, so caching the read saved under 10%. In company mode the snapshot's project lines degrade (`project_unavailable`)
   rather than block, and operator actions (grant, redaction, export, import, capture and bindings, which append
   as operator) are the owner's on the relay until P4.
+  Storage P4a: `GET /v1/project` also returns each readable project's `heads` {head_seq, redact_gen, last_at};
+  the entries page carries source bytes; the capture drain appends with `ingest: true` (only this home's
+  `source` items, author `ingest:<source>`). The server stamps `capture.via` with the token's employee on every
+  source a token appends, plain or ingest, overwriting any client value. The fold judges such a source on via:
+  role `other` (the claimed role stays as `claimed_role`), ceiling `observed`, so an intent can't cite it
+  (`not_human_source`) and Lookout shows the claim with its via. In company mode only the owner's own appends on
+  the relay can be human sources. `via` and the origin stay in the body when the bytes are redacted. Each host
+  keeps a read-only mirror (`projectmirror`, `<root>/projects/<p>/mirror.sqlite3` -> log.jsonl/view.md), drained
+  every 30 s from the engine, which the snapshot falls back to (`projects_stale_since`) when the server can't be
+  reached; tools never fall back. A home's reader marker goes when the project leaves its list (or its token is
+  refused); the owner's `project mirror-drain` also drops markers of retired or removed employees. `project bind`
+  is refused in company mode before anything is written.
   `project_memory_get` includes a lesson's `applies_when`, `uncertainty` and stored evidence alongside its
   statement. A bounded result may omit evidence notes before dropping references: `evidence_truncated`
   flags either omission, and `evidence_count` retains the full stored count. An empty shortened list is

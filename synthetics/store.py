@@ -5269,7 +5269,16 @@ class Store:
         """Raw employee snapshot; optional aware ``as_of`` pins derived display clocks only.
 
         Records are read fresh. This does not freeze data or change mutation/routine clocks.
+        Storage P4a: in company mode, a project server that can't be reached makes the project parts come from the
+        host mirror, and the snapshot carries ``projects_stale_since`` (the last drain that reached the server).
         """
+        with capture.snapshot_reads(self) as reads:
+            out = self._context(run_id, as_of)
+        if reads["down"]:
+            out["projects_stale_since"] = reads["stale_since"]
+        return out
+
+    def _context(self, run_id, as_of):
         identity = self.identity()
         run_id = run_id or self.run_id
         run = self.run_get(run_id) if run_id else None

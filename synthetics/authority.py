@@ -76,6 +76,7 @@ OWNER_ONLY = {
     "project import": "recovery-only: rebuilds an empty store from an export",
     "company import": "recovery-only: rebuilds an empty company store from an export",
     "company redact": "the company log has no source bytes; retract instead",
+    "project mirror-drain": "it removes other employees' mirror reader markers on this host (storage P4a)",
     "access grant": "not yet implemented under delegation (owned: Vesper backlog, scoped read-only access.grant)",
     "access revoke": "not yet implemented under delegation (owned: Vesper backlog, with access.grant)",
     "work --override": "evidence integrity: it closes work without citable evidence",
