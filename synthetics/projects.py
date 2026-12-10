@@ -16,7 +16,7 @@ import json
 import os
 import sqlite3
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from .projectlog import (ASK_KINDS, ASK_LEVELS, ASK_STEP_KINDS, BACKLOG_ORIGINS, BACKLOG_STATUSES, CLAIM_RELS,
@@ -67,6 +67,7 @@ BACKLOG_WAITING_MAX = 200
 ASK_BODY_MAX = 2048
 ASK_REASON_MAX = 300
 ASK_LEASE_SECONDS = 1800
+ASK_NOT_ON_THIS_HOST = "not_on_this_host"  # T1 gap: the asker notes a member with no home on this host as passed
 
 
 class ProjectError(ValueError):
@@ -307,6 +308,8 @@ class ProjectStore:
                 raise ProjectError("ask_final", f"{where}: {ask['id']} is already {ask['state']}", state=ask["state"])
             _check_text(body.get("reason") or "", ASK_REASON_MAX, where, "reason")
             return body
+        if kind == "ask_pass" and "member" in body:
+            return self._validate_offhost_pass(body, ask, author, where)
         if author not in ask["members"]:
             raise ProjectError("not_member", f"{where}: {author} was not asked {ask['id']}")
         if ask["state"] == "answered":
@@ -351,6 +354,34 @@ class ProjectStore:
             raise ProjectError("bad_ask", f"{where}: an answer needs a body")
         _check_text(text, ASK_BODY_MAX, where, "body")
         return {"ask": ask["id"], "body": text}
+
+    @staticmethod
+    def _validate_offhost_pass(body: dict, ask: dict, author: str, where: str) -> dict:
+        """T1 gap (Codex t3, 12-10): the asker's home records that a member with no home on this host passed
+        (reason not_on_this_host), so the ask can still close as "nobody could answer". Only the asker, only once
+        the ask is a lease old (a routed leg may claim before that), never over a live claim."""
+        if author != ask["asker"]:
+            raise ProjectError("not_asker", f"{where}: only the asker's home notes a member not on this host")
+        member = body.get("member")
+        if member not in ask["members"]:
+            raise ProjectError("not_member", f"{where}: {member!r} was not asked {ask['id']}")
+        if body.get("reason") != ASK_NOT_ON_THIS_HOST:
+            raise ProjectError("bad_ask", f"{where}: a pass for another member has reason {ASK_NOT_ON_THIS_HOST}")
+        if ask["state"] == "answered":
+            raise ProjectError("already_answered", f"{where}: {ask['id']} is answered")
+        if ask["state"] == "closed":
+            raise ProjectError("ask_final", f"{where}: {ask['id']} is closed", state="closed")
+        if member in {p["by"] for p in ask["passes"]}:
+            raise ProjectError("already_passed", f"{where}: {member} already passed {ask['id']}")
+        now = _now()
+        if ask["state"] == "claimed" and ask["holder"] == member and (ask["lease_until"] or "") > now:
+            raise ProjectError("held", f"{where}: {member} holds {ask['id']} until {ask['lease_until']}",
+                               holder=member, lease_until=ask["lease_until"])
+        made = datetime.strptime(ask["at"], "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=timezone.utc)
+        due = (made + timedelta(seconds=ASK_LEASE_SECONDS)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+        if now < due:
+            raise ProjectError("too_soon", f"{where}: {member} may still be reached until {due}", due=due)
+        return {"ask": ask["id"], "member": member, "reason": ASK_NOT_ON_THIS_HOST}
 
     def _need(self, batch: list[dict]) -> str:
         """Strongest grant the batch needs: post kinds (and retracting a post) need post, the rest write."""

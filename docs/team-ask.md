@@ -26,6 +26,12 @@ transaction.
    gives it back without a pass. The lease only matters when the engine itself died.
 4. A member that passed is never asked again. When every member has passed, the ask closes and the asker gets
    "nobody could answer" as its answer.
+   A member may hold a grant without having a home on this host (a grant can name any employee ID). Such a member
+   never claims or passes, so once the ask is 30 minutes old (one lease) the asker's home records it as passed
+   with reason `not_on_this_host`. Before that, or while it holds a live claim, it is left alone, so a leg routed
+   to it from elsewhere still has time to claim. "On this host" means a sibling home whose engine has published
+   the member's ID in `shared/status.json` (the file Lookout reads). An employee whose engine has never run on
+   this host therefore counts as not here.
 5. Once answered (first answer wins; later ones are refused with `already_answered`), every other member's input
    is consumed with no session.
 
