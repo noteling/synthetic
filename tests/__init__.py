@@ -13,3 +13,12 @@ SESSION_VARIABLES = ("SYNTHETICS_SESSION_RUN", "SYNTHETICS_HOME", "XPC_SERVICE_N
 
 for _name in SESSION_VARIABLES:
     os.environ.pop(_name, None)
+
+
+def load_tests(loader, standard_tests, pattern):
+    """Discover the package as usual, then run the launchd guard last (tests/launchguard.py)."""
+    from tests import launchguard
+    launchguard.BEFORE = launchguard.snapshot()
+    standard_tests.addTests(loader.discover(start_dir=os.path.dirname(__file__), pattern=pattern or "test*.py"))
+    standard_tests.addTest(launchguard.GuardTest("test_suite_left_no_new_launchd_jobs"))
+    return standard_tests
