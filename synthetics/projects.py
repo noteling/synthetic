@@ -91,6 +91,9 @@ def is_boundary(data: bytes, offset: int) -> bool:
 
 
 class ProjectStore:
+    # Storage P4c: True only on the company server's copy (projectservice), which stamps capture.vouched_by itself.
+    server_stamps = False
+
     # M26: subclasses (roster.CompanyStore) swap the fold and override _validate.
     _fold = staticmethod(fold)
     # Backlog 60: the code ID of ``_fold`` as loaded in this process. The materialised state carries it in a
@@ -623,6 +626,11 @@ class ProjectStore:
                 if role not in SOURCE_ROLES:
                     raise ProjectError("bad_role", f"{where}: role {role!r}")
                 body["size"] = len(data)
+                cap = body.get("capture")
+                if isinstance(cap, dict) and "vouched_by" in cap and not self.server_stamps:
+                    # P4c: only the company server stamps vouched_by (at ingest, from an owner vouch).
+                    raise ProjectError("server_stamp", f"{where}: capture.vouched_by is stamped by the company "
+                                       "server, never supplied")
                 body["sha256"] = hashlib.sha256(data).hexdigest()
             elif kind == "intent":
                 # Issue #3 low (a): wrong types are refused as bad_intent/bad_claims, never an AttributeError.
@@ -650,10 +658,11 @@ class ProjectStore:
                     src = state["sources"].get(s)
                     if src is None:
                         raise ProjectError("unknown_source", f"{where}: {s} is not a source entry")
-                    if src.get("via"):
+                    if src.get("via") and not src.get("vouched_by"):
                         raise ProjectError("not_human_source",
                                            f"{where}: {s} was taken in through {src['via']}'s token (it claims role "
-                                           f"{src.get('claimed_role')}); only the owner's own sources count as "
+                                           f"{src.get('claimed_role')}); only the owner's own sources, or a "
+                                           "capture the owner vouched for (relay `company vouch`), count as "
                                            "human here. Cite it as context instead",
                                            source=s, role=src["role"], via=src["via"])
                     if src["role"] != "human":

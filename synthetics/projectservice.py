@@ -56,7 +56,7 @@ INGEST_SOURCE_MAX = 200
 GET_KEYS = ("history", "cursor", "as_of")
 
 STATUS = {
-    "no_grant": 403, "author_mismatch": 403, "operator_only": 403,
+    "no_grant": 403, "author_mismatch": 403, "operator_only": 403, "owner_only": 403,
     "not_found": 404, "unknown_project": 404, "unknown_route": 404, "ingest_home_mismatch": 403,
     "run_inactive": 409, "run_conflict": 409, "stale_seq": 409, "key_conflict": 409, "run_required": 400,
     "company_unsupported": 403, "unverified_root": 400,
@@ -69,6 +69,8 @@ STATUS = {
 
 class _ServerProject(ProjectStore):
     """ProjectStore on Postgres rows for one request: no local exports (the mirror is the engine's, P4)."""
+
+    server_stamps = True  # P4c: this copy stamps capture.vouched_by at ingest (_ingest), after dropping any client one
 
     def __init__(self, backend, project: str):
         self.path = None
@@ -108,6 +110,11 @@ class _ServerCompany(CompanyStore):
     def may_read(self, employee: str) -> bool:
         return True  # b1: every token of the tenant reads the company log
 
+    def _project_exists(self, name: str) -> bool:
+        """P4c: a vouch names a project of this tenant (its row in `projects`)."""
+        return bool(self.backend._one("SELECT 1 FROM projects WHERE tenant_id = %s AND name = %s",
+                                      (self.backend.tenant, name)))
+
 
 def open_company(conninfo: str, tenant: str, *, create: bool = False) -> _ServerCompany:
     """The tenant's company log (the relay CLI opens it with the owner login; ``create`` makes its row, grants on).
@@ -131,8 +138,8 @@ def check_exported_root(body) -> dict:
     if not isinstance(body, dict):
         raise ProjectError("bad_entry", "an exported root is a JSON object")
     extra = sorted(set(body) - ROOT_KEYS)
-    if extra or body.get("parent") is not None:
-        raise ProjectError("bad_entry", "an exported root has no parent and no keys %s" % (extra or ["parent"]))
+    if extra:  # "parent" is not in ROOT_KEYS, so a parent (even null) is an extra key (P4c: s12's dead clause gone)
+        raise ProjectError("bad_entry", "an exported root has no parent and no keys %s" % extra)
     srcs = body.get("sources")
     if not isinstance(srcs, list) or not srcs or not all(
             isinstance(x, dict) and x.get("event") and x.get("excerpt") and x.get("auth") and "kind" not in x
@@ -245,9 +252,26 @@ def _stamp_via(batch: list[dict], employee: str) -> None:
             if not isinstance(cap, dict):
                 raise _err("bad_request", "capture must be an object")
             cap["via"] = employee
+            cap.pop("vouched_by", None)  # P4c: only _ingest stamps it, from an owner vouch; never the client's
 
 
-def _ingest(ps: _ServerProject, employee: str, body: dict) -> dict:
+def active_vouch(conninfo: str, tenant: str, project: str, employee: str) -> str | None:
+    """P4c: the id of the owner's active vouch for ``employee`` in ``project``, or None (also when the tenant has no
+    company log). Read from the company log's own rows when the capture is appended."""
+    try:
+        cs = open_company(conninfo, tenant)
+    except LookupError:
+        return None
+    try:
+        for vid, v in cs.state()["vouches"].items():
+            if v["project"] == project and v["employee"] == employee:
+                return vid
+        return None
+    finally:
+        cs.close()
+
+
+def _ingest(ps: _ServerProject, employee: str, body: dict, vouch=None) -> dict:
     """P4 k3 (P3a ruling o1): the capture drain of a company-mode home. Only ``source`` items, each from this
     token's own home (origin.home), one source channel per batch. The author is ``ingest:<source>`` as on one box,
     and ``capture.via`` records the employee whose token claimed it. The token's employee needs a write grant,
@@ -278,6 +302,15 @@ def _ingest(ps: _ServerProject, employee: str, body: dict) -> dict:
 
     def guard(conn):
         ps._check_grant(ps.backend, employee, "write")
+        # P4c (plan r0 v2/v3): inside the append transaction, an authenticated capture claiming role human from an
+        # employee the owner vouched for in this project gets capture.vouched_by = that vouch's id. Permanent: a
+        # later unvouch stops future stamps only (redact is the remedy for past sources).
+        wanted = [item for item in batch if item["body"].get("origin", {}).get("role") == "human"
+                  and item["body"]["origin"].get("auth")]
+        vid = vouch() if wanted and vouch is not None else None
+        if vid:
+            for item in wanted:
+                item["body"]["capture"]["vouched_by"] = vid
 
     return ps.append(batch, author="ingest:" + source, key=key, operator=True, guard=guard)
 
@@ -316,7 +349,8 @@ def _project_route(conninfo, tenant, employee, method, project, action, query, b
                 raise _err("method_not_allowed", "POST only")
             body = body if isinstance(body, dict) else {}
             if body.get("ingest"):
-                return _ingest(ps, employee, body)
+                return _ingest(ps, employee, body,
+                               vouch=lambda: active_vouch(conninfo, tenant, project, employee))
             return _append(ps, tenant, employee, body)
         if method != "GET":
             raise _err("method_not_allowed", "GET only")
@@ -380,15 +414,18 @@ def _company_route(conninfo, tenant, employee, method, action, query, body):
         if action == "":
             if method != "GET":
                 raise _err("method_not_allowed", "GET only")
-            return {"project": "company", "grants_enforced": True, "employee": employee,
-                    "grant_mode": cs.grant_mode(employee), "may_read": True, "head_seq": cs.head_seq(),
-                    "last_at": cs.last_at()}
+            out = {"project": "company", "grants_enforced": True, "employee": employee,
+                   "grant_mode": cs.grant_mode(employee), "may_read": cs.may_read(employee)}
+            if out["may_read"]:  # P4c (low finding): the read rule is _ServerCompany.may_read, asked on every read
+                out.update(head_seq=cs.head_seq(), last_at=cs.last_at())
+            return out
         if action == "append":
             if method != "POST":
                 raise _err("method_not_allowed", "POST only")
             return _company_append(cs, tenant, employee, body if isinstance(body, dict) else {})
         if method != "GET":
             raise _err("method_not_allowed", "GET only")
+        _readable(cs, employee)
         if action == "state":
             return cs.state(_int(query, "as_of"))
         if action == "entries":

@@ -51,7 +51,9 @@ def _links(ref: str, claims: dict, records: dict, *, sources: dict, outgoing: di
         out.append(f"  - {_INCOMING.get(link['rel'], link['rel'])} {link['from']}{text}{flags}")
     for rel, target in outgoing.get(ref, ()):
         src = sources.get(target)
-        what = f" (source seq {src['seq']}, {src['role']})" if src else ""
+        role = src["role"] + (f", vouched by owner grant {src['vouched_by']}" if src and src.get("vouched_by") else "") \
+            if src else ""
+        what = f" (source seq {src['seq']}, {role})" if src else ""
         out.append(f"  - {rel}: {target}{what}")
     return out
 

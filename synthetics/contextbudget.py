@@ -727,7 +727,9 @@ def digest_ok(record):
 
 def _digest_line(rec):
     title = " ".join(str(rec.get("title") or rec.get("statement") or "").split())
-    return "%s %s %s: %s" % (rec.get("id"), rec.get("kind"), rec.get("status"), _clip(title, PROJECT_LINE_CHARS))
+    vouched = [f for f in rec.get("flags") or () if f.startswith("vouched by owner grant ")]  # P4c
+    return "%s %s %s: %s%s" % (rec.get("id"), rec.get("kind"), rec.get("status"), _clip(title, PROJECT_LINE_CHARS),
+                               " (%s)" % "; ".join(vouched) if vouched else "")
 
 
 def _digest_lines(state):

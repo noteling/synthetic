@@ -75,10 +75,15 @@ def active_entries(entries: list[dict]) -> list[dict]:
     return [e for e in ordered if active[e["id"]]]
 
 
+def vouch_label(vouch_id: str) -> str:
+    """P4c: the label a vouched source carries wherever its role or a ceiling built on it is shown."""
+    return "vouched by owner grant %s" % vouch_id
+
+
 def _ceiling(source: dict) -> str:
     if source.get("redacted"):
         return "none"
-    if source.get("via"):  # P4 k3(b): a token's claim is never better than observed
+    if source.get("via") and not source.get("vouched_by"):  # P4 k3(b): a token's claim is never better than observed
         return "observed"
     if source.get("quote_source") == "event" and source.get("auth"):
         return "verified"
@@ -113,7 +118,12 @@ def fold(entries: list[dict]) -> dict:
             via = cap.get("via") if isinstance(cap, dict) and isinstance(cap.get("via"), str) and cap.get("via") \
                 else None
             claimed = None
-            if via is not None:
+            # P4c: the server also stamps capture.vouched_by (an owner vouch for this employee in this project) on an
+            # authenticated capture claiming role human. Only with via (a server stamp) and non-null auth does it
+            # count; such a source is human, its via kept. vouched_by without via (a local log) is ignored.
+            vouched = cap.get("vouched_by") if via is not None and isinstance(cap.get("vouched_by"), str) \
+                and cap.get("vouched_by") and role == "human" and origin.get("auth") else None
+            if via is not None and vouched is None:
                 claimed, role = role, "other"
             qs = body.get("quote_source", "event")
             if role == "secretary":
@@ -126,7 +136,9 @@ def fold(entries: list[dict]) -> dict:
                 "part": copy.deepcopy(body.get("part")), "redacted": e["id"] in redacted,
             }
             if via is not None:
-                src["via"], src["claimed_role"] = via, claimed
+                src["via"], src["claimed_role"] = via, claimed if vouched is None else role
+            if vouched is not None:
+                src["vouched_by"] = vouched
             src["ceiling"] = _ceiling(src)
             state["sources"][e["id"]] = src
             state["coverage"].setdefault(e["id"], [])
@@ -308,7 +320,9 @@ def _finish(state: dict) -> None:
             flags.add("withdrawn")
         if any(s["quote_source"] == "secondhand" for s in cited):
             flags.add("secondhand")
-        if rec["kind"] == "intent" and any(s.get("via") for s in cited):
+        for vid in sorted({s["vouched_by"] for s in cited if s.get("vouched_by") and not s["redacted"]}):
+            flags.add(vouch_label(vid))  # P4c: never mistaken for a local human (Codex, event-611e8651)
+        if rec["kind"] == "intent" and any(s.get("via") and not s.get("vouched_by") for s in cited):
             flags.add("token-claimed-source")  # P4 k3(b): never written now; kept visible if a log holds one
         live = [s for s in cited if not s["redacted"]]
         rec["ceiling"] = "verified" if live and all(s["ceiling"] == "verified" for s in live) else (

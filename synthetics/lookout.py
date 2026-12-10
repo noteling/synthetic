@@ -236,6 +236,8 @@ def messages(entries, texts, canon=None):
         direction = origin.get("direction", "in")
         cap = body.get("capture") if isinstance(body.get("capture"), dict) else {}
         via = cap.get("via") if isinstance(cap.get("via"), str) and cap.get("via") else None
+        vouched = cap.get("vouched_by") if via and isinstance(cap.get("vouched_by"), str) and cap.get("vouched_by") \
+            and origin.get("role") == "human" and origin.get("auth") else None
         mid = heads.get("message-id") or (origin.get("event_id") if direction == "out" else None) \
             or origin.get("external_id") or e["id"]
         row = dict(id=mid, entry=e["id"], seq=e["seq"], at=heads.get("sent-at") or origin.get("occurred_at") or e.get("at"),
@@ -243,9 +245,11 @@ def messages(entries, texts, canon=None):
                    works=sorted({w for w in (heads.get("work-id"), heads.get("for-work")) if w and w.startswith("work-")}),
                    question=heads.get("question-id") or None, thread=origin.get("thread"),
                    source=origin.get("source"),
-                   # P4 k3(b): a token-claimed source shows its via, never the human role it claims
-                   role=("other" if via else origin.get("role")), via=via,
-                   claimed_role=(origin.get("role") if via else None), auth=(origin.get("auth") or {}).get("channel"),
+                   # P4 k3(b): a token-claimed source shows its via, never the human role it claims, unless the
+                   # server stamped an owner vouch on it (P4c, the fold's rule): then it is human, labelled.
+                   role=("other" if via and not vouched else origin.get("role")), via=via, vouched_by=vouched,
+                   claimed_role=(origin.get("role") if via and not vouched else None),
+                   auth=(origin.get("auth") or {}).get("channel"),
                    captured_by=origin.get("home"), text=shown, redacted=text is None and e["id"] in texts,
                    entries=[e["id"]])
         prior = out.get(mid)
@@ -1346,9 +1350,10 @@ def thread_page(root, project, key, page_no=None, now=None):
                 link(number + 1, "newer") if number < last else "", link(last, "newest") if number < last else ""))))
     out = [_tabs(project, "threads"), "<p>About: %s</p>" % E(_about(key, titles)), nav]
     for m in shown:
-        out.append("<div class='%s'><p><b>%s</b> → %s — %s — auth %s — via %s — captured by %s%s</p>%s</div>" % (
+        out.append("<div class='%s'><p><b>%s</b> → %s — %s — auth %s — via %s — captured by %s%s%s</p>%s</div>" % (
             "in" if m["role"] != "out" else "out", _who(people, m["sender"]), _who(people, m["to"]) if m["to"] else "?",
             _rel(m["at"], now), _v(m["auth"]), _v(m["source"]), _v(m["captured_by"]),
+            " — %s" % E(projectlog.vouch_label(m["vouched_by"])) if m.get("vouched_by") else "",
             " — question %s" % E(m["question"]) if m["question"] else "",
             "<p class='muted'>(redacted)</p>" if m["text"] is None else "<pre>%s</pre>" % E(m["text"])))
     out.append(nav)
@@ -1475,7 +1480,10 @@ def sources_table(root, project, entries, texts):
                    "<td>%s</td><td>%s</td></tr>" % (
                        E(s["id"]), E(s["id"]), " <span class='muted'>(redacted)</span>" if s["redacted"] else "",
                        s["seq"], _rel(origin.get("occurred_at"), now), _who(people, canon(origin.get("sender"))),
-                       (_v(s["role"]) if not s.get("via") else "%s <span class='muted'>(claims %s, via %s)</span>"
+                       (_v(s["role"]) if not s.get("via") else
+                        "%s <span class='muted'>(%s, via %s)</span>" % (
+                            E(s["role"]), E(projectlog.vouch_label(s["vouched_by"])), _who(people, s["via"]))
+                        if s.get("vouched_by") else "%s <span class='muted'>(claims %s, via %s)</span>"
                         % (E(s["role"]), E(s.get("claimed_role") or "?"), _who(people, s["via"]))),
                        _v((s.get("auth") or {}).get("channel")),
                        "considered ×%d" % n if n else "<span class='bad'>not considered</span>", link))
