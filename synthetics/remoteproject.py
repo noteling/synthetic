@@ -36,8 +36,8 @@ TOKEN_MAX = 4096
 
 
 class CompanyConfigError(ProjectError):
-    def __init__(self, message: str):
-        super().__init__("company_config", message)
+    def __init__(self, message: str, code: str = "company_config"):
+        super().__init__(code, message)
 
 
 class Unreachable(Exception):
@@ -120,7 +120,36 @@ def load_config(home) -> CompanyConfig | None:
         raise CompanyConfigError("token_file is not readable")
     if not token or len(token) > TOKEN_MAX or any(c.isspace() for c in token):
         raise CompanyConfigError("token_file holds no usable token")
+    _check_migrated(home)
     return CompanyConfig(server, tenant, token_file, token)
+
+
+def _check_migrated(home) -> None:
+    """Storage P4b1 (ruling b7): in company mode the company log lives on the server, and a home reads only its
+    mirror. Until ``projects push`` (storage P4d) can carry a host's own company log there, a host whose
+    <root>/company/memory.sqlite3 holds entries is never put in company mode: its roster would silently be empty.
+    A missing file, or one with no entries (a fresh company setup), is fine."""
+    path = Path(home).parent / "company" / "memory.sqlite3"
+    if not path.is_file():
+        return
+    from .sqlro import connect_ro
+    try:
+        conn = connect_ro(path)
+        try:
+            n = conn.execute("SELECT count(*) FROM entries").fetchone()[0]
+        finally:
+            conn.close()
+    except Exception as exc:  # noqa: BLE001 - unreadable is not "empty": refuse, never guess
+        if "no such table" in str(exc):
+            return
+        raise CompanyConfigError("this host's company log %s could not be read (%s); company mode needs to know "
+                                 "it is empty" % (path, type(exc).__name__), "company_unmigrated")
+    if n:
+        raise CompanyConfigError(
+            "this host's company log %s has %d %s that are not on the company server, and `synthetics projects "
+            "push` (storage P4d) is not built yet. Company mode would read an empty roster. Move "
+            "company/memory.sqlite3 aside, or remove company.json to stay single-box." %
+            (path, n, "entry" if n == 1 else "entries"), "company_unmigrated")
 
 
 # ---- transport ------------------------------------------------------------------------------------------------
@@ -328,3 +357,43 @@ class RemoteProject:
     @property
     def db(self):
         raise ProjectError("company_unsupported", "a remote project has no local database")
+
+
+class RemoteCompany(RemoteProject):
+    """Storage P4b1 (ruling b1): the company log on the company server, /v1/company. Every token of the tenant reads
+    it; a write is a session's (the token's employee, a run held in runs_live, the company write grant: checked by
+    the server). Owner writes are the relay CLI's (`company append`, `company append-root`); warrants on it come with
+    P4b2. Hosts read it through the drain's mirror (roster.company_state_for_home), and the drain renders it."""
+
+    def __init__(self, config: CompanyConfig, *, me: str, transport=None, timeout: float = TIMEOUT):
+        super().__init__(config, "company", me=me, transport=transport, timeout=timeout)
+
+    def __repr__(self):
+        return "<RemoteCompany %s>" % self.config.host
+
+    def _call(self, method: str, action: str = "", query: dict | None = None, body=None) -> dict:
+        return call(self.config, method, "/v1/company" + ("/" + action if action else ""), query=query, body=body,
+                    transport=self._transport, timeout=self._timeout)
+
+    def resolve(self, name: str) -> dict:
+        from .roster import resolve
+        return resolve(self.state(), name)
+
+    def append(self, batch: list[dict], *, author: str, run: str | None = None, key: str | None = None,
+               operator: bool = False, expected_seq: int | None = None, guard=None, fence=None,
+               warrant: dict | None = None) -> dict:
+        if operator:
+            raise ProjectError("operator_only", "in company mode the owner writes the company log with the relay "
+                               "CLI (`company append` / `company append-root`), not from a host")
+        if guard is not None or warrant is not None:
+            raise ProjectError("company_unsupported", "warrants on the company log in company mode come with "
+                               "storage P4b2")
+        if author != self.me:
+            raise ProjectError("author_mismatch", "in company mode the author is this home's employee (%s)" % self.me)
+        if not run or fence is None:
+            raise ProjectError("run_required", "a company log write is a session's: it names its run, fenced on the "
+                               "server's run register")
+        return super().append(batch, author=author, run=run, key=key, expected_seq=expected_seq, fence=fence)
+
+    def render(self):
+        return None  # the drain renders <root>/company/people from the mirror

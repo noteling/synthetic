@@ -25,6 +25,18 @@ Routes (every one needs a relay token; P is a project name):
   GET  /v1/project/P/quote?id=&cursor=
   POST /v1/runs/start {run, host}  /v1/runs/renew {run}  /v1/runs/end {run}
 A batch item on the wire is {kind, body} plus either "bytes" (text) or "bytes_b64" (binary source bytes).
+
+The company log (storage P4b1, rulings b1-b3): the tenant's reserved project ``company`` (roster.CompanyStore rules,
+company_mode on). Every token of the tenant reads it; a token writes it only as a session: the author is the token's
+employee, ``run`` names a run this employee holds in runs_live (always fenced), and the company write grant is
+needed. Owner appends (people, roots, policies, retracts) are the relay CLI's, never a token's; an owner root carries
+``verified_on`` from `synthetics authority delegate ... --export` (the owner's assertion; the server does not
+re-verify it). Host-coupled rules can't run here: a session's worker.defaults policy (H2) and an owner_setup preset
+root (H3) are refused. The list route's ``heads`` carries ``company`` for every token when the log exists.
+  GET  /v1/company                       {project: company, grants_enforced, employee, grant_mode, may_read, head_seq,
+                                         last_at}
+  GET  /v1/company/state | /v1/company/entries?after=&limit=   as for a project
+  POST /v1/company/append                {batch, run, fenced: true, key?, expected_seq?}
 """
 
 from __future__ import annotations
@@ -35,6 +47,7 @@ import re
 
 from .projects import ProjectError, ProjectStore
 from .projectstore import postgres as pg
+from .roster import CompanyStore
 
 PROJECT_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 ENTRIES_PAGE_MAX = 1000
@@ -45,7 +58,8 @@ GET_KEYS = ("history", "cursor", "as_of")
 STATUS = {
     "no_grant": 403, "author_mismatch": 403, "operator_only": 403,
     "not_found": 404, "unknown_project": 404, "unknown_route": 404, "ingest_home_mismatch": 403,
-    "run_inactive": 409, "run_conflict": 409, "stale_seq": 409, "key_conflict": 409,
+    "run_inactive": 409, "run_conflict": 409, "stale_seq": 409, "key_conflict": 409, "run_required": 400,
+    "company_unsupported": 403, "unverified_root": 400,
     "too_large": 413, "method_not_allowed": 405,
 }
 
@@ -68,6 +82,66 @@ class _ServerProject(ProjectStore):
 
     def write_view(self) -> bool:
         return False
+
+
+class _ServerCompany(CompanyStore):
+    """The company log on Postgres rows for one request (P4b1): CompanyStore rules with company_mode on."""
+
+    company_mode = True
+
+    def __init__(self, backend):
+        self.path = None
+        self.project = "company"
+        self.backend = backend
+        self.export_path = None
+        self.view_path = None
+
+    def export(self, rebuild: bool = False) -> int:
+        return 0
+
+    def write_view(self) -> bool:
+        return False
+
+    def render(self) -> dict:
+        return {}  # the hosts render from their mirrors
+
+    def may_read(self, employee: str) -> bool:
+        return True  # b1: every token of the tenant reads the company log
+
+
+def open_company(conninfo: str, tenant: str, *, create: bool = False) -> _ServerCompany:
+    """The tenant's company log (the relay CLI opens it with the owner login; ``create`` makes its row, grants on).
+    LookupError(unknown_project) when it does not exist and ``create`` is false."""
+    be = pg.PostgresProjectBackend(conninfo, tenant, "company", create=create)
+    try:
+        if not be._one("SELECT 1 FROM projects WHERE tenant_id = %s AND name = %s", (tenant, "company")):
+            raise LookupError("unknown_project: no company log for tenant %s (relay `company add` makes it)" % tenant)
+    except BaseException:
+        be.close()
+        raise
+    return _ServerCompany(be)
+
+
+ROOT_KEYS = frozenset({"grantee", "actions", "scope", "sources", "verified_on", "context_refs", "note"})
+
+
+def check_exported_root(body) -> dict:
+    """The shape of a root written by `synthetics authority delegate ... --export` (H1), before the relay CLI appends
+    it as the owner: no parent, sources each with event, excerpt and non-null auth, a verified_on. Returns it."""
+    if not isinstance(body, dict):
+        raise ProjectError("bad_entry", "an exported root is a JSON object")
+    extra = sorted(set(body) - ROOT_KEYS)
+    if extra or body.get("parent") is not None:
+        raise ProjectError("bad_entry", "an exported root has no parent and no keys %s" % (extra or ["parent"]))
+    srcs = body.get("sources")
+    if not isinstance(srcs, list) or not srcs or not all(
+            isinstance(x, dict) and x.get("event") and x.get("excerpt") and x.get("auth") and "kind" not in x
+            for x in srcs):
+        raise ProjectError("not_human_source", "an exported root cites verified sources [{event, excerpt, auth}]")
+    von = body.get("verified_on")
+    if not isinstance(von, str) or not von.strip():
+        raise ProjectError("unverified_root", "an exported root carries verified_on")
+    return body
 
 
 class _Reply(Exception):
@@ -276,6 +350,56 @@ def _project_route(conninfo, tenant, employee, method, project, action, query, b
         ps.close()
 
 
+def _company_append(cs: _ServerCompany, tenant: str, employee: str, body: dict) -> dict:
+    if body.get("ingest"):
+        raise _err("bad_request", "the company log takes no capture")
+    if body.get("author") not in (None, employee):
+        raise _err("author_mismatch", "the author is the token's employee (%s)" % employee)
+    if body.get("operator"):
+        raise _err("operator_only", "owner writes to the company log are the relay CLI's, never a token's")
+    run = body.get("run")
+    if not run or not isinstance(run, str) or not body.get("fenced"):
+        raise _err("run_required", "a company log write is a session's: a fenced append naming its run")
+    key = body.get("key")
+    if key is not None and not isinstance(key, str):
+        raise _err("bad_request", "key must be a string")
+    expected = body.get("expected_seq")
+    if expected is not None and (not isinstance(expected, int) or isinstance(expected, bool)):
+        raise _err("bad_request", "expected_seq must be an integer")
+    batch = _batch(body.get("batch"))
+    return cs.append(batch, author=employee, run=run, key=key, expected_seq=expected,
+                     guard=_fence_guard(tenant, employee, run), fence="runs_live")
+
+
+def _company_route(conninfo, tenant, employee, method, action, query, body):
+    try:
+        cs = open_company(conninfo, tenant)
+    except LookupError as e:
+        raise _err("unknown_project", str(e).replace("unknown_project: ", "", 1))
+    try:
+        if action == "":
+            if method != "GET":
+                raise _err("method_not_allowed", "GET only")
+            return {"project": "company", "grants_enforced": True, "employee": employee,
+                    "grant_mode": cs.grant_mode(employee), "may_read": True, "head_seq": cs.head_seq(),
+                    "last_at": cs.last_at()}
+        if action == "append":
+            if method != "POST":
+                raise _err("method_not_allowed", "POST only")
+            return _company_append(cs, tenant, employee, body if isinstance(body, dict) else {})
+        if method != "GET":
+            raise _err("method_not_allowed", "GET only")
+        if action == "state":
+            return cs.state(_int(query, "as_of"))
+        if action == "entries":
+            after = _int(query, "after", 0)
+            limit = min(_int(query, "limit", ENTRIES_PAGE_MAX, lo=1), ENTRIES_PAGE_MAX)
+            return {"entries": cs.backend.entries_after(after, limit), "head_seq": cs.head_seq()}
+        raise _err("unknown_route", "no route company/%s" % action)
+    finally:
+        cs.close()
+
+
 def _runs_route(conninfo, tenant, employee, method, action, body):
     if method != "POST":
         raise _err("method_not_allowed", "POST only")
@@ -297,9 +421,13 @@ def _list(conninfo, tenant, employee) -> dict:
     with pg.PostgresRunRegister(conninfo, tenant) as reg:
         rows = reg._q("SELECT name, head_seq, redact_gen FROM projects WHERE tenant_id = %s ORDER BY name",
                       (tenant,))
+        co_last = reg._q("SELECT at FROM entries WHERE tenant_id = %s AND project = 'company' ORDER BY seq DESC "
+                         "LIMIT 1", (tenant,)) if any(r[0] == "company" for r in rows) else []
     out, heads = [], {}
     for name, head, gen in rows:
-        if name == "company":
+        if name == "company":  # P4b1 (b1): every token of the tenant reads the company log; never a "project"
+            heads["company"] = {"head_seq": int(head), "redact_gen": int(gen),
+                                "last_at": co_last[0][0] if co_last else None}
             continue
         ps = _open(conninfo, tenant, name)
         try:
@@ -329,6 +457,9 @@ def dispatch(conninfo: str, tenant: str, employee: str, method: str, path: str, 
             if len(parts) in (3, 4):
                 return 200, _project_route(conninfo, tenant, employee, method, parts[2],
                                            parts[3] if len(parts) == 4 else "", query, body)
+        if parts[:2] == ["v1", "company"] and len(parts) in (2, 3):
+            return 200, _company_route(conninfo, tenant, employee, method, parts[2] if len(parts) == 3 else "",
+                                       query, body)
         if parts[:2] == ["v1", "runs"] and len(parts) == 3:
             return 200, _runs_route(conninfo, tenant, employee, method, parts[2], body)
         raise _err("unknown_route", "no route %s" % path)

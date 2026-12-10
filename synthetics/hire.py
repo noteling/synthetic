@@ -71,6 +71,15 @@ class HireError(ValueError):
         self.code = code
 
 
+def _no_company_mode(home, what: str) -> None:
+    """Storage P4b1: hire and retire write the company log under a warrant, which company mode gets with P4b2.
+    Refused before anything is made (a new home, a receipt), so nothing is left half done."""
+    from . import remoteproject
+    if remoteproject.is_company(home):
+        raise HireError("company_unsupported", "%s in company mode comes with storage P4b2 (warrants on the company "
+                        "server); until then the owner adds people with the relay CLI" % what)
+
+
 def _text(arguments, key, cap, required=True):
     value = arguments.get(key)
     if value is None and not required:
@@ -122,6 +131,7 @@ def hire(store, run_id, arguments, env=None, agents=None):
     from . import roster
     from .store import Store
     home = Path(store.home).resolve()
+    _no_company_mode(home, "employee_hire")
     name = _text(arguments, "name", NAME_MAX)
     role = _text(arguments, "role", ROLE_MAX)
     purpose = _text(arguments, "purpose", PURPOSE_MAX, required=False)
@@ -311,6 +321,7 @@ def retire(store, run_id, arguments, env=None, agents=None):
     and names that command. Writes only the company ``retire`` entry and the receipts; deletes nothing."""
     from . import roster
     home = Path(store.home).resolve()
+    _no_company_mode(home, "employee_retire")
     reason = _text(arguments, "reason", 2000)
     env = env if env is not None else _session_env(store, run_id)
     state = roster.company_state_for_home(home)

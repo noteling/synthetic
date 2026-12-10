@@ -17,6 +17,14 @@ home on this host is left reading it, its mirror files go. A revoked token (401)
 A server that can't be reached changes nothing: the mirror stays as it was and is the snapshot's stale fallback
 (``open_mirror``; the snapshot says ``projects_stale_since``). The mirror is never written to by a tool, and a
 direct tool call never falls back to it.
+
+Storage P4b1 (ruling b2): the company log (the reserved project ``company``, tenant-wide read) is mirrored the same
+way into <root>/company/mirror.sqlite3 when the list's heads carry ``company``, folded by roster.company_fold, with
+<root>/company/people/*.md rendered from it. There are no reader markers: every home of the tenant reads it, and a
+host keeps it while any home could. Every drain that reaches the server stamps ``synced_at`` on it, unchanged or
+not; ``company_state`` reports it, and a mirror never synced or synced more than COMPANY_STALE_AFTER ago is stale.
+A host's own company/memory.sqlite3 is never read or written in company mode (remoteproject refuses company mode
+while it holds entries, ruling b7).
 """
 
 from __future__ import annotations
@@ -29,7 +37,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import remoteproject
+from . import remoteproject, roster
 from .projects import ProjectError, ProjectStore, _canon
 
 MIRROR_FILE = "mirror.sqlite3"
@@ -40,6 +48,9 @@ DRAIN_EVERY = 30.0  # seconds (ruling D4)
 META_DRAIN = "mirror_drain_at"  # home capture_meta: last drain attempt
 META_OK = "mirror_ok_at"  # home capture_meta: last drain that reached the server
 READER_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
+COMPANY_STALE_AFTER = 120.0  # seconds (four drains): older than this, the company mirror is stale (ruling b2)
+META_COMPANY_SYNC = "company_synced_at"  # company mirror meta: the last drain that reached the server
+_STAMP = "%Y-%m-%dT%H:%M:%S.%fZ"
 
 
 def _now() -> str:
@@ -84,6 +95,98 @@ class MirrorStore(ProjectStore):
             be.rollback()
             raise
         return head
+
+
+class CompanyMirrorStore(MirrorStore):
+    """The host's mirror of the company log: MirrorStore rows, folded as the company log is."""
+
+    def __init__(self, path, project: str = "company"):
+        super().__init__(path, "company")
+
+    _fold = staticmethod(roster.company_fold)
+    _fold_code = roster.FOLD_CODE
+
+    def synced_at(self) -> str | None:
+        return self.backend.meta_get(META_COMPANY_SYNC)
+
+    def stamp(self, at: str) -> None:
+        be = self.backend
+        be.begin()
+        try:
+            be.meta_put(META_COMPANY_SYNC, at)
+            be.commit()
+        except BaseException:
+            be.rollback()
+            raise
+
+
+def company_dir(home) -> Path:
+    return Path(home).parent / "company"
+
+
+def _company_marker(synced: str | None, head: int, now: datetime | None = None) -> dict:
+    stale = True
+    if synced:
+        try:
+            age = ((now or datetime.now(timezone.utc))
+                   - datetime.strptime(synced, _STAMP).replace(tzinfo=timezone.utc)).total_seconds()
+            stale = not (age <= COMPANY_STALE_AFTER)
+        except ValueError:
+            stale = True
+    return {"synced_at": synced, "head_seq": head, "stale": stale}
+
+
+def company_state(home) -> dict:
+    """The company fold this host's mirror holds, plus ``mirror``: {synced_at, head_seq, stale}. Never synced: an
+    empty fold, stale. Read-only: never calls the server and never touches the local company log."""
+    path = company_dir(home) / MIRROR_FILE
+    if not path.exists():
+        st = roster.company_fold([])
+        st["mirror"] = _company_marker(None, 0)
+        return st
+    with CompanyMirrorStore(path) as ms:
+        st = ms.state()
+        st["mirror"] = _company_marker(ms.synced_at(), ms.head_seq())
+    return st
+
+
+def _sync_company(config, me: str, home, head: dict, transport, now: datetime) -> str:
+    """Bring the company mirror up to the server: "updated" or "unchanged". Stamps synced_at either way."""
+    d = company_dir(home)
+    gen = int(head.get("redact_gen") or 0)
+    srv_head = int(head.get("head_seq") or 0)
+    path = d / MIRROR_FILE
+    with _locked(d):
+        result = "updated"
+        rebuild = True
+        if path.exists():
+            with CompanyMirrorStore(path) as ms:
+                local_gen, local_head = ms.mirror_gen(), ms.head_seq()
+            if local_gen == gen and local_head == srv_head and (d / "log.jsonl").exists():
+                result = "unchanged"
+            rebuild = local_gen != gen or local_head > srv_head
+        if result == "updated":
+            if rebuild:
+                for name in (MIRROR_FILE, MIRROR_FILE + "-wal", MIRROR_FILE + "-shm", MIRROR_FILE + "-journal",
+                             "log.jsonl", "view.md"):
+                    try:
+                        (d / name).unlink()
+                    except FileNotFoundError:
+                        pass
+            with CompanyMirrorStore(path) as ms:
+                rc = remoteproject.RemoteCompany(config, me=me, transport=transport)
+                rows = rc.entries_after(ms.head_seq(), with_bytes=True)
+                ms.apply(rows, gen)
+                ms.export(rebuild=rebuild)
+                roster.write_rendered(d, roster.render_company_files(ms.state()))
+        with CompanyMirrorStore(path) as ms:
+            ms.stamp(now.strftime(_STAMP))
+        for name_ in (MIRROR_FILE,) + EXPORTS:
+            try:
+                os.chmod(d / name_, 0o600)
+            except FileNotFoundError:
+                pass
+    return result
 
 
 def _home_meta(store, k: str) -> str | None:
@@ -213,6 +316,15 @@ def drain(store, *, transport=None, force: bool = False, now: datetime | None = 
                     _remove_files(d)
                     shutil.rmtree(d / READERS, ignore_errors=True)
                     out["removed"].append(d.name)
+    chead = listing["heads"].get("company")
+    if isinstance(chead, dict):
+        try:
+            out["company"] = _sync_company(config, me, store.home, chead, transport, now)
+        except Exception as exc:  # noqa: BLE001 - the projects above are already drained
+            out["company"] = "failed"
+            out["failed"]["company"] = "%s: %s" % (type(exc).__name__, exc)
+    else:
+        out["company"] = "absent"  # no company log on the server for this tenant (or an older server)
     if not out["failed"]:
         _put_home_meta(store, META_OK, _now())
     return out

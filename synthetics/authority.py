@@ -696,6 +696,8 @@ def is_owner_setup(d: dict | None) -> bool:
 
 def preset_inert(state: dict, src: dict, root_seq: int) -> str | None:
     """B2: None while the preset (source ``src`` of a root at ``root_seq``) may be used, else why not."""
+    if (state or {}).get("mirror") is not None:  # P4b1 (H3): a company-mode fold, read from the host mirror
+        return "company mode: a company has no single owner host, so an owner_setup preset is never in effect"
     sha, cfg, error = humans_now(src.get("home") or "")
     if error:
         return "%s of %s" % (error, src.get("home"))
@@ -857,6 +859,12 @@ def require(action: str, *, home=None, target_home=None, check=lambda s: True, w
         return {"actor": a, "delegation": None, "warrant": None}
     row.update(actor=a["id"], run=a["run"])
     state = roster.company_state_for_home(home or a["home"])
+    mirror = state.get("mirror")
+    note = ""
+    if mirror is not None:  # P4b1 (b2): the decision was read from the host mirror; say how fresh it was
+        row["company_mirror"] = {"synced_at": mirror["synced_at"], "stale": mirror["stale"]}
+        note = " (company roster read from the host mirror, synced %s%s)" % (
+            mirror["synced_at"] or "never", ", stale" if mirror["stale"] else "")
     d = covering(state, a["id"], action, check)
     if d is None:
         inert = [p for p in presets(state, a["id"]) if p["inert"] and action in p["actions"]]
@@ -864,11 +872,12 @@ def require(action: str, *, home=None, target_home=None, check=lambda s: True, w
             audit(a["home"], "authority.refused", dict(row, code="preset_inert", preset=inert[0]["id"],
                                                        reason=inert[0]["inert"]))
             raise AuthorityError("preset_inert", "%s's preset %s is not in effect: %s. The owner re-confirms it "
-                                 "with `%s` or removes it with `%s`" % (a["id"], inert[0]["id"], inert[0]["inert"],
-                                                                         PRESET_CONFIRM, PRESET_REVOKE),
+                                 "with `%s` or removes it with `%s`%s" % (a["id"], inert[0]["id"], inert[0]["inert"],
+                                                                           PRESET_CONFIRM, PRESET_REVOKE, note),
                                  action=action, actor=a["id"], preset=inert[0]["id"])
         audit(a["home"], "authority.refused", dict(row, code="not_delegated"))
-        raise AuthorityError("not_delegated", "%s holds no delegation covering %s %s" % (a["id"], action, what),
+        raise AuthorityError("not_delegated", "%s holds no delegation covering %s %s%s" % (a["id"], action, what,
+                                                                                           note),
                              action=action, actor=a["id"])
     row["delegation"] = d["id"]
     audit(a["home"], "authority.used", row)
@@ -1061,6 +1070,9 @@ def add_parser(sub):
     d.add_argument("--by", help="owner: display label (author operator:<by>); session: must name the actor")
     d.add_argument("--key")
     d.add_argument("--dry-run", action="store_true", help="validate and print the entry without writing")
+    d.add_argument("--export", metavar="FILE", help="owner, root only (storage P4b1): verify the sources here and "
+                   "write the root with verified_on to FILE for the relay CLI's `company append-root`; nothing is "
+                   "appended")
     r = s.add_parser("retract", help="retract a delegation (owner: any; session: a child it wrote)")
     r.add_argument("id")
     r.add_argument("--reason", required=True)
@@ -1094,10 +1106,60 @@ def add_parser(sub):
 
 
 def _company_for(store):
+    """The company log for a write: local on a single box, the company server in company mode (P4b1)."""
     from . import roster
-    path = roster.company_path(roster.root_of_home(store.home))
-    path.parent.mkdir(parents=True, exist_ok=True)
-    return roster.CompanyStore(path)
+    return roster.open_company(store.home)
+
+
+def _company_mode(store) -> bool:
+    from . import remoteproject
+    return remoteproject.is_company(store.home)
+
+
+def export_root(store, args) -> dict:
+    """P4b1 (H1): `authority delegate ... --export FILE`. The owner verifies a root's sources against this home's
+    events and humans.json, and writes the root body with ``verified_on`` (this host and home) to FILE (0600). Nothing
+    is appended: the owner appends FILE on the company server with the relay CLI (`company append-root`), which
+    records verified_on as the owner's assertion and does not re-verify it."""
+    import socket
+    from . import roster
+    a = actor()
+    if not a["owner"]:
+        audit(a["home"], "authority.refused", {"what": "authority delegate --export", "actor": a["id"],
+                                               "run": a["run"], "code": "root_requires_owner"})
+        raise AuthorityError("root_requires_owner", "a root delegation is the owner's, exported or not (D1)")
+    if args.parent:
+        raise AuthorityError("bad_entry", "--export writes a root; a child has a --parent and no sources")
+    if len(args.sources) != len(args.excerpts) or not args.sources:
+        raise AuthorityError("bad_entry", "give one --excerpt per --source, in the same order")
+    scope = strict_json(args.scope)
+    only = sorted(set(args.actions) & set(OWNER_SETUP_ACTIONS))
+    if only:
+        raise AuthorityError("owner_setup_only", "%s is granted only by the owner's preset, never by a root citing "
+                             "human words" % ", ".join(only))
+    parse_scope(args.actions, scope)
+    try:
+        state = roster.company_state_for_home(store.home)
+        grantee = roster.resolve(state, args.grantee)["id"] or args.grantee
+    except Exception:  # noqa: BLE001 - the server resolves the grantee when the root is appended
+        grantee = args.grantee
+    body = {"grantee": grantee, "actions": list(args.actions), "scope": scope,
+            "sources": verify_sources(store, [{"event": e, "excerpt": x} for e, x in zip(args.sources, args.excerpts)])}
+    if args.context_refs:
+        body["context_refs"] = list(args.context_refs)
+    if args.note:
+        body["note"] = args.note
+    body["verified_on"] = "%s:%s" % (socket.gethostname(), Path(store.home).resolve())
+    out = Path(args.export).expanduser()
+    fd = os.open(str(out), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(json.dumps(body, indent=2, sort_keys=True) + "\n")
+    os.chmod(out, 0o600)
+    audit(str(store.home), "authority.export_root", {"what": "export root", "grantee": grantee,
+                                                     "actions": body["actions"], "file": str(out),
+                                                     "verified_on": body["verified_on"]})
+    return {"exported": str(out), "grantee": grantee, "sources": len(body["sources"]),
+            "verified_on": body["verified_on"]}
 
 
 def home_of(root, identity_id) -> Path | None:
@@ -1154,6 +1216,9 @@ def preset_command(store, args):
     if args.preset_command == "show":
         return preset_report(home)
     owner_only("authority preset")
+    if _company_mode(store):  # P4b1 (H3)
+        raise AuthorityError("company_unsupported", "the owner_setup preset is for a single-owner host; in company "
+                             "mode the owner writes roots with `authority delegate --export` and the relay CLI")
     grantee = home_identity(home)
     if grantee is None:
         raise AuthorityError("no_employee", "%s has no employee; run `synthetics setup` first" % home)
@@ -1312,7 +1377,13 @@ def command(store, args):
         res = require(args.action, home=store.home, target_home=args.target_home, check=ok,
                       what="check " + " ".join(str(v) for v in (args.project, args.mode, args.target_home, args.item) if v))
         return {"allowed": True, "actor": res["actor"]["id"], "delegation": res["delegation"]}
+    if cmd == "delegate" and getattr(args, "export", None):
+        return export_root(store, args)
     a = actor()
+    if a["owner"] and _company_mode(store):  # P4b1: the owner writes the company log with the relay CLI
+        raise AuthorityError("operator_only", "in company mode the owner writes the company log with the relay CLI "
+                             "(`company append`; a root: `authority delegate ... --export FILE`, then `company "
+                             "append-root FILE`)")
     with _company_for(store) as cs:
         state = cs.state()
         by = check_by(a, getattr(args, "by", None), state)
@@ -1352,6 +1423,9 @@ def command(store, args):
                 if args.context_refs:  # D5: context only; never satisfies the human + non-null-auth check
                     body["context_refs"] = list(args.context_refs)
             batch = [{"kind": "delegation", "body": body}]
+        if getattr(args, "dry_run", False) and _company_mode(store):
+            raise AuthorityError("company_unsupported", "--dry-run validates against a local company log; in "
+                                 "company mode the server validates the write")
         if getattr(args, "dry_run", False):
             # Validate against a throwaway copy of the fold: same checks as append, nothing written.
             cs._validate(cs.entries(), batch, author=("operator:" + by) if a["owner"] else a["id"],

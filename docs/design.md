@@ -178,6 +178,21 @@ fairness guarantee yet.
   reached; tools never fall back. A home's reader marker goes when the project leaves its list (or its token is
   refused); the owner's `project mirror-drain` also drops markers of retired or removed employees. `project bind`
   is refused in company mode before anything is written.
+  Storage P4b1: in company mode the company log (people, delegations, policies) is the tenant's reserved project
+  `company` on the server (`/v1/company`, `/v1/company/state|entries|append`, `roster.CompanyStore` rules). Every
+  token of the tenant reads it; a token writes only as a session (its own employee, a run it holds in
+  `runs_live`, the company write grant). The owner writes it with the relay CLI (`company append`), never from a
+  host (`operator_only`). Hosts read it from a mirror the drain keeps (`<root>/company/mirror.sqlite3`, people
+  files rendered from it), so `roster.company_state_for_home` carries `mirror` {synced_at, head_seq, stale}; stale
+  means never synced or not synced for 120 s. `authority.require` puts that marker in its audit rows and its
+  refusal text. Rules that read a host can't run on a server: a root is verified on the host holding its sources
+  (`authority delegate ... --export FILE` writes it with `verified_on`; the relay's `company append-root FILE`
+  appends it). `verified_on` is the owner's assertion, and the server does not re-verify it. A session's
+  `worker.defaults` policy is refused, and so is the owner_setup preset (a company has no single owner host). A
+  preset root in a company-mode fold is inert. Hire and retire, and warrants on the company log, wait for P4b2
+  (`company_unsupported`). Until `projects push` exists (P4d), a host whose own `company/memory.sqlite3` holds
+  entries is refused company mode (`company_unmigrated`, naming the missing push), so no home silently reads an
+  empty roster; a fresh company with no local entries is fine.
   `project_memory_get` includes a lesson's `applies_when`, `uncertainty` and stored evidence alongside its
   statement. A bounded result may omit evidence notes before dropping references: `evidence_truncated`
   flags either omission, and `evidence_count` retains the full stored count. An empty shortened list is
