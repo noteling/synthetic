@@ -201,11 +201,18 @@ def _apply_ask_step(ask, kind: str, body: dict, e: dict, redacted: set) -> None:
     if kind == "ask_claim":
         ask.update(state="claimed", holder=e["author"], lease_until=body.get("lease_until"))
     elif kind == "ask_pass":
-        if ask["holder"] == e["author"]:
-            ask.update(state="open", holder=None, lease_until=None)
-        if body.get("release"):
-            return  # the engine gave a claim back because no session started: not a pass (v1)
-        ask["passes"].append({"by": e["author"], "reason": body.get("reason", ""), "at": e["at"]})
+        member = body.get("member")
+        if member:  # T1 gap: the asker noted a member with no home on this host (projects._validate_offhost_pass)
+            if ask["holder"] == member:
+                ask.update(state="open", holder=None, lease_until=None)
+            ask["passes"].append({"by": member, "reason": body.get("reason", ""), "at": e["at"],
+                                  "noted_by": e["author"]})
+        else:
+            if ask["holder"] == e["author"]:
+                ask.update(state="open", holder=None, lease_until=None)
+            if body.get("release"):
+                return  # the engine gave a claim back because no session started: not a pass (v1)
+            ask["passes"].append({"by": e["author"], "reason": body.get("reason", ""), "at": e["at"]})
         passed = {p["by"] for p in ask["passes"]}
         if ask["members"] and set(ask["members"]) <= passed:
             ask.update(state="closed", holder=None, lease_until=None,

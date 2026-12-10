@@ -19,16 +19,18 @@ this module is the engine side in each home:
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
-from . import capture
-from .projects import ProjectError, ProjectStore
+from . import capture, sharedstatus
+from .projects import ASK_LEASE_SECONDS, ASK_NOT_ON_THIS_HOST, ProjectError, ProjectStore
 
 SETTLED = "team-ask-settled"  # processed_run of a member input consumed without a session
 TEAM = "team:"
 SESSION_ENDED = "session_ended"
 NOBODY_TEXT = "Nobody could answer: every member passed."
 PASS_LINES = 5
+NOT_ON_THIS_HOST = ASK_NOT_ON_THIS_HOST
 
 
 def _now() -> str:
@@ -74,6 +76,51 @@ def _pending_inputs(store):
     return [json.loads(r[0]) for r in rows]
 
 
+def hosted_members(store) -> set:
+    """Employee IDs with a home on this host: this home, and every sibling home whose engine published
+    shared/status.json (the export Lookout reads; no other home's database is opened)."""
+    here = {_me(store)}
+    root = Path(store.home).parent
+    try:
+        children = list(root.iterdir())
+    except OSError:
+        return here
+    for child in children:
+        if child.is_dir():
+            employee = (sharedstatus.read(child) or {}).get("employee")
+            if isinstance(employee, str) and employee:
+                here.add(employee)
+    return here
+
+
+def _due(ask: dict) -> str:
+    made = datetime.strptime(ask["at"], "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=timezone.utc)
+    return (made + timedelta(seconds=ASK_LEASE_SECONDS)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def _note_offhost(store, ps, asks_: dict, me: str, here) -> bool:
+    """The asker's home: note each member with no home on this host as passed, once the ask is a lease old.
+    Returns True when anything was appended (the caller re-reads the state)."""
+    now = _now()
+    wrote = False
+    for ask in asks_.values():
+        if ask["asker"] != me or ask.get("redacted") or ask["state"] not in ("open", "claimed") or now < _due(ask):
+            continue
+        if here is None:
+            here = hosted_members(store)
+        passed = {p["by"] for p in ask["passes"]}
+        for member in ask["members"]:
+            if member in here or member in passed or live_holder(ask, now) == member:
+                continue
+            try:
+                ps.append([{"kind": "ask_pass", "body": {"ask": ask["id"], "member": member,
+                                                         "reason": NOT_ON_THIS_HOST}}], author=me)
+                wrote = True
+            except ProjectError:
+                continue  # a race (a leg claimed, someone answered): the next scan looks again
+    return wrote
+
+
 # ---- member inputs and asker answers --------------------------------------------------------------------------
 
 def _member_body(project: str, ask: dict) -> str:
@@ -89,11 +136,14 @@ def scan(store, me: str | None = None, opener=None) -> list:
     opener = opener or _opener(store)
     me = me or _me(store)
     created = []
+    here = None
     mine = {(q["team_ask"]["project"], q["team_ask"]["ask"]): q for q in store._all("questions")
             if isinstance(q.get("team_ask"), dict)}
     for name in board.readable_projects(store, me, opener):
         with opener(name) as ps:
             asks = (ps.state().get("asks") or {})
+            if _note_offhost(store, ps, asks, me, here):
+                asks = (ps.state().get("asks") or {})
         for ask in asks.values():
             if ask.get("redacted"):
                 continue
