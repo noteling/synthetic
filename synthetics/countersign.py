@@ -351,7 +351,7 @@ def _approval_text(store, record):
     if record["kind"] == "app":
         from . import click, deskhand
         subject = store._find(deskhand.TABLE, record["subject_id"]) or {}
-        text = deskhand.approve_text(subject) if subject.get("app") in deskhand.APPS else None
+        text = deskhand.approve_text(subject) if deskhand.known(subject.get("app")) else None
         return lambda body: bool(text) and click.norm(body) == click.norm(text)
     return lambda body: False
 
@@ -545,7 +545,7 @@ def approve_text(store, record):
     if record.get("kind") == "app":
         from . import deskhand
         subject = store._find(deskhand.TABLE, record.get("subject_id") or "") or {}
-        return deskhand.approve_text(subject) if subject.get("app") in deskhand.APPS else None
+        return deskhand.approve_text(subject) if deskhand.known(subject.get("app")) else None
     return None
 
 
