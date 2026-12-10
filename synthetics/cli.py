@@ -595,7 +595,6 @@ def project_command(store, args):
     """M21 CLI. bind/unbind/bindings/capture-drain/export may run in a session (E2/B2, audited with --by).
     M28: grant and redact need the owner or a delegation (project.grant / project.redact); import is owner-only."""
     from . import authority, capture
-    from .projects import ProjectStore
     cmd = args.project_command
     if getattr(args, "project", None) in capture.RESERVED_PROJECTS:
         raise ValueError("%s is a reserved name, not a project." % args.project)
@@ -610,7 +609,7 @@ def project_command(store, args):
         return capture.capture_drain(store, limit=args.limit)
     if not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", args.project or ""):
         raise ValueError("Project names are lower-case letters, digits, dash or underscore.")
-    path = capture.project_path(store, args.project)
+    exists = capture.project_exists(store, args.project)
     by = getattr(args, "by", None)
     warrant = None
     if cmd == "import":
@@ -623,16 +622,16 @@ def project_command(store, args):
         warrant = authority.require("project.redact", home=store.home,
                                     what="project redact %s %s" % (args.project, args.entry),
                                     check=lambda sc: args.project in sc["projects"] or "*" in sc["projects"])["warrant"]
-    if cmd not in ("grant", "import") and not path.exists():
+    if cmd not in ("grant", "import") and not exists:
         # Backlog 51: only grant, import and bind create a project; reading or redacting an unknown one must not
         # leave an empty store (and its directory) behind.
         raise ValueError("No project %s (only `project grant`, `project import` or `project bind` creates one)."
                          % args.project)
     if cmd == "import":
-        ProjectStore.import_jsonl(args.jsonl, path, args.project).close()
-        with ProjectStore(path, args.project) as ps:
+        capture.import_project(store, args.project, args.jsonl)
+        with capture.open_project(store, args.project) as ps:
             return dict(project=args.project, head_seq=ps.head_seq())
-    with ProjectStore(path, args.project) as ps:
+    with capture.open_project(store, args.project) as ps:
         if cmd == "grant":
             return authority.fenced(warrant, lambda: ps.grant(args.employee, args.mode, by=by, warrant=warrant))
         if cmd == "grants":

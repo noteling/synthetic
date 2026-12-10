@@ -57,6 +57,36 @@ def project_path(store, project: str) -> Path:
     return projects_root(store) / project / "memory.sqlite3"
 
 
+# ---- storage P1 (P0 r0 3.1): the one opener -----------------------------------------------------------------
+# Every engine module opens, lists and probes projects through these three, never through project_path, so a later
+# company mode can return a remote project here without touching the callers.
+def project_exists(store, project: str) -> bool:
+    return project_path(store, project).exists()
+
+
+def project_names(store) -> list[str]:
+    """Every project on this host, sorted (the reserved company log is never one)."""
+    root = projects_root(store)
+    if not root.exists():
+        return []
+    return sorted(d.name for d in root.iterdir()
+                  if d.name not in RESERVED_PROJECTS and (d / "memory.sqlite3").exists())
+
+
+def open_project(store, project: str, *, must_exist: bool = False) -> ProjectStore:
+    """Open project ``project``'s memory. ``must_exist``: refuse (LookupError unknown_project) rather than create
+    it; only an operator action (grant, import, bind) creates a project."""
+    path = project_path(store, project)
+    if must_exist and not path.exists():
+        raise LookupError("unknown_project: no project %s" % project)
+    return ProjectStore(path, project)
+
+
+def import_project(store, project: str, jsonl) -> None:
+    """Operator import (owner only, checked by the CLI): load an exported log into a new, empty project."""
+    ProjectStore.import_jsonl(jsonl, project_path(store, project), project).close()
+
+
 def _binding(row) -> dict:
     return {"id": row[0], "project": row[1], "thread": row[2], "source_prefixes": json.loads(row[3]),
             "active_from": {"seq": row[4], "at": row[5]}, "ended": json.loads(row[6]) if row[6] else None,
@@ -279,7 +309,7 @@ def unbind(store, binding_id: str, *, by: str, reason: str) -> dict:
 
 def _log_binding(store, b: dict, by: str) -> None:
     """Every P reader can see which channel feeds P and since when (r7a A1.2)."""
-    with ProjectStore(project_path(store, b["project"]), b["project"]) as ps:
+    with open_project(store, b["project"]) as ps:
         ps.append([{"kind": "binding", "body": dict(b, binding_id=b["id"], home=home_id(store))}],
                   author="operator:" + by, operator=True,
                   key="binding:%s:%s" % (b["id"], "ended" if b["ended"] else "created"))
@@ -319,7 +349,7 @@ def tag_ref(store, raw, by: str, sender: str, bound: list[str]) -> tuple[dict, b
         if raw in bound:
             return dict(ref, effect="binding", reason="bound-here"), False
         return dict(ref, effect="none", reason="bound-elsewhere"), False
-    if not project_path(store, raw).exists():
+    if not project_exists(store, raw):
         return dict(ref, effect="none", reason="unknown-project"), False
     if by in ("sender", "work") and not sender_may_write(store, raw, sender):
         return dict(ref, effect="none", reason="sender-not-granted"), False
@@ -395,7 +425,7 @@ def capture_drain(store, limit: int = 50, opener=None, backoff: float = 0.0) -> 
     """Append pending captures. Idempotent (key capture:<home>:<event_id>); failures stay pending and visible.
 
     backoff > 0 skips rows whose last failed attempt is more recent than that many seconds (engine idle step)."""
-    opener = opener or (lambda p: ProjectStore(project_path(store, p), p))
+    opener = opener or (lambda p: open_project(store, p))
     cutoff = (datetime.now(timezone.utc) - timedelta(seconds=backoff)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
     rows = store.db.execute("SELECT event_id,project,mode,binding_id,direction,attempts FROM capture_outbox "
                             "WHERE status='pending' AND (last_attempt IS NULL OR last_attempt <= ?) "
@@ -534,7 +564,7 @@ def promote(store, project: str, *, text: str, author: str, event_id: str | None
     if considered is not None:
         batch.append({"kind": "considered", "body": dict(considered, source=item["id"])})
     batch.extend(_resolve_source(extra or [], item["id"]))
-    opener = opener or (lambda p: ProjectStore(project_path(store, p), p))
+    opener = opener or (lambda p: open_project(store, p))
     with opener(project) as ps:
         out = ps.append(batch, author=author, run=run, fence=fence, key=key)
     if event_id is not None:
@@ -586,14 +616,11 @@ def uncovered(store, employee: str, projects: list[str] | None = None, limit: in
     read; private part = human-channel messages in this home after uncovered_from_seq, not captured, unmarked.
     ``counts`` adds project_counts {project: uncovered sources} for projects that have any."""
     limit = max(1, min(int(limit), 50))
-    opener = opener or (lambda p: ProjectStore(project_path(store, p), p))
-    root = projects_root(store)
-    names = projects if projects is not None else sorted(
-        d.name for d in root.iterdir()
-        if (d / "memory.sqlite3").exists() and d.name not in RESERVED_PROJECTS) if root.exists() else []
+    opener = opener or (lambda p: open_project(store, p))
+    names = projects if projects is not None else project_names(store)
     project_part = []
     for name in names:
-        if name in RESERVED_PROJECTS or not project_path(store, name).exists():
+        if name in RESERVED_PROJECTS or not project_exists(store, name):
             continue
         with opener(name) as ps:
             if not ps.may_read(employee):
