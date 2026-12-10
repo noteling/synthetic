@@ -104,8 +104,8 @@ an employee session.
   `inbound.level` (the inbound `level` field, §3), `hop` (`channel hop`, §4.1)
   `ack.routed_to` (`routed_to` on a delivered question's ack, §4) and `reconcile.routed_to`
   (`channel reconcile --routed-to`, §4, #188), `image` (`kind: "image"` rows with
-  an `image` field, §4.2), and `reconcile.final` (`channel reconcile --final`,
-  §4, synthetics-relay #12). An adapter uses one only when it is
+  an `image` field, §4.2), `reconcile.final` (`channel reconcile --final`,
+  §4, synthetics-relay #12), and `team_ask` (team asks across hosts, §4.3). An adapter uses one only when it is
   listed, so the same adapter keeps working against an older Synthetics, whose
   version line has no `features` at all.
 - Every other command needs `--key-file`. The key selects the channel record.
@@ -433,6 +433,44 @@ sends the photo first (`sendPhoto`, no document fallback; a rejection is `failed
 text when it fits 1024 characters, otherwise followed by ordinary text parts. An adapter that can't show images
 acks `failed` (non-retryable): it must never deliver the body alone as if it were the whole message. Fieldpost
 settles an unknown kind `unsupported`, recorded failed on the sender's row.
+
+### 4.3 Team asks across hosts (feature `team_ask`, team ask T2)
+
+A team ask (docs/team-ask.md) lives in the asker's project log; that ledger is the only truth. A relay client
+carries it to members whose home is on another host, as one *leg* per member. No other host keeps a copy of the
+ask and nothing locks it remotely.
+
+Asker's home:
+- `channel asks-out --member ID [--member ID …]`. `--member` names each employee the client routes to
+  another host; without it the command is refused (`bad_line`), so the ask text never goes to anyone the client
+  didn't name. Its only write: the home keeps the latest `--member` list (with the time it changed), and a member
+  on it is never passed `not_on_this_host`; it waits for its leg, and with no leg recorded 7 days after the ask
+  (the relay's envelope expiry) it is passed `leg_failed`. It prints one line per leg to send, `{v, project, ask, member, level, at, body}`, for this home's
+  own open asks: the member must have been asked, must not have passed, must have no home on this host and no
+  leg yet. It also prints `{v, project, ask, member, ended: "answered"|"closed", envelope}` for each leg whose ask
+  ended and that hasn't been stood down.
+- `channel ask-leg` (stdin JSONL): `{v, project, ask, member, envelope_id}` records a sent leg (ledger entry
+  `ask_leg`), result `recorded`, `duplicate` or `final` (the ask ended before the leg was recorded: don't send
+  it). `{v, project, ask, member, handled: true}` records that an ended ask's leg was stood down.
+- `channel ask-in` (stdin JSONL): `{v, project, ask, member, kind, body|reason}`, where `kind` is `answer` (with
+  `body`), `pass` (with `reason`: only a structured pass, never text) or `failed` (the relay rejected or expired the
+  leg; recorded as a pass with reason `leg_failed`). The asker's home records it on the member's behalf. A remote
+  answer is taken even while a local member holds the ask: the first answer is final. Result `recorded`,
+  `duplicate`, or `late` when the ask had already ended: feed the reply as a plain message instead.
+  A text reply from a home without the feature is always `kind: answer`.
+- Ledger refusals are `invalid_state` with the ledger's `reason` (`no_leg`, `not_member`, `already_legged`, …);
+  an unknown project or ask is `unknown_message`.
+
+Member's home:
+- An inbound line may carry `team_ask: {project, ask, asker}`; `asker` must be the line's `sender` and the line
+  must not carry `question_id`. The event keeps it as `team_leg`. The member replies to the event to answer, or
+  calls `team_pass` with `event` and a reason.
+- That pass queues a `kind: "team_pass"` row to the asker: `body` is the reason, `in_reply_to` the leg event, and
+  the pending view adds `"team_pass": {"project", "ask"}`. A client without the feature acks it `failed`, so a pass
+  is never delivered as an answer.
+- `channel leg-handled --source S --external-id X` (the source and external_id the leg was fed with): the ask
+  ended elsewhere. The leg's event is consumed with no session (`settled`), or `late` when a session already
+  took it. Between two client passes a member may still spend one session on an ask someone else answered.
 
 Receipts are free text supplied by the adapter (e.g. `telegram:chat:ids`,
 `file:<sha256>`). A receipt reference cited as work evidence counts at most as

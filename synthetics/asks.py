@@ -23,7 +23,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from . import capture, sharedstatus
-from .projects import ASK_LEASE_SECONDS, ASK_NOT_ON_THIS_HOST, ProjectError, ProjectStore
+from .projects import (ASK_LEASE_SECONDS, ASK_LEG_FAILED, ASK_NOT_ON_THIS_HOST, ASK_ROUTED_CAP_SECONDS, ProjectError,
+                       ProjectStore)
 
 SETTLED = "team-ask-settled"  # processed_run of a member input consumed without a session
 TEAM = "team:"
@@ -93,16 +94,44 @@ def hosted_members(store) -> set:
     return here
 
 
-def _due(ask: dict) -> str:
+def _due(ask: dict, seconds: int = ASK_LEASE_SECONDS) -> str:
     made = datetime.strptime(ask["at"], "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=timezone.utc)
-    return (made + timedelta(seconds=ASK_LEASE_SECONDS)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    return (made + timedelta(seconds=seconds)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+ROUTED_KEY = "team_ask_routed"  # capture_meta: {"members": [...], "at": stamp} = the client's last asks-out --member list
+
+
+def routed_members(store) -> set:
+    """T2 r-1 (Codex 12-10): the members this home's relay client last said it routes (asks-out --member). Such a
+    member is never counted not_on_this_host: it waits for its leg, or is passed leg_failed after the cap."""
+    store.db.execute("CREATE TABLE IF NOT EXISTS capture_meta (k TEXT PRIMARY KEY, v TEXT NOT NULL)")
+    row = store.db.execute("SELECT v FROM capture_meta WHERE k=?", (ROUTED_KEY,)).fetchone()
+    try:
+        members = json.loads(row[0]).get("members") if row is not None else None
+    except (ValueError, AttributeError):
+        return set()
+    return {m for m in members if isinstance(m, str)} if isinstance(members, list) else set()
+
+
+def _record_routed(store, members) -> None:
+    """Keep the routed list current. The stamp says when this list was first written; it is rewritten only when
+    the list changes, so a client on a timer doesn't write every pass."""
+    members = sorted(set(members))
+    if routed_members(store) == set(members):
+        return
+    store.db.execute("INSERT INTO capture_meta(k,v) VALUES (?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v",
+                     (ROUTED_KEY, json.dumps({"members": members, "at": _now()})))
 
 
 def _note_offhost(store, ps, asks_: dict, me: str, here) -> bool:
     """The asker's home: note each member with no home on this host as passed, once the ask is a lease old.
+    T2 r-1: a member the relay client routes (routed_members) is skipped while it waits for its leg; if no leg is
+    recorded within ASK_ROUTED_CAP_SECONDS of the ask, it is passed leg_failed instead.
     Returns True when anything was appended (the caller re-reads the state)."""
     now = _now()
     wrote = False
+    routed = None
     for ask in asks_.values():
         if ask["asker"] != me or ask.get("redacted") or ask["state"] not in ("open", "claimed") or now < _due(ask):
             continue
@@ -110,11 +139,19 @@ def _note_offhost(store, ps, asks_: dict, me: str, here) -> bool:
             here = hosted_members(store)
         passed = {p["by"] for p in ask["passes"]}
         for member in ask["members"]:
-            if member in here or member in passed or live_holder(ask, now) == member:
+            if (member in here or member in passed or live_holder(ask, now) == member
+                    or member in ask.get("legs", {})):  # T2: a member sent a leg is decided by its reply
                 continue
+            if routed is None:
+                routed = routed_members(store)
+            reason = NOT_ON_THIS_HOST
+            if member in routed:  # r-1: its leg may still be on the way
+                if now < _due(ask, ASK_ROUTED_CAP_SECONDS):
+                    continue
+                reason = ASK_LEG_FAILED  # r-1 cap: no leg ever recorded, so the exemption ends
             try:
                 ps.append([{"kind": "ask_pass", "body": {"ask": ask["id"], "member": member,
-                                                         "reason": NOT_ON_THIS_HOST}}], author=me)
+                                                         "reason": reason}}], author=me)
                 wrote = True
             except ProjectError:
                 continue  # a race (a leg claimed, someone answered): the next scan looks again
@@ -288,3 +325,116 @@ def snapshot_lines(store, me: str | None = None, opener=None) -> list:
                 line["passed"] = ["%s: %s" % (p["by"], p["reason"]) for p in ask["passes"][-PASS_LINES:]]
             out.append(line)
     return out
+
+
+# ---- T2: legs to remote members through the asker's relay client (channel feature team_ask) -------------------
+# Codex t1 R-a (12-10): the asker's ledger is the only truth. The client names the members it routes (condition b:
+# nobody else ever gets the body), records each leg it sent, and brings back the member's answer or structured pass
+# (condition a: a text-only reply is an answer; the engine never parses "pass:").
+
+LEG_FAILED = ASK_LEG_FAILED
+LEG_KINDS = ("answer", "pass", "failed")
+
+
+def legs_out(store, members, me: str | None = None, opener=None) -> list:
+    """Lines for the client: a leg to send per (ask, routed member), and an `ended` line per leg still to stand down."""
+    from . import board
+    opener = opener or _opener(store)
+    me = me or _me(store)
+    routed = set(members)
+    _record_routed(store, routed)  # r-1: these members are exempt from the 30-min not_on_this_host pass
+    here = None
+    out = []
+    for name in board.readable_projects(store, me, opener):
+        with opener(name) as ps:
+            asks_ = ps.state().get("asks") or {}
+        for ask in asks_.values():
+            if ask["asker"] != me or ask.get("redacted"):
+                continue
+            legs = ask.get("legs") or {}
+            if ask["state"] in ("answered", "closed"):
+                for member, leg in sorted(legs.items()):
+                    if not leg.get("handled"):
+                        out.append({"project": name, "ask": ask["id"], "member": member, "ended": ask["state"],
+                                    "envelope": leg.get("envelope")})
+                continue
+            if here is None:
+                here = hosted_members(store)
+            passed = {p["by"] for p in ask["passes"]}
+            for member in ask["members"]:
+                if member in routed and member not in here and member not in passed and member not in legs:
+                    out.append({"project": name, "ask": ask["id"], "member": member, "level": ask["level"],
+                                "at": ask["at"], "body": _leg_body(name, ask)})
+    return out
+
+
+def _leg_body(project: str, ask: dict) -> str:
+    return ("Team ask %s in project %s from %s (level %s)\nReply to this message to answer; the first answer from "
+            "anyone on the team is final. If you can't, use team_pass with event=<this event> and a reason.\n\n%s"
+            % (ask["id"], project, ask["asker"], ask["level"], ask["body"]))
+
+
+def _project_ask(item):
+    for field in ("project", "ask", "member"):
+        if not isinstance(item.get(field), str) or not item[field].strip():
+            raise ValueError("%s is required nonempty text" % field)
+    return item["project"], item["ask"], item["member"]
+
+
+def leg_record(store, item, me: str | None = None, opener=None) -> str:
+    """Record one sent leg ({project, ask, member, envelope_id}) or stand one down ({..., handled: true}).
+    Returns recorded | duplicate | final. Raises ProjectError/LookupError/ValueError for the caller to map."""
+    opener = opener or _opener(store)
+    me = me or _me(store)
+    project, ask_id, member = _project_ask(item)
+    handled = item.get("handled")
+    if handled is not None and handled is not True:
+        raise ValueError("handled must be true or absent")
+    with opener(project) as ps:
+        ask = (ps.state().get("asks") or {}).get(ask_id)
+        leg = ((ask or {}).get("legs") or {}).get(member)
+        if handled:
+            if leg is not None and leg.get("handled"):
+                return "duplicate"
+            ps.append([{"kind": "ask_leg", "body": {"ask": ask_id, "member": member, "handled": True}}], author=me)
+            return "recorded"
+        envelope = item.get("envelope_id")
+        if leg is not None and leg.get("envelope") == envelope:
+            return "duplicate"
+        if ask is not None and ask["state"] in ("answered", "closed") and leg is None:
+            return "final"
+        ps.append([{"kind": "ask_leg", "body": {"ask": ask_id, "member": member, "envelope": envelope}}], author=me)
+        return "recorded"
+
+
+def leg_in(store, item, me: str | None = None, opener=None) -> str:
+    """A remote member's reply on its leg: kind answer (body), pass (reason) or failed (the relay rejected or
+    expired the leg). Returns recorded | duplicate | late (the ask had already ended: feed the text as a plain
+    message). Raises ProjectError/LookupError/ValueError for the caller to map."""
+    opener = opener or _opener(store)
+    me = me or _me(store)
+    project, ask_id, member = _project_ask(item)
+    kind = item.get("kind")
+    if kind not in LEG_KINDS:
+        raise ValueError("kind must be one of %s" % ", ".join(LEG_KINDS))
+    if kind == "answer":
+        entry = {"kind": "ask_answer", "body": {"ask": ask_id, "member": member, "body": item.get("body")}}
+    else:
+        reason = item.get("reason") if kind == "pass" else LEG_FAILED
+        entry = {"kind": "ask_pass", "body": {"ask": ask_id, "member": member, "reason": reason}}
+    with opener(project) as ps:
+        ask = (ps.state().get("asks") or {}).get(ask_id)
+        if ask is not None:
+            answer = ask.get("answer") or {}
+            if kind == "answer" and answer.get("by") == member and answer.get("body") == item.get("body"):
+                return "duplicate"
+            if kind != "answer" and any(p["by"] == member and p["reason"] == entry["body"]["reason"]
+                                        for p in ask["passes"]):
+                return "duplicate"
+        try:
+            ps.append([entry], author=me)
+        except ProjectError as exc:
+            if exc.code in ("already_answered", "ask_final", "already_passed"):
+                return "late"
+            raise
+    return "recorded"

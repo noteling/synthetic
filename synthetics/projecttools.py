@@ -146,9 +146,11 @@ TOOLS += [
           {"project": PROJECT, "ask": ASK_ID, "body": _text("≤2 KB."), "key": KEY}, ["project", "ask", "body", "key"]),
     _tool("team_pass",
           "Pass a team ask you hold that you can't answer, with a reason the next member sees. You aren't asked it "
-          "again. Ending your session while holding it passes it for you (reason session_ended).",
-          {"project": PROJECT, "ask": ASK_ID, "reason": _text("≤300 bytes."), "key": KEY},
-          ["project", "ask", "reason", "key"]),
+          "again. Ending your session while holding it passes it for you (reason session_ended). A team ask that "
+          "reached you from another host (an event with team_leg) is passed with event instead of project and ask.",
+          {"project": PROJECT, "ask": ASK_ID, "reason": _text("≤300 bytes."), "key": KEY,
+           "event": _text("The team_leg event of a team ask from another host (instead of project and ask).")},
+          ["reason", "key"]),
     _tool("team_close",
           "Withdraw your own team ask (it is closed for everyone and your question record is withdrawn).",
           {"project": PROJECT, "ask": ASK_ID, "reason": _text("≤300 bytes."), "key": KEY},
@@ -422,6 +424,15 @@ def call(store, name, arguments, notice=None):
 
 def _team_call(store, me, run, name, arguments):
     """Team ask T1 writes: fenced on the session run and attributed to the session's employee, like board_post."""
+    if name == "team_pass" and arguments.get("event"):
+        if arguments.get("project") or arguments.get("ask"):
+            raise ProjectError("bad_args", "name event, or project and ask, not both")
+        message = store.team_leg_pass(arguments["event"], arguments["reason"], arguments["key"])
+        return {"event": message["in_reply_to"], "message_id": message["id"], "to": message["to"],
+                "team_pass": message["team_pass"], "state": "queued"}
+    for field in ("project", "ask") if name != "team_ask" else ("project",):
+        if not arguments.get(field):
+            raise ProjectError("bad_args", "%s is required" % field)
     project = _project(arguments["project"])
     key = "mcp:%s:%s" % (me, arguments["key"])
     if name == "team_ask":

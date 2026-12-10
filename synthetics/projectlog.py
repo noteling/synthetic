@@ -35,12 +35,13 @@ FOLD_CODE = code_id(__file__)
 ENTRY_KINDS = (
     "source", "intent", "lesson", "relate", "status", "retract",
     "confirm", "considered", "proposal", "redact", "binding", "post", "backlog",
-    "ask", "ask_claim", "ask_pass", "ask_answer", "ask_close",
+    "ask", "ask_claim", "ask_pass", "ask_answer", "ask_close", "ask_leg",
 )
 # M27 (iv) Board: discussion posts and the projected backlog (owner work records, never edited here).
 BOARD_KINDS = ("post", "backlog")
 # Team ask T1: one question to a project's members; claims, passes and the answer are ledger entries.
-ASK_KINDS = ("ask", "ask_claim", "ask_pass", "ask_answer", "ask_close")
+# T2 (team_ask channel feature): ask_leg records that the asker's relay client sent a remote member its leg.
+ASK_KINDS = ("ask", "ask_claim", "ask_pass", "ask_answer", "ask_close", "ask_leg")
 ASK_STEP_KINDS = ASK_KINDS[1:]
 ASK_LEVELS = ("normal", "background")
 ASK_STATES = ("open", "claimed", "answered", "closed")
@@ -186,6 +187,7 @@ def fold(entries: list[dict]) -> dict:
                 "origin_event": body.get("origin_event"), "work_id": body.get("work_id"),
                 "members": list(body.get("members", [])), "seq": e["seq"], "at": e["at"], "state": "open",
                 "holder": None, "lease_until": None, "passes": [], "answer": None, "closed": None, "redacted": gone,
+                "legs": {},
             }
         elif kind in ASK_STEP_KINDS:
             _apply_ask_step(state["asks"].get(body.get("ask") or ""), kind, body, e, redacted)
@@ -196,7 +198,17 @@ def fold(entries: list[dict]) -> dict:
 def _apply_ask_step(ask, kind: str, body: dict, e: dict, redacted: set) -> None:
     """Team ask T1: claim -> claimed by the author until lease_until; pass -> open again (closed as nobody could
     answer once every member has passed, v1); answer -> answered (final); close -> closed (final)."""
-    if ask is None or ask["state"] in ("answered", "closed"):
+    if ask is None:
+        return
+    if kind == "ask_leg":  # T2: a leg is sent while the ask is live; it is stood down (handled) once it ended
+        member = body.get("member") or ""
+        if body.get("handled"):
+            if member in ask["legs"]:
+                ask["legs"][member]["handled"] = e["at"]
+        elif ask["state"] not in ("answered", "closed"):
+            ask["legs"][member] = {"envelope": body.get("envelope"), "at": e["at"], "handled": None}
+        return
+    if ask["state"] in ("answered", "closed"):
         return
     if kind == "ask_claim":
         ask.update(state="claimed", holder=e["author"], lease_until=body.get("lease_until"))
@@ -219,9 +231,12 @@ def _apply_ask_step(ask, kind: str, body: dict, e: dict, redacted: set) -> None:
                        closed={"reason": NOBODY, "by": None, "at": e["at"], "entry": e["id"]})
     elif kind == "ask_answer":
         gone = bool(body.get("redacted")) or e["id"] in redacted
-        ask.update(state="answered", holder=e["author"], lease_until=None,
-                   answer={"by": e["author"], "body": "" if gone else body.get("body", ""), "at": e["at"],
+        by = body.get("member") or e["author"]  # T2: the asker notes a remote member's answer (noted_by)
+        ask.update(state="answered", holder=by, lease_until=None,
+                   answer={"by": by, "body": "" if gone else body.get("body", ""), "at": e["at"],
                            "entry": e["id"], "redacted": gone})
+        if body.get("member"):
+            ask["answer"]["noted_by"] = e["author"]
     elif kind == "ask_close":
         ask.update(state="closed", holder=None, lease_until=None,
                    closed={"reason": body.get("reason", ""), "by": e["author"], "at": e["at"], "entry": e["id"]})
