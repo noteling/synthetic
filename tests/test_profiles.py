@@ -128,6 +128,17 @@ class Shipped(unittest.TestCase):
         self.assertIn("log each one's path and version", text)
         self.assertGreaterEqual(_profiles().shipped("developer")["version"], 3)
 
+    def test_both_profiles_carry_the_shared_request_tie_break(self):
+        # a human request that reached several employees drew two identical follow-ups at once:
+        # with no claim recorded, the manager follows up or names who's on it; others wait
+        for name, at_least in (("manager", 2), ("developer", 4)):
+            text = " ".join((ROLES / (name + ".md")).read_text().split())
+            self.assertIn("the manager among those employees sends the follow-up or names who's on it", text, name)
+            self.assertIn("30 minutes passed with no reply from the manager", text, name)
+            self.assertIn('"No reply from <manager> yet; I\'m on it."', text, name)
+            self.assertIn("the employee named first in the request follows up", text, name)
+            self.assertGreaterEqual(_profiles().shipped(name)["version"], at_least, name)
+
     def test_changes_has_a_line_for_each_shipped_version(self):
         # docs/profiles.md "Changing a profile" step 3: a version bump adds one CHANGES.md line
         changes = (ROLES / "CHANGES.md").read_text()
