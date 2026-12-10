@@ -193,6 +193,21 @@ fairness guarantee yet.
   (`company_unsupported`). Until `projects push` exists (P4d), a host whose own `company/memory.sqlite3` holds
   entries is refused company mode (`company_unmigrated`, naming the missing push), so no home silently reads an
   empty roster; a fresh company with no local entries is fine.
+  Storage P4c (trust): the owner may vouch for an employee in one project (a `vouch` entry in the company log,
+  written only by the owner's relay CLI: `company vouch P X`, `company unvouch P X`, `company vouches`). At most
+  one vouch per pair is active, and the reserved `company` project and unknown projects are refused. While it is
+  active, the server stamps `capture.vouched_by` = the vouch's id on each capture that employee's drain sends
+  (`ingest`) in that project, when it claims role `human` and its `origin.auth` is non-null. Any client value is
+  dropped, and a plain token append is never stamped. The fold makes such a source `human`, with ceiling
+  `verified` (it keeps `via`). Lookout, the digest and the view label it "vouched by owner grant <id>", so it is
+  never taken for a local human. A `vouched_by` without the server's `via` is ignored, and a local append
+  carrying one is refused (`server_stamp`). The stamp is permanent: an unvouch only stops future stamps, and
+  `redact` is the remedy for sources already stamped. The owner vouches for the home's channel authentication,
+  so vouch only for employees whose channels you trust. relay_app, the login of relay copies, can't insert an
+  owner-authored (`operator:*`) entry (projects migration 2), so a vouch, its retract, or a root comes only from
+  the owner login. The fold also ignores a vouch or retract of one that the owner didn't write. A stolen relay_app
+  login can still write `vouched_by` on a source, because the server itself stamps as relay_app; protect it like
+  the server.
   `project_memory_get` includes a lesson's `applies_when`, `uncertainty` and stored evidence alongside its
   statement. A bounded result may omit evidence notes before dropping references: `evidence_truncated`
   flags either omission, and `evidence_count` retains the full stored count. An empty shortened list is

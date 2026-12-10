@@ -45,7 +45,8 @@ from .projects import ProjectError, ProjectStore, _canon
 COMPANY = "company"
 # Backlog 60: company_fold uses projectlog.active_entries, so its code ID covers both modules.
 FOLD_CODE = code_id(__file__, _LOG_FOLD_CODE)
-COMPANY_KINDS = ("person", "alias", "unalias", "retire", "retract", "delegation", "policy")
+COMPANY_KINDS = ("person", "alias", "unalias", "retire", "retract", "delegation", "policy", "vouch")
+OWNER_PREFIX = "operator:"  # the owner CLI's author label (relay cli, rostercli)
 PERSON_KINDS = ("human", "employee", "system")
 CERTAINTIES = ("stated", "inferred")
 NAME_MAX = 120
@@ -85,9 +86,17 @@ def company_fold(entries: list[dict]) -> dict:
         "delegations": {},  # M28: active delegation entries by id
         "policies": {},     # M28 P1c: newest active policy entry by name
         "policy_lists": {}, # M28 P1c-b: every active entry, by name then entry id (authority.LIST_POLICIES)
+        "vouches": {},      # storage P4c: active owner vouches by entry id {project, employee, at, by, note}
     }
     people = state["people"]
-    for e in active_entries(entries):
+    # P4c: a vouch, and a retract of one, count only when the owner wrote them. Validation refuses anything else;
+    # this also holds for a log written past the engine (the relay_app login, which the DB stops too: migration 2).
+    vouch_ids = {e["id"] for e in entries if e["kind"] == "vouch"}
+    effective = [e for e in entries if not (
+        (e["kind"] == "vouch" and not str(e["author"]).startswith(OWNER_PREFIX))
+        or (e["kind"] == "retract" and e["body"].get("target") in vouch_ids
+            and not str(e["author"]).startswith(OWNER_PREFIX)))]
+    for e in active_entries(effective):
         kind, body = e["kind"], e["body"]
         if kind == "person":
             pid = body["id"]
@@ -127,6 +136,9 @@ def company_fold(entries: list[dict]) -> dict:
             state["policies"][body["name"]] = dict(copy.deepcopy(body), id=e["id"], seq=e["seq"], by=e["author"],
                                                    at=e["at"], run=e.get("run"))
             state["policy_lists"].setdefault(body["name"], {})[e["id"]] = state["policies"][body["name"]]
+        elif kind == "vouch":
+            state["vouches"][e["id"]] = {"id": e["id"], "project": body["project"], "employee": body["employee"],
+                                         "at": e["at"], "by": e["author"], "note": body.get("note")}
         elif kind == "retire":
             p = people.get(body["id"])
             if p is not None:
@@ -249,6 +261,10 @@ class CompanyStore(ProjectStore):
         hit = resolve(st, name)
         return copy.deepcopy(st["people"][hit["id"]]) if hit["id"] else None
 
+    def _project_exists(self, name: str) -> bool:
+        """P4c: whether ``name`` is a project of this company (a vouch names one). Local: its log file exists."""
+        return (Path(self.path).parent.parent / "projects" / name / "memory.sqlite3").exists()
+
     def redact(self, entry_id: str, *, reason: str, by: str) -> dict:  # no source bytes in the company log
         raise ProjectError("bad_redact", "the company log has no source entries; retract instead")
 
@@ -334,6 +350,24 @@ class CompanyStore(ProjectStore):
                 _text(body, "alias", ALIAS_MAX, where, required=True)
                 if fold_alias(body["alias"]) not in state["aliases"]:
                     raise ProjectError("unknown_alias", f"{where}: {body['alias']!r} is not an alias")
+            elif kind == "vouch":
+                # Storage P4c (plan r0 GO, event-611e8651): the owner's grant that this employee's authenticated
+                # human captures in this project may ground intents. Owner only; one active vouch per pair.
+                if not operator:
+                    raise ProjectError("owner_only", f"{where}: only the owner vouches for an employee's captures")
+                proj, emp = body.get("project"), body.get("employee")
+                if not isinstance(proj, str) or not proj or not isinstance(emp, str) or not emp:
+                    raise ProjectError("bad_entry", f"{where}: a vouch names a project and an employee")
+                if proj == COMPANY:
+                    raise ProjectError("reserved_project", f"{where}: {COMPANY} is reserved, not a project")
+                if not self._project_exists(proj):
+                    raise ProjectError("unknown_project", f"{where}: no project {proj!r}")
+                if (state["people"].get(emp) or {}).get("kind") != "employee":
+                    raise ProjectError("unknown_person", f"{where}: {emp!r} is not an employee of the company")
+                _text(body, "note", DESCRIPTION_MAX, where)
+                if any(v["project"] == proj and v["employee"] == emp for v in state["vouches"].values()):
+                    raise ProjectError("already_vouched", f"{where}: {emp} already has an active vouch in {proj}; "
+                                       "unvouch first")
             elif kind == "retire":
                 if not operator:
                     # Issue #2 ruling (i2b): retiring a person ends their home's standing; that is the owner's call.
@@ -354,6 +388,8 @@ class CompanyStore(ProjectStore):
                     # P1c: a session retracts a policy entry only while it holds the action that writes it.
                     self._validate_policy(state, dict(target["body"]), where, author=author, operator=False,
                                           shape=False)
+                if target["kind"] == "vouch" and not operator:
+                    raise ProjectError("owner_only", f"{where}: only the owner may retract a vouch")
                 if target["kind"] in ("retract", "retire") and not operator:
                     # Issue #2: un-retracting restores the inner target (a revoked delegation, a policy, a role, a
                     # retirement), and un-retiring restores a home; only the owner may do either.

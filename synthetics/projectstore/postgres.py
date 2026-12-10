@@ -10,6 +10,8 @@ the relay's schema `relay`, with the relay's two roles:
 - relay_app, the login relay copies hold: SELECT and INSERT on the log tables (entries, source_bytes, keys, audit),
   SELECT/INSERT/UPDATE on the lock row (projects), meta and runs_live, SELECT on grants. It has no DELETE anywhere and
   no UPDATE on entries, source bytes or keys: a stolen app login can add to a log but not rewrite or erase it.
+  Migration 2 (storage P4c): it may not insert an entry authored ``operator:*`` either, so owner entries (company
+  roots, vouches, owner sources) come only from relay_owner, the relay CLI's login.
 Every table carries tenant_id and has Row Level Security on the transaction's `relay.tenant` setting (as the relay
 does), FORCEd so that it binds relay_owner, the tables' owner, during operator actions too; every query also
 filters on tenant_id and project.
@@ -95,6 +97,10 @@ MIGRATIONS = (
         "GRANT SELECT, INSERT ON entries, source_bytes, keys, audit TO relay_app",
         "GRANT SELECT, INSERT, UPDATE ON projects, meta, runs_live TO relay_app",
         "GRANT SELECT ON grants TO relay_app",
+    )),
+    (2, "P4c finding (a): relay_app may not insert an owner-authored (operator:*) entry", (
+        "CREATE POLICY app_not_owner ON entries AS RESTRICTIVE FOR INSERT TO relay_app "
+        "WITH CHECK (author NOT LIKE 'operator:%')",
     )),
 )
 
