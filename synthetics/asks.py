@@ -438,3 +438,32 @@ def leg_in(store, item, me: str | None = None, opener=None) -> str:
                 return "late"
             raise
     return "recorded"
+
+
+def leg_claim(store, item, me: str | None = None, opener=None) -> dict:
+    """C2b (Codex e3): a remote member's claim on its leg, from its relay client before the leg is fed. Returns
+    {result: granted, lease_until} (noted in the project log as that member's claim; a repeat while it holds is
+    granted again), {result: held_by, held_by: {employee, until}} (another live holder: the leg waits) or
+    {result: final, state} (the ask ended or the member passed: the asker's client stands the leg down)."""
+    opener = opener or _opener(store)
+    me = me or _me(store)
+    project, ask_id, member = _project_ask(item)
+    with opener(project) as ps:
+        ask = (ps.state().get("asks") or {}).get(ask_id)
+        if ask is None:
+            raise LookupError("unknown_ask: %s is not a team ask in %s" % (ask_id, project))
+        if ask["asker"] != me:
+            raise ValueError("this home did not ask %s" % ask_id)
+        if ask["state"] in ("answered", "closed") or member in {p["by"] for p in ask["passes"]}:
+            return {"result": "final", "state": ask["state"] if ask["state"] in ("answered", "closed") else "passed"}
+        if live_holder(ask) == member:
+            return {"result": "granted", "lease_until": ask["lease_until"]}
+        try:
+            ps.append([{"kind": "ask_claim", "body": {"ask": ask_id, "member": member}}], author=me)
+        except ProjectError as exc:
+            if exc.code == "held":
+                return {"result": "held_by", "held_by": {"employee": exc.detail.get("holder"),
+                                                          "until": exc.detail.get("lease_until")}}
+            raise
+        ask = (ps.state().get("asks") or {}).get(ask_id)
+    return {"result": "granted", "lease_until": ask["lease_until"]}

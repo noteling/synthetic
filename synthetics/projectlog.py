@@ -211,7 +211,8 @@ def _apply_ask_step(ask, kind: str, body: dict, e: dict, redacted: set) -> None:
     if ask["state"] in ("answered", "closed"):
         return
     if kind == "ask_claim":
-        ask.update(state="claimed", holder=e["author"], lease_until=body.get("lease_until"))
+        # C2b: the asker's home notes a remote member's leg claim (body member); otherwise the author claims.
+        ask.update(state="claimed", holder=body.get("member") or e["author"], lease_until=body.get("lease_until"))
     elif kind == "ask_pass":
         member = body.get("member")
         if member:  # T1 gap: the asker noted a member with no home on this host (projects._validate_offhost_pass)
