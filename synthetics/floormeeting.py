@@ -289,3 +289,45 @@ def sheet_withdraw(home, meeting_id, reason, text_mode="full"):
     after the end line. The attach process emits sheet_withdrawn from the journal. Returns the line number."""
     return fj.append(home, meeting_id, "sheet_withdrawn", dict(reason=_str(reason, "reason", REASON_MAX)),
                      text_mode=text_mode, guard=_withdraw_guard)["line"]
+
+
+class _Repeat(Exception):
+    """Raised by the show guard (under the journal lock) when the step is already showing: no line is written."""
+
+    def __init__(self, shown):
+        super().__init__("repeat")
+        self.shown = shown
+
+
+def shown_step(all_lines):
+    """A1-lite: the highest demo step a `show` line has shown in this meeting (0: the page top, nothing shown)."""
+    return max([l["step"] for l in all_lines if l.get("op") == "show" and isinstance(l.get("step"), int)] or [0])
+
+
+def _show_guard(ask_id, step, steps):
+    def guard(all_lines):
+        if any(l.get("op") == "end" for l in all_lines):
+            raise LineError("ended", "the meeting has ended")
+        if fj.ask_state(all_lines, ask_id)[1] != "open":
+            raise LineError("no_open_ask", "no open ask %s in this meeting" % ask_id)
+        shown = shown_step(all_lines)
+        if step <= shown:
+            raise _Repeat(shown)
+        if step != shown + 1 or step > steps:
+            raise LineError("out_of_order", "step %d can't follow step %d (of %d)" % (step, shown, steps))
+    return guard
+
+
+def show(home, meeting_id, ask_id, step, steps, grant_id, text_mode="full"):
+    """floor_show (A1-lite, meeting session's MCP server process): journal that the employee is about to speak demo
+    step `step`. The check runs under the journal lock, so two calls for the same step write one line. Only the
+    next step moves; an earlier or current one is a repeat (no line; the page never goes back); a skip, a step past
+    the grant's `steps`, no open ask or an ended meeting is refused (LineError, no line). The page itself is moved
+    by a kit watcher reading this journal; the engine clicks nothing. Returns {moved, step|shown, line?}."""
+    _str(ask_id, "ask", 64)
+    try:
+        out = fj.append(home, meeting_id, "show", dict(id=ask_id, step=step, grant=grant_id), text_mode=text_mode,
+                        guard=_show_guard(ask_id, step, steps))
+    except _Repeat as repeat:
+        return dict(moved=False, repeat=True, shown=repeat.shown)
+    return dict(moved=True, step=step, line=out["line"])

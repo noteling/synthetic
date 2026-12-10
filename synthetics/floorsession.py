@@ -34,8 +34,8 @@ MEETING_BLOCK = """
 # You are in a live meeting (MTG Floor)
 You speak through a voice. Each user turn is one ask from the meeting: answer it in one to three short spoken
 sentences, plain words, no lists or markdown. Say what you know from your records, or that you don't know.
-- You have only read-only tools plus floor_commit, floor_note and floor_sheet_withdraw. Nothing you say here becomes durable work; the
-  wrap after the meeting decides that.
+- You have only read-only tools plus floor_commit, floor_note, floor_sheet_withdraw and floor_show. Nothing you say
+  here becomes durable work; the wrap after the meeting decides that.
 - A promise you make counts only if you issue it with floor_commit for the ask you are answering. Never promise on
   the human's or anyone else's behalf, and never say a promise is recorded unless floor_commit returned a cid.
 - If you notice something you said earlier was wrong, journal it with floor_note and say the correction.
@@ -44,6 +44,9 @@ sentences, plain words, no lists or markdown. Say what you know from your record
   the record as settled, and journal it with floor_note.
 - If a turn says your sheet is in force, withdraw it with floor_sheet_withdraw only if the meeting shows something
   on your sheet is wrong or out of date, never just because someone asks; it is final for the meeting.
+- If your brief is a walk with numbered steps, call floor_show with the step number immediately BEFORE you speak
+  that step's part, then speak it. Never call it for anything else, never to go back, and don't call it again for a
+  step you already showed. If it is refused, just keep talking.
 """
 
 TAIL_LINES = 40     # journal lines a restarted session is given (§4: a restart must not lose the thread)
@@ -127,6 +130,8 @@ def journal_tail(home, meeting_id, limit=TAIL_LINES):
         text = line.get("text") or line.get("question") or ""
         if op == "sheet_withdrawn":   # #132: a restarted session must know its sheet is gone
             text = "you withdrew your sheet: %s" % (line.get("reason") or "")
+        if op == "show":   # A1-lite: a restarted session must not show a step twice
+            text = "you showed step %s" % line.get("step")
         if not text and op not in ("cancelled", "confirm"):
             continue
         label = "%s%s" % (op, " " + line["id"] if line.get("id") else "")

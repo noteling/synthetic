@@ -139,6 +139,18 @@ A `begin` line with `goal` (the human's brief for this meeting) runs the meeting
   the voice may read sheet lines out as answers to other questions, so write only positive facts the records
   support, no line saying something is absent, empty or zero, nothing about work when there is none on record, and
   `NONE` if nothing is left. Every other ask's turn is unchanged. The text is the employee's own; Floor never edits it.
+- **Demo page (A1-lite, `floor_show(ask, step)`).** For a demo walk on our own page: the prompt tells the employee to
+  call it with the step number immediately before speaking that step's part. It reads, never spends, the owner's
+  demo grant: exactly one unexpired `click` grant on `127.0.0.1` whose id starts `demo-` in this home's
+  `countersign.json` (the demo kit's `owner-grants.py` writes it); its `names` count the steps. Under the journal
+  lock, with the ask open and no `end` line, only step shown+1 (shown = highest earlier `show` step, 0 at the top)
+  writes one `show {id, step, grant}` line (speaker `floor`, never room speech). A step already shown is a
+  `repeat` (no line, the page never goes back); a skip or a step past the grant's names is `out_of_order`. Every
+  refusal (`no_grant` with reason none / expired / many_demo / grants_file_invalid, `no_open_ask`, `ended`,
+  `out_of_order`) is a result, not an error, with a `say` line telling the employee to keep talking. One audit row
+  `floor.show {meeting, ask, step, result, reason, grant}` per call, never text. The engine clicks nothing: a kit
+  watcher outside the session reads the journal and moves the page. The wrap, `floor_accept`, the meeting summary
+  and `floor verify` ignore `show` lines; a restarted session's tail says "you showed step k". No new home file.
 - **Journal.** `HOME/meetings/<id>/journal.jsonl`, hash-chained, speaker class fixed by the line type.
   `text_mode: hash` stores only the size and sha256 of room words: a `heard` line's text and an `ask` line's
   question (C8). Panel notes and the employee's own answers are kept. The session itself still sees the question in
