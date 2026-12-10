@@ -142,6 +142,20 @@ def _context_budget_latest(db):
     return None
 
 
+def _claims_via(db):
+    """Claim C2: the claims coordinator the relay client last named (requestclaims.VIA_KEY), read-only; None if unset."""
+    from . import requestclaims
+    try:
+        row = db.execute("SELECT v FROM capture_meta WHERE k=?", (requestclaims.VIA_KEY,)).fetchone()
+    except sqlite3.OperationalError:
+        return None
+    try:
+        value = json.loads(row[0]).get("employee") if row is not None else None
+    except (ValueError, AttributeError):
+        return None
+    return value if isinstance(value, str) else None
+
+
 def _all(db, table):
     try:
         return [json.loads(r["data"]) for r in db.execute("SELECT data FROM %s ORDER BY rowid" % table)]
@@ -482,6 +496,14 @@ def diagnose(home, label=None, compare=None, key_files=(), launchd=_launchd_pid,
         if not channels:
             add("info", "channel_unprovisioned",
                 "No channel records; in-process Telegram/Fieldpost keep today's unauthenticated behaviour.")
+        # Claim C2 follow-up (Codex, event-718f63ed): a relay client's home with no claims coordinator never hops a
+        # follow-up, so two hosts can both answer one shared human request.
+        if any(c.get("id") == remote_channel for c in channels):
+            report["relay_claims_via"] = _claims_via(db)
+            if report["relay_claims_via"] is None:
+                add("info", "claims_via_unset", "Relay configured (channel %s), claims_via unset: cross-host "
+                    "follow-ups aren't de-duplicated. Set claims_via in the relay client config "
+                    "(docs/request-claims.md)." % remote_channel)
         if relay_routes:
             identity_id = (report.get("identity") or {}).get("id")
             try:
