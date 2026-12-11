@@ -484,6 +484,110 @@ class Confirm(Host):
         self.assertIn("project push q --out", str(cm.exception))
 
 
+class MetaServer(Server):
+    """x1: the list route leaves p out of heads for each of ``lists`` (None: p is listed at ``head``), and the meta
+    route answers ``meta`` (a dict, or a (status, body) pair, or an exception to raise as the transport)."""
+
+    def __init__(self, head, rows, lists=(None,), meta=None):
+        super().__init__(head, rows)
+        self.lists, self.meta = list(lists), meta
+
+    def __call__(self, method, url, headers, data, timeout):
+        path = urlparse.urlsplit(url).path
+        if path == "/v1/project":
+            self.calls.append((method, path))
+            shown = self.lists.pop(0) if len(self.lists) > 1 else self.lists[0]
+            heads = {} if shown is False else {"p": self.head}
+            return 200, json.dumps(listing(heads)).encode()
+        if path == "/v1/project/p":
+            self.calls.append((method, path))
+            if isinstance(self.meta, Exception):
+                raise self.meta
+            if isinstance(self.meta, tuple):
+                return self.meta[0], json.dumps(self.meta[1]).encode()
+            return 200, json.dumps(self.meta).encode()
+        return super().__call__(method, url, headers, data, timeout)
+
+
+class ConfirmUnlisted(Host):
+    """x1 (Codex GO event-bcfd4b16, x1a-x1e): p missing from the list's heads asks the meta route once; a token
+    without a read grant is told so, with the relay's exact grant line; a missing p keeps today's text."""
+
+    confirm, kept, refused = Confirm.confirm, Confirm.kept, Confirm.refused
+
+    def setUp(self):
+        super().setUp()
+        self.push_out()
+        self.rows = self.rows_with_bytes()
+        self.head = self.rows[-1]["seq"]
+        tcp.make_company(self.home)
+
+    def meta_calls(self, server):
+        return [c for c in server.calls if c == ("GET", "/v1/project/p")]
+
+    def list_calls(self, server):
+        return [c for c in server.calls if c == ("GET", "/v1/project")]
+
+    def test_a_listed_head_that_differs_keeps_todays_text_and_never_asks_meta(self):  # x1a
+        for head in (self.head - 1, self.head + 1):
+            server, text = self.refused("server_head_mismatch", MetaServer(head, self.rows, meta={"may_read": False}))
+            self.assertEqual(text, "server_head_mismatch: the company server's head of p is %d, the bundle's %d: run the owner's `relay "
+                                   "project import` first (or with --resume)" % (head, self.head))
+            self.assertEqual(self.meta_calls(server), [])
+
+    def test_no_read_grant_names_the_relay_grant_line(self):  # x1e
+        meta = {"project": "p", "grants_enforced": True, "employee": self.me, "grant_mode": None, "may_read": False}
+        server, text = self.refused("no_read_grant", MetaServer(self.head, self.rows, lists=[False], meta=meta))
+        self.assertIn("`python -m relay --pg-conninfo-file owner.conninfo project grant tenant-a p %s write`" % self.me,
+                      text)
+        self.assertTrue(text.startswith("no_read_grant: %s has no read grant on project p" % self.me), text)
+        self.assertNotIn("head of p is 0", text)
+        self.assertEqual(len(self.meta_calls(server)), 1)
+        self.assertEqual(len(self.list_calls(server)), 1)
+        self.assertNotIn(("GET", "/v1/project/p/entries"), server.calls)
+
+    def test_the_grant_line_is_the_owner_command_companys_refusals_print(self):  # x1d (the relay pins its parse)
+        self.assertEqual(projectpush.grant_hint("tenant-a", "p", "employee-1"),
+                         authority.RELAY_OWNER + authority.COMPANY_OWNER_COMMANDS["project grant"].format(
+                             tenant="tenant-a", project="p", employee="employee-1", mode="write"))
+        self.assertEqual(projectpush.grant_hint("tenant-a", "p", "employee-1"),
+                         "python -m relay --pg-conninfo-file owner.conninfo project grant tenant-a p employee-1 write")
+        self.assertEqual(projectpush.grant_hint("t x", "p", "e"),
+                         "python -m relay --pg-conninfo-file owner.conninfo project grant 't x' p e write")
+
+    def test_a_missing_project_keeps_todays_text(self):  # x1e
+        server, text = self.refused("server_head_mismatch", MetaServer(
+            self.head, self.rows, lists=[False], meta=(404, {"error": "unknown_project", "message": "no p"})))
+        self.assertEqual(text, "server_head_mismatch: the company server's head of p is 0, the bundle's %d: run the owner's `relay "
+                               "project import` first (or with --resume)" % self.head)
+        self.assertEqual(len(self.meta_calls(server)), 1)
+
+    def test_meta_unreachable_is_never_no_read_grant(self):  # x1c
+        for meta in ((500, {"error": "internal"}), (503, None), remoteproject.Unreachable("ConnectionRefusedError")):
+            server, _ = self.refused("project_unreachable", MetaServer(self.head, self.rows, lists=[False], meta=meta))
+            self.assertEqual(len(self.meta_calls(server)), 1)
+
+    def test_a_grant_landing_between_the_calls_refetches_once(self):  # x1b
+        server = MetaServer(self.head, self.rows, lists=[False, None], meta={"may_read": True, "head_seq": self.head})
+        res = self.confirm(server)
+        self.assertFalse(self.local.exists())
+        self.assertEqual(res["head"], self.head)
+        self.assertEqual(len(self.list_calls(server)), 2)
+        self.assertEqual(len(self.meta_calls(server)), 1)
+
+    def test_still_unlisted_after_one_refetch_refuses_without_a_loop(self):  # x1b
+        server, text = self.refused("server_head_mismatch", MetaServer(
+            self.head, self.rows, lists=[False, False, None], meta={"may_read": True}))
+        self.assertIn("head of p is 0", text)
+        self.assertEqual(len(self.list_calls(server)), 2)
+        self.assertEqual(len(self.meta_calls(server)), 1)
+
+    def test_companypush_is_untouched(self):  # x1e: the company log is read by every token; no meta step there
+        src = Path(companypush.__file__).read_text()
+        self.assertNotIn("no_read_grant", src)
+        self.assertNotIn("grant_hint", src)
+
+
 class WidenedB7(Host):
     """Condition 3: company mode is refused while any project log holds entries, naming each and its commands."""
 
@@ -843,6 +947,34 @@ class ThreeSteps(OnServer):
         mirror = self.local.with_name("mirror.sqlite3")
         with ProjectStore(mirror, "p") as ms:
             self.assertEqual(ms.state(), before)
+
+    def test_a_closed_import_without_grants_says_no_read_grant_then_confirms_after_the_grant(self):  # x1e
+        self.push_out()
+        self.imp()
+        self.assertTrue(self.sp.revoke(self.me, by="david"))  # closed, 0 grants: what an import of an open log gives
+        self.assertEqual(self.sp.grants(), [])
+        tcp.make_company(self.home)
+        with self.assertRaises(ProjectError) as cm:
+            projectpush.confirm(self.home, "p", self.out, transport=self.svc)
+        self.assertEqual(cm.exception.code, "no_read_grant")
+        self.assertIn("`python -m relay --pg-conninfo-file owner.conninfo project grant tenant-a p %s write`"
+                      % self.me, str(cm.exception))
+        self.assertTrue(self.local.exists())
+        self.sp.grant(self.me, "write", by="david")
+        res = projectpush.confirm(self.home, "p", self.out, transport=self.svc)
+        self.assertFalse(self.local.exists())
+        self.assertEqual(res["head"], self.sp.head_seq())
+
+    def test_a_project_the_server_lacks_keeps_todays_text(self):  # x1e, on the real routes
+        other = Path(self.temp.name) / "out" / "q.bundle"
+        with self.ps("q") as ps:
+            ps.append([{"kind": "post", "body": {"topic": "q", "body": "q"}}], author=self.me)
+        self.push_out(other, project="q")
+        tcp.make_company(self.home)
+        with self.assertRaises(ProjectError) as cm:
+            projectpush.confirm(self.home, "q", other, transport=self.svc)
+        self.assertEqual(cm.exception.code, "server_head_mismatch")
+        self.assertIn("head of q is 0", str(cm.exception))
 
     def test_confirm_after_a_local_append_refuses(self):
         self.push_out()
