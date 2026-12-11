@@ -46,7 +46,7 @@ import binascii
 import json
 import re
 
-from .projects import ProjectError, ProjectStore
+from .projects import ProjectError, ProjectStore, _canon
 from .projectstore import postgres as pg
 from .roster import CompanyStore
 
@@ -151,6 +151,84 @@ def check_exported_root(body) -> dict:
     if not isinstance(von, str) or not von.strip():
         raise ProjectError("unverified_root", "an exported root carries verified_on")
     return body
+
+
+# ---- storage P4d: a host's own company log carried to the server (rulings d1-d6, Codex 12-11) --------------------
+def _row(e: dict) -> tuple:
+    return (e["seq"], e["id"], e["batch"], e["kind"], e["author"], e["run"], e["at"], _canon(e["body"]))
+
+
+def import_bundle(cs: _ServerCompany, bundle, *, by: str, resume: bool = False) -> dict:
+    """Step 2 of `roster company push`: the relay CLI's `company import TENANT FILE --by NAME`, on the owner login
+    (``cs`` from open_company). In one transaction, with the company row locked: refuses a company log that already
+    has entries unless ``resume`` (then every server entry must equal the bundle's at its seq, and only the rest is
+    inserted); inserts entries as written (history, no validation: d1, d2), grants with their original ``by`` (d3)
+    and idempotency keys (an equal row already there is kept; a different one is refused); checks that the fold now
+    equals the bundle's; writes ONE ``import`` audit row (d4) naming the bundle sha, the pushing host, the roots
+    whose verified_on is the pushing host's assertion (d1) and the local audit rows that stayed behind."""
+    from . import companypush
+    b = companypush.read_bundle(bundle)
+    h = b["header"]
+    if not isinstance(by, str) or not by.strip():
+        raise ProjectError("bad_request", "--by names the owner who imports")
+    be = cs.backend
+    be.begin()
+    try:
+        head = be.head_seq()
+        if head and not resume:
+            raise ProjectError("not_empty", "the company log of tenant %s already has %d entries; an import goes into "
+                               "an empty log, or continues an equal prefix with --resume" % (be.tenant, head))
+        if head > h["head"]:
+            raise ProjectError("resume_mismatch", "the server's head %d is past the bundle's %d" % (head, h["head"]))
+        if head:
+            have = be.entries()
+            for got, want in zip(have, b["entries"][:head]):
+                if _row(got) != _row(want):
+                    raise ProjectError("resume_mismatch", "server entry seq %d differs from the bundle's; nothing "
+                                       "was imported" % got["seq"])
+        for e in b["entries"][head:]:
+            be.insert_entry(e["seq"], e["id"], e["batch"], e["kind"], e["author"], e["run"], e["at"],
+                            _canon(e["body"]))
+            if e["kind"] == "source":
+                be.source_put(e["id"], e.get("bytes", "").encode("utf-8"))
+        have_grants = {g[0]: g for g in be.grants()}
+        added_grants = []
+        for g in b["grants"]:
+            old = have_grants.get(g["employee"])
+            if old is None:
+                be.grant_put(g["employee"], g["mode"], g["by"], g["at"])
+                added_grants.append({"employee": g["employee"], "mode": g["mode"], "by": g["by"], "at": g["at"]})
+            elif old[1] != g["mode"]:
+                raise ProjectError("grant_conflict", "the server already grants %s %s, the bundle %s"
+                                   % (g["employee"], old[1], g["mode"]))
+        added_keys = 0
+        for k in b["keys"]:
+            old = be.key_get(k["key"])
+            if old is None:
+                be.key_put(k["key"], k["payload"], k["ids"])
+                added_keys += 1
+            elif tuple(old) != (k["payload"], k["ids"]):
+                raise ProjectError("key_conflict", "idempotency key %s differs on the server" % k["key"])
+        entries = be.entries()
+        if companypush.fold_sha256(entries) != h["fold_sha256"]:
+            raise ProjectError("fold_mismatch", "the server's fold after the import differs from the bundle's (fold "
+                               "code here %s, bundle %s); nothing was imported" % (cs._fold_code, h["fold_code"]))
+        cs._materialise(be)
+        from .projects import _now
+        detail = {"bundle_sha256": b["sha256"], "host": h["host"], "root": h["root"], "head": h["head"],
+                  "by": "operator:%s" % by.strip(), "resumed_from": head,
+                  "fold_sha256": h["fold_sha256"],
+                  "unverified_roots": [dict(r, verified_on="asserted by host %s at import: %s"
+                                            % (h["host"], r["verified_on"])) for r in h["unverified_roots"]],
+                  "preset_roots": h["preset_roots"], "grants": added_grants, "keys": added_keys,
+                  "local_audit": h["local_audit"]}
+        be.audit(_now(), "import", _canon(detail))
+        be.commit()
+    except BaseException:
+        be.rollback()
+        raise
+    return {"imported": h["head"] - head, "head": h["head"], "resumed_from": head, "grants": len(added_grants),
+            "keys": added_keys, "fold_sha256": h["fold_sha256"], "bundle_sha256": b["sha256"]}
 
 
 class _Reply(Exception):

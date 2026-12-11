@@ -90,9 +90,10 @@ def is_company(home) -> bool:
     return os.path.lexists(config_path(home))
 
 
-def load_config(home) -> CompanyConfig | None:
+def load_config(home, *, check_migrated: bool = True) -> CompanyConfig | None:
     """The home's company config, or None in single-box mode. A file that is there but unsafe or malformed raises
-    CompanyConfigError: it never means "single box"."""
+    CompanyConfigError: it never means "single box". ``check_migrated=False`` is for `roster company push
+    --confirm` only (storage P4d), the one step that runs while the local company log is still in place."""
     path = config_path(home)
     if not os.path.lexists(path):
         return None
@@ -120,15 +121,16 @@ def load_config(home) -> CompanyConfig | None:
         raise CompanyConfigError("token_file is not readable")
     if not token or len(token) > TOKEN_MAX or any(c.isspace() for c in token):
         raise CompanyConfigError("token_file holds no usable token")
-    _check_migrated(home)
+    if check_migrated:
+        _check_migrated(home)
     return CompanyConfig(server, tenant, token_file, token)
 
 
 def _check_migrated(home) -> None:
     """Storage P4b1 (ruling b7): in company mode the company log lives on the server, and a home reads only its
-    mirror. Until ``projects push`` (storage P4d) can carry a host's own company log there, a host whose
-    <root>/company/memory.sqlite3 holds entries is never put in company mode: its roster would silently be empty.
-    A missing file, or one with no entries (a fresh company setup), is fine."""
+    mirror. A host whose <root>/company/memory.sqlite3 holds entries is never put in company mode (its roster would
+    silently be empty) until the owner carries the log there with `roster company push` (storage P4d), which
+    renames the file aside. A missing file, or one with no entries (a fresh company setup), is fine."""
     path = Path(home).parent / "company" / "memory.sqlite3"
     if not path.is_file():
         return
@@ -146,9 +148,10 @@ def _check_migrated(home) -> None:
                                  "it is empty" % (path, type(exc).__name__), "company_unmigrated")
     if n:
         raise CompanyConfigError(
-            "this host's company log %s has %d %s that are not on the company server, and `synthetics projects "
-            "push` (storage P4d) is not built yet. Company mode would read an empty roster. Move "
-            "company/memory.sqlite3 aside, or remove company.json to stay single-box." %
+            "this host's company log %s has %d %s that are not on the company server; company mode would read an "
+            "empty roster. Carry it there (storage P4d, the owner): `synthetics roster company push --out FILE`, "
+            "then `relay company import TENANT FILE --by NAME`, then `synthetics roster company push --confirm "
+            "FILE`. Or remove company.json to stay single-box." %
             (path, n, "entry" if n == 1 else "entries"), "company_unmigrated")
 
 
