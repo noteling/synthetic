@@ -72,12 +72,14 @@ class HireError(ValueError):
 
 
 def _no_company_mode(home, what: str) -> None:
-    """Storage P4b1: hire and retire write the company log under a warrant, which company mode gets with P4b2.
-    Refused before anything is made (a new home, a receipt), so nothing is left half done."""
+    """Hire and retire add or remove a person in the company log and change that person's access. In company mode
+    only the owner does that, with the relay CLI (storage P4b2 ruling A: the company database lets only the owner's
+    login change access). Refused before anything is made (a new home, a receipt), so nothing is left half done."""
     from . import remoteproject
     if remoteproject.is_company(home):
-        raise HireError("company_unsupported", "%s in company mode comes with storage P4b2 (warrants on the company "
-                        "server); until then the owner adds people with the relay CLI" % what)
+        raise HireError("company_unsupported", "%s is not available in company mode: only the owner changes who is "
+                        "in the company and what they can reach, with the relay CLI (`company append`, "
+                        "`company grant`, `project grant`)" % what)
 
 
 def _text(arguments, key, cap, required=True):

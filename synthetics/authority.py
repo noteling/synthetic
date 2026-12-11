@@ -199,6 +199,37 @@ def owner_only(what: str, env=None) -> dict:
                          what=what)
 
 
+# P4b2 ruling A (Codex, event-edb0b446): in company mode the company database lets only the owner's login change
+# grants or redact (relay_app can add to a log but never rewrite it or change who may read it), so a session's
+# delegated grant, revoke or redaction is refused on the host before anything is written, naming the owner's command.
+RELAY_OWNER = "python -m relay --pg-conninfo-file owner.conninfo "
+COMPANY_OWNER_COMMANDS = {
+    "project grant": "project grant {tenant} {project} {employee} {mode}",
+    "project redact": "project redact {tenant} {project} {entry} --reason REASON",
+    "company grant": "company grant {tenant} {employee} {mode}",
+    "company revoke": "company revoke {tenant} {employee}",
+}
+
+
+def company_owner_only(a: dict, target_home, what: str, **fields) -> None:
+    """Refuse (code company_owner_only, audited) a session's ``what`` when ``target_home`` is in company mode; the
+    owner and single-box mode pass. The text says why and gives the owner's relay CLI command to run instead."""
+    from . import remoteproject
+    if a["owner"] or not remoteproject.is_company(target_home):
+        return
+    try:
+        tenant = remoteproject.load_config(target_home).tenant
+    except Exception:
+        tenant = "TENANT"
+    command = RELAY_OWNER + COMPANY_OWNER_COMMANDS[what].format(tenant=tenant, **fields)
+    audit(a["home"], "authority.refused", {"what": what, "code": "company_owner_only", "actor": a["id"],
+                                           "run": a["run"], "command": command})
+    raise AuthorityError("company_owner_only", "%s: in company mode only the owner changes access. The company "
+                         "database lets only the owner's login change grants or redact (the app login can add to a "
+                         "log, never rewrite it or change who may read it), so a session cannot do this even with a "
+                         "delegation. Ask the owner to run on the relay: %s" % (what, command), command=command)
+
+
 def credential(what: str, env=None) -> None:
     """C1-C7: refused for any session actor, whatever delegations it holds."""
     try:
@@ -883,9 +914,12 @@ def require(action: str, *, home=None, target_home=None, check=lambda s: True, w
     audit(a["home"], "authority.used", row)
     from . import roster as _r
     chain = [d["id"]] + ([d["parent"]] if d.get("parent") else [])
+    remote = mirror is not None  # P4b2 (b4): company mode re-checks the chain on the company server, not a file
     warrant = {"actor": a["id"], "run": a["run"], "home": a["home"], "store_path": a["store_path"],
-               "company_path": str(_r.company_path(_r.root_of_home(home or a["home"]))),
+               "company_path": None if remote else str(_r.company_path(_r.root_of_home(home or a["home"]))),
                "delegation": d["id"], "chain": chain, "action": action, "what": what or action}
+    if remote:
+        warrant["company"] = "remote"
     return {"actor": a, "delegation": d["id"], "warrant": warrant}
 
 
@@ -938,7 +972,7 @@ def attach(db, warrant, *, company_is_main=False) -> None:
         return
     if _actor_schema(db, warrant) != "main":  # P1b self-target (D7): the actor's Store is the target DB itself
         db.execute("ATTACH DATABASE ? AS w_actor", (warrant["store_path"],))
-    if not company_is_main:
+    if not company_is_main and not _remote(warrant):  # P4b2: a remote warrant's company log is on the server
         db.execute("ATTACH DATABASE ? AS w_co", (warrant["company_path"],))
 
 
@@ -947,7 +981,7 @@ def detach(db, warrant, *, company_is_main=False) -> None:
         return
     if "w_actor" in {r[1] for r in db.execute("PRAGMA database_list")}:
         db.execute("DETACH DATABASE w_actor")
-    if not company_is_main:
+    if not company_is_main and not _remote(warrant):
         db.execute("DETACH DATABASE w_co")
 
 
@@ -960,6 +994,8 @@ def recheck(db, warrant, *, company_is_main=False) -> None:
     row = db.execute("SELECT data FROM %s.runs WHERE id=?" % schema, (warrant["run"],)).fetchone()
     if row is None or json.loads(row[0]).get("status") != "running":
         raise AuthorityError("run_inactive", "run %s finished before the write" % warrant["run"], run=warrant["run"])
+    if _remote(warrant):
+        return _server_recheck(warrant)
     co = "main" if company_is_main else "w_co"
     # Issue #2: one rule with covering(): a chain delegation is in effect iff the company fold keeps it active
     # (a retract that is itself retracted no longer counts; a child whose root is gone is gone).
@@ -979,24 +1015,73 @@ def recheck(db, warrant, *, company_is_main=False) -> None:
                                      preset=target)
 
 
+def _remote(warrant) -> bool:
+    return warrant.get("company") == "remote"
+
+
+# P4b2: the codes a server re-check refuses with; each is a D4 refusal at stage write, as on one box.
+RECHECK_CODES = ("run_inactive", "delegation_retracted", "preset_inert", "not_delegated")
+
+
+def _server_recheck(warrant) -> None:
+    """P4b2 (ruling b4): inside the local write transaction, the company server re-checks the chain from its own
+    fold and the run in its run register (POST /v1/company/recheck). An unreachable server refuses: the host mirror
+    is never the authority for a write. The server's company head seq is kept on the warrant (company_seq), for the
+    audit row and the receipt. The window, stated in the README: a retract that commits on the server after it
+    answered and before the local COMMIT is not seen; compare its seq with company_seq to find it."""
+    from . import roster
+    from .projects import ProjectError
+    try:
+        with roster.open_company(warrant["home"]) as cs:
+            out = cs.recheck(warrant["run"], list(warrant["chain"]), warrant["action"])
+    except ProjectError as e:
+        text = str(e)
+        if text.startswith(e.code + ": "):
+            text = text[len(e.code) + 2:]
+        if e.code in RECHECK_CODES:
+            raise AuthorityError(e.code, "the company server refused the write: %s" % text, run=warrant["run"],
+                                 delegation=warrant["delegation"])
+        if e.code == "project_unreachable":
+            raise AuthorityError("project_unreachable", "the company server could not re-check delegation %s before "
+                                 "the write (%s); nothing was written" % (warrant["delegation"], text),
+                                 delegation=warrant["delegation"])
+        raise AuthorityError(e.code, text)
+    if not isinstance(out, dict) or out.get("ok") is not True:
+        raise AuthorityError("project_unreachable", "the company server gave no re-check answer; nothing was written")
+    warrant["company_seq"] = int(out.get("head_seq") or 0)
+
+
 def receipt(warrant, key=None) -> dict:
-    """The target-side receipt, keyed for reconciliation: actor, run, delegation, action, idempotency key."""
-    return {"actor": warrant["actor"], "run": warrant["run"], "delegation": warrant["delegation"],
-            "chain": list(warrant["chain"]), "action": warrant["action"], "key": key}
+    """The target-side receipt, keyed for reconciliation: actor, run, delegation, action, idempotency key (and in
+    company mode the server's company head seq at the re-check, P4b2)."""
+    out = {"actor": warrant["actor"], "run": warrant["run"], "delegation": warrant["delegation"],
+           "chain": list(warrant["chain"]), "action": warrant["action"], "key": key}
+    if "company_seq" in warrant:
+        out["company_seq"] = warrant["company_seq"]
+    return out
 
 
 def fenced(warrant, fn):
     """Run the target write ``fn()``; a D4 refusal from inside its transaction is audited in the actor home after
     the rollback (never while the target transaction still holds the attached actor DB)."""
     try:
-        return fn()
+        out = fn()
     except AuthorityError as error:
-        if warrant is not None and error.code in ("run_inactive", "delegation_retracted", "preset_inert"):
-            audit(warrant["home"], "authority.refused", {"action": warrant["action"], "what": warrant["what"],
-                                                         "actor": warrant["actor"], "run": warrant["run"],
-                                                         "delegation": warrant["delegation"], "code": error.code,
-                                                         "stage": "write"})
+        if warrant is not None and error.code in RECHECK_CODES + ("project_unreachable",):
+            row = {"action": warrant["action"], "what": warrant["what"], "actor": warrant["actor"],
+                   "run": warrant["run"], "delegation": warrant["delegation"], "code": error.code, "stage": "write"}
+            if "company_seq" in warrant:
+                row["company_seq"] = warrant["company_seq"]
+            audit(warrant["home"], "authority.refused", row)
         raise
+    if warrant is not None and _remote(warrant) and "company_seq" in warrant:
+        # P4b2 (b4 addition): the server's company head seq at the re-check, so a retract that landed in the
+        # window (seq > company_seq, committed before this write) can be found later.
+        audit(warrant["home"], "authority.fenced", {"action": warrant["action"], "what": warrant["what"],
+                                                    "actor": warrant["actor"], "run": warrant["run"],
+                                                    "delegation": warrant["delegation"],
+                                                    "company_seq": warrant["company_seq"]})
+    return out
 
 
 def fenced_file(warrant, fn):

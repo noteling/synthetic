@@ -43,6 +43,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import json
 import re
 
 from .projects import ProjectError, ProjectStore
@@ -60,6 +61,7 @@ STATUS = {
     "not_found": 404, "unknown_project": 404, "unknown_route": 404, "ingest_home_mismatch": 403,
     "run_inactive": 409, "run_conflict": 409, "stale_seq": 409, "key_conflict": 409, "run_required": 400,
     "company_unsupported": 403, "unverified_root": 400,
+    "not_delegated": 403, "delegation_retracted": 409,
     "too_large": 413, "method_not_allowed": 405,
 }
 
@@ -405,6 +407,73 @@ def _company_append(cs: _ServerCompany, tenant: str, employee: str, body: dict) 
                      guard=_fence_guard(tenant, employee, run), fence="runs_live")
 
 
+# ---- storage P4b2: warrants on the company server (ruling b4; b5 replaced by ruling A, event-edb0b446) ---------------
+# The server only re-checks a host's warrant (POST /v1/company/recheck). It never writes a grant, a revoke or a
+# redaction for a token: relay_app has no write on grants and no UPDATE or DELETE anywhere (projectstore/postgres.py),
+# so in company mode only the owner's relay CLI changes access. There are no grant/revoke/redact routes; the host
+# refuses a session's delegated grant or redaction before anything is written (authority.company_owner_only).
+
+
+def _server_fold(be) -> dict:
+    """The company fold read on ``be``'s connection, inside its open transaction. No preset is in it: the server's
+    log refuses an owner_setup preset root, even from the owner (b3)."""
+    from .roster import company_fold
+    rows = be._q("SELECT seq, id, batch, kind, author, run, at, body FROM entries WHERE tenant_id = %s AND "
+                 "project = 'company' ORDER BY seq", (be.tenant,))
+    return company_fold([{"seq": r[0], "id": r[1], "batch": r[2], "kind": r[3], "author": r[4], "run": r[5],
+                          "at": r[6], "body": json.loads(r[7])} for r in rows])
+
+
+def _company_head(be) -> int:
+    row = be._one("SELECT head_seq FROM projects WHERE tenant_id = %s AND name = 'company' FOR SHARE", (be.tenant,))
+    if row is None:
+        raise _err("unknown_project", "no company log for this tenant")
+    return int(row[0])
+
+
+def _live_run(be, employee: str, run) -> None:
+    if not isinstance(run, str) or not run:
+        raise _err("bad_request", "warrant.run is required")
+    status = be.fence_run_status(run)  # FOR SHARE: the run's end waits for this transaction
+    owner = be._one("SELECT employee FROM runs_live WHERE tenant_id = %s AND run = %s", (be.tenant, run))
+    if status != "running" or owner is None or owner[0] != employee:
+        raise ProjectError("run_inactive", "run %s is not a live run of %s" % (run, employee), run=run)
+
+
+def _recheck(cs: _ServerCompany, employee: str, body: dict) -> dict:
+    """b4: POST /v1/company/recheck {run, chain, action}. In one transaction on the company log (its row locked FOR
+    SHARE, so a company append waits): the run is the token's and live; every chain delegation is active in the
+    server's fold; chain[0] is the token's, holds the action, and chain[1] is its parent (if it has one).
+    Returns {ok: true, head_seq}."""
+    run, chain, action = body.get("run"), body.get("chain"), body.get("action")
+    if not isinstance(chain, list) or not 1 <= len(chain) <= 2 or not all(isinstance(c, str) and c for c in chain):
+        raise _err("bad_request", "chain is a list of one or two delegation ids")
+    if not isinstance(action, str) or not action:
+        raise _err("bad_request", "action is required")
+    be = cs.backend
+    be.conn.execute("BEGIN")
+    try:
+        be._set_tenant()
+        head = _company_head(be)
+        _live_run(be, employee, run)
+        fold = _server_fold(be)
+        for c in chain:
+            if c not in fold["delegations"]:
+                raise ProjectError("delegation_retracted", "delegation %s is not active on the company server" % c,
+                                   delegation=c)
+        d = fold["delegations"][chain[0]]
+        if d["grantee"] != employee or action not in d["actions"]:
+            raise ProjectError("not_delegated", "delegation %s does not give %s to %s" % (chain[0], action, employee))
+        parent = d.get("parent")
+        if (parent is None) != (len(chain) == 1) or (parent is not None and chain[1] != parent):
+            raise ProjectError("not_delegated", "the chain does not match delegation %s's parent" % chain[0])
+        be.conn.execute("COMMIT")
+    except BaseException:
+        be.conn.execute("ROLLBACK")
+        raise
+    return {"ok": True, "head_seq": head}
+
+
 def _company_route(conninfo, tenant, employee, method, action, query, body):
     try:
         cs = open_company(conninfo, tenant)
@@ -423,6 +492,10 @@ def _company_route(conninfo, tenant, employee, method, action, query, body):
             if method != "POST":
                 raise _err("method_not_allowed", "POST only")
             return _company_append(cs, tenant, employee, body if isinstance(body, dict) else {})
+        if action == "recheck":
+            if method != "POST":
+                raise _err("method_not_allowed", "POST only")
+            return _recheck(cs, employee, body if isinstance(body, dict) else {})
         if method != "GET":
             raise _err("method_not_allowed", "GET only")
         _readable(cs, employee)
