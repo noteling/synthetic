@@ -9,11 +9,13 @@ login (D3, ruling d5):
    header line and the log's entries (the export lines), grants and idempotency keys. Nothing local changes.
 2. ``relay company import TENANT FILE --by NAME`` (the owner's relay login). ``import_bundle`` in projectservice
    loads the bundle into the tenant's empty company log in one transaction and writes one ``import`` audit row.
-3. ``synthetics roster company push --confirm FILE`` (host, owner, company.json in place). Drains the company
-   mirror, checks server head == bundle head == local head and mirror fold == bundle fold, then renames the local
-   file to ``memory.sqlite3.pushed-<head>-<utc>`` (kept, never deleted). Company mode then loads.
+3. ``synthetics roster company push --confirm FILE`` (host, owner, company.json in place in every home on the root:
+   storage P4e, else ``homes_not_ready``). Drains the company mirror, checks server head == bundle head == local
+   head and mirror fold == bundle fold, then renames the local file to ``memory.sqlite3.pushed-<head>-<utc>`` (kept,
+   never deleted). Company mode then loads.
 
-Rollback (docs/authority.md): rename the pushed file back to memory.sqlite3 and remove company.json.
+Rollback (docs/authority.md): rename the pushed file back to memory.sqlite3 and remove company.json from every home.
+While the pushed file is there, a home without company.json refuses (``roster.refuse_if_pushed``, P4e).
 
 The bundle holds company people and policy data: it is written 0600, never over an existing file and never inside a
 git work tree. Bundle header fields (all checked by ``read_bundle``):
@@ -193,6 +195,32 @@ def read_bundle(path) -> dict:
             "sha256": hashlib.sha256(data).hexdigest()}
 
 
+def homes_not_ready(home, config) -> list[str]:
+    """Storage P4e (g1): the company log belongs to the root, company.json to each home. Every other home on the
+    root (a folder holding state.sqlite3) needs a company.json naming the same server and tenant before step 3
+    renames the shared file; otherwise it would read an empty roster and write a second log. One line per home."""
+    from . import authority, remoteproject, roster
+    me = Path(home).resolve()
+    out = []
+    for d in sorted(roster.root_of_home(home).iterdir()):
+        if not d.is_dir() or not (d / "state.sqlite3").is_file() or d.resolve() == me:
+            continue
+        name = "%s (%s)" % (authority.home_identity(d) or d.name, d)
+        if not remoteproject.is_company(d):
+            out.append("%s: no company.json" % name)
+            continue
+        try:
+            other = remoteproject.load_config(d, check_migrated=False)
+        except remoteproject.CompanyConfigError as exc:
+            out.append("%s: company.json refused (%s)" % (name, exc))
+            continue
+        if other.server != config.server:
+            out.append("%s: company.json names server %s, this home %s" % (name, other.server, config.server))
+        elif other.tenant != config.tenant:
+            out.append("%s: company.json names tenant %s, this home %s" % (name, other.tenant, config.tenant))
+    return out
+
+
 def confirm(home, bundle, *, transport=None, now: datetime | None = None) -> dict:
     """Step 3. In company mode, after the owner's import: drain the company mirror, check the three heads and the
     fold, then rename the local company log aside (kept). Returns {renamed_to, head, bundle, note}."""
@@ -202,6 +230,11 @@ def confirm(home, bundle, *, transport=None, now: datetime | None = None) -> dic
     config = remoteproject.load_config(home, check_migrated=False)
     if config is None:
         raise ProjectError("not_company_mode", "--confirm runs after company.json is in place (step 3)")
+    waiting = homes_not_ready(home, config)
+    if waiting:
+        raise ProjectError("homes_not_ready", "every home on this root needs company.json for the same server and "
+                           "tenant before the shared company log is renamed; nothing was renamed. Not ready: %s"
+                           % "; ".join(waiting))
     local = roster.company_path(roster.root_of_home(home))
     if not local.is_file():
         raise ProjectError("nothing_to_push", "this host has no company log (%s)" % local)
@@ -250,4 +283,5 @@ def confirm(home, bundle, *, transport=None, now: datetime | None = None) -> dic
     bpath = str(Path(bundle).resolve())
     return {"renamed_to": str(target), "head": head, "fold_sha256": b["header"]["fold_sha256"], "bundle": bpath,
             "note": SAFE_TO_DELETE % (bpath, bpath),
-            "rollback": "mv %s %s and remove company.json (docs/authority.md, storage P4d)" % (target, local)}
+            "rollback": "mv %s %s and remove company.json from every home (docs/authority.md, storage P4d)"
+                        % (target, local)}

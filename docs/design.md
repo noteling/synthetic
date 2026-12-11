@@ -197,7 +197,8 @@ fairness guarantee yet.
   company mode (`company_unmigrated`, naming the push commands), so no home silently reads an empty roster; a fresh
   company with no local entries is fine. Storage P4d: the owner carries that log to the server in three steps
   (`roster company push --out`, the relay's `company import`, `roster company push --confirm`, which renames the
-  local file aside; docs/authority.md).
+  local file aside once every home on the root has company.json; after that a home without one refuses,
+  `company_pushed`, storage P4e; docs/authority.md).
   Storage P4c (trust): the owner may vouch for an employee in one project (a `vouch` entry in the company log,
   written only by the owner's relay CLI: `company vouch P X`, `company unvouch P X`, `company vouches`). At most
   one vouch per pair is active, and the reserved `company` project and unknown projects are refused. While it is

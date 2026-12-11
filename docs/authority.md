@@ -539,7 +539,7 @@ Three owner steps; the engine never holds a database login. Run them with every 
 ```
 synthetics --home H roster company push --out /secure/dir/company.bundle      # 1. host: verify, write the bundle
 python -m relay --pg-conninfo-file owner.conninfo company import TENANT /secure/dir/company.bundle --by NAME   # 2.
-synthetics --home H roster company push --confirm /secure/dir/company.bundle  # 3. host, company.json in place
+synthetics --home H roster company push --confirm /secure/dir/company.bundle  # 3. host, company.json in every home
 ```
 
 - Step 1 re-verifies on this host the sources of every root written before P4b1 (no `verified_on`): each event must
@@ -552,9 +552,13 @@ synthetics --home H roster company push --confirm /secure/dir/company.bundle  # 
   and writes one `import` audit row with the bundle sha256 and the roots' "verified_on asserted by host X at
   import". History goes in as written: a session-written `worker.defaults` is still bounded at use by each host's
   installed workers.
-- Step 3 drains the mirror and checks server head = bundle head = local head and mirror fold = bundle fold; a local
-  write since step 1 refuses (`local_moved`: export again, import with `--resume`). It renames
-  `company/memory.sqlite3` to `memory.sqlite3.pushed-<head>-<utc>` (kept) and prints the bundle path: it is safe to
-  delete then.
-- Rollback: rename the pushed file back to `company/memory.sqlite3` and remove `company.json`; the host is a single
-  box again with its log as it was.
+- Step 3 first checks every other home on the root (each folder with a `state.sqlite3`): the company log is the
+  root's, `company.json` is per home, so each needs a `company.json` for the same server and tenant. Otherwise it
+  refuses (`homes_not_ready`, naming each home and why) and renames nothing (storage P4e). It then drains the mirror
+  and checks server head = bundle head = local head and mirror fold = bundle fold; a local write since step 1
+  refuses (`local_moved`: export again, import with `--resume`). It renames `company/memory.sqlite3` to
+  `memory.sqlite3.pushed-<head>-<utc>` (kept) and prints the bundle path: it is safe to delete then.
+- After the push, a home on the root without `company.json` (one added later, say) refuses to read or write the
+  company log (`company_pushed`) instead of reading an empty roster or creating a second log beside the pushed file.
+- Rollback: rename the pushed file back to `company/memory.sqlite3` and remove `company.json` from every home; the
+  host is a single box again with its log as it was.

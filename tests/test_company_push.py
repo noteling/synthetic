@@ -444,6 +444,154 @@ class Rollback(Host):
         self.assertEqual(after, before)
 
 
+class SplitLog(Host):
+    """Storage P4e (Codex d1, 12-11): the company log belongs to the root, company.json to each home. Step 3 refuses
+    while another home on the root is not set for the same company (g1), and after the rename a home without
+    company.json refuses rather than reading an empty roster or starting a second log beside the pushed file (g2)."""
+
+    def setUp(self):
+        super().setUp()
+        self.push_out()
+        with roster.CompanyStore(self.local) as cs:
+            self.entries = cs.entries()
+        self.head = self.entries[-1]["seq"]
+        self.b = self.root / "b"
+        with Store(self.b) as s:
+            self.b_id = s.initialize("Rowan", "maintainer")["id"]
+        os.chmod(self.b, 0o700)
+        self.answers = dict(listing(self.head))
+        self.answers[("GET", "/v1/company/entries")] = (200, {"entries": self.entries, "head_seq": self.head})
+
+    def confirm(self):
+        self.script = tcp.Scripted(self.answers)
+        return companypush.confirm(self.home, self.out, transport=self.script)
+
+    def refused(self, *names):
+        with self.assertRaises(ProjectError) as cm:
+            self.confirm()
+        self.assertEqual(cm.exception.code, "homes_not_ready")
+        for n in names:
+            self.assertIn(n, str(cm.exception))
+        self.assertEqual(self.script.calls, [])  # refused before the server is asked anything
+        self.assertTrue(self.local.is_file())
+        self.assertEqual(list(self.local.parent.glob("memory.sqlite3.pushed-*")), [])
+        return str(cm.exception)
+
+    def aside(self):
+        p = self.local.with_name("memory.sqlite3.pushed-%d-20261211T000000Z" % self.head)
+        self.local.rename(p)
+        for extra in ("-wal", "-shm"):  # as confirm does: Apple's SQLite (python3.9 here) keeps them after close
+            side = self.local.with_name(self.local.name + extra)
+            if side.exists():
+                side.rename(p.with_name(p.name + extra))
+        return p
+
+    def test_another_home_without_company_json_refuses_and_names_it(self):
+        tcp.make_company(self.home)
+        text = self.refused(self.b_id, str(self.b))
+        self.assertNotIn(self.me, text)  # this home is ready: only the others are named
+
+    def test_every_home_not_ready_is_named(self):
+        tcp.make_company(self.home)
+        with Store(self.root / "c") as s:
+            c_id = s.initialize("Quill", "manager")["id"]
+        self.refused(self.b_id, c_id, str(self.root / "c"))
+
+    def test_another_tenant_refuses(self):
+        tcp.make_company(self.home)
+        tcp.make_company(self.b, tenant="tenant-b")
+        self.assertIn("tenant", self.refused(self.b_id))
+
+    def test_another_server_refuses(self):
+        tcp.make_company(self.home)
+        tcp.make_company(self.b, server="https://other.test")
+        self.assertIn("server", self.refused(self.b_id))
+
+    def test_a_broken_company_json_elsewhere_refuses(self):
+        tcp.make_company(self.home)
+        tcp.make_company(self.b, mode=0o644)
+        self.refused(self.b_id)
+
+    def test_a_folder_that_is_not_a_home_does_not_count(self):
+        tcp.make_company(self.home)
+        tcp.make_company(self.b)
+        (self.root / "projects" / "x").mkdir(parents=True)
+        res = self.confirm()
+        self.assertFalse(self.local.exists())
+        self.assertTrue(Path(res["renamed_to"]).is_file())
+
+    def test_every_home_ready_renames(self):
+        tcp.make_company(self.home)
+        tcp.make_company(self.b, server="https://relay.test/")  # the same server, written with a trailing slash
+        res = self.confirm()
+        self.assertFalse(self.local.exists())
+        self.assertTrue(Path(res["renamed_to"]).is_file())
+        self.assertIsNotNone(remoteproject.load_config(self.b))
+
+    def test_the_split_log_probe(self):
+        """Vesper's probe of 12-11 (storage-p4d-owner/probe-splitlog.txt) on main 61ce4d76: home b read [] after
+        the rename and open_company(b) made a new empty memory.sqlite3. Now both refuse and nothing is made."""
+        self.assertIn("david", roster.company_state_for_home(self.b)["people"])
+        self.aside()
+        for read in (lambda: roster.company_state_for_home(self.b), lambda: roster.open_company(self.b),
+                     lambda: roster.CompanyStore(self.local), lambda: roster.CompanyStore.at_root(self.root)):
+            with self.assertRaises(ProjectError) as cm:
+                read()
+            self.assertEqual(cm.exception.code, "company_pushed")
+            self.assertIn("company.json", str(cm.exception))
+            self.assertIn("memory.sqlite3.pushed-%d-" % self.head, str(cm.exception))
+            self.assertFalse(self.local.exists())
+            self.assertFalse(self.local.with_name("memory.sqlite3-wal").exists())
+
+    def test_the_cli_refuses_and_makes_nothing(self):
+        self.aside()
+        for argv in (["roster", "company", "state"], ["roster", "company", "grants"]):
+            code, out, err = self.cli_b(*argv)
+            self.assertNotEqual(code, 0)
+            self.assertIn("company_pushed", err + out)
+            self.assertFalse(self.local.exists())
+
+    def cli_b(self, *argv):
+        environ = {k: v for k, v in os.environ.items() if k not in (authority.SESSION_ENV, authority.HOME_ENV)}
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.dict(os.environ, environ, clear=True), contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(err):
+            code = main(["--home", str(self.b), *argv])
+        return code, out.getvalue(), err.getvalue()
+
+    def test_a_company_mode_home_is_unaffected(self):
+        tcp.make_company(self.home)
+        self.aside()
+        self.assertIsNotNone(remoteproject.load_config(self.home))
+        self.assertIsInstance(roster.open_company(self.home), remoteproject.RemoteCompany)
+
+    def test_rollback_makes_the_opener_work_again(self):
+        before = roster.company_state_for_home(self.b)
+        p = self.aside()
+        with self.assertRaises(ProjectError):
+            roster.open_company(self.b)
+        p.rename(self.local)  # the documented rollback
+        self.assertEqual(roster.company_state_for_home(self.b), before)
+        with roster.open_company(self.b) as cs:
+            self.assertEqual(cs.head_seq(), self.head)
+
+    def test_a_log_in_place_opens_beside_an_old_pushed_copy(self):
+        before = roster.company_state_for_home(self.b)
+        p = self.aside()
+        import shutil
+        shutil.copy2(p, self.local)  # rolled back by copying: the pushed file stays beside the restored log
+        self.assertEqual(roster.company_state_for_home(self.b), before)
+        with roster.open_company(self.b) as cs:
+            self.assertEqual(cs.head_seq(), self.head)
+
+    def test_a_fresh_root_still_reads_empty_and_opens(self):
+        fresh = Path(self.temp.name) / "fresh" / "h"
+        fresh.mkdir(parents=True)
+        self.assertEqual(roster.company_state_for_home(fresh), roster.company_fold([]))
+        with roster.open_company(fresh) as cs:
+            self.assertEqual(cs.head_seq(), 0)
+
+
 # ---- with Postgres ----------------------------------------------------------------------------------------------
 class Server(PgDatabase, Host):
     def setUp(self):
