@@ -140,6 +140,36 @@ class Export(Host):
         self.assertFalse(self.out.exists())
         self.assertFalse((self.home / "state.sqlite3").exists())  # no home was made where the old one was
 
+    def test_a_refusal_inside_verify_sources_names_the_root(self):
+        # Codex condition 3 (12-11): every refusal the owner sees names the root's id and seq, including the ones
+        # authority.verify_sources raises (which know only the event).
+        e = self.root_seq()
+        src = e["body"]["sources"][0]
+
+        def cite(**change):
+            with roster.CompanyStore(self.local) as cs:
+                body = dict(e["body"], sources=[dict(src, **change)])
+                cs.db.execute("UPDATE entries SET body = ? WHERE seq = ?", (_canon(body), e["seq"]))
+                cs.db.commit()
+
+        named = "root %s (seq %d)" % (e["id"], e["seq"])
+        for code, change in (("unknown_source", {"event": "event-not-in-this-home"}),
+                             ("excerpt_mismatch", {"excerpt": "you may stop workers"})):
+            with self.subTest(code):
+                cite(**change)
+                with self.assertRaises(authority.AuthorityError) as cm:
+                    self.push_out()
+                self.assertEqual(cm.exception.code, code)
+                self.assertIn(named, str(cm.exception))
+                self.assertFalse(self.out.exists())
+        cite()
+        capture.write_humans(self.home, {"default_human": "david", "senders": [], "channel_prefixes": ["fieldpost"],
+                                         "operators": {"senders": ["david"], "source_prefixes": []}})
+        with self.assertRaises(authority.AuthorityError) as cm:
+            self.push_out()
+        self.assertEqual(cm.exception.code, "not_human_source")
+        self.assertIn(named, str(cm.exception))
+
     def test_a_root_whose_event_auth_changed_refuses(self):
         e = self.root_seq()
         with roster.CompanyStore(self.local) as cs:

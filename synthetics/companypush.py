@@ -76,7 +76,12 @@ def _reverify(root_entry: dict, host: str) -> str:
                 "unknown_source", "root %s (seq %d) cites %s in home %r, which is not a home on this host"
                 % (root_entry["id"], root_entry["seq"], (s or {}).get("event"), home))
         with Store(Path(home)) as store:
-            got = authority.verify_sources(store, [{"event": s.get("event"), "excerpt": s.get("excerpt")}])
+            try:
+                got = authority.verify_sources(store, [{"event": s.get("event"), "excerpt": s.get("excerpt")}])
+            except authority.AuthorityError as e:  # name the root, as the owner sees it (Codex condition 3)
+                raise authority.AuthorityError(
+                    e.code, "root %s (seq %d): %s" % (root_entry["id"], root_entry["seq"],
+                                                     str(e).split(": ", 1)[-1]), **e.detail) from e
         if got[0]["auth"] != s.get("auth"):
             raise authority.AuthorityError(
                 "source_changed", "root %s (seq %d): event %s's auth here differs from the one the root recorded"
