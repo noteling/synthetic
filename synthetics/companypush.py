@@ -132,15 +132,26 @@ def export_bundle(root, out, *, host: str | None = None) -> dict:
             presets.append({"seq": e["seq"], "id": e["id"]})
         elif not e["body"].get("verified_on"):
             unverified.append({"seq": e["seq"], "id": e["id"], "verified_on": _reverify(e, host)})
+    res = write_bundle(out, lines, grants, keys, host=host, root=str(Path(root).resolve()), unverified=unverified,
+                       presets=presets, audit={"count": n_audit, "last_seq": last_audit})
+    res["next"] = ("relay company import TENANT %s --by NAME (the owner's relay login), then "
+                   "synthetics roster company push --confirm %s" % (out, out))
+    return res
+
+
+def write_bundle(out: Path, lines: list[dict], grants: list[dict], keys: list[dict], *, host: str, root: str,
+                 unverified: list, presets: list, audit: dict) -> dict:
+    """Write a company bundle to the new file ``out`` (0600): entry lines (``t`` entry), grant and key lines.
+    Storage P5b: the relay's `company export` writes the server's log with it too."""
+    entries = [{k: v for k, v in x.items() if k != "t"} for x in lines]
     body = "".join(_canon(x) + "\n" for x in lines + grants + keys)
     from .roster import FOLD_CODE
-    header = {"t": "header", "format": FORMAT, "host": host, "root": str(Path(root).resolve()),
-              "exported_at": _now(), "head": entries[-1]["seq"],
+    header = {"t": "header", "format": FORMAT, "host": host, "root": root,
+              "exported_at": _now(), "head": entries[-1]["seq"] if entries else 0,
               "counts": {"entries": len(lines), "grants": len(grants), "keys": len(keys)},
               "fold_sha256": fold_sha256(entries), "fold_code": FOLD_CODE,
               "body_sha256": hashlib.sha256(body.encode("utf-8")).hexdigest(),
-              "unverified_roots": unverified, "preset_roots": presets,
-              "local_audit": {"count": n_audit, "last_seq": last_audit}}
+              "unverified_roots": unverified, "preset_roots": presets, "local_audit": audit}
     data = (_canon(header) + "\n" + body).encode("utf-8")
     fd = os.open(str(out), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
@@ -157,9 +168,7 @@ def export_bundle(root, out, *, host: str | None = None) -> dict:
     os.chmod(out, 0o600)
     return {"bundle": str(out), "bundle_sha256": hashlib.sha256(data).hexdigest(), "head": header["head"],
             "counts": header["counts"], "fold_sha256": header["fold_sha256"], "unverified_roots": unverified,
-            "preset_roots": presets, "local_audit": header["local_audit"],
-            "next": "relay company import TENANT %s --by NAME (the owner's relay login), then "
-                    "synthetics roster company push --confirm %s" % (out, out)}
+            "preset_roots": presets, "local_audit": audit}
 
 
 def read_bundle(path) -> dict:
@@ -290,3 +299,103 @@ def confirm(home, bundle, *, transport=None, now: datetime | None = None) -> dic
             "note": SAFE_TO_DELETE % (bpath, bpath),
             "rollback": "mv %s %s and remove company.json from every home (docs/authority.md, storage P4d)"
                         % (target, local)}
+
+
+# ---- storage P5b: back to a single box (the late rollback, Satchel, leaving a server) -----------------------------
+def homes_in_company_mode(root) -> list[str]:
+    """Every home on ``root`` (a folder holding state.sqlite3) that still has company.json, one line each."""
+    from . import authority, remoteproject
+    out = []
+    for d in sorted(Path(root).iterdir()):
+        if d.is_dir() and (d / "state.sqlite3").is_file() and remoteproject.is_company(d):
+            out.append("%s (%s)" % (authority.home_identity(d) or d.name, d))
+    return out
+
+
+def check_single_box(root, what: str) -> None:
+    on = homes_in_company_mode(root)
+    if on:
+        raise ProjectError("company_mode_on", "%s writes the log back into this root for single-box use: remove "
+                           "company.json from every home on the root first; nothing was written. Still in company "
+                           "mode: %s" % (what, "; ".join(on)))
+
+
+def local_entry_count(path: Path) -> int:
+    """Entries in an existing local log file, read-only; 0 for a missing file or one without tables."""
+    if not path.is_file():
+        return 0
+    from .sqlro import connect_ro
+    try:
+        conn = connect_ro(path)
+        try:
+            return conn.execute("SELECT count(*) FROM entries").fetchone()[0]
+        finally:
+            conn.close()
+    except Exception as exc:  # noqa: BLE001 - unreadable is not "empty"
+        if "no such table" in str(exc):
+            return 0
+        raise ProjectError("local_unreadable", "%s could not be read (%s); nothing was written"
+                           % (path, type(exc).__name__))
+
+
+def pull(home, bundle) -> dict:
+    """`roster company pull --from FILE` (owner, host): load a company bundle (the relay's `company export`) into an
+    empty <root>/company/memory.sqlite3, with every home on the root out of company mode. A pushed-* file beside it
+    stays. Returns {head, fold_sha256, path}."""
+    from . import roster
+    from .projectstore import SqliteProjectBackend
+    b = read_bundle(bundle)
+    root = roster.root_of_home(home)
+    check_single_box(root, "`roster company pull`")
+    path = roster.company_path(root)
+    n = local_entry_count(path)
+    if n:
+        raise ProjectError("not_empty", "%s already has %d entries; a pull goes into an empty log (rename it aside "
+                           "first)" % (path, n))
+    be = SqliteProjectBackend(path)  # never through CompanyStore(path): it refuses beside a pushed file (P4e)
+    cs = roster.CompanyStore(path, backend=be)
+    try:
+        _load(cs, b, action="pull", bundle=bundle)
+        cs.export(rebuild=True)
+        cs.render()
+    finally:
+        cs.close()
+    os.chmod(path, 0o600)
+    return {"path": str(path), "head": b["header"]["head"], "fold_sha256": b["header"]["fold_sha256"],
+            "bundle": str(Path(bundle).resolve())}
+
+
+def _load(store, b: dict, *, action: str, bundle, source_bytes=None) -> None:
+    """Insert a read bundle's entries, grants and keys into ``store``'s empty backend in one transaction, check the
+    fold, materialise, write one ``action`` audit row. ``source_bytes(e)``: the bytes of a source entry."""
+    be = store.backend
+    be.begin()
+    try:
+        if be.head_seq():
+            raise ProjectError("not_empty", "the target log is not empty")
+        for e in b["entries"]:
+            be.insert_entry(e["seq"], e["id"], e["batch"], e["kind"], e["author"], e["run"], e["at"],
+                            _canon(e["body"]))
+            if e["kind"] == "source":
+                be.source_put(e["id"], source_bytes(e) if source_bytes else e.get("bytes", "").encode("utf-8"))
+        for g in b["grants"]:
+            be.grant_put(g["employee"], g["mode"], g["by"], g["at"])
+        for k in b["keys"]:
+            be.key_put(k["key"], k["payload"], k["ids"])
+        if b["header"].get("grants_enforced"):  # a project bundle's flag (the company log always enforces grants)
+            be.meta_put("grants", "on")
+        if _fold_sha(store, be.entries()) != b["header"]["fold_sha256"]:
+            raise ProjectError("fold_mismatch", "the fold after loading differs from the bundle's (fold code here %s, "
+                               "bundle %s); nothing was written" % (store._fold_code, b["header"].get("fold_code")))
+        store._materialise(be)
+        be.audit(_now(), action, _canon({"bundle_sha256": b["sha256"], "bundle": str(Path(bundle).resolve()),
+                                         "head": b["header"]["head"], "host": b["header"].get("host"),
+                                         "fold_sha256": b["header"]["fold_sha256"]}))
+        be.commit()
+    except BaseException:
+        be.rollback()
+        raise
+
+
+def _fold_sha(store, entries: list[dict]) -> str:
+    return hashlib.sha256(_canon(store._fold(entries)).encode("utf-8")).hexdigest()

@@ -172,6 +172,13 @@ def open_project(store, project: str, *, must_exist: bool = False):
     return ProjectStore(path, project)
 
 
+def open_project_file(path, project: str):
+    """Single-box open of one project log by its file path, for owner host commands that run with every home out of
+    company mode (storage P5b `project pull`); the caller has already checked that. Everything else uses
+    open_project."""
+    return ProjectStore(path, project)
+
+
 def import_project(store, project: str, jsonl) -> None:
     """Operator import (owner only, checked by the CLI): load an exported log into a new, empty project."""
     if _company(store) is not None:

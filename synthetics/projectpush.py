@@ -371,3 +371,33 @@ def confirm(home, project: str, bundle, *, transport=None, now: datetime | None 
             "bundle": bpath, "note": SAFE_TO_DELETE % (bpath, project, bpath), "still_unpushed": rest,
             "rollback": "mv %s %s, remove company.json from every home, then synthetics project export %s --rebuild "
                         "(docs/authority.md, storage P5a)" % (target, local, project)}
+
+
+# ---- storage P5b: back to a single box (the late rollback, Satchel, leaving a server) -----------------------------
+def pull(home, project: str, bundle) -> dict:
+    """`project pull P --from FILE` (owner, host): load a project bundle (the relay's `project export`, or a host's
+    own `project push --out`) into an empty <root>/projects/P/memory.sqlite3, with every home on the root out of
+    company mode. A pushed-* file and the old mirror beside it stay. Returns {project, path, head, fold_sha256}."""
+    from . import roster
+    from .companypush import _load, check_single_box, local_entry_count
+    from .capture import open_project_file
+    b = read_bundle(bundle)
+    if b["header"].get("project") != project:
+        raise ProjectError("bad_bundle", "the bundle is project %s's, not %s's" % (b["header"].get("project"),
+                                                                                 project))
+    root = roster.root_of_home(home)
+    check_single_box(root, "`project pull`")
+    path = project_file(root, project)
+    n = local_entry_count(path)
+    if n:
+        raise ProjectError("not_empty", "%s already has %d entries; a pull goes into an empty log (rename it aside "
+                           "first)" % (path, n))
+    ps = open_project_file(path, project)
+    try:
+        _load(ps, b, action="pull", bundle=bundle, source_bytes=lambda e: e["bytes"])
+        ps.export(rebuild=True)
+    finally:
+        ps.close()
+    os.chmod(path, 0o600)
+    return {"project": project, "path": str(path), "head": b["header"]["head"],
+            "fold_sha256": b["header"]["fold_sha256"], "bundle": str(Path(bundle).resolve())}

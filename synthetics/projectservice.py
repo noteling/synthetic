@@ -339,6 +339,57 @@ def import_project_bundle(ps: _ServerProject, bundle, *, by: str, resume: bool =
             "bundle_sha256": b["sha256"]}
 
 
+# ---- storage P5b: a project or the company log carried back from the server (the relay's `export`) ------------------
+def _server_rows(be) -> dict:
+    """One consistent read of a project's rows inside a transaction (rolled back: nothing is written)."""
+    be.begin()
+    try:
+        entries = be.entries()
+        rows = [(e["seq"], e["id"], e["batch"], e["kind"], e["author"], e["run"], e["at"], _canon(e["body"]))
+                for e in entries]
+        sources = {e["id"]: be.source_get(e["id"]) or b"" for e in entries if e["kind"] == "source"}
+        keys = [tuple(r) for r in be._q("SELECT key, payload, ids FROM keys WHERE tenant_id = %s AND project = %s "
+                                        "ORDER BY key", (be.tenant, be.project))]
+        audit = tuple(be._one("SELECT count(*), max(seq) FROM audit WHERE tenant_id = %s AND project = %s",
+                              (be.tenant, be.project)))
+        return {"rows": rows, "sources": sources, "keys": keys, "grants": be.grants(),
+                "grants_on": be.meta_get("grants") == "on", "audit": audit}
+    finally:
+        be.rollback()
+
+
+def export_project_bundle(ps: _ServerProject, out, *, host: str = "company server") -> dict:
+    """The relay CLI's `project export TENANT P --out FILE` (owner login): project P as a project bundle (the format
+    of `synthetics project push --out`), for `synthetics project pull P --from FILE` on a host. Redactions are applied
+    as on a host (projectpush.redacted); the header's local_audit counts the server's audit rows of P."""
+    from . import projectpush
+    out = projectpush._out_path(out)
+    loc = projectpush.redacted(_server_rows(ps.backend))
+    if not loc["entries"]:
+        raise ProjectError("nothing_to_export", "project %s of tenant %s has no entries" % (ps.project, ps.backend.tenant))
+    return projectpush.write_bundle(out, ps.project, loc, host=host, root="tenant:%s" % ps.backend.tenant)
+
+
+def export_company_bundle(cs: _ServerCompany, out, *, host: str = "company server") -> dict:
+    """The relay CLI's `company export TENANT --out FILE` (owner login): the tenant's company log as a company bundle
+    (the format of `roster company push --out`), for `synthetics roster company pull --from FILE` on a host. Roots are
+    carried as written; none is listed as unverified (a server root has verified_on, or was imported asserting it)."""
+    from . import companypush, projectpush
+    out = projectpush._out_path(out)
+    raw = _server_rows(cs.backend)
+    if not raw["rows"]:
+        raise ProjectError("nothing_to_export", "the company log of tenant %s has no entries" % cs.backend.tenant)
+    lines = [{"t": "entry", "seq": r[0], "id": r[1], "batch": r[2], "kind": r[3], "author": r[4], "run": r[5],
+              "at": r[6], "body": json.loads(r[7])} for r in raw["rows"]]
+    presets = [{"seq": x["seq"], "id": x["id"]} for x in lines
+               if x["kind"] == "delegation" and x["body"].get("parent") is None and companypush._is_preset(x["body"])]
+    grants = [{"t": "grant", "employee": g[0], "mode": g[1], "by": g[2], "at": g[3]} for g in raw["grants"]]
+    keys = [{"t": "key", "key": k, "payload": p, "ids": i} for k, p, i in raw["keys"]]
+    return companypush.write_bundle(out, lines, grants, keys, host=host, root="tenant:%s" % cs.backend.tenant,
+                                    unverified=[], presets=presets,
+                                    audit={"count": raw["audit"][0], "last_seq": raw["audit"][1]})
+
+
 class _Reply(Exception):
     def __init__(self, status: int, code: str, message: str, **detail):
         super().__init__(message)

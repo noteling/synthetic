@@ -53,6 +53,10 @@ def company_command(store, args):
         if args.out:
             return companypush.export_bundle(roster.root_of_home(store.home), args.out)
         return companypush.confirm(store.home, args.confirm)
+    if cmd == "pull":  # storage P5b: back to a single box from the relay's `company export` bundle
+        from . import companypush
+        authority.owner_only("company pull")
+        return companypush.pull(store.home, args.from_file)
     if cmd in ("import", "redact"):
         authority.owner_only("company " + cmd)
     a = authority.actor() if cmd not in ("grants", "state", "export") else None
@@ -273,6 +277,10 @@ def add_parser(sub):
     pu.add_argument("--out", metavar="FILE", help="step 1: write the bundle (0600, new file, outside any git tree)")
     pu.add_argument("--confirm", metavar="FILE", help="step 3, in company mode: check heads and fold, rename the local "
                                                       "log to memory.sqlite3.pushed-<head>-<utc>")
+    pl = cs.add_parser("pull", help="owner only (storage P5b): load the company log from a bundle (the relay's "
+                                    "`company export TENANT --out FILE`) into an empty local log; every home on the "
+                                    "root must be out of company mode")
+    pl.add_argument("--from", dest="from_file", metavar="FILE", required=True)
     rs.add_parser("render", help="regenerate this home's roster Markdown and the company people files")
     sh = rs.add_parser("show", help="operator only: print this home's self file and private views")
     sh.add_argument("person", nargs="?")
