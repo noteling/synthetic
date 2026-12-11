@@ -611,6 +611,20 @@ def project_command(store, args):
         from . import projectmirror
         authority.owner_only("project mirror-drain")
         return {"drain": projectmirror.drain(store, force=True), "prune": projectmirror.prune(store)}
+    if cmd == "push":  # storage P5a: the owner's steps 1 and 3 (projectpush.py); step 2 is the relay CLI's
+        from . import projectpush, roster
+        authority.owner_only("project push")
+        if bool(args.out) == bool(args.confirm):
+            raise ValueError("give exactly one of --out FILE (step 1) or --confirm FILE (step 3)")
+        if args.all:
+            if args.project or not args.out:
+                raise ValueError("--all takes no project and needs --out DIR (one bundle per project)")
+            return projectpush.export_all(roster.root_of_home(store.home), args.out)
+        if not args.project:
+            raise ValueError("name the project to push, or use --all --out DIR")
+        if args.out:
+            return projectpush.export_bundle(roster.root_of_home(store.home), args.project, args.out)
+        return projectpush.confirm(store.home, args.project, args.confirm)
     if not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", args.project or ""):
         raise ValueError("Project names are lower-case letters, digits, dash or underscore.")
     exists = capture.project_exists(store, args.project)
@@ -1090,6 +1104,16 @@ def parser():
     pview.add_argument("--as-of", dest="as_of", type=int, help="render the log as of seq N")
     pview.add_argument("--out", help="write the view to this file instead of stdout")
     pview.add_argument("--write", action="store_true", help="regenerate view.md at head")
+    ppush = ps.add_parser("push", help="owner only (storage P5a): carry this host's project log to the company "
+                                       "server. --out FILE writes the bundle; the owner then runs `relay project "
+                                       "import TENANT P FILE --by NAME`; --confirm FILE checks the server and renames "
+                                       "the local log aside. The company log (roster company push) goes last")
+    ppush.add_argument("project", nargs="?")
+    ppush.add_argument("--out", metavar="FILE", help="step 1: write the bundle (0600, new file, outside any git tree)")
+    ppush.add_argument("--confirm", metavar="FILE", help="step 3, in company mode: check heads and fold, rename the "
+                                                         "local log to memory.sqlite3.pushed-<head>-<utc>")
+    ppush.add_argument("--all", action="store_true", help="step 1 for every project with entries: --out names a new "
+                                                          "directory, one P.bundle per project")
     pimport = ps.add_parser("import", help="operator only: load a log.jsonl into an empty project store")
     pimport.add_argument("project")
     pimport.add_argument("jsonl")

@@ -231,6 +231,114 @@ def import_bundle(cs: _ServerCompany, bundle, *, by: str, resume: bool = False) 
             "keys": added_keys, "fold_sha256": h["fold_sha256"], "bundle_sha256": b["sha256"]}
 
 
+# ---- the one public way to make a server project closed (Codex hook ruling 12-11, work-3bf94d9c) ------------------
+def _close(be, by: str) -> bool:
+    """Inside the caller's write transaction: turn grants on with one ``grants_on`` audit row; False when already on."""
+    if be.meta_get("grants") == "on":
+        return False
+    from .projects import _now
+    be.meta_put("grants", "on")
+    be.audit(_now(), "grants_on", _canon({"by": by}))
+    return True
+
+
+def make_closed(ps: _ServerProject, *, by: str) -> bool:
+    """Make project ``ps`` closed: its grants are enforced from now on, so no token of the tenant reads or writes it
+    until a grant names it (a single-box project is open until its first grant; a server one is closed from the
+    start). One write transaction on the owner login; ``by`` names who closed it in the ``grants_on`` audit row.
+    Idempotent: returns True when it turned grants on, False when they were already on (no second row). The relay's
+    `project add` and `project import` call this instead of the private _ServerProject/_warranted."""
+    if not isinstance(by, str) or not by.strip():
+        raise ProjectError("bad_request", "by names who makes the project closed")
+    return ps._warranted(None, lambda be: _close(be, by.strip()))
+
+
+# ---- storage P5a: a host's project log carried to the server (rulings e1-e5, Codex 12-11) --------------------------
+def import_project_bundle(ps: _ServerProject, bundle, *, by: str, resume: bool = False) -> dict:
+    """Step 2 of `project push P`: the relay CLI's `project import TENANT P FILE --by NAME`, on the owner login
+    (``ps`` a _ServerProject of P on it). As import_bundle, in one transaction: refuses a log that already has
+    entries unless ``resume`` over an equal prefix; inserts entries as written (history, not re-validated), source
+    bytes exactly (e2; a source that is not UTF-8 is refused, since the entries route serves text), grants with their
+    original ``by`` (e3) and idempotency keys (equal kept, different refused); turns grants on when the bundle's
+    project had them on; checks the fold; writes ONE ``import`` audit row. A project the server already enforces
+    grants on stays enforced (reported as ``grants_enforced``)."""
+    from . import projectpush
+    b = projectpush.read_bundle(bundle)
+    h = b["header"]
+    if not isinstance(by, str) or not by.strip():
+        raise ProjectError("bad_request", "--by names the owner who imports")
+    if h["project"] != ps.project:
+        raise ProjectError("bad_bundle", "the bundle is project %s's, not %s's" % (h["project"], ps.project))
+    for e in b["entries"]:
+        if e["kind"] == "source":
+            try:
+                e["bytes"].decode("utf-8")
+            except UnicodeDecodeError:
+                raise ProjectError("bad_bundle", "source %s is not UTF-8 text; the server serves source bytes as text "
+                                   "and its mirrors could not read it" % e["id"])
+    be = ps.backend
+    be.begin()
+    try:
+        head = be.head_seq()
+        if head and not resume:
+            raise ProjectError("not_empty", "project %s of tenant %s already has %d entries; an import goes into an "
+                               "empty log, or continues an equal prefix with --resume" % (ps.project, be.tenant, head))
+        if head > h["head"]:
+            raise ProjectError("resume_mismatch", "the server's head %d is past the bundle's %d" % (head, h["head"]))
+        if head:
+            for got, want in zip(be.entries(), b["entries"][:head]):
+                if _row(got) != _row(want) or (got["kind"] == "source"
+                                               and (be.source_get(got["id"]) or b"") != want["bytes"]):
+                    raise ProjectError("resume_mismatch", "server entry seq %d differs from the bundle's; nothing "
+                                       "was imported" % got["seq"])
+        for e in b["entries"][head:]:
+            be.insert_entry(e["seq"], e["id"], e["batch"], e["kind"], e["author"], e["run"], e["at"],
+                            _canon(e["body"]))
+            if e["kind"] == "source":
+                be.source_put(e["id"], e["bytes"])
+        have_grants = {g[0]: g for g in be.grants()}
+        added_grants = []
+        for g in b["grants"]:
+            old = have_grants.get(g["employee"])
+            if old is None:
+                be.grant_put(g["employee"], g["mode"], g["by"], g["at"])
+                added_grants.append({"employee": g["employee"], "mode": g["mode"], "by": g["by"], "at": g["at"]})
+            elif old[1] != g["mode"]:
+                raise ProjectError("grant_conflict", "the server already grants %s %s on %s, the bundle %s"
+                                   % (g["employee"], old[1], ps.project, g["mode"]))
+        added_keys = 0
+        for k in b["keys"]:
+            old = be.key_get(k["key"])
+            if old is None:
+                be.key_put(k["key"], k["payload"], k["ids"])
+                added_keys += 1
+            elif tuple(old) != (k["payload"], k["ids"]):
+                raise ProjectError("key_conflict", "idempotency key %s differs on the server" % k["key"])
+        if h.get("grants_enforced"):
+            _close(be, "operator:%s" % by.strip())
+        if projectpush.fold_sha256(be.entries()) != h["fold_sha256"]:
+            raise ProjectError("fold_mismatch", "the server's fold of %s after the import differs from the bundle's "
+                               "(fold code here %s, bundle %s); nothing was imported"
+                               % (ps.project, ps._fold_code, h["fold_code"]))
+        ps._materialise(be)
+        from .projects import _now
+        enforced = be.meta_get("grants") == "on"
+        detail = {"bundle_sha256": b["sha256"], "project": ps.project, "host": h["host"], "root": h["root"],
+                  "head": h["head"], "by": "operator:%s" % by.strip(), "resumed_from": head,
+                  "fold_sha256": h["fold_sha256"], "grants": added_grants, "keys": added_keys,
+                  "bundle_grants_enforced": bool(h.get("grants_enforced")), "grants_enforced": enforced,
+                  "reapplied_redactions": h.get("reapplied_redactions") or [], "local_audit": h["local_audit"]}
+        be.audit(_now(), "import", _canon(detail))
+        be.commit()
+    except BaseException:
+        be.rollback()
+        raise
+    return {"project": ps.project, "imported": h["head"] - head, "head": h["head"], "resumed_from": head,
+            "grants": len(added_grants), "keys": added_keys, "grants_enforced": enforced,
+            "bundle_grants_enforced": bool(h.get("grants_enforced")), "fold_sha256": h["fold_sha256"],
+            "bundle_sha256": b["sha256"]}
+
+
 class _Reply(Exception):
     def __init__(self, status: int, code: str, message: str, **detail):
         super().__init__(message)
