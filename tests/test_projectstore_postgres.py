@@ -15,6 +15,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from synthetics import projectservice
 from synthetics.projects import ProjectError, ProjectStore
 from synthetics.projectstore import ProjectBackend
 from synthetics.projectstore import postgres as pg
@@ -127,11 +128,10 @@ class AppRole(PgDatabase, unittest.TestCase):
         be.key_put("k", "payload", json.dumps({"ids": ["e1"]}))
         be.audit("t", "append", "{}")
         be.replace_state([("a", "1")])
-        be.meta_put("export_through", "1")
+        self.assertIsNone(be.meta_get("grants"))  # it reads meta; only the owner writes it (migration 3, #255)
         be.commit()
         self.assertEqual(be.head_seq(), 1)
         self.assertEqual(be.state_rows(), [("a", "1")])
-        self.assertEqual(be.meta_get("export_through"), "1")
         self.assertEqual(be.grants(), [])
 
     def refused(self, fn, *args):
@@ -309,8 +309,8 @@ class RunFence(PgDatabase, unittest.TestCase):
         self.assertEqual(b.fence_run_status("run-live"), "ended")  # tenant-a's live run of that id does not count
         self.assertEqual(b.fence_run_status("run-b-only"), "running")
         b.rollback()
-        psa = ProjectStore(Path(tempfile.mkdtemp()) / "p" / "memory.sqlite3", "p", backend=a)
-        psb = ProjectStore(Path(tempfile.mkdtemp()) / "p" / "memory.sqlite3", "p", backend=b)
+        psa = projectservice._ServerProject(a, "p")
+        psb = projectservice._ServerProject(b, "p")
         for ps, run in ((psa, "run-b-only"), (psb, "run-live")):
             with self.assertRaises(ProjectError) as cm:
                 ps.append([post()], author="emp", run=run, fence={"employee": "emp"})
@@ -318,7 +318,7 @@ class RunFence(PgDatabase, unittest.TestCase):
             self.assertEqual(ps.head_seq(), 0)
 
     def test_fenced_append_refused_once_the_lease_is_gone(self):
-        ps = ProjectStore(Path(tempfile.mkdtemp()) / "p" / "memory.sqlite3", "p", backend=self.be)
+        ps = projectservice._ServerProject(self.be, "p")  # the relay's store: no local export
         out = ps.append([post()], author="emp", run="run-live", fence={"employee": "emp"})
         self.assertEqual(out["seq_to"], 1)
         for run in ("run-ended", "run-stale", "run-unknown"):
@@ -326,6 +326,117 @@ class RunFence(PgDatabase, unittest.TestCase):
                 ps.append([post()], author="emp", run=run, fence={"employee": "emp"})
             self.assertEqual(cm.exception.code, "run_inactive")
         self.assertEqual(ps.head_seq(), 1)
+
+
+class AppRightsNarrowed(PgDatabase, unittest.TestCase):
+    """Migration 3 (#255, P5c plan r0 GO): relay_app keeps exactly what the token routes write. On projects: SELECT,
+    the FOR UPDATE lock, UPDATE of head_seq and state. On meta: SELECT. On audit: INSERT of an `append` row only.
+    It may not make a project, write meta, bump redact_gen or write any other audit action."""
+
+    def setUp(self):
+        self.pg_setup()
+        self.own = self.owner()          # the owner makes p (as the relay CLI does)
+        self.be = self.app(create=False)
+
+    def refused(self, fn, *args):
+        with self.assertRaises(pg.psycopg.errors.InsufficientPrivilege):
+            fn(*args)
+
+    def rows(self, sql, args=()):
+        return self.admin().execute(sql, args).fetchall()  # the cluster's superuser: not bound by RLS
+
+    def test_cannot_make_a_project(self):
+        with self.assertRaises(pg.psycopg.errors.InsufficientPrivilege):
+            pg.PostgresProjectBackend(self.app_dsn, "tenant-a", "new", create=True)
+        self.assertEqual(self.rows("SELECT name FROM projects.projects WHERE tenant_id = 'tenant-a' ORDER BY name"),
+                         [("p",)])
+
+    def test_cannot_write_meta(self):
+        self.own.meta_put("grants", "on")
+        self.refused(self.be.meta_put, "grants", "off")      # the #255 attack: turn grant checks off
+        self.refused(self.be.meta_put, "export_through", "9")  # a new key too
+        self.refused(self.be._q, "INSERT INTO meta (tenant_id, project, k, v) VALUES ('tenant-a', 'p', 'x', 'y')")
+        self.assertEqual(self.be.meta_get("grants"), "on")
+        self.assertEqual(self.rows("SELECT k, v FROM projects.meta ORDER BY k"), [("grants", "on")])
+
+    def test_cannot_bump_redact_gen_or_other_columns(self):
+        self.refused(self.be._bump_redact_gen)
+        self.refused(self.be._q, "UPDATE projects SET created_at = now() WHERE tenant_id = %s", ("tenant-a",))
+        self.refused(self.be._q, "UPDATE projects SET name = 'q' WHERE tenant_id = %s", ("tenant-a",))
+        self.assertEqual(self.rows("SELECT name, redact_gen FROM projects.projects"), [("p", 0)])
+
+    def test_audit_append_only(self):
+        for action in ("grant", "revoke", "grants_on", "import", "warrant", "Append", ""):
+            self.refused(self.be.audit, "t", action, "{}")
+        self.be.audit("t", "append", "{}")
+        self.assertEqual(self.rows("SELECT action FROM projects.audit"), [("append",)])
+
+    def test_owner_keeps_its_rights(self):
+        self.own.meta_put("grants", "on")
+        self.own._bump_redact_gen()
+        self.own.audit("t", "grant", "{}")
+        self.assertEqual(self.rows("SELECT redact_gen FROM projects.projects"), [(1,)])
+
+    def test_append_and_fold_end_to_end_as_relay_app(self):
+        """Codex condition (a2): every write the token-route append path makes passes under the narrowed rights.
+        A keyed append, a source, a fenced append, a replay and the fold: if that path ever writes another column
+        or table, this test fails."""
+        admin = self.admin()
+        admin.execute("INSERT INTO projects.runs_live (tenant_id, employee, run, host, started_at, lease_until) "
+                      "VALUES ('tenant-a', 'emp-a', 'run-1', 'h', now(), now() + interval '2 minutes')")
+        ps = projectservice._ServerProject(self.be, "p")
+        a = ps.append([post("one", "first")], author="emp-a", key="k1")
+        again = ps.append([post("one", "first")], author="emp-a", key="k1")
+        self.assertTrue(again.get("replayed"))
+        src = ps.append([{"kind": "source", "body": {"title": "s", "medium": "note"}, "bytes": b"hello"}],
+                        author="emp-a")
+        fenced = ps.append([post("two", "second")], author="emp-a", run="run-1", fence={"employee": "emp-a"})
+        self.assertEqual((a["seq_to"], src["seq_to"], fenced["seq_to"]), (1, 2, 3))
+        self.assertEqual(ps.head_seq(), 3)
+        self.assertEqual(ps.source_bytes(src["ids"][0]), b"hello")
+        self.assertEqual(ps.state(), ps._fold(ps.entries()))
+        stored = self.rows("SELECT head_seq, redact_gen, state IS NOT NULL FROM projects.projects")
+        self.assertEqual(stored, [(3, 0, True)])
+        self.assertEqual([r[0] for r in self.rows("SELECT action FROM projects.audit ORDER BY seq")],
+                         ["append"] * 3)
+        self.assertEqual(self.rows("SELECT count(*) FROM projects.meta"), [(0,)])
+
+
+class Migration3Upgrade(PgDatabase, unittest.TestCase):
+    """A database at version 2 (made by an engine before P5c) is refused until the owner migrates; then its rows
+    are kept and relay_app is narrowed."""
+    migrate = False
+
+    def setUp(self):
+        self.pg_setup()
+        with mock.patch.object(pg, "MIGRATIONS", pg.MIGRATIONS[:2]):
+            own = pg.PostgresProjectBackend(self.owner_dsn, "t-admin", "boot", migrating=True)
+            try:
+                self.assertEqual(own.migrate(), [1, 2])
+            finally:
+                own.close()
+            v2app = pg.PostgresProjectBackend(self.app_dsn, "tenant-a", "p", create=True)  # v2 let the app make p
+            try:
+                projectservice._ServerProject(v2app, "p").append([post()], author="emp-a")
+                v2app.meta_put("grants", "off")
+            finally:
+                v2app.close()
+
+    def test_v2_refused_until_the_owner_migrates(self):
+        for dsn in (self.app_dsn, self.owner_dsn):
+            with self.assertRaises(pg.SchemaError) as cm:
+                pg.PostgresProjectBackend(dsn, "tenant-a", "p")
+            self.assertIn("version 2", str(cm.exception))
+            self.assertIn("run `migrate` with the owner login", str(cm.exception))
+        with self.assertRaises(pg.SchemaError):
+            pg.PostgresRunRegister(self.app_dsn, "tenant-a")
+        self.assertEqual(self.owner(create=False, migrating=True).migrate(), [3])
+        app = self.app(create=False)
+        ps = projectservice._ServerProject(app, "p")
+        self.assertEqual(ps.head_seq(), 1)  # the v2 rows are kept
+        self.assertEqual(ps.append([post("x", "y")], author="emp-a")["seq_to"], 2)
+        with self.assertRaises(pg.psycopg.errors.InsufficientPrivilege):
+            app.meta_put("grants", "off")
 
 
 class Migrations(PgDatabase, unittest.TestCase):
@@ -338,14 +449,16 @@ class Migrations(PgDatabase, unittest.TestCase):
         for dsn in (self.app_dsn, self.owner_dsn):
             with self.assertRaises(pg.SchemaError) as cm:
                 pg.PostgresProjectBackend(dsn, "tenant-a", "p")
-            self.assertIn("owner runs migrate", str(cm.exception))
+            self.assertIn("run `migrate` with the owner login", str(cm.exception))  # Codex P5c condition 1
 
     def test_migrate_once_then_nothing(self):
         be = self.owner(create=False, migrating=True)
         self.assertEqual(be.schema_version(), 0)
-        self.assertEqual(be.migrate(), [1, 2])  # 2: P4c, relay_app may not insert an operator:* entry
+        # 2: P4c, relay_app may not insert an operator:* entry; 3: #255, relay_app's rights narrowed (P5c)
+        self.assertEqual(be.migrate(), [1, 2, 3])
         self.assertEqual(be.migrate(), [])
-        self.assertEqual(be.schema_version(), 2)
+        self.assertEqual(be.schema_version(), 3)
+        self.assertEqual(be.schema_version(), pg.MIGRATIONS[-1][0])
         self.app()  # opens
 
     def test_changed_or_newer_migration_refused(self):
@@ -413,8 +526,7 @@ class ProjectStoreOnPostgres(PgDatabase, unittest.TestCase):
                          (Path(self.temp.name) / "lite" / "log.jsonl").read_text(encoding="utf-8").count("\n"))
 
     def test_app_role_appends_but_cannot_redact(self):
-        pgs = ProjectStore(Path(self.temp.name) / "pg" / "memory.sqlite3", "p", backend=self.app())
-        self.addCleanup(pgs.close)
+        pgs = projectservice._ServerProject(self.app(), "p")  # the relay's store (no local export, no meta write)
         a = pgs.append([post()], author="emp-a")
         with self.assertRaises(pg.psycopg.errors.InsufficientPrivilege):
             pgs.redact(a["ids"][0], reason="test", by="op")

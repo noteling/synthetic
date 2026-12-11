@@ -137,7 +137,11 @@ class PgDatabase:
         return be
 
     def app(self, tenant="tenant-a", project="p", create=True, **kw):
-        be = pg.PostgresProjectBackend(self.app_dsn, tenant, project, create=create, **kw)
+        """The app login on (tenant, project). create=True makes the project's row first with the owner login, as
+        the relay CLI does: relay_app may not make a project (migration 3, #255)."""
+        if create:
+            pg.PostgresProjectBackend(self.owner_dsn, tenant, project, create=True).close()
+        be = pg.PostgresProjectBackend(self.app_dsn, tenant, project, **kw)
         self.addCleanup(be.close)
         return be
 
