@@ -131,6 +131,24 @@ def open_company(conninfo: str, tenant: str, *, create: bool = False) -> _Server
     return _ServerCompany(be)
 
 
+def open_server_project(conninfo: str, tenant: str, project: str, *, create: bool = False) -> _ServerProject:
+    """One project of the tenant, open_company's twin (OSP r0, rulings o1-o2): the relay CLI opens it with the owner
+    login (``create`` makes its row), the serving path with create=False. A bad name or the reserved ``company`` is
+    ProjectError(bad_project) before any connection; a missing project is LookupError(unknown_project). Whatever
+    the row check raises, the backend is closed first."""
+    if not isinstance(project, str) or not PROJECT_NAME.fullmatch(project) or project == "company":
+        raise ProjectError("bad_project", "%r is not a project name (company is the company log)" % (project,))
+    be = pg.PostgresProjectBackend(conninfo, tenant, project, create=create)
+    try:
+        if not be._one("SELECT 1 FROM projects WHERE tenant_id = %s AND name = %s", (tenant, project)):
+            raise LookupError("unknown_project: no project %s for tenant %s (relay `project add` makes it)"
+                              % (project, tenant))
+    except BaseException:
+        be.close()
+        raise
+    return _ServerProject(be, project)
+
+
 ROOT_KEYS = frozenset({"grantee", "actions", "scope", "sources", "verified_on", "context_refs", "note"})
 
 
@@ -414,13 +432,18 @@ def _int(query: dict, name: str, default=None, *, lo: int | None = 0):
 
 
 def _open(conninfo: str, tenant: str, project: str) -> _ServerProject:
-    if not PROJECT_NAME.fullmatch(project or "") or project == "company":
+    """The serving path's opener: the hook, never creating (projects are made by the owner, D3), with the replies
+    it always gave (OSP c3)."""
+    try:
+        return open_server_project(conninfo, tenant, project, create=False)
+    except ProjectError as e:
+        if e.code != "bad_project":
+            raise
         raise _err("not_found", "no project %s" % project)
-    be = pg.PostgresProjectBackend(conninfo, tenant, project)
-    if not be._one("SELECT 1 FROM projects WHERE tenant_id = %s AND name = %s", (tenant, project)):
-        be.close()
-        raise _err("unknown_project", "no project %s" % project)  # projects are made by the owner (D3)
-    return _ServerProject(be, project)
+    except LookupError as e:
+        if not str(e).startswith("unknown_project: "):
+            raise
+        raise _err("unknown_project", "no project %s" % project)
 
 
 def _readable(ps: _ServerProject, employee: str) -> None:
