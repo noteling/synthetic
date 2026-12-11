@@ -610,7 +610,9 @@ synthetics --home H roster company pull --from /secure/dir/company.bundle
 - The export is the push bundle's format (redactions applied, source bytes exact, grants with their original `by`).
   The server is not written.
 - A pull refuses while any home on the root has `company.json` (`company_mode_on`, naming each), into a log that has
-  entries (`not_empty`: rename it aside first), another project's bundle, and a fold that does not match; it writes
-  nothing then. It loads into an empty local file in one transaction with one `pull` audit row and rebuilds
-  `log.jsonl` and `view.md` (and the company people files). A `pushed-*` file beside it stays and no longer blocks
-  the folder.
+  entries (`not_empty`: rename it aside first), another project's bundle, and a fold that does not match. The first
+  three are checked before the local file is opened and write nothing. A fold that does not match, or another writer
+  filling the log first (`not_empty` again, inside the load's transaction), commits nothing but may leave an empty
+  `memory.sqlite3` behind; a retry works. It loads into an empty local file in one transaction with one `pull`
+  audit row and rebuilds `log.jsonl` and `view.md` (and the company people files). A `pushed-*` file beside it
+  stays and no longer blocks the folder.

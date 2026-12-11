@@ -7,11 +7,20 @@ Layout. The tables live in the schema `projects` of the relay's own database (ne
 the relay's schema `relay`, with the relay's two roles:
 - relay_owner owns the schema and the tables, runs `migrate`, and does the operator actions (D3): grant, revoke,
   redaction (the only in-place rewrites).
-- relay_app, the login relay copies hold: SELECT and INSERT on the log tables (entries, source_bytes, keys, audit),
-  SELECT/INSERT/UPDATE on the lock row (projects), meta and runs_live, SELECT on grants. It has no DELETE anywhere and
-  no UPDATE on entries, source bytes or keys: a stolen app login can add to a log but not rewrite or erase it.
-  Migration 2 (storage P4c): it may not insert an entry authored ``operator:*`` either, so owner entries (company
-  roots, vouches, owner sources) come only from relay_owner, the relay CLI's login.
+- relay_app, the login relay copies hold, has exactly what the token routes write. After migration 3, table by table:
+  - projects: SELECT, and UPDATE of the columns head_seq (an append) and state (the fold) only; UPDATE on a column
+    is also what lets it take the row lock (SELECT ... FOR UPDATE). No INSERT: only the owner makes a project (the
+    relay CLI opens with create=True); no UPDATE of redact_gen (redaction is the owner's), created_at or name.
+  - entries: SELECT, INSERT, except an entry authored ``operator:*`` (migration 2, storage P4c): owner entries
+    (company roots, vouches, owner sources) come only from relay_owner, the relay CLI's login.
+  - source_bytes, keys: SELECT, INSERT.
+  - audit: SELECT, and INSERT of a row whose action is ``append`` only (each append writes its own row in the same
+    transaction); grant, revoke, grants_on, import and warrant rows come from the owner.
+  - meta: SELECT only (the grants flag); every meta write is an owner action (#255).
+  - grants: SELECT.
+  - runs_live: SELECT, INSERT, UPDATE (the /v1/runs lease routes).
+  No DELETE anywhere and no UPDATE on entries, source bytes, keys or audit: a stolen app login can add to a log but
+  not rewrite or erase it, turn grant checks off, or make a project.
 Every table carries tenant_id and has Row Level Security on the transaction's `relay.tenant` setting (as the relay
 does), FORCEd so that it binds relay_owner, the tables' owner, during operator actions too; every query also
 filters on tenant_id and project.
@@ -20,7 +29,8 @@ Writes. ``begin()`` opens a transaction and locks the project's row in `projects
 to one project serialise, appends to other projects do not. The materialised fold is one column of that row
 (``projects.state``), so replacing it is an UPDATE. ``head_seq`` is kept on the row too.
 
-Opening refuses a database whose migrations are behind, newer or changed; only the owner runs ``migrate``.
+Opening refuses a database whose migrations are behind, newer or changed; only the owner runs ``migrate`` (the error
+says so: "run `migrate` with the owner login").
 """
 
 from __future__ import annotations
@@ -102,6 +112,14 @@ MIGRATIONS = (
         "CREATE POLICY app_not_owner ON entries AS RESTRICTIVE FOR INSERT TO relay_app "
         "WITH CHECK (author NOT LIKE 'operator:%')",
     )),
+    (3, "#255 (P5c): relay_app may not make a project, write meta, bump redact_gen or write a non-append audit row", (
+        # Revoking UPDATE on the table also revokes its column grants, so the column grant comes after.
+        "REVOKE INSERT, UPDATE ON projects FROM relay_app",
+        "GRANT UPDATE (head_seq, state) ON projects TO relay_app",
+        "REVOKE INSERT, UPDATE ON meta FROM relay_app",
+        "CREATE POLICY app_audit_append ON audit AS RESTRICTIVE FOR INSERT TO relay_app "
+        "WITH CHECK (action = 'append')",
+    )),
 )
 
 
@@ -140,8 +158,8 @@ class PostgresProjectBackend(ProjectBackend):
             self._check(applied)
             missing = [v for v, _n, _s in MIGRATIONS if v not in applied]
             if missing and not migrating:
-                raise SchemaError("database is at project schema version %d, this engine needs %d; the owner runs "
-                                  "migrate" % (max(applied) if applied else 0, MIGRATIONS[-1][0]))
+                raise SchemaError("database is at project schema version %d, this engine needs %d; run `migrate` "
+                                  "with the owner login" % (max(applied) if applied else 0, MIGRATIONS[-1][0]))
             if create and not missing:
                 self._q("INSERT INTO projects (tenant_id, name, created_at) VALUES (%s, %s, %s) "
                         "ON CONFLICT DO NOTHING", (tenant, project, _now()))
@@ -448,7 +466,7 @@ class PostgresRunRegister:
             applied = self._applied()
             self._check(applied)
             if [v for v, _n, _s in MIGRATIONS if v not in applied]:
-                raise SchemaError("project schema is not migrated; the owner runs migrate")
+                raise SchemaError("project schema is not migrated; run `migrate` with the owner login")
         except BaseException:
             self.close()
             raise

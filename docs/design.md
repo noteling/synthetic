@@ -145,7 +145,12 @@ fairness guarantee yet.
   Storage P2: `PostgresProjectBackend` (`projectstore/postgres.py`, psycopg imported only there) keeps a tenant's
   projects in the schema `projects` of the relay's database, with the relay's roles. `relay_owner` migrates and
   does the operator actions (grant, revoke, redaction). `relay_app` may add entries, sources, keys and audit
-  rows but has no DELETE anywhere and no UPDATE on the log, so its login cannot rewrite history. Every table
+  rows but has no DELETE anywhere and no UPDATE on the log, so its login cannot rewrite history. After migration 3
+  (#255, storage P5c) its rights, table by table: `projects` SELECT and UPDATE of `head_seq` and `state` only (the
+  row lock needs a column UPDATE; no INSERT, so only the owner makes a project; no `redact_gen`); `entries` SELECT,
+  INSERT except an `operator:*` author (migration 2); `source_bytes`, `keys` SELECT, INSERT; `audit` SELECT, INSERT
+  of an `append` row only; `meta` SELECT only (every meta write, like the grants flag, is the owner's); `grants`
+  SELECT; `runs_live` SELECT, INSERT, UPDATE (leases). Every table
   has Row Level Security on `relay.tenant`, FORCEd so it binds the owner's operator actions too. A write locks
   the project's row (`SELECT ... FOR UPDATE`), which also holds `head_seq`, `redact_gen` and the materialised
   fold. The run fence reads `runs_live` (lease writing is P3); an unknown, ended or expired run refuses the
