@@ -65,6 +65,23 @@ def company_path(root: str | os.PathLike) -> Path:
     return Path(root) / COMPANY / "memory.sqlite3"
 
 
+def refuse_if_pushed(path: str | os.PathLike) -> None:
+    """Storage P4e (g2): once `roster company push --confirm` has renamed a root's company log aside, that log is on
+    the company server. A home on the root without company.json must not read an empty roster or start a second
+    log beside the pushed file (a split log): refuse with ``company_pushed``. A log that is back in place (the
+    rollback) opens as before."""
+    path = Path(path)
+    if path.exists():
+        return
+    pushed = sorted(path.parent.glob(path.name + ".pushed-*")) if path.parent.is_dir() else []
+    if pushed:
+        raise ProjectError(
+            "company_pushed", "this root's company log was pushed to the company server (%s) and this home has no "
+            "company.json: add company.json to this home, as on the root's other homes, or roll back (rename the "
+            "pushed file back to %s and remove company.json from every home; docs/authority.md, storage P4d)"
+            % (pushed[-1], path.name))
+
+
 def root_of_home(home: str | os.PathLike) -> Path:
     """The roster root for an employee home (homes live side by side under it, like projects/)."""
     return Path(home).parent
@@ -239,6 +256,8 @@ class CompanyStore(ProjectStore):
     company_mode = False
 
     def __init__(self, path: str | os.PathLike, project: str = COMPANY, backend=None):
+        if backend is None:  # P4e (g2): every local opener (hire, retire, at_root, import) checks for a pushed log
+            refuse_if_pushed(path)
         super().__init__(path, COMPANY, backend=backend)
 
     @classmethod
@@ -655,6 +674,7 @@ def company_state_for_home(home: str | os.PathLike) -> dict:
         from . import projectmirror
         return projectmirror.company_state(home)
     path = company_path(root_of_home(home))
+    refuse_if_pushed(path)
     if not path.exists():
         return company_fold([])
     with CompanyStore(path) as cs:
@@ -673,7 +693,7 @@ def open_company(home: str | os.PathLike):
         return remoteproject.RemoteCompany(config, me=me)
     path = company_path(root_of_home(home))
     path.parent.mkdir(parents=True, exist_ok=True)
-    return CompanyStore(path)
+    return CompanyStore(path)  # refuses a pushed log (P4e g2) before it opens
 
 
 # --- Rendering (step 3) -----------------------------------------------------------------------------------
