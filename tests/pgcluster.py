@@ -2,9 +2,14 @@
 
 SYNTHETICS_TEST_PG_BIN names a directory with initdb, pg_ctl and postgres (for example Postgres.app's
 /Applications/Postgres.app/Contents/Versions/18/bin). The first test that needs it starts one cluster for the whole
-test process: initdb in a new 0700 directory under /tmp, owned by the user running the tests, listening on a unix
-socket in that directory only (listen_addresses=''), trust auth on that socket. It is stopped and removed when the
-process exits. It never connects to any other Postgres on the machine.
+test process: initdb in a new 0700 directory /tmp/<prefix>XXXX, owned by the user running the tests, listening on a
+unix socket in that directory only (listen_addresses=''), trust auth on that socket. It is stopped and removed when
+the process exits. It never connects to any other Postgres on the machine.
+
+The prefix is SYNTHETICS_TEST_PG_PREFIX (1-6 lowercase letters; default "spg"), so a gate's clusters can be told from
+another person's. Before initdb the directory gets owner.json (this process's pid and start time): a test process
+that is killed never runs its exit hook, and `python -m tests.pgreap` uses the file to stop and remove such a
+cluster once its owner is gone, never by its name alone.
 
 Without SYNTHETICS_TEST_PG_BIN, or without psycopg, the Postgres tests skip, and say so once on stderr.
 """
@@ -19,8 +24,10 @@ import tempfile
 import unittest
 
 from synthetics.projectstore import postgres as pg
+from tests import pgreap
 
 ADMIN = "projects_admin"
+TMP = "/tmp"  # short: a unix socket path is limited to ~100 bytes
 _cluster = None
 _warned = []
 _numbers = itertools.count(1)
@@ -48,8 +55,9 @@ def require():
 class Cluster:
     def __init__(self, bindir):
         self.bindir = bindir
-        self.root = tempfile.mkdtemp(prefix="spg", dir="/tmp")  # short: a unix socket path is limited to ~100 bytes
+        self.root = tempfile.mkdtemp(prefix=pgreap.prefix(), dir=TMP)
         os.chmod(self.root, 0o700)
+        pgreap.write_owner(self.root)  # before initdb: a cluster whose process dies can be reaped (tests/pgreap.py)
         self.data = os.path.join(self.root, "data")
         self.log = os.path.join(self.root, "server.log")
         self.started = False

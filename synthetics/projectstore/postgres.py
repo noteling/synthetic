@@ -29,7 +29,8 @@ Writes. ``begin()`` opens a transaction and locks the project's row in `projects
 to one project serialise, appends to other projects do not. The materialised fold is one column of that row
 (``projects.state``), so replacing it is an UPDATE. ``head_seq`` is kept on the row too.
 
-Opening refuses a database whose migrations are behind, newer or changed; only the owner runs ``migrate``.
+Opening refuses a database whose migrations are behind, newer or changed; only the owner runs ``migrate`` (the error
+says so: "run `migrate` with the owner login").
 """
 
 from __future__ import annotations
@@ -157,8 +158,8 @@ class PostgresProjectBackend(ProjectBackend):
             self._check(applied)
             missing = [v for v, _n, _s in MIGRATIONS if v not in applied]
             if missing and not migrating:
-                raise SchemaError("database is at project schema version %d, this engine needs %d; the owner runs "
-                                  "migrate" % (max(applied) if applied else 0, MIGRATIONS[-1][0]))
+                raise SchemaError("database is at project schema version %d, this engine needs %d; run `migrate` "
+                                  "with the owner login" % (max(applied) if applied else 0, MIGRATIONS[-1][0]))
             if create and not missing:
                 self._q("INSERT INTO projects (tenant_id, name, created_at) VALUES (%s, %s, %s) "
                         "ON CONFLICT DO NOTHING", (tenant, project, _now()))
@@ -465,7 +466,7 @@ class PostgresRunRegister:
             applied = self._applied()
             self._check(applied)
             if [v for v, _n, _s in MIGRATIONS if v not in applied]:
-                raise SchemaError("project schema is not migrated; the owner runs migrate")
+                raise SchemaError("project schema is not migrated; run `migrate` with the owner login")
         except BaseException:
             self.close()
             raise
