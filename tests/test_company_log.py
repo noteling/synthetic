@@ -1,6 +1,6 @@
 """Storage P4b1: the company log on the company server (rulings b1-b3, b7 of event-77b35c56).
 
-Without Postgres: a host with company log entries is never put in company mode (b7, until `projects push` exists);
+Without Postgres: a host with company log entries is never put in company mode (b7, until `roster company push` moves it, P4d);
 company mode reads the company roster from the host mirror and never from the local file, with a stale marker that
 authority.require shows in its audit rows and refusal text (b2); the RemoteCompany client refuses operator appends,
 warrants and unfenced writes before any call; owner writes from a company-mode host are refused (they are the relay
@@ -74,7 +74,7 @@ def company_script(entries, extra=None):
 
 # ---- without Postgres -------------------------------------------------------------------------------------------
 class Unmigrated(tcp.Home):
-    """b7: until P4d (`projects push`), a host whose company log has entries is never put in company mode."""
+    """b7: until P4d (`roster company push`), a host whose company log has entries is never put in company mode."""
 
     def test_local_entries_refuse_company_mode_everywhere(self):
         with roster.CompanyStore(roster.company_path(self.home.parent)) as cs:
@@ -83,7 +83,7 @@ class Unmigrated(tcp.Home):
         with self.assertRaises(remoteproject.CompanyConfigError) as cm:
             remoteproject.load_config(self.home)
         self.assertEqual(cm.exception.code, "company_unmigrated")
-        self.assertIn("projects push", str(cm.exception))
+        self.assertIn("roster company push --out", str(cm.exception))
         self.assertIn("1 entr", str(cm.exception))
         with mock.patch.object(remoteproject, "urllib_transport", tcp.Scripted()) as t, Store(self.home) as store:
             with self.assertRaises(ProjectError) as cm:

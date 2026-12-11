@@ -45,6 +45,14 @@ def _company(store):
 def company_command(store, args):
     from . import authority
     cmd = args.company_command
+    if cmd == "push":  # storage P4d: the owner's steps 1 and 3 (companypush.py); step 2 is the relay CLI's
+        from . import companypush
+        authority.owner_only("company push")
+        if bool(args.out) == bool(args.confirm):
+            raise ValueError("give exactly one of --out FILE (step 1) or --confirm FILE (step 3)")
+        if args.out:
+            return companypush.export_bundle(roster.root_of_home(store.home), args.out)
+        return companypush.confirm(store.home, args.confirm)
     if cmd in ("import", "redact"):
         authority.owner_only("company " + cmd)
     a = authority.actor() if cmd not in ("grants", "state", "export") else None
@@ -258,6 +266,13 @@ def add_parser(sub):
     ex.add_argument("--rebuild", action="store_true")
     im = cs.add_parser("import", help="operator only: load a log.jsonl into an empty company store")
     im.add_argument("jsonl")
+    pu = cs.add_parser("push", help="owner only (storage P4d): carry this host's company log to the company "
+                                    "server. --out FILE writes the bundle; the owner then runs `relay company import "
+                                    "TENANT FILE --by NAME`; --confirm FILE checks the server and renames the local "
+                                    "log aside")
+    pu.add_argument("--out", metavar="FILE", help="step 1: write the bundle (0600, new file, outside any git tree)")
+    pu.add_argument("--confirm", metavar="FILE", help="step 3, in company mode: check heads and fold, rename the local "
+                                                      "log to memory.sqlite3.pushed-<head>-<utc>")
     rs.add_parser("render", help="regenerate this home's roster Markdown and the company people files")
     sh = rs.add_parser("show", help="operator only: print this home's self file and private views")
     sh.add_argument("person", nargs="?")

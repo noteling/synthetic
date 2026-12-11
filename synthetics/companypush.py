@@ -1,0 +1,248 @@
+"""Storage P4d: carry a host's own company log to the company server (plan r0, rulings d1-d6 of Codex 12-11).
+
+Until this lands, ``remoteproject._check_migrated`` refuses company mode on a host whose ``<root>/company/
+memory.sqlite3`` holds entries (ruling b7). The move is three owner steps; no engine command ever holds a database
+login (D3, ruling d5):
+
+1. ``synthetics roster company push --out FILE`` (host, owner at the terminal). Re-verifies on this host the sources
+   of every root delegation that has no ``verified_on`` (roots written before P4b1), then writes a bundle: one
+   header line and the log's entries (the export lines), grants and idempotency keys. Nothing local changes.
+2. ``relay company import TENANT FILE --by NAME`` (the owner's relay login). ``import_bundle`` in projectservice
+   loads the bundle into the tenant's empty company log in one transaction and writes one ``import`` audit row.
+3. ``synthetics roster company push --confirm FILE`` (host, owner, company.json in place). Drains the company
+   mirror, checks server head == bundle head == local head and mirror fold == bundle fold, then renames the local
+   file to ``memory.sqlite3.pushed-<head>-<utc>`` (kept, never deleted). Company mode then loads.
+
+Rollback (docs/authority.md): rename the pushed file back to memory.sqlite3 and remove company.json.
+
+The bundle holds company people and policy data: it is written 0600, never over an existing file and never inside a
+git work tree. Bundle header fields (all checked by ``read_bundle``):
+  format, host, root, exported_at, head, counts {entries, grants, keys}, fold_sha256, fold_code, body_sha256,
+  unverified_roots [{seq, id, verified_on}] (d1: roots with no verified_on, re-verified here at export),
+  preset_roots [{seq, id}] (owner_setup roots: carried as history, inert in company mode, never re-verified),
+  local_audit {count, last_seq} (d4: the audit rows that stay behind in the renamed file).
+Body lines are canonical JSON: {"t": "entry", ...export line} in seq order, {"t": "grant", employee, mode, by, at}
+(d3: the original ``by`` travels), {"t": "key", key, payload, ids}.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import socket
+from datetime import datetime, timezone
+from pathlib import Path
+
+from .projects import ProjectError, _canon
+
+FORMAT = "synthetics-company-bundle/1"
+SAFE_TO_DELETE = ("The bundle %s holds company people and policy data and is no longer needed: it is safe to "
+                  "delete (rm %s).")
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def fold_sha256(entries: list[dict]) -> str:
+    """sha256 of the canonical company fold of ``entries`` (the value a server and a mirror must both reach)."""
+    from .roster import company_fold
+    return hashlib.sha256(_canon(company_fold(entries)).encode("utf-8")).hexdigest()
+
+
+def _is_preset(body: dict) -> bool:
+    from .authority import OWNER_SETUP
+    return any(isinstance(s, dict) and s.get("kind") == OWNER_SETUP for s in body.get("sources") or [])
+
+
+def _in_git_tree(path: Path) -> Path | None:
+    for d in [path.parent, *path.parent.parents]:
+        if (d / ".git").exists():
+            return d
+    return None
+
+
+def _reverify(root_entry: dict, host: str) -> str:
+    """d1: re-verify a pre-P4b1 root's sources against the homes on this host that hold the events. Returns the
+    verified_on text the server's import row records (the pushing host's assertion). AuthorityError if any fails."""
+    from . import authority
+    from .store import Store
+    homes = []
+    for s in root_entry["body"].get("sources") or []:
+        home = s.get("home") if isinstance(s, dict) else None
+        if not isinstance(home, str) or not (Path(home) / "state.sqlite3").is_file():
+            raise authority.AuthorityError(
+                "unknown_source", "root %s (seq %d) cites %s in home %r, which is not a home on this host"
+                % (root_entry["id"], root_entry["seq"], (s or {}).get("event"), home))
+        with Store(Path(home)) as store:
+            got = authority.verify_sources(store, [{"event": s.get("event"), "excerpt": s.get("excerpt")}])
+        if got[0]["auth"] != s.get("auth"):
+            raise authority.AuthorityError(
+                "source_changed", "root %s (seq %d): event %s's auth here differs from the one the root recorded"
+                % (root_entry["id"], root_entry["seq"], s.get("event")))
+        if str(Path(home).resolve()) not in homes:
+            homes.append(str(Path(home).resolve()))
+    return "%s:%s" % (host, ",".join(homes))
+
+
+def export_bundle(root, out, *, host: str | None = None) -> dict:
+    """Step 1. Writes the bundle for ``<root>/company/memory.sqlite3`` to ``out`` (0600, new file, outside any git
+    work tree). Returns {bundle, bundle_sha256, head, counts, unverified_roots, preset_roots}."""
+    from . import roster
+    host = host or socket.gethostname()
+    out = Path(out).expanduser()
+    if not out.is_absolute():
+        out = Path.cwd() / out
+    git = _in_git_tree(out)
+    if git is not None:
+        raise ProjectError("bundle_in_git", "the bundle holds company people and policy data; write it outside the "
+                           "git work tree %s" % git)
+    if out.exists() or out.is_symlink():
+        raise ProjectError("bundle_exists", "%s exists; the bundle is never written over a file" % out)
+    path = roster.company_path(root)
+    if not path.is_file():
+        raise ProjectError("nothing_to_push", "this host has no company log (%s)" % path)
+    with roster.CompanyStore(path) as cs:
+        entries = cs.entries()
+        if not entries:
+            raise ProjectError("nothing_to_push", "this host's company log %s has no entries" % path)
+        lines = []
+        for e in entries:
+            line = dict(e)
+            if e["kind"] == "source":
+                line["bytes"] = cs.source_bytes(e["id"]).decode("utf-8")
+            lines.append(dict(line, t="entry"))
+        grants = [{"t": "grant", "employee": g[0], "mode": g[1], "by": g[2], "at": g[3]} for g in cs.backend.grants()]
+        keys = [{"t": "key", "key": k, "payload": p, "ids": i}
+                for k, p, i in cs.db.execute("SELECT key, payload, ids FROM keys ORDER BY key")]
+        n_audit, last_audit = cs.db.execute("SELECT count(*), max(seq) FROM audit").fetchone()
+    unverified, presets = [], []
+    for e in entries:
+        if e["kind"] != "delegation" or e["body"].get("parent") is not None:
+            continue
+        if _is_preset(e["body"]):
+            presets.append({"seq": e["seq"], "id": e["id"]})
+        elif not e["body"].get("verified_on"):
+            unverified.append({"seq": e["seq"], "id": e["id"], "verified_on": _reverify(e, host)})
+    body = "".join(_canon(x) + "\n" for x in lines + grants + keys)
+    from .roster import FOLD_CODE
+    header = {"t": "header", "format": FORMAT, "host": host, "root": str(Path(root).resolve()),
+              "exported_at": _now(), "head": entries[-1]["seq"],
+              "counts": {"entries": len(lines), "grants": len(grants), "keys": len(keys)},
+              "fold_sha256": fold_sha256(entries), "fold_code": FOLD_CODE,
+              "body_sha256": hashlib.sha256(body.encode("utf-8")).hexdigest(),
+              "unverified_roots": unverified, "preset_roots": presets,
+              "local_audit": {"count": n_audit, "last_seq": last_audit}}
+    data = (_canon(header) + "\n" + body).encode("utf-8")
+    fd = os.open(str(out), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+    except BaseException:
+        try:
+            out.unlink()
+        except OSError:
+            pass
+        raise
+    os.chmod(out, 0o600)
+    return {"bundle": str(out), "bundle_sha256": hashlib.sha256(data).hexdigest(), "head": header["head"],
+            "counts": header["counts"], "fold_sha256": header["fold_sha256"], "unverified_roots": unverified,
+            "preset_roots": presets, "local_audit": header["local_audit"],
+            "next": "relay company import TENANT %s --by NAME (the owner's relay login), then "
+                    "synthetics roster company push --confirm %s" % (out, out)}
+
+
+def read_bundle(path) -> dict:
+    """Parse and check a bundle: header format, body sha, counts, seqs 1..head in order, fold sha. Returns
+    {header, entries, grants, keys, sha256}. ProjectError(bad_bundle) on any mismatch."""
+    data = Path(path).read_bytes()
+    first, sep, body = data.partition(b"\n")
+    try:
+        header = json.loads(first)
+    except ValueError:
+        raise ProjectError("bad_bundle", "the first line is not a JSON header")
+    if not isinstance(header, dict) or header.get("t") != "header" or header.get("format") != FORMAT:
+        raise ProjectError("bad_bundle", "not a %s file" % FORMAT)
+    if hashlib.sha256(body).hexdigest() != header.get("body_sha256"):
+        raise ProjectError("bad_bundle", "the body does not match the header's body_sha256")
+    entries, grants, keys = [], [], []
+    for raw in body.decode("utf-8").splitlines():
+        if not raw.strip():
+            continue
+        x = json.loads(raw)
+        t = x.pop("t", None)
+        {"entry": entries, "grant": grants, "key": keys}.get(t, []).append(x)
+        if t not in ("entry", "grant", "key"):
+            raise ProjectError("bad_bundle", "unknown line type %r" % t)
+    counts = {"entries": len(entries), "grants": len(grants), "keys": len(keys)}
+    if counts != header.get("counts"):
+        raise ProjectError("bad_bundle", "counts %s differ from the header's %s" % (counts, header.get("counts")))
+    if [e["seq"] for e in entries] != list(range(1, len(entries) + 1)) or header.get("head") != len(entries):
+        raise ProjectError("bad_bundle", "entries are not seq 1..head in order")
+    if fold_sha256(entries) != header.get("fold_sha256"):
+        raise ProjectError("bad_bundle", "the entries' fold differs from the header's fold_sha256")
+    return {"header": header, "entries": entries, "grants": grants, "keys": keys,
+            "sha256": hashlib.sha256(data).hexdigest()}
+
+
+def confirm(home, bundle, *, transport=None, now: datetime | None = None) -> dict:
+    """Step 3. In company mode, after the owner's import: drain the company mirror, check the three heads and the
+    fold, then rename the local company log aside (kept). Returns {renamed_to, head, bundle, note}."""
+    from . import projectmirror, remoteproject, roster
+    b = read_bundle(bundle)
+    head = b["header"]["head"]
+    config = remoteproject.load_config(home, check_migrated=False)
+    if config is None:
+        raise ProjectError("not_company_mode", "--confirm runs after company.json is in place (step 3)")
+    local = roster.company_path(roster.root_of_home(home))
+    if not local.is_file():
+        raise ProjectError("nothing_to_push", "this host has no company log (%s)" % local)
+    with roster.CompanyStore(local) as cs:
+        local_head, local_sha = cs.head_seq(), fold_sha256(cs.entries())
+    if local_head != head or local_sha != b["header"]["fold_sha256"]:
+        raise ProjectError("local_moved", "the local company log moved since the bundle was written (local head %d, "
+                           "bundle head %d): re-export, then `relay company import ... --resume`" % (local_head, head))
+    listing = remoteproject.project_list(config, transport)
+    server_head = int(((listing.get("heads") or {}).get("company") or {}).get("head_seq") or 0)
+    if server_head != head:
+        raise ProjectError("server_head_mismatch", "the company server's head is %d, the bundle's %d: run the "
+                           "owner's `relay company import` first (or with --resume)" % (server_head, head))
+    from . import authority
+    me = authority.home_identity(home) or Path(home).name
+    now = now or datetime.now(timezone.utc)
+    projectmirror._sync_company(config, me, home, listing["heads"]["company"], transport, now)
+    mpath = projectmirror.company_dir(home) / projectmirror.MIRROR_FILE
+    with projectmirror.CompanyMirrorStore(mpath) as ms:
+        mirror_head, mirror_sha = ms.head_seq(), fold_sha256(ms.entries())
+    if mirror_head != head or mirror_sha != b["header"]["fold_sha256"]:
+        raise ProjectError("fold_mismatch", "the mirror of the server's company log (head %d, fold %s) differs from "
+                           "the bundle (head %d, fold %s); nothing was renamed"
+                           % (mirror_head, mirror_sha[:12], head, b["header"]["fold_sha256"][:12]))
+    import sqlite3
+    conn = sqlite3.connect(str(local))
+    try:
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    finally:
+        conn.close()
+    for extra in ("-wal", "-journal"):  # -shm is only the WAL index (Apple's SQLite keeps it): never data
+        side = local.with_name(local.name + extra)
+        if side.exists() and side.stat().st_size:
+            raise ProjectError("local_busy", "%s is not empty: stop every worker on this host and retry" % side)
+    target = local.with_name("%s.pushed-%d-%s" % (local.name, head, now.strftime("%Y%m%dT%H%M%SZ")))
+    if target.exists():
+        raise ProjectError("bundle_exists", "%s exists" % target)
+    os.rename(local, target)
+    for extra in ("-wal", "-shm", "-journal"):
+        side = local.with_name(local.name + extra)
+        try:
+            side.unlink()
+        except FileNotFoundError:
+            pass
+    remoteproject.load_config(home)  # company mode now loads (b7 passes): raises if it still would not
+    bpath = str(Path(bundle).resolve())
+    return {"renamed_to": str(target), "head": head, "fold_sha256": b["header"]["fold_sha256"], "bundle": bpath,
+            "note": SAFE_TO_DELETE % (bpath, bpath),
+            "rollback": "mv %s %s and remove company.json (docs/authority.md, storage P4d)" % (target, local)}

@@ -443,6 +443,7 @@ writes `authority.retire` in the retired home, both before the effect.
 |---|---|
 | `project import`, `roster company import` | recovery-only: rebuilds an empty store from an export |
 | `roster company redact` | the company log has no source bytes; retract instead |
+| `roster company push` (storage P4d) | it moves this host's company log to the company server and renames the local file |
 | `project mirror-drain` (storage P4a, company mode) | it drops other employees' mirror reader markers on this host (retired, or no home left), so their mirror files can go |
 | `access grant`, `access revoke` | not yet implemented under delegation (owned: Vesper backlog, scoped read-only `access.grant`) |
 | `work … --override` | evidence integrity: it closes work without citable evidence |
@@ -529,4 +530,31 @@ In company mode (a home with `company.json`) the company log is on the company s
   The server has no token route for grant, revoke or redact. Single-box mode is unchanged: there, a delegation still
   lets a session grant and redact.
 - A host whose own `company/memory.sqlite3` still holds entries is refused company mode (`company_unmigrated`)
-  until `projects push` (storage P4d) can move them.
+  until the owner carries it to the server with `roster company push` (storage P4d, below).
+
+## Moving a host's company log to the company server (storage P4d)
+
+Three owner steps; the engine never holds a database login. Run them with every worker on the host stopped:
+
+```
+synthetics --home H roster company push --out /secure/dir/company.bundle      # 1. host: verify, write the bundle
+python -m relay --pg-conninfo-file owner.conninfo company import TENANT /secure/dir/company.bundle --by NAME   # 2.
+synthetics --home H roster company push --confirm /secure/dir/company.bundle  # 3. host, company.json in place
+```
+
+- Step 1 re-verifies on this host the sources of every root written before P4b1 (no `verified_on`): each event must
+  still be an authenticated human message in the home that holds it, with the exact excerpt. Any failure refuses
+  the push. The bundle (0600, a new file, refused inside a git work tree) holds the log's entries as written, the
+  grants with their original `by`, the idempotency keys, and a header: head, counts, fold sha256, the roots whose
+  `verified_on` is this host's assertion, owner_setup preset roots (carried as history; inert in company mode), and
+  the count and last seq of the local audit rows (they stay behind in the renamed file).
+- Step 2 loads it into the tenant's empty company log in one transaction (`--resume` continues an equal prefix)
+  and writes one `import` audit row with the bundle sha256 and the roots' "verified_on asserted by host X at
+  import". History goes in as written: a session-written `worker.defaults` is still bounded at use by each host's
+  installed workers.
+- Step 3 drains the mirror and checks server head = bundle head = local head and mirror fold = bundle fold; a local
+  write since step 1 refuses (`local_moved`: export again, import with `--resume`). It renames
+  `company/memory.sqlite3` to `memory.sqlite3.pushed-<head>-<utc>` (kept) and prints the bundle path: it is safe to
+  delete then.
+- Rollback: rename the pushed file back to `company/memory.sqlite3` and remove `company.json`; the host is a single
+  box again with its log as it was.
