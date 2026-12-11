@@ -625,6 +625,10 @@ def project_command(store, args):
         if args.out:
             return projectpush.export_bundle(roster.root_of_home(store.home), args.project, args.out)
         return projectpush.confirm(store.home, args.project, args.confirm)
+    if cmd == "pull":  # storage P5b: back to a single box from a bundle (the relay's `project export`)
+        from . import projectpush
+        authority.owner_only("project pull")
+        return projectpush.pull(store.home, args.project, args.from_file)
     if not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", args.project or ""):
         raise ValueError("Project names are lower-case letters, digits, dash or underscore.")
     exists = capture.project_exists(store, args.project)
@@ -1114,6 +1118,11 @@ def parser():
                                                          "local log to memory.sqlite3.pushed-<head>-<utc>")
     ppush.add_argument("--all", action="store_true", help="step 1 for every project with entries: --out names a new "
                                                           "directory, one P.bundle per project")
+    ppull = ps.add_parser("pull", help="owner only (storage P5b): load project P from a bundle (the relay's `project "
+                                       "export TENANT P --out FILE`) into an empty local log; every home on the root "
+                                       "must be out of company mode")
+    ppull.add_argument("project")
+    ppull.add_argument("--from", dest="from_file", metavar="FILE", required=True)
     pimport = ps.add_parser("import", help="operator only: load a log.jsonl into an empty project store")
     pimport.add_argument("project")
     pimport.add_argument("jsonl")

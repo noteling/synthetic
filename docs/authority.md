@@ -445,6 +445,7 @@ writes `authority.retire` in the retired home, both before the effect.
 | `roster company redact` | the company log has no source bytes; retract instead |
 | `roster company push` (storage P4d) | it moves this host's company log to the company server and renames the local file |
 | `project push` (storage P5a) | it moves this host's project log to the company server and renames the local file |
+| `project pull`, `roster company pull` (storage P5b) | they load a log from a bundle into this host |
 | `project mirror-drain` (storage P4a, company mode) | it drops other employees' mirror reader markers on this host (retired, or no home left), so their mirror files can go |
 | `access grant`, `access revoke` | not yet implemented under delegation (owned: Vesper backlog, scoped read-only `access.grant`) |
 | `work … --override` | evidence integrity: it closes work without citable evidence |
@@ -593,3 +594,23 @@ synthetics --home H project push P --confirm /secure/dir/P.bundle    # 3. host, 
   it empty or creating a second log beside the pushed file.
 - Rollback: rename the pushed file back, remove `company.json` from every home, then `synthetics project export P
   --rebuild` (step 3's mirror drain rewrote `log.jsonl` and `view.md` in the project folder).
+
+## Back to a single box after real writes on the server (storage P5b)
+
+Renaming the pushed file back loses what was written on the server since the push. To come back with it, the owner
+exports the server's log and pulls it into the host, with `company.json` already removed from every home on the root:
+
+```
+python -m relay --pg-conninfo-file owner.conninfo project export TENANT P --out /secure/dir/P.bundle
+synthetics --home H project pull P --from /secure/dir/P.bundle
+python -m relay --pg-conninfo-file owner.conninfo company export TENANT --out /secure/dir/company.bundle
+synthetics --home H roster company pull --from /secure/dir/company.bundle
+```
+
+- The export is the push bundle's format (redactions applied, source bytes exact, grants with their original `by`).
+  The server is not written.
+- A pull refuses while any home on the root has `company.json` (`company_mode_on`, naming each), into a log that has
+  entries (`not_empty`: rename it aside first), another project's bundle, and a fold that does not match; it writes
+  nothing then. It loads into an empty local file in one transaction with one `pull` audit row and rebuilds
+  `log.jsonl` and `view.md` (and the company people files). A `pushed-*` file beside it stays and no longer blocks
+  the folder.
