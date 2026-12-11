@@ -235,6 +235,11 @@ def confirm(home, bundle, *, transport=None, now: datetime | None = None) -> dic
         raise ProjectError("homes_not_ready", "every home on this root needs company.json for the same server and "
                            "tenant before the shared company log is renamed; nothing was renamed. Not ready: %s"
                            % "; ".join(waiting))
+    from .projectpush import push_commands, unpushed
+    left = unpushed(roster.root_of_home(home))
+    if left:  # storage P5a (b7 order): the projects go first, the company log last
+        raise ProjectError("projects_unmigrated", "push this host's projects before the company log; nothing was "
+                           "renamed. Not pushed: %s" % "; ".join("%s: %s" % (n, push_commands(n)) for n, _c in left))
     local = roster.company_path(roster.root_of_home(home))
     if not local.is_file():
         raise ProjectError("nothing_to_push", "this host has no company log (%s)" % local)

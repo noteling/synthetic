@@ -444,6 +444,7 @@ writes `authority.retire` in the retired home, both before the effect.
 | `project import`, `roster company import` | recovery-only: rebuilds an empty store from an export |
 | `roster company redact` | the company log has no source bytes; retract instead |
 | `roster company push` (storage P4d) | it moves this host's company log to the company server and renames the local file |
+| `project push` (storage P5a) | it moves this host's project log to the company server and renames the local file |
 | `project mirror-drain` (storage P4a, company mode) | it drops other employees' mirror reader markers on this host (retired, or no home left), so their mirror files can go |
 | `access grant`, `access revoke` | not yet implemented under delegation (owned: Vesper backlog, scoped read-only `access.grant`) |
 | `work … --override` | evidence integrity: it closes work without citable evidence |
@@ -530,7 +531,9 @@ In company mode (a home with `company.json`) the company log is on the company s
   The server has no token route for grant, revoke or redact. Single-box mode is unchanged: there, a delegation still
   lets a session grant and redact.
 - A host whose own `company/memory.sqlite3` still holds entries is refused company mode (`company_unmigrated`)
-  until the owner carries it to the server with `roster company push` (storage P4d, below).
+  until the owner carries it to the server with `roster company push` (storage P4d, below). The same holds for every
+  `projects/<p>/memory.sqlite3` with entries (`projects_unmigrated`, storage P5a): the refusal names each project
+  and its three commands. The projects go first, the company log last.
 
 ## Moving a host's company log to the company server (storage P4d)
 
@@ -562,3 +565,31 @@ synthetics --home H roster company push --confirm /secure/dir/company.bundle  # 
   company log (`company_pushed`) instead of reading an empty roster or creating a second log beside the pushed file.
 - Rollback: rename the pushed file back to `company/memory.sqlite3` and remove `company.json` from every home; the
   host is a single box again with its log as it was.
+
+## Moving a host's project logs to the company server (storage P5a)
+
+The same three owner steps, per project, before the company log (`roster company push --confirm` refuses while a
+project is unpushed). Run them with every worker on the host stopped:
+
+```
+synthetics --home H project push P --out /secure/dir/P.bundle        # 1. host: write the bundle (--all --out DIR: one per project)
+python -m relay --pg-conninfo-file owner.conninfo project import TENANT P /secure/dir/P.bundle --by NAME   # 2.
+synthetics --home H project push P --confirm /secure/dir/P.bundle    # 3. host, company.json in every home
+```
+
+- Step 1 reads the project file read-only (it never opens it as a store, so it writes nothing, WAL mode included)
+  and writes a bundle (0600, a new file, refused inside a git work tree): entries as written, source bytes exactly
+  (base64), grants with their original `by`, whether grants are on, idempotency keys, and a header with head, counts,
+  fold sha256 and the local audit rows that stay behind. Redacted text never travels: every `redact` tombstone is
+  applied to an in-memory copy first, so a file whose rows kept their text (written before redaction emptied them)
+  is still carried redacted (`reapplied_redactions` lists those). A bundle carrying redacted text is refused.
+- Step 2 loads it into the project's empty log on the server in one transaction (`--resume` continues an equal
+  prefix), turns grants on when the project had them on, and writes one `import` audit row. A source that is not
+  UTF-8 text is refused (the server serves source bytes as text).
+- Step 3 checks as for the company log (every home's `company.json`, server head = bundle head = local head, mirror
+  fold = bundle fold) and renames `projects/P/memory.sqlite3` to `memory.sqlite3.pushed-<head>-<utc>` (kept). It
+  lists the projects still unpushed.
+- After the push, a home on the root without `company.json` refuses the project (`project_pushed`) instead of reading
+  it empty or creating a second log beside the pushed file.
+- Rollback: rename the pushed file back, remove `company.json` from every home, then `synthetics project export P
+  --rebuild` (step 3's mirror drain rewrote `log.jsonl` and `view.md` in the project folder).

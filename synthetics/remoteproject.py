@@ -130,7 +130,21 @@ def _check_migrated(home) -> None:
     """Storage P4b1 (ruling b7): in company mode the company log lives on the server, and a home reads only its
     mirror. A host whose <root>/company/memory.sqlite3 holds entries is never put in company mode (its roster would
     silently be empty) until the owner carries the log there with `roster company push` (storage P4d), which
-    renames the file aside. A missing file, or one with no entries (a fresh company setup), is fine."""
+    renames the file aside. A missing file, or one with no entries (a fresh company setup), is fine.
+    Storage P5a (b7 widened): the same holds for every <root>/projects/<p>/memory.sqlite3 (company mode reads project
+    memory from the server only). The projects are named first: the company log goes last."""
+    from .projectpush import push_commands, unpushed
+    from .projects import ProjectError
+    try:
+        left = unpushed(Path(home).parent)
+    except ProjectError as exc:
+        raise CompanyConfigError(str(exc), "projects_unmigrated")
+    if left:
+        raise CompanyConfigError(
+            "this host has project logs that are not on the company server; company mode would read them empty. "
+            "Carry each there (storage P5a, the owner), then the company log: %s. Or remove company.json to stay "
+            "single-box." % "; ".join("%s (%d %s): %s" % (n, c, "entry" if c == 1 else "entries", push_commands(n))
+                                     for n, c in left), "projects_unmigrated")
     path = Path(home).parent / "company" / "memory.sqlite3"
     if not path.is_file():
         return

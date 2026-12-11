@@ -54,9 +54,26 @@ def projects_root(store) -> Path:
 
 
 def project_path(store, project: str) -> Path:
+    """The single-box file of ``project`` (only the single-box branches below call this). Storage P5a (g2): once
+    `project push P --confirm` renamed it aside, P is on the company server; a home without company.json refuses
+    (project_pushed) rather than reading P empty or starting a second log beside the pushed file."""
     if project in RESERVED_PROJECTS:
         raise ValueError("%s is a reserved name, not a project." % project)
-    return projects_root(store) / project / "memory.sqlite3"
+    path = projects_root(store) / project / "memory.sqlite3"
+    _refuse_if_pushed(path, project)
+    return path
+
+
+def _refuse_if_pushed(path: Path, project: str) -> None:
+    if path.exists() or not path.parent.is_dir():
+        return
+    pushed = sorted(path.parent.glob(path.name + ".pushed-*"))
+    if pushed:
+        raise ProjectError(
+            "project_pushed", "project %s was pushed to the company server (%s) and this home has no company.json: "
+            "add company.json to this home, as on the root's other homes, or roll back (rename the pushed file back "
+            "to %s and remove company.json from every home; docs/authority.md, storage P5a)"
+            % (project, pushed[-1], path.name))
 
 
 # ---- storage P1 (P0 r0 3.1): the one opener -----------------------------------------------------------------
@@ -127,6 +144,9 @@ def project_names(store) -> list[str]:
     root = projects_root(store)
     if not root.exists():
         return []
+    for d in sorted(root.iterdir()):  # P5a (g2): a pushed project is never silently missing from the list
+        if d.name not in RESERVED_PROJECTS and d.is_dir():
+            _refuse_if_pushed(d / "memory.sqlite3", d.name)
     return sorted(d.name for d in root.iterdir()
                   if d.name not in RESERVED_PROJECTS and (d / "memory.sqlite3").exists())
 
