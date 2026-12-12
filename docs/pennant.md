@@ -1,0 +1,97 @@
+# Pennant: the Slack adapter
+
+Pennant connects one company's Slack app to many employee homes through the channel contract
+(docs/channel-contract.md). Each employee posts under their own name and icon. Like Postern
+(docs/postern.md) it never imports the Store; it only runs `synthetics --home H channel ...`.
+
+This is Slack slice S1: posting (outbound), the sent log, the off switch and the name guard. Reading
+Slack messages (S2) is not built yet. The note for the company's Slack administrator is
+docs/pennant-it.md, and the app manifest is docs/pennant-manifest.yaml.
+
+## Setup
+
+1. A Slack administrator creates the app from `docs/pennant-manifest.yaml` and installs it. Copy the
+   Bot User OAuth Token (`xoxb-...`) into a file only you can read:
+   `install -m 600 /dev/null ~/.config/synthetics-channels/slack-bot.token`, then paste the token in.
+2. Provision a channel key in every home Pennant serves, and route every address an employee may
+   write to:
+
+   ```sh
+   python3 -m synthetics channel provision pennant --source-prefix slack: \
+       --route david --route eng --home /path/to/homes/ada --home /path/to/homes/bea
+   ```
+
+3. Write `pennant.json`:
+
+   ```json
+   {"v": 1, "channel": "pennant",
+    "key_file": "~/.config/synthetics-channels/pennant.key",
+    "bot_token_file": "~/.config/synthetics-channels/slack-bot.token",
+    "state_dir": "pennant-state",
+    "employees": [
+      {"home": "/path/to/homes/ada", "employee_id": "employee-...", "name": "Ada", "icon_emoji": ":owl:"},
+      {"home": "/path/to/homes/bea", "employee_id": "employee-...", "name": "Bea"}],
+    "humans": {"david": {"slack_user": "U0123ABCD", "real_name": "David Lu"}},
+    "channels": {"eng": "C0123ABCD"}}
+   ```
+
+   - `employees`: each home and the employee it must hold. Pennant checks every home with
+     `channel identity` and refuses to start on a mismatch.
+   - `humans`: a person's Synthetics address, their Slack user ID (the message goes to the app's direct
+     message with them) and their real name (used by the name guard).
+   - `channels`: an address and the Slack channel ID it posts to. Invite the app to that channel.
+   - Optional: `suffix` (default `Synthetics`; may be changed, never emptied), `deny_names`,
+     `icon_url` per employee (the default icon is `icon_emoji` `:robot_face:`), `timeout` (seconds,
+     default 10), `api_base` (https only; plain http only for a local test server).
+
+4. Try one cycle, then install it like Postern:
+
+   ```sh
+   python3 -m synthetics pennant run --config /srv/pennant/pennant.json --once
+   python3 -m synthetics adapter install --label com.synthetics.adapter.pennant -- \
+       /usr/bin/python3 -m synthetics pennant run --config /srv/pennant/pennant.json
+   ```
+
+## What a post does
+
+Pennant claims each pending message before it calls Slack (contract §4), then calls `chat.postMessage`
+with `username` = `<name> (<suffix>)` and the employee's icon.
+
+| Slack answer | Ack | What happens next |
+| --- | --- | --- |
+| ok | `delivered`, receipt `slack:<channel>:<ts>` | a line in `state_dir/sent/<home>.jsonl` |
+| no mapping for the `to` address | `failed`, not retryable, `unmapped_address` | a line in `state_dir/unrouted.jsonl`; nothing is posted |
+| HTTP 429 or `ratelimited` | `failed`, retryable | that Slack channel waits Retry-After seconds; the contract returns the message to pending after 60 s |
+| `invalid_auth`, `token_revoked`, `token_expired`, `not_authed`, `account_inactive` | `failed`, retryable | Pennant turns itself off (below) |
+| timeout, lost answer, HTTP 5xx, `internal_error`, `fatal_error` | `uncertain` | Slack may have posted it: never resent blindly |
+| any other error | `failed`, not retryable, with the error code | |
+
+Posts to one Slack channel are at least one second apart, across all employees, because Slack's limit
+is per app.
+
+## Uncertain messages
+
+At start and on every cycle, Pennant settles an uncertain claim only when its own sent log shows the
+post. Anything else stays for the operator. `pennant status` counts them. Check the Slack channel,
+then run `synthetics --home H channel reconcile --message ID --outcome delivered|failed --key-file K`.
+`failed` returns the message to pending, so choose it only when you know it was not posted.
+
+## Commands
+
+- `pennant run --config C [--once] [--interval S]`: the adapter. It checks the bot token with
+  `auth.test` first.
+- `pennant off --config C [--reason R] [--by WHO]`: write `state_dir/OFF`. While it exists, Pennant
+  claims nothing and messages stay pending. It stops future posts only; it can't unsend. `off` is
+  allowed from anywhere, so stopping is never harder than starting.
+- `pennant on --config C`: remove the switch.
+- `pennant status --config C`: the off reason, and per employee the sent count and the uncertain
+  count, plus the unrouted count. It doesn't take over a running Pennant's claims.
+- `pennant sent --config C --employee E`: one employee's sent log (E is the employee ID, name or home
+  directory name).
+
+`run`, `on`, `status` and `sent` are refused inside an employee session.
+
+## Dependencies
+
+S1 uses only the Python standard library. S2's Socket Mode client will use `slack_sdk` as an optional
+extra, the same way `psycopg` is optional.

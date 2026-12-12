@@ -717,6 +717,8 @@ def parser():
     add_doctor_command(sub)
     from .postern import add_parser as add_postern_parser
     add_postern_parser(sub)
+    from .pennant import add_parser as add_pennant_parser
+    add_pennant_parser(sub)
     from .lantern import add_parser as add_lantern_parser
     add_lantern_parser(sub)
     from .jobs import add_parser as add_jobs_parser
@@ -1272,6 +1274,15 @@ def main(argv=None):
             _refuse_in_session("postern run")
             from . import postern
             return postern.run(args.config, once=args.once, interval=args.interval)
+        if args.command == "pennant":
+            # The Slack adapter (Slack slice S1). run holds the bot token and a channel key; on reopens posting.
+            # off stays open to anyone who can read pennant.json: stopping posts must never be harder than starting.
+            from . import pennant
+            if args.pennant_command in ("run", "on", "status", "sent"):
+                _refuse_in_session("pennant " + args.pennant_command)
+            if args.pennant_command == "run":
+                return pennant.run(args.config, once=args.once, interval=args.interval)
+            return pennant.cli(args)
         if args.command == "job":
             # #180 s3: session-only (jobs._session); it opens the Store with the session's run id itself.
             from . import jobs

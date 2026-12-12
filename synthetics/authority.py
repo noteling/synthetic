@@ -119,7 +119,8 @@ OWNER_ONLY = {
                         "(D2c preset, `synthetics setup --preset super`)",
 }
 CREDENTIAL = ("channel provision", "channel register", "feed --credential-file", "ingest --credential-file",
-              "postern run", "channel contract", "auth backfill", "question-routed")
+              "postern run", "pennant run", "pennant on", "pennant status", "pennant sent", "channel contract",
+              "auth backfill", "question-routed")
 
 
 class AuthorityError(ValueError):

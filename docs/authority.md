@@ -467,7 +467,7 @@ writes `authority.retire` in the retired home, both before the effect.
 | `authority delegate` without `--parent` (a root) | the owner's judgement that a human's words authorize this scope (D1) |
 | `authority preset super`, `authority preset revoke` (`show` is read-only) | the owner's choice, at the terminal, to give this home's employee every delegable action (D2c-1); an `owner_setup` root from a session is `owner_setup_forged` |
 | `roster show`, `roster seed --apply` on another home | private views stay private (own home only) |
-| `channel provision/register/contract`, `feed/ingest --credential-file`, `postern run`, `auth backfill` | credential boundary: holds or mints channel keys |
+| `channel provision/register/contract`, `feed/ingest --credential-file`, `postern run`, `pennant run/on/status/sent`, `auth backfill` | credential boundary: holds or mints channel keys |
 | `question-routed` | it chooses who may answer a question (credential-class) |
 
 ## CLI
