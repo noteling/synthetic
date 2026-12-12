@@ -83,10 +83,13 @@ The runtime key `context_budget` (operator or manager only, never self-service; 
 'context_budget={"mode": "enforce"}'`) picks one of three modes. Code: `synthetics/contextbudget.py`.
 
 - `off`: the snapshot above, nothing measured.
-- `measure` (the default): the model gets the snapshot above, byte for byte. The engine also builds the layered view
+- `measure`: the model gets the snapshot above, byte for byte. The engine also builds the layered view
   and keeps both accountings on the run record (`context_budget`, numbers and flags only, never text). That record
   is left out of later snapshots' `recent_runs`, so measuring never changes what a session sees.
-- `enforce`: the model gets the layered view below, with a `context_budget` section.
+- `enforce` (the default since 0.2.1; an absent key or an invalid mode means enforce, the latter with a problem
+  line): the model gets the layered view below, with a `context_budget` section. An explicit `measure` or `off` is
+  the operator's off-switch and is obeyed. `synthetics upgrade cost-defaults` (docs/corp-upgrade.md) moves older
+  homes onto enforce and seeds the compact and dream routines; `doctor` warns `cost_defaults` until it has.
 
 Layers and starting caps, in estimated tokens (`est_tokens = ceil(UTF-8 bytes / R)`, R = 3.0; one R everywhere; an
 estimate, never called exact): working 3 000 (the dream's `working_context` + `since_dream`: every memory written

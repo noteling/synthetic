@@ -6,6 +6,7 @@ left by an older engine is not migrated by this one), each worker's lock with a 
 the server once company.json exists. The steps it names are the ones in docs/corp-upgrade.md, in that order:
 
     stop_workers -> backup -> project_export -> grant -> company_join -> project_confirm -> company_push
+    -> cost_defaults (0.2.1: last, independent of the server move; ruling q4)
 
 (the order the storage rehearsal kit proved: a project's --confirm needs company.json in every home, and the company
 log's --confirm refuses while a project is unpushed).
@@ -26,7 +27,8 @@ from pathlib import Path
 from . import __version__, companyjoin
 from .projects import ProjectError
 
-STEPS = ("stop_workers", "backup", "project_export", "grant", "company_join", "project_confirm", "company_push")
+STEPS = ("stop_workers", "backup", "project_export", "grant", "company_join", "project_confirm", "company_push",
+         "cost_defaults")
 SATCHEL = re.compile(r"^satchel-(?P<employee>.+)-(?P<stamp>\d{8}T\d{6}Z)\.tar$")
 COMPANY_PUSH = ("`synthetics roster company push --out FILE`, then `relay company import TENANT FILE --by NAME`, "
                 "then `synthetics roster company push --confirm FILE`")
@@ -48,9 +50,14 @@ def _home_row(home: Path) -> dict:
         employee = authority.home_identity(home) or home.name
     except Exception as exc:  # noqa: BLE001 - named, never guessed
         raise UpgradeError("home_unreadable", "home %s could not be read (%s)" % (home, type(exc).__name__))
+    from . import costdefaults
     w = worker_status(home)
+    try:
+        cost = costdefaults.state(home)["problems"]
+    except costdefaults.CostDefaultsError as exc:
+        raise UpgradeError("home_unreadable", str(exc))
     return {"home": str(home), "employee": employee, "worker_running": bool(w["running"]), "worker_pid": w["pid"],
-            "company_json": (home / "company.json").is_file()}
+            "company_json": (home / "company.json").is_file(), "cost_defaults": cost}
 
 
 def _newest_backup(backup_dir: Path, employee: str, today) -> dict | None:
@@ -174,6 +181,12 @@ def check(home, backup_dir=None, now=None) -> dict:
     if company["entries"]:
         remaining.append({"step": "company_push", "detail": "company log (%d %s): %s" % (
             company["entries"], "entry" if company["entries"] == 1 else "entries", COMPANY_PUSH)})
+    costly = [h for h in homes if h["cost_defaults"]]
+    if costly:
+        from .costdefaults import COMMAND
+        remaining.append({"step": "cost_defaults", "detail": "`%s` (docs/corp-upgrade.md, required); %s" % (
+            COMMAND.replace("--home H", "--home %s" % home), "; ".join(
+                "%s (%s): %s" % (h["home"], h["employee"], ", ".join(h["cost_defaults"])) for h in costly))})
     remaining.sort(key=lambda s: STEPS.index(s["step"]))  # the sheet's order, owned by STEPS
     return {"engine": _engine(), "root": str(root), "homes": homes, "projects": projects, "company_log": company,
             "remaining": remaining, "done": not remaining, "summary": summary(remaining)}
@@ -187,7 +200,7 @@ def summary(remaining) -> str:
 
 def render(r: dict) -> str:
     e = r["engine"]
-    lines = [r["summary"] + (": every home is in company mode and no local log holds entries" if r["done"] else
+    lines = [r["summary"] + (": every home is in company mode and on the cost defaults, and no local log holds entries" if r["done"] else
                              " (listed under remaining; exit 0 means the report ran, not that the move is done)"),
              "engine: %s (commit %s, Python %s)" % (e["version"], e["commit"] or "not from git", e["python"]),
              "root: %s" % r["root"]]
@@ -199,9 +212,9 @@ def render(r: dict) -> str:
         bt = ("" if b == "not_checked" else "; backup: none" if b is None else
               "; backup: %s (%s; not verified: run synthetics home verify %s)" % (
                   Path(b["file"]).name, "today" if b["today"] else "not today", b["file"]))
-        lines.append("home %s (%s): worker %s; company.json %s%s" % (
+        lines.append("home %s (%s): worker %s; company.json %s; cost defaults %s%s" % (
             h["home"], h["employee"], "running (pid %s)" % h["worker_pid"] if h["worker_running"] else "stopped",
-            "yes" if h["company_json"] else "no", bt))
+            "yes" if h["company_json"] else "no", ", ".join(h["cost_defaults"]) or "ok", bt))
     for p in r["projects"]:
         lines.append("project %s: %d %s, grants %s%s" % (
             p["project"], p["entries"], "entry" if p["entries"] == 1 else "entries", "on" if p["grants_on"] else
@@ -237,3 +250,5 @@ def add_parser(sub) -> None:
     c.add_argument("--backup-dir", help="folder of Satchel archives (satchel-<employee>-<stamp>.tar); "
                                         "names one from today per home, or the step")
     c.add_argument("--json", action="store_true")
+    from .costdefaults import add_parser as add_cost_defaults_parser
+    add_cost_defaults_parser(us)

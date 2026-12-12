@@ -125,10 +125,12 @@ What IT's batch commands can refuse, one line each:
     Rollback: rename `company/memory.sqlite3.pushed-*` back to `company/memory.sqlite3` and remove company.json from
     every home.
 11. **start** the workers again.
-12. **doctor** in each home: `company_ok` means health ok, pin matches, token accepted. `upgrade check` now says
-    `nothing remains`.
+12. **doctor** in each home: `company_ok` means health ok, pin matches, token accepted.
 
         synthetics --home H doctor
+
+13. **cost defaults** (required; see **0.2.0 -> 0.2.1: cost defaults** below). `upgrade check` now says
+    `nothing remains`.
 
 **Back to a single box after real writes on the server:** the server's log is exported by IT
 (`python -m relay project export T P --out D/P.bundle`, `python -m relay company export T --out D/company.bundle`), company.json is
@@ -136,6 +138,35 @@ removed from every home, then:
 
     synthetics --home H project pull P --from D/P.bundle
     synthetics --home H roster company pull --from D/company.bundle
+
+## 0.2.0 -> 0.2.1: cost defaults
+
+Required on every laptop, whether or not it moves to the server. Older homes ran with the full, uncut snapshot
+(context_budget `measure`) and no compact routine, so each session's context grew without limit.
+
+What changed in 0.2.1:
+- context_budget defaults to `enforce`: a home that never set the key gets the capped, layered snapshot at its next
+  session, with no command. An explicit `measure` or `off` is still obeyed; that is how to keep a home off.
+- `init`, `setup` and `hire` seed the dream and compact routines (`init --routines none` seeds nothing).
+- A home on enforce without a compact routine has a capped snapshot that is never compacted. `doctor` and
+  `upgrade check` name it: "enforce but no compact routine".
+
+The one command (owner, at the terminal; a dry run unless --confirm, one line per home, before -> after):
+
+    synthetics --home H upgrade cost-defaults --all-homes --by NAME
+    synthetics --home H upgrade cost-defaults --all-homes --by NAME --confirm
+
+It seeds the missing dream/compact routines and, for a home set explicitly to `measure` or `off`, queues one runtime
+request for `enforce` (its other context_budget fields kept; recorded with --by; the worker restarts through the usual
+path). A worker started without --runtime-config gets an instruction line instead: set `"context_budget": {"mode":
+"enforce"}` in its runtime.json, or remove the key. `--keep HOME` (repeatable) leaves a deliberately-off home alone. A
+second run changes nothing.
+
+Check: `synthetics --home H doctor` shows no `cost_defaults` warning, and the next run record's `context_budget.mode`
+is `enforce`.
+
+Cost limits: `--budget` (per session, USD) stops only Claude sessions. The Codex executor has no per-session cost
+cap yet (it reports tokens, not USD); a home on `--brain codex` is bounded only by its timeout and daily limits.
 
 ## One engine per laptop, one per relay
 
