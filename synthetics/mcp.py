@@ -12,7 +12,7 @@ import os
 import re
 import sys
 
-from . import boundedreads, ledgerline, sharedstatus, workecho, worklist
+from . import __version__, boundedreads, ledgerline, sharedstatus, workecho, worklist
 from .store import Store
 
 
@@ -518,7 +518,7 @@ class Server:
             requested = (message.get("params") or {}).get("protocolVersion")
             protocol = requested if requested in ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25") else "2024-11-05"
             result = {"protocolVersion": protocol, "capabilities": {"tools": {}},
-                      "serverInfo": {"name": "synthetics", "version": "0.1.0"}}
+                      "serverInfo": {"name": "synthetics", "version": __version__}}
         elif method == "ping":
             result = {}
         elif method == "tools/list":

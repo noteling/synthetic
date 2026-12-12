@@ -28,6 +28,12 @@ class MCPTests(unittest.TestCase):
     def call(self, name, arguments=None):
         return self.request("tools/call", {"name": name, "arguments": arguments or {}})["result"]
 
+    def test_initialize_server_version_is_package_version(self):
+        # h6 (Codex event-8dfb09cb): an MCP client must see the release version, not a stale hardcode.
+        from synthetics import __version__
+        result = self.request("initialize", {"protocolVersion": "2025-03-26"})["result"]
+        self.assertEqual(result["serverInfo"], {"name": "synthetics", "version": __version__})
+
     def test_initialize_list_and_notifications(self):
         result = self.request("initialize", {"protocolVersion": "2025-03-26"})["result"]
         self.assertEqual(result["protocolVersion"], "2025-03-26")
