@@ -1013,6 +1013,12 @@ def parser():
     rcad = rts_.add_parser("cadence", help="change one routine's every_minutes (from the next re-arm)")
     rcad.add_argument("kind")
     rcad.add_argument("minutes", type=int)
+    ridle = rts_.add_parser("idle-skip", help="owner switch: let an hourly review skip a due time when nothing "
+                            "changed since its last review (a full review still runs every --full-every due times)")
+    ridle.add_argument("kind", help="hourly-check or team-review")
+    ridle.add_argument("state", choices=("on", "off"))
+    ridle.add_argument("--full-every", type=int, default=None, help="run a full review at least every N due times "
+                       "(default 4; 1 = never skip)")
     rres = rts_.add_parser("restore", help="clear a quarantine (failures stay) or reopen a closed routine")
     rres.add_argument("kind")
     rtd = rts_.add_parser("teardown", help="cancel routines before `worker remove` (no routine_closed flag after)")
@@ -1192,6 +1198,19 @@ def _export_runs(home, args, ledgerline):
     return 0
 
 
+def _usage_view(store, days):
+    """`usage`: Store.usage (with the A2 by_executor split) plus the hourly reviews' idle skips (cost visibility S1 h3). CLI only: Store.context()
+    calls Store.usage too, and the session snapshot must not grow."""
+    from . import routines
+    view = store.usage(days=days, by_executor=True)
+    skips = [dict(kind=w["routine"]["kind"], idle_skip=w["routine"].get("idle_skip") is True,
+                  idle_skips=int(w["routine"].get("idle_skips") or 0),
+                  last_idle_skip_at=w["routine"].get("last_idle_skip_at"))
+             for w in store.work_list("open") if routines.is_routine(w)
+             and w["routine"].get("kind") in routines.IDLE_SKIP_KINDS]
+    return dict(view, idle_skips=skips)
+
+
 def _routine_command(store, args):
     """RTN P1. The CLI gate (_m28_gate) has already refused sessions for everything but list."""
     from . import routines
@@ -1216,6 +1235,8 @@ def _routine_command(store, args):
         return store.routine_seed(kinds, every=every, dream_at=args.dream_at, first=first)
     if cmd == "cadence":
         return store.routine_cadence(args.kind, args.minutes)
+    if cmd == "idle-skip":
+        return store.routine_idle_skip(args.kind, args.state == "on", full_every=args.full_every)
     if cmd == "restore":
         return store.routine_restore(args.kind)
     if cmd == "teardown":
@@ -1710,7 +1731,7 @@ def main(argv=None):
                 elif args.command == "event":
                     output(store.event_get(args.id))
                 elif args.command == "usage":
-                    output(store.usage(days=args.days, by_executor=True))
+                    output(_usage_view(store, args.days))
                 elif args.command == "routine":
                     output(_routine_command(store, args))
                 elif args.command == "backfill-cost":

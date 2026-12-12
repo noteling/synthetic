@@ -19,6 +19,11 @@ DEFAULT_EVERY = {"hourly-check": 60, "team-review": 60, "dream": 1440, "compact"
 # session when the working layer passes its high-water mark (synthetics/compaction.py); routine_rearm returns it to
 # dormant. Its every_minutes is shown only; the cooldown is context_budget.compaction.cooldown_hours.
 DORMANT_KINDS = ("compact",)
+# Cost visibility S1 (plan r0 ruling r1 (a), h1-h5): only the hourly review kinds may skip a due time when nothing
+# changed since their last review (Store.due_events). Dream, compact and any other kind always run. Owner switch
+# routine.idle_skip (absent = off; seeded on); at least every IDLE_FULL_EVERY-th due time runs a full review.
+IDLE_SKIP_KINDS = ("hourly-check", "team-review")
+IDLE_FULL_EVERY = 4
 MIN_EVERY = 5
 DEFAULT_DREAM_AT = "01:30"
 FOLD_IN_MINUTES = 15  # a waiting routine due within this window rides along in any session (routines_due)
