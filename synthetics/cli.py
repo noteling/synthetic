@@ -723,6 +723,8 @@ def parser():
     add_jobs_parser(sub)
     from .companyjoin import add_parser as add_company_parser
     add_company_parser(sub)
+    from .upgradecheck import add_parser as add_upgrade_parser
+    add_upgrade_parser(sub)
     init = sub.add_parser("init", help="provision one employee and private workspace")
     init.add_argument("--name", required=True)
     init.add_argument("--role", required=True)
@@ -1255,6 +1257,10 @@ def main(argv=None):
             _refuse_in_session("company join")
             from . import companyjoin
             return companyjoin.cli(args, home)
+        if args.command == "upgrade":
+            # Corp deploy CD5: read-only and offline; never opens a Store (owner_only inside a session).
+            from . import upgradecheck
+            return upgradecheck.cli(args, home)
         if args.command == "system-prompt":
             # Read-only, never opens a Store: reads only the company log and the home's prompt.local.md.
             from .brain import system_prompt
