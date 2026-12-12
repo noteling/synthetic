@@ -544,6 +544,47 @@ class Sheet(unittest.TestCase):
         self.assertIn("## Known and assumed", self.text)
         self.assertIn("upgrade check", self.text.split("## Known and assumed", 1)[1].split("##", 1)[0])
 
+    def it_step_4(self):
+        return " ".join(self.text.split("## IT, once", 1)[1].split("## Per laptop", 1)[0].split())
+
+    def laptop_step(self, n):
+        body = self.text.split("## Per laptop", 1)[1].split("\n## ", 1)[0]
+        part = re.split(r"^%d\. \*\*" % n, body, flags=re.M)[1]
+        return " ".join(re.split(r"^\d+\. \*\*", part, flags=re.M)[0].split())
+
+    def test_grant_batches_follow_the_imports_in_order(self):
+        # CD5c (Codex ruling B, 12-12): the project batch has no --company, so the company import is not refused
+        # with grant_conflict; the company read batch comes after the company import and keeps the bundle's write
+        it = self.it_step_4()
+        project_batch = "grant-batch T --employees employees.csv --project P:write"
+        company_batch = "grant-batch T --employees employees.csv --company read"
+        self.assertIn(project_batch, it)
+        self.assertIn(company_batch, it)
+        self.assertLess(it.index(project_batch), it.index(company_batch))
+        self.assertNotIn("--company read --project", it)
+        self.assertIn("never lowers a grant", it)
+        self.assertIn("kept write (asked read)", it)
+        self.assertIn("`company grant T EMPLOYEE read`", it)
+        self.assertIn("`project grant T P EMPLOYEE read`", it)
+        self.assertIn("3 commands cover everyone", it)
+        self.assertIn("project grants batch (IT step 4, `--project` only, no `--company`)", self.laptop_step(7))
+        self.assertIn("IT runs the company read batch (IT step 4)", self.laptop_step(10))
+
+    def test_it_batch_refusals_have_one_line_each(self):
+        it = self.it_step_4()
+        self.assertIn("neither `--company` nor `--project`: `usage_error`, nothing is granted", it)
+        self.assertIn("`company import` says `grant_conflict`", it)
+        self.assertIn("`company revoke T EMPLOYEE`", it)
+
+    def test_step_7_names_no_read_grant_not_head_0(self):
+        # x1 (#260): --confirm before the grant refuses no_read_grant with the grant line and renames nothing
+        step = self.laptop_step(7)
+        self.assertIn("refuses with `no_read_grant`", step)
+        self.assertIn("renames nothing", step)
+        self.assertIn("as a fallback", step)
+        self.assertNotIn("server_head_mismatch", step)
+        self.assertNotIn("head 0", step)
+
     def test_points_to_the_relay_health_reasons_not_a_copy(self):
         self.assertIn("operating.md", self.text)
         self.assertNotIn("**schema_behind**", self.text)

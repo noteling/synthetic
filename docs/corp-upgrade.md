@@ -39,11 +39,27 @@ company.json.
    `person,employee-id`, one row per home on every laptop) and `python -m relay token issue-batch T --employees employees.csv
    --out-dir D`. That writes `D/<person>/<employee-id>.token` for everyone, all or none. Hand each person their
    `D/<person>` folder (0700) by your usual secure route.
-4. After each laptop's import (step 6 below): `python -m relay grant-batch T --employees employees.csv --company read
-   --project P:write ...`. It is idempotent; a rerun completes a batch that stopped.
+4. Two grant batches, at two points of the laptop steps below. `grant-batch` never lowers a grant (a write it finds
+   stays write, shown `kept write (asked read)`), is idempotent, and a rerun completes a batch that stopped:
+   - **project grants**, after the project imports (laptop step 7), with `--project` only and no `--company`, so the
+     company log is not touched before its own import: `python -m relay --pg-conninfo-file owner.conninfo grant-batch
+     T --employees employees.csv --project P:write ...`
+   - **company read**, after the company import (laptop step 10): `python -m relay --pg-conninfo-file
+     owner.conninfo grant-batch T --employees employees.csv --company read`. Anyone whose company grant came in the
+     bundle (the root's delegate holds write) keeps it.
 
-Per person that is no IT command at all beyond the shared batch: 2 commands cover everyone (issue-batch, and one
-grant-batch after the imports). The laptop's owner runs 1 join command.
+   To lower or remove one grant on purpose, use the per-grant path, never a batch: `company grant T EMPLOYEE read`,
+   `project grant T P EMPLOYEE read`, or `company revoke` / `project revoke`.
+
+Per person that is no IT command at all beyond the shared batches: 3 commands cover everyone (issue-batch, and the
+two grant-batches). The laptop's owner runs 1 join command.
+
+What IT's batch commands can refuse, one line each:
+
+- `grant-batch` with neither `--company` nor `--project`: `usage_error`, nothing is granted. Give one or both.
+- `company import` says `grant_conflict` (the server already grants someone another mode than the bundle): a company
+  grant was made before the import, against this order. The import wrote nothing; `company revoke T EMPLOYEE` for the
+  named person, import again, then rerun the company read batch.
 
 ## Per laptop, in order
 
@@ -78,10 +94,11 @@ grant-batch after the imports). The laptop's owner runs 1 join command.
 6. **project import**, IT on the relay, one per bundle: `python -m relay --pg-conninfo-file owner.conninfo project import T P
    D/projects/P.bundle --by NAME`. Rollback before step 8: nothing on the laptop has changed.
 7. **project grant** for every home on a project that had grants off on the laptop: the import closes it with no
-   grants (rehearsal finding 12-11), so without a grant `--confirm` fails with a misleading `server_head_mismatch`
-   "head 0". `upgrade check` names each one under `grant`: `python -m relay project grant T P <employee-id> write` (or the
-   grant-batch above). A project that had grants on keeps them; a home with no grant there loses read in company
-   mode unless IT grants it.
+   grants (rehearsal finding 12-11). IT runs the project grants batch (IT step 4, `--project` only, no `--company`).
+   Without a read grant, step 9's `--confirm` refuses with `no_read_grant`, prints the `project grant` line
+   IT runs, and renames nothing. `upgrade check` also names each missing one under `grant` (`python -m relay project grant T P
+   <employee-id> write`): use those lines as a fallback, for one or two homes, not as the main path. A project that
+   had grants on keeps them; a home with no grant there loses read in company mode unless IT grants it.
 8. **company join** puts company.json (0600) in every home, all or none. Dry run first, then `--confirm`:
 
        synthetics --home H company join --server https://relay.corp.example --tenant T --token-dir D/person --all-homes
@@ -104,6 +121,7 @@ grant-batch after the imports). The laptop's owner runs 1 join command.
         synthetics --home H roster company push --out D/company.bundle
         synthetics --home H roster company push --confirm D/company.bundle
 
+    After the import, IT runs the company read batch (IT step 4); it keeps the write grants the bundle brought.
     Rollback: rename `company/memory.sqlite3.pushed-*` back to `company/memory.sqlite3` and remove company.json from
     every home.
 11. **start** the workers again.
