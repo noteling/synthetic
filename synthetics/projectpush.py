@@ -14,6 +14,9 @@ project, as for the company log (storage P4d); no engine command ever holds a da
    ``companypush.homes_not_ready``). Drains P's mirror, checks server head == bundle head == local head and mirror
    fold == bundle fold, then renames ``projects/P/memory.sqlite3`` to ``memory.sqlite3.pushed-<head>-<utc>`` (kept).
    The company log goes last: ``roster company push --confirm`` refuses while any project is unpushed.
+   P missing from the list route's heads (readers only) asks P's meta route once (x1): a token without a read grant
+   is refused ``no_read_grant`` with the relay's ``grant_hint`` line; a project the server lacks keeps the head-0
+   ``server_head_mismatch`` text.
 
 Redactions (Codex condition 1): the bundle carries the redacted state, never the original bytes of a redacted source
 or the text of a redacted post or ask. The export loads the rows into an in-memory SQLite copy and applies every
@@ -39,6 +42,7 @@ import base64
 import hashlib
 import json
 import os
+import shlex
 import socket
 import sqlite3
 from datetime import datetime, timezone
@@ -302,6 +306,31 @@ def _check_redacted(entries: list[dict], keys: list[dict]) -> None:
                                % k["key"])
 
 
+def grant_hint(tenant: str, project: str, employee: str) -> str:
+    """x1d: the relay owner's exact command that lets ``employee`` read and write ``project``: the same
+    authority.RELAY_OWNER + COMPANY_OWNER_COMMANDS form company_owner_only prints, whose parse the relay's tests pin."""
+    from . import authority
+    fields = {k: shlex.quote(v) for k, v in (("tenant", tenant), ("project", project), ("employee", employee))}
+    return authority.RELAY_OWNER + authority.COMPANY_OWNER_COMMANDS["project grant"].format(mode="write", **fields)
+
+
+def _unlisted_head(config, project: str, me: str, transport) -> dict | None:
+    """x1: ``project`` is missing from the list route's heads, which name only projects this token may read. Ask
+    its meta route once (it tells a non-reader its own grant): a missing project gives None (today's head-0 text);
+    no read grant refuses no_read_grant with the relay's grant line; a grant that landed between the two calls gets
+    one more list (x1b, no loop). A transport or 5xx error stays project_unreachable (x1c)."""
+    from . import remoteproject
+    try:
+        meta = remoteproject.RemoteProject(config, project, me=me, transport=transport).meta()
+    except LookupError:
+        return None
+    if not meta.get("may_read"):
+        raise ProjectError("no_read_grant", "%s has no read grant on project %s on the company server; the owner "
+                           "runs `%s` for each employee, then --confirm again; nothing was renamed"
+                           % (me, project, grant_hint(config.tenant, project, me)))
+    return (remoteproject.project_list(config, transport).get("heads") or {}).get(project)
+
+
 def confirm(home, project: str, bundle, *, transport=None, now: datetime | None = None) -> dict:
     """Step 3. In company mode, after the owner's import: drain P's mirror, check the three heads and the fold, then
     rename the local project log aside (kept). Returns {project, renamed_to, head, bundle, note, rollback,
@@ -330,13 +359,16 @@ def confirm(home, project: str, bundle, *, transport=None, now: datetime | None 
         raise ProjectError("local_moved", "project %s's local log moved since the bundle was written (local head %d, "
                            "bundle head %d): re-export, then `relay project import ... --resume`"
                            % (project, local_head, head))
+    me = authority.home_identity(home) or Path(home).name
     listing = remoteproject.project_list(config, transport)
-    srv = (listing.get("heads") or {}).get(project) or {}
+    srv = (listing.get("heads") or {}).get(project)
+    if srv is None:  # x1: the list shows readers only; tell "no read grant" from "no such project"
+        srv = _unlisted_head(config, project, me, transport)
+    srv = srv or {}
     server_head = int(srv.get("head_seq") or 0)
     if server_head != head:
         raise ProjectError("server_head_mismatch", "the company server's head of %s is %d, the bundle's %d: run the "
                            "owner's `relay project import` first (or with --resume)" % (project, server_head, head))
-    me = authority.home_identity(home) or Path(home).name
     d = local.parent
     with projectmirror._locked(d):
         projectmirror._sync(config, project, me, d, srv, transport)
