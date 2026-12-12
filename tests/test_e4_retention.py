@@ -231,3 +231,28 @@ class WorkerIdle(HomeCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class C3ClockSecond(unittest.TestCase):
+    # c3 compares two Lookout team pages. Each page's "generated" line is stamped by lookout.page() with its own
+    # datetime.now(), so when the two snapshots fell either side of a second boundary the stamps differed
+    # (58:56Z vs 58:57Z, CD5 gate cd5g5). Here every now(), in this module and in lookout, is 1 s after the one
+    # before, so c3 passes only if both snapshots are built on one fixed clock.
+    def test_c3_passes_when_each_now_call_is_a_second_later(self):
+        import sys
+        module = sys.modules[__name__]
+        start = datetime.now(timezone.utc)
+        ticks = []
+
+        class Ticking(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                ticks.append(None)
+                return start + timedelta(seconds=len(ticks))
+
+        result = unittest.TestResult()
+        with mock.patch.object(module, "datetime", Ticking), mock.patch.object(lookout, "datetime", Ticking):
+            Retention("test_c3_costs_lookout_doctor_and_recovery_unchanged").run(result)
+        self.assertTrue(ticks)  # the clock was used
+        self.assertEqual([str(f[1]).splitlines()[-1] for f in result.failures + result.errors], [])
+        self.assertTrue(result.wasSuccessful())
