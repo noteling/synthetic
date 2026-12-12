@@ -105,14 +105,24 @@ an inactive Claude path does not prevent a Codex-only installation.
 | Role defaults, host rules and sourced employee context | Yes | Yes |
 | Configured USD session-budget cap | Yes | Unsupported |
 | Reported monetary session cost | Yes, CLI usage telemetry | Unavailable; stays unknown |
-| Token usage | Provider result/events | Provider result/events |
+| Token usage | Provider result; run record `tokens` | Provider events; run record `tokens` |
+| Model on the run record | `model.requested` (what was asked for) | `model.requested`; null with source `cli-default` |
 | Native tool allow-list matching the Claude flags | Yes | No equivalent |
-| Shell execution boundary | Host account and tool settings | Workspace-write sandbox |
+| Shell execution boundary | Host account and tool settings | Workspace-write sandbox (default), or the host account when the owner sets `executor.sandbox` |
 | Persistent live meeting reasoning session | Yes | Unsupported in this increment |
 
 The `budget` setting is not a Codex spending cap. A positive USD daily limit cannot measure
 Codex sessions either, because their monetary cost is unknown. Doctor reports these differences;
-Synthetics does not convert token counts into invented dollar amounts. The session timeout,
+Synthetics does not convert token counts into invented dollar amounts.
+
+Each finished run records `tokens` (input, cached_input, cache_write, output, reasoning_output; only the fields the
+provider gave, never a 0 for a missing one) and `model` {requested, source}. `requested` is the model the engine
+asked for, from the runtime settings or brain-config; neither CLI's output names the model that answered. With no
+model set, Codex uses its CLI default: `requested` is null and `source` is `cli-default`, and the engine does not
+guess that default's name. `synthetics usage` splits each day by executor under `by_executor.claude` and
+`by_executor.codex`, with the same fields for both: runs, running, cost_usd, unknown_cost_runs and summed tokens.
+Codex cost is unknown, not zero: its runs are counted in `unknown_cost_runs` and add nothing to `cost_usd`. A run
+recorded before this change has no executor field and counts as Claude. The session timeout,
 failure handling, worker lock and durable operation keys continue to apply. Actual provider quota
 errors remain failures, with unresolved work retained. These guarantees are independent of whether
 the selected account uses subscription allowance or another billing arrangement; this Codex adapter
@@ -146,9 +156,18 @@ of live-team migration, second-computer installation or live meeting support.
 Codex is started with user configuration and execution rules excluded, ephemeral session history,
 application integrations disabled, and project-instruction loading disabled. This avoids inheriting
 another employee's or the host user's personal agent instructions. Managed host requirements may
-still constrain execution. The adapter uses workspace-write shell sandboxing with networking enabled;
-only assigned write roots become additional writable roots. Read grants remain contextual instructions
+still constrain execution. By default the adapter uses workspace-write shell sandboxing with networking
+enabled; only assigned write roots become additional writable roots. Read grants remain contextual instructions
 and do not create a separate OS identity or prevent all host-file reads.
+
+Under workspace-write the shell can't write the employee's own store from a shell command (`synthetics job start`),
+can't reach a Postgres cluster's shared memory, `ps` is denied, and `launchctl list` prints nothing with exit
+status 0. The owner can set
+`"sandbox": "host-account"` in brain-config's `executor` (see [brain config](brain-config.md)); the CLI then runs
+with `--sandbox danger-full-access`. That is the same OS-account reach a Claude shell has: not an isolation
+boundary, and not more than Claude has. Only the owner sets it, in the pinned file; there is no runtime
+self-service key. Doctor, capabilities and the snapshot's `executor.shell_sandbox` show the value in effect.
+Lookout shows a worker's service as "unknown" rather than "not loaded" when `launchctl list` gives no answer.
 
 MCP servers are host processes. The shell sandbox is not a sandbox around the Synthetics store,
 arbitrary MCP behavior, the host account or the company's credentials. Use an externally isolated
@@ -168,6 +187,18 @@ and tool results do not become display records. A successful process exit alone 
 the session must have a successful terminal turn and a final agent message. A quota error, malformed
 stream, timeout or missing completion is a failed session even if it emitted earlier text. As with
 Claude, side effects may already exist, so retries must reconcile durable state first.
+
+## Known differences (Codex CLI, A1 trial 12-12)
+
+These are recorded, not fixed:
+
+- The Codex model reads the host's write-root rule more literally: in the A1 trial it took 5 sessions before it
+  would run a script that wrote under `/tmp`, and it asked for an explicit write grant first. Give a Codex employee
+  grants that match where its work really writes.
+- No native file tools (no Read/Edit/Grep/Glob set): files are read and edited through the shell.
+- No live meetings (see above).
+- No per-session cost cap: `--budget` stops only Claude sessions, and Codex's cost is unknown.
+- No answering-model field: the run record says which model was requested, not which one answered.
 
 ## Official CLI references
 

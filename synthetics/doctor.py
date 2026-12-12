@@ -416,7 +416,8 @@ def diagnose(home, label=None, compare=None, key_files=(), launchd=_launchd_pid,
             if configuration is not None:
                 adapter_backend = "codex" if configuration.adapter == "codex-cli" else "claude"
                 executable = configuration.executable
-                report["executor"] = dict(executor_capabilities(adapter_backend), executable=executable)
+                report["executor"] = dict(executor_capabilities(adapter_backend, sandbox=configuration.sandbox),
+                                          executable=executable)
                 report["executor"].update(configuration.metadata(), backend="configured", live_meetings=False)
             else:
                 executable = selection.get("codex" if backend == "codex" else "claude")

@@ -206,6 +206,16 @@ def worker_status(home):
             return {"running": False, "pid": None}
 
 
+def _result_tokens(result):
+    """A2 X3: token counts from a brain result's raw (brain.run_tokens), or None. A result without a raw dict
+    needs no brain import (the experiment fixture copies the engine without brain.py)."""
+    raw = getattr(result, "raw", None)
+    if not isinstance(raw, dict):
+        return None
+    from .brain import run_tokens
+    return run_tokens(raw)
+
+
 class Engine:
     """daily_limit: soft USD cap per UTC day checked at admission (None/0 disables).
     limit_notify: recipient for one pause notice per day/limit. limit_allow: senders
@@ -237,6 +247,17 @@ class Engine:
         if configuration is not None:
             result["executor_config"] = configuration.metadata()
         return result
+
+    def _requested_model(self):
+        """A2 X3 (Codex r1): the model this session asked for and its source. A configured brain's model comes from
+        brain-config; an empty model means the executor CLI's own default, whose name we don't guess."""
+        model = getattr(self.brain, "model", None)
+        if not isinstance(model, str):
+            return None
+        if not model:
+            return {"requested": None, "source": "cli-default"}
+        source = "brain-config" if getattr(self.brain, "configuration", None) is not None else "runtime"
+        return {"requested": model, "source": source}
 
     def apply_runtime(self, effective):
         """Use the effective persisted settings for brain, limits and polling."""
@@ -702,7 +723,9 @@ class Engine:
             result = self._run_yieldable(run["id"], context, yielded, measured)
             with Store(self.home) as store:
                 finished = store.run_finish(run["id"], result.summary, cost=result.cost,
-                                            host_slept_s=measured.get("host_slept_s"))
+                                            host_slept_s=measured.get("host_slept_s"),
+                                            tokens=_result_tokens(result),
+                                            model=self._requested_model())
                 self._provider_resumed(store, run["id"], "finished")
                 self._yield_ended_itself(store, run["id"], yielded)
                 sharedstatus.write(store, paused=self._last_pause)  # VIS: session ended, idle

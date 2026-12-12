@@ -41,8 +41,12 @@ class CodexBrain(ClaudeBrain):
     MAX_LINE = 1024 * 1024
 
     def __init__(self, home, executable="codex", model="", timeout=300, budget=100.0,
-                 stream_output=True, connection=None):
+                 stream_output=True, connection=None, sandbox=None):
         super().__init__(home, executable, model, timeout, budget, stream_output)
+        from .brainconfig import DEFAULT_SANDBOX, SANDBOXES
+        self.sandbox = DEFAULT_SANDBOX if sandbox is None else sandbox
+        if self.sandbox not in SANDBOXES:
+            raise ValueError("Unsupported Codex sandbox: %s" % self.sandbox)
         self.connection = dict(connection or {"protocol": "chatgpt-login"})
         if self.connection.get("protocol") not in ("chatgpt-login", "openai-responses"):
             raise ValueError("Unsupported Codex model connection protocol.")
@@ -116,17 +120,21 @@ class CodexBrain(ClaudeBrain):
             "skills.include_instructions": False,
             "web_search": "disabled",
             "history.persistence": "none",
-            "sandbox_workspace_write.network_access": True,
             "allow_login_shell": False,
             "shell_environment_policy.set": dict(fence, PYTHONPATH=package_root),
         }
+        # A2 X1: host-account = the CLI's danger-full-access (same OS-account reach as a Claude shell). The
+        # workspace-write network override means nothing there, so it is sent only under workspace-write.
+        if self.sandbox == "workspace-write":
+            settings["sandbox_workspace_write.network_access"] = True
         settings.update(self._connection_settings())
         # The runtime needs the selected credentials. Its shell tools do not.
         if self._credential_variables():
             settings["shell_environment_policy.exclude"] = self._credential_variables()
         command = [self.executable, "exec", "--json", "--ephemeral", "--skip-git-repo-check",
                    "--ignore-user-config", "--ignore-rules", "--strict-config",
-                   "--sandbox", "workspace-write", "--color", "never"]
+                   "--sandbox", "danger-full-access" if self.sandbox == "host-account" else "workspace-write",
+                   "--color", "never"]
         for key, value in settings.items():
             command += ["-c", key + "=" + _toml(value)]
         if self.model:

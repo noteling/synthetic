@@ -113,14 +113,26 @@ def homes(root):
     return out
 
 
+class UnknownAgents(dict):
+    """A2 X5 (A1 G4): launchctl gave no usable answer (failed, empty output or no header, as under the Codex
+    workspace-write sandbox). Empty, so callers that iterate it still work, but "not loaded" can't be read from it."""
+
+
+def agents_unknown(agents):
+    return isinstance(agents, UnknownAgents)
+
+
 def launchctl_list():
-    """{label: pid or None} of loaded launch agents; {} when launchctl is unavailable."""
+    """{label: pid or None} of loaded launch agents; an empty UnknownAgents when launchctl gave no usable answer."""
     try:
         text = subprocess.run(["launchctl", "list"], capture_output=True, text=True, timeout=5).stdout
     except (OSError, subprocess.SubprocessError):
-        return {}
+        return UnknownAgents()
+    lines = (text or "").splitlines()
+    if not lines or not lines[0].split("\t")[-1:] == ["Label"]:
+        return UnknownAgents()
     out = {}
-    for line in text.splitlines()[1:]:
+    for line in lines[1:]:
         parts = line.split("\t")
         if len(parts) == 3:
             out[parts[2]] = int(parts[0]) if parts[0].isdigit() else None
@@ -160,7 +172,7 @@ def liveness(home, agents, now=None):
     state = _json(Path(home) / "runtime.state.json") or {}
     status = sharedstatus.read(home)
     label = state.get("label")
-    loaded = label in agents if label else None
+    loaded = label in agents if label and not agents_unknown(agents) else None
     agent_pid = agents.get(label) if label else None
     lock_pid = _lock_pid(home)
     worker_pid = state.get("pid") if isinstance(state.get("pid"), int) else None
@@ -764,7 +776,8 @@ def _people_and_adapters(root, people, seen, agents, plist):
     adapters = sorted(label for label in agents if ADAPTER_LABELS.match(label))
     out.append("<h2 id='adapters'>Adapters (service state only)</h2>")
     out.append("<ul>%s</ul>" % "".join("<li><code>%s</code> loaded, pid %s</li>" % (E(a), _v(agents[a])) for a in adapters)
-               if adapters else "<p class='muted'>none loaded</p>")
+               if adapters else "<p class='muted'>unknown: launchctl gave no answer</p>" if agents_unknown(agents)
+               else "<p class='muted'>none loaded</p>")
     return out
 
 

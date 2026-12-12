@@ -1710,7 +1710,7 @@ def main(argv=None):
                 elif args.command == "event":
                     output(store.event_get(args.id))
                 elif args.command == "usage":
-                    output(store.usage(days=args.days))
+                    output(store.usage(days=args.days, by_executor=True))
                 elif args.command == "routine":
                     output(_routine_command(store, args))
                 elif args.command == "backfill-cost":

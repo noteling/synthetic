@@ -96,6 +96,24 @@ overrides excluded. Its model defaults to `claude-opus-5-5`. Login connections
 reject gateway/auth/header fields. Install and sign in to the chosen CLI before
 starting the worker; Synthetics does not perform login automatically.
 
+## Codex shell sandbox
+
+```json
+{
+  "version": 1,
+  "executor": {"adapter": "codex-cli", "executable": "codex", "sandbox": "host-account"},
+  "connection": {"protocol": "chatgpt-login"}
+}
+```
+
+`executor.sandbox` is optional and only valid for `codex-cli`. `workspace-write` (the default when the key is
+absent) keeps the CLI's workspace-write sandbox with networking on. `host-account` runs the CLI with
+`--sandbox danger-full-access`: the same OS-account reach a Claude shell has. Any other value, or the key on
+`claude-cli`, fails when the file loads, so the worker does not start; the error names the key, the bad value and
+the allowed values, and doctor reports the same text as `brain_config_invalid`. The key is part of the pinned
+fingerprint, so changing it is an owner edit and a re-pin, the same as changing the executable. A file without the
+key keeps the fingerprint it had before this key existed.
+
 ## Validation and lifecycle
 
 Version 1 accepts the two adapter names and three protocols shown above. Both
