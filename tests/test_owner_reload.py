@@ -13,7 +13,7 @@ from synthetics import install, service
 from synthetics.store import Store
 
 
-class OwnerReload(unittest.TestCase):
+class FakeLaunchd:
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -63,6 +63,8 @@ class OwnerReload(unittest.TestCase):
     def apply(self):
         return install.handle(self.args, self.home)
 
+
+class OwnerReload(FakeLaunchd, unittest.TestCase):
     def check_reload(self):
         self.assertTrue(self.apply()["service"]["reloaded"])
         self.assertEqual(self.calls, ["bootout", "bootstrap"])
