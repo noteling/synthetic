@@ -300,7 +300,9 @@ def handle(args, home):
                        brain=selected, codex=codex, allow_codex=getattr(args, "allow_codex", ()),
                        brain_config=configuration_path)
     agents = Path(args.launch_agents_dir).absolute() if args.launch_agents_dir else None
-    return _owner_install(home, identity, label, argv, agents, args.no_start)
+    from . import pininstall
+    policy = pininstall.policy(home, args, claude, codex)
+    return _owner_install(home, identity, label, argv, agents, args.no_start, policy)
 
 
 def _owner_job(label):
@@ -321,7 +323,8 @@ def _owner_job(label):
     return "unknown", None
 
 
-def _owner_install(home, identity, label, argv, agents, no_start):
+def _owner_install(home, identity, label, argv, agents, no_start, policy=None):
+    from . import pininstall
     from . import service
     from .store import Store
 
@@ -343,7 +346,11 @@ def _owner_install(home, identity, label, argv, agents, no_start):
             if pending.is_symlink() or not pending.is_file():
                 raise
 
-    if no_start:
+    plan = pininstall.prepare(home, policy)
+    if plan and no_start and state != "absent":
+        raise RuntimeError("Cannot switch runtime pin with --no-start while possibly loaded; wait for idle "
+                           "and rerun without --no-start")
+    if no_start and not plan:
         if changed and state != "absent":
             mark_pending()
         service.write_prepared_agent(*prepared)
@@ -354,10 +361,10 @@ def _owner_install(home, identity, label, argv, agents, no_start):
     retry = "; wait for idle, verify the worker and rerun worker install"
     if state == "unknown":
         raise RuntimeError("cannot determine launchd state" + retry)
-    if state == "absent":
+    if state == "absent" and not plan:
         service.write_prepared_agent(*prepared)
         result["service"] = service.bootstrap_launch_agent(plist)
-    elif not changed:
+    elif not changed and not plan:
         result["service"] = start_if_needed(plist)
         return result
     else:
@@ -373,13 +380,23 @@ def _owner_install(home, identity, label, argv, agents, no_start):
                         raise RuntimeError("cannot verify worker hold" + retry)
 
                 verify()
-                mark_pending()
-                service.write_prepared_agent(*prepared)
+                if pininstall.prepare(home, policy) != plan:
+                    raise RuntimeError("runtime changed" + retry)
+                if not plan:
+                    mark_pending()
+                    service.write_prepared_agent(*prepared)
                 verify()
-                service.stop_launch_agent(label)
-                if wait_unloaded(label) is not True or _owner_job(label)[0] != "absent":
-                    raise RuntimeError("cannot confirm unload; new plist staged" + retry)
-                result["service"] = dict(service.bootstrap_launch_agent(plist), reloaded=True)
+                if state != "absent":
+                    service.stop_launch_agent(label)
+                    if wait_unloaded(label) is not True or _owner_job(label)[0] != "absent":
+                        detail = "old files retained" if plan else "new plist staged"
+                        raise RuntimeError("cannot confirm unload; " + detail + retry)
+                if plan:
+                    if (store.worker_hold() or {}).get("token") != hold["token"]:
+                        raise RuntimeError("Worker unloaded; lost hold; old files retained" + retry)
+                    pininstall.publish(plan, prepared, result, no_start, state != "absent")
+                else:
+                    result["service"] = dict(service.bootstrap_launch_agent(plist), reloaded=True)
             finally:
                 store.worker_hold_release(hold["token"])
     pending.unlink(missing_ok=True)
