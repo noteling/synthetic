@@ -12,6 +12,9 @@ Cost defaults: cost-saving settings are on for new and upgraded employees (docs/
   review at least every 4th due time (docs/routines.md "Idle skip"). Seeded on; `routine idle-skip KIND on|off
   [--full-every N]` is the owner switch; `upgrade cost-defaults` turns an unset one on (`--keep-idle HOME` holds a
   home back); `usage` and `routine list` show the skip count.
+- A session may run the `upgrade cost-defaults` dry run: on its own home, and on other homes (`--all-homes`) only
+  with worker.manage covering each of them. Its report lists only the home path, the routine changes and the
+  context_budget mode change. `--confirm` stays owner-only.
 
 Codex executor
 - brain-config `executor.sandbox` (codex-cli only, owner-set and pinned): `workspace-write` (default) or

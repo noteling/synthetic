@@ -158,6 +158,12 @@ The one command (owner, at the terminal; a dry run unless --confirm, one line pe
     synthetics --home H upgrade cost-defaults --all-homes --by NAME
     synthetics --home H upgrade cost-defaults --all-homes --by NAME --confirm
 
+A manager employee may run the dry run (without --confirm) from its session, so it can show the owner what will
+change: on its own home always; with `--all-homes`, or another `--home`, only while it holds worker.manage covering
+each of those homes (otherwise it is refused, naming worker.manage and the homes left uncovered). A session's report
+lists only the home path, the routine changes and the context_budget mode change. `--confirm` is refused in every
+session.
+
 It seeds the missing dream/compact routines and, for a home set explicitly to `measure` or `off`, queues one runtime
 request for `enforce` (its other context_budget fields kept; recorded with --by; the worker restarts through the usual
 path). A worker started without --runtime-config gets an instruction line instead: set `"context_budget": {"mode":
