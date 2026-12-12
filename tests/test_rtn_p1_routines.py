@@ -87,6 +87,9 @@ class AbsorbNeverSkip(RoutineCase):
 
     def test_c_session_inside_window_that_rearms_moves_to_next_cycle(self):
         work, wake = self.seed(wake_in=10)
+        # Cost visibility S1: the next cycle would be an idle skip (tests/test_idle_skip.py); this test is about
+        # the anchor, so the owner switch is off here.
+        self.s.routine_idle_skip("hourly-check", False)
         run, sess = self.session()
         out = rearm(sess, work["id"], "checked 3 works; no change, waits justified")
         self.assertEqual(out["wake_at"], timestamp(wake + timedelta(minutes=60)))

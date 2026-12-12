@@ -8,6 +8,10 @@ Cost defaults: cost-saving settings are on for new and upgraded employees (docs/
 - `init`, `setup` and `hire` seed the dream and compact routines; `init --routines none` seeds nothing.
 - `synthetics upgrade cost-defaults`: one owner step (dry run unless --confirm) for older homes; doctor warns
   `cost_defaults` and `upgrade check` lists the step until it has run.
+- Idle skip: an hourly review re-arms without a session when nothing changed since its last review, with a full
+  review at least every 4th due time (docs/routines.md "Idle skip"). Seeded on; `routine idle-skip KIND on|off
+  [--full-every N]` is the owner switch; `upgrade cost-defaults` turns an unset one on (`--keep-idle HOME` holds a
+  home back); `usage` and `routine list` show the skip count.
 
 Codex executor
 - brain-config `executor.sandbox` (codex-cli only, owner-set and pinned): `workspace-write` (default) or

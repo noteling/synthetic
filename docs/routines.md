@@ -100,6 +100,7 @@ plist on another home that the delegation covers (never the session's own home, 
 | `synthetics --home H init --name N --role R [--purpose P] --human ID` | yes | refused `owner_only` (`docs/authority.md`) |
 | `synthetics --home H routine seed --kinds K[,K] [--every K=MIN] [--dream-at HH:MM] [--first K=WHEN]…` | yes | refused `owner_only`, own home or any other |
 | `synthetics --home H routine cadence KIND MIN` | yes | refused `owner_only` |
+| `synthetics --home H routine idle-skip KIND on\|off [--full-every N]` (hourly-check, team-review) | yes | refused `owner_only` |
 | `synthetics --home H routine restore KIND` | yes | refused `owner_only`; a session clears its own quarantine with `routine_rearm` |
 | `synthetics --home H routine teardown KIND… \| --all [--reason R]` | yes | refused `owner_only` |
 | `synthetics --home H routine list` | yes | own home only; another home is refused `own_home_only` |
@@ -301,6 +302,31 @@ The `## dream` section of `synthetics/prompts/routines.md` is the guidance; the 
 - **Seeding.** `routine seed --kinds dream [--dream-at HH:MM]` (default 01:30Z, just after the daily-limit
   reset); `--first dream=+MIN` for a test home.
 
+## Idle skip (cost visibility S1)
+
+An hourly review (`hourly-check` or `team-review`; never `dream`, `compact` or any other kind) may skip a due time
+when nothing changed since its last review. When its `wake_at` passes, `due_events` first wakes everything else and
+settles jobs, then checks, against the earlier of the last `routine_rearm` and the start of the run that made it:
+
+- no event arrived (message, reminder, source update, job exit, any input);
+- no question was answered and no job ended;
+- no other work is ready, no other work's `wake_at` was reached, and no other work changed;
+- no new outbox problem (no_route, uncertain or stalled that began after the review);
+- the routine has a previous review, it is not quarantined, nothing failed after the review, and that review was not
+  a quarantine recovery;
+- fewer than `idle_full_every - 1` due times were skipped since the review (default 4: three skips, then a full
+  review).
+
+If all hold, the routine is re-armed at its next anchor target with no `work_due` input and no session; the routine
+records `idle_skips`, `idle_skips_since_review` (reset by `routine_rearm`), `last_idle_skip_at` and `idle_check`
+(`{at, result, reason}`, also on a due time that fired, naming why). Anything that can't be evaluated runs the
+session. `routine list` and `synthetics usage` show the count.
+
+The owner switch is `routine.idle_skip`: `routine seed` sets it on (with `idle_full_every` 4) for the two hourly
+kinds; an older routine without the key never skips until `upgrade cost-defaults` turns it on
+([corp-upgrade.md](corp-upgrade.md)) or the owner runs `synthetics --home H routine idle-skip hourly-check on`.
+`off` is obeyed by the upgrade; `--full-every 1` keeps the switch on but never skips.
+
 ## Compaction (#164 P3)
 
 `compact` is a fourth kind, dormant: seeded with `synthetics routine seed compact`, it waits with no `wake_at` and
@@ -315,6 +341,7 @@ never fires on time. The store fires it after a session when the working layer p
 |---|---|
 | E1 evidence cutoff, omissions bound covered_through | `test_rtn_p1_routines.DreamCheckpoint`, `test_rtn_p1r1.F3UnknownOmission`, `test_rtn_p2_dream.Since` (capped page through the dream path) |
 | E2 manager resolved from configuration | `test_rtn_p1_routines.ManagerRoute`, `test_rtn_p1r1.F4OfficialRoster`, `test_rtn_p2_dream.QuarantineNotice` (no manager: nothing sent) |
+| Idle skip (S1 h1-h5) | `test_idle_skip` (Skip, OnlyHourlyKinds, Switch, Changed: one test per condition, FailOpen, Usage, Upgrade) |
 | E3 session fencing, audited refusals | `test_rtn_p1_routines.SessionFencing` (incl. the `authority.refused` rows) |
 | D3 working_context consumed by a later session | `test_rtn_p2_dream.WorkingContext` (new Store, 61 newer memories, a real Engine session) |
 | N3 one quarantine notice | `test_rtn_p2_dream.QuarantineNotice` (finish, fail + restart, interrupt + second failure, repair + re-quarantine) |

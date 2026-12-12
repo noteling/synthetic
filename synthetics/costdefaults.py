@@ -23,6 +23,9 @@ ROUTINES = ("dream", "compact")
 SEED_KINDS = ("dream", "compact")  # what init seeds by default (ruling q3); hire/setup add hourly-check
 REQUEST_KEY = "cost-defaults-0.2.1-enforce"
 NO_COMPACT = "enforce but no compact routine"
+# Cost visibility S1 h4: an open hourly review routine that has never had its idle_skip switch set (absent) is turned
+# on by upgrade cost-defaults. An explicit false is the owner's off-switch and is obeyed; a --keep home is untouched.
+NO_IDLE_SKIP = "idle skip not set"
 COMMAND = "synthetics --home H upgrade cost-defaults --all-homes --by NAME (dry run, then --confirm)"
 
 
@@ -33,8 +36,9 @@ class CostDefaultsError(Exception):
 
 
 def _routine_kinds(home: Path) -> tuple:
-    """(open kinds, done kinds). A done routine still counts as existing for routine_seed, so it is never re-seeded;
-    the owner restores it (`synthetics routine restore KIND`). A torn-down one is cancelled and is seeded again."""
+    """(open kinds, done kinds, open hourly review kinds whose idle_skip was never set). A done routine still counts
+    as existing for routine_seed, so it is never re-seeded; the owner restores it (`synthetics routine restore
+    KIND`). A torn-down one is cancelled and is seeded again."""
     from . import routines
     from .sqlro import connect_ro
     conn = connect_ro(home / "state.sqlite3")
@@ -42,14 +46,16 @@ def _routine_kinds(home: Path) -> tuple:
         rows = conn.execute("SELECT data FROM works").fetchall()
     finally:
         conn.close()
-    kinds, done = set(), set()
+    kinds, done, unset = set(), set(), set()
     for (data,) in rows:
         work = json.loads(data)
         if routines.is_routine(work) and work.get("status") in ("ready", "waiting"):
             kinds.add(work["routine"].get("kind"))
+            if work["routine"].get("kind") in routines.IDLE_SKIP_KINDS and "idle_skip" not in work["routine"]:
+                unset.add(work["routine"].get("kind"))
         elif routines.is_routine(work) and work.get("status") == "done":
             done.add(work["routine"].get("kind"))
-    return kinds, done - kinds
+    return kinds, done - kinds, unset
 
 
 def state(home) -> dict:
@@ -60,7 +66,7 @@ def state(home) -> dict:
     config = contextbudget.parse(raw)
     explicit = raw.get("mode") if isinstance(raw, dict) and raw.get("mode") in contextbudget.MODES else None
     try:
-        kinds, done = _routine_kinds(home)
+        kinds, done, unset = _routine_kinds(home)
     except Exception as exc:  # noqa: BLE001 - unreadable is named, never taken as "no routines"
         raise CostDefaultsError("home_unreadable", "home %s's routines could not be read (%s)"
                                 % (home, type(exc).__name__))
@@ -75,9 +81,11 @@ def state(home) -> dict:
             problems.append(NO_COMPACT + (hint or " (the snapshot is capped but never compacted)"))
         else:
             problems.append("no open %s routine%s" % (kind, hint))
+    for kind in sorted(unset):
+        problems.append("%s: %s (every idle due time starts a session)" % (kind, NO_IDLE_SKIP))
     return {"home": str(home), "mode": config["mode"], "explicit_mode": explicit,
             "routines": {kind: kind in kinds for kind in ROUTINES}, "done": sorted(k for k in done if k in ROUTINES),
-            "problems": problems}
+            "idle_unset": sorted(unset), "problems": problems}
 
 
 def _employee(home: Path) -> str:
@@ -88,12 +96,13 @@ def _employee(home: Path) -> str:
         return home.name
 
 
-def plan(home, all_homes=False, keep=()) -> list:
+def plan(home, all_homes=False, keep=(), keep_idle=()) -> list:
     from . import companyjoin
     home = Path(home).expanduser().absolute()
     if not (home / "state.sqlite3").is_file():
         raise CostDefaultsError("home_missing", "%s is not a home (no state.sqlite3)" % home)
     kept = {Path(k).expanduser().resolve() for k in keep}
+    kept_idle = {Path(k).expanduser().resolve() for k in keep_idle}  # S1 h4: the home's owner has not agreed yet
     rows = []
     for h in companyjoin.homes_of(home, all_homes):
         s = state(h)
@@ -102,33 +111,39 @@ def plan(home, all_homes=False, keep=()) -> list:
         s["seed"] = [] if s["kept"] else [k for k in ROUTINES if not s["routines"][k] and k not in s["done"]]
         s["restore"] = [] if s["kept"] else list(s["done"])
         s["enforce"] = bool(not s["kept"] and s["mode"] != "enforce")
+        s["idle_kept"] = h.resolve() in kept_idle
+        s["idle_skip"] = [] if (s["kept"] or s["idle_kept"]) else list(s["idle_unset"])
         rows.append(s)
-    unknown = kept - {Path(r["home"]).resolve() for r in rows}
-    if unknown:
-        raise CostDefaultsError("usage_error", "--keep names no home on this root: %s"
-                                % ", ".join(sorted(str(u) for u in unknown)))
+    homes = {Path(r["home"]).resolve() for r in rows}
+    for flag, named in (("--keep", kept), ("--keep-idle", kept_idle)):
+        if named - homes:
+            raise CostDefaultsError("usage_error", "%s names no home on this root: %s"
+                                    % (flag, ", ".join(sorted(str(u) for u in named - homes))))
     return rows
 
 
-def run(home, *, by, all_homes=False, keep=(), confirm=False, env=None) -> dict:
+def run(home, *, by, all_homes=False, keep=(), keep_idle=(), confirm=False, env=None) -> dict:
     from . import authority
     a = authority.owner_only("upgrade cost-defaults", env=env)
     if not (by or "").strip():
         raise CostDefaultsError("usage_error", "--by names who is asking; it is recorded on the runtime request")
-    rows = plan(home, all_homes=all_homes, keep=keep)
+    rows = plan(home, all_homes=all_homes, keep=keep, keep_idle=keep_idle)
     if confirm:
         from . import runtime
         from .store import Store
         for r in rows:
             r["done"] = ["not seeded: %s closed as done; restore with `synthetics --home %s routine restore %s`"
                          % (k, r["home"], k) for k in r["restore"]]
-            if not (r["seed"] or r["enforce"]):
+            if not (r["seed"] or r["enforce"] or r["idle_skip"]):
                 continue
             with Store(Path(r["home"])) as s:
                 if r["seed"]:
                     made = s.routine_seed(r["seed"])
                     r["done"].append("seeded " + ", ".join(c["kind"] for c in made["created"]) if made["created"]
                                      else "routines already present")
+                for kind in r["idle_skip"]:
+                    s.routine_idle_skip(kind, True)
+                    r["done"].append("idle skip on for %s" % kind)
                 if r["enforce"]:
                     if runtime.read_state(Path(r["home"])) is None:
                         r["done"].append("not requested: this worker has no runtime state (not started with "
@@ -145,7 +160,7 @@ def run(home, *, by, all_homes=False, keep=(), confirm=False, env=None) -> dict:
             authority.audit(r["home"], "upgrade.cost_defaults", {"what": "upgrade cost-defaults", "actor": "owner",
                                                                  "by": by.strip(), "done": r["done"]})
     return {"confirm": bool(confirm), "by": by.strip(), "owner": bool(a["owner"]), "homes": rows,
-            "changes": sum(1 for r in rows if r["seed"] or r["enforce"])}  # restore lines are instructions only
+            "changes": sum(1 for r in rows if r["seed"] or r["enforce"] or r["idle_skip"])}  # restore lines are instructions only
 
 
 def render(report: dict) -> str:
@@ -156,15 +171,18 @@ def render(report: dict) -> str:
             "yes" if r["routines"]["dream"] else "no", "yes" if r["routines"]["compact"] else "no")
         if r["kept"]:
             after = "kept (--keep): unchanged"
-        elif not (r["seed"] or r["enforce"] or r["restore"]):
+        elif not (r["seed"] or r["enforce"] or r["restore"] or r["idle_skip"]):
             after = "already on the cost defaults"
         else:
             parts = (["seed " + ", ".join(r["seed"])] if r["seed"] else []) + (
-                ["request context_budget enforce"] if r["enforce"] else [])
+                ["request context_budget enforce"] if r["enforce"] else []) + (
+                ["turn idle skip on for " + ", ".join(r["idle_skip"])] if r["idle_skip"] else [])
             restore = ["not seed %s: closed as done; restore with `synthetics --home %s routine restore %s`"
                        % (k, r["home"], k) for k in r["restore"]]
             after = ("; ".join(r["done"]) if report["confirm"] else
                      "; ".join((["would " + "; would ".join(parts)] if parts else []) + restore))
+        if r.get("idle_kept") and r.get("idle_unset") and not r["kept"]:
+            after += "; idle skip left unset for %s (--keep-idle)" % ", ".join(r["idle_unset"])
         lines.append("home %s (%s): %s -> %s" % (r["home"], r["employee"], before, after))
     if not report["confirm"]:
         lines.append("dry run: nothing written; run again with --confirm" if report["changes"] else
@@ -175,7 +193,8 @@ def render(report: dict) -> str:
 def cli(args, home) -> int:
     from . import authority
     try:
-        report = run(home, by=args.by, all_homes=args.all_homes, keep=args.keep, confirm=args.confirm)
+        report = run(home, by=args.by, all_homes=args.all_homes, keep=args.keep, keep_idle=args.keep_idle,
+                     confirm=args.confirm)
     except authority.AuthorityError as exc:
         print("synthetics: %s" % exc, file=sys.stderr)
         return 1
@@ -190,12 +209,15 @@ def cli(args, home) -> int:
 
 
 def add_parser(us) -> None:
-    c = us.add_parser("cost-defaults", help="0.2.1: seed missing dream/compact routines and turn an explicit "
-                                            "measure/off context_budget to enforce; owner-only, dry run unless "
-                                            "--confirm")
+    c = us.add_parser("cost-defaults", help="0.2.1: seed missing dream/compact routines, turn an explicit "
+                                            "measure/off context_budget to enforce and an unset hourly idle skip "
+                                            "on; owner-only, dry run unless --confirm")
     c.add_argument("--all-homes", action="store_true", help="every home on H's root, not H alone")
     c.add_argument("--confirm", action="store_true", help="write: seed routines and queue the runtime requests")
     c.add_argument("--keep", action="append", default=[], metavar="HOME",
                    help="leave this home unchanged (a deliberate measure/off; repeatable)")
+    c.add_argument("--keep-idle", action="append", default=[], metavar="HOME",
+                   help="apply the other defaults but leave this home's hourly idle skip unset (its owner has not "
+                        "agreed yet; repeatable)")
     c.add_argument("--by", required=True, help="who is asking; recorded on each runtime request")
     c.add_argument("--json", action="store_true")

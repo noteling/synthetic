@@ -3822,22 +3822,121 @@ class Store:
                         work.update(status="ready", waiting_for="", waiting_question_id=None, waiting_question_ids=[], wake_at=None, updated_at=now)
                         self._save("works", work, "work.awakened")
                 count += 1
+            deferred = []
             for work in self._all("works"):
                 if work["status"] != "waiting" or not work.get("wake_at") or work["wake_at"] > now:
                     continue
-                self._event(dict(sender="clock", body="Scheduled work is due: " + work["title"], kind="work_due", source="clock",
-                                 external_id=work["id"] + ":" + work["wake_at"], work_id=work["id"], thread=None, reply_to=None))
-                if isinstance(work.get("routine"), dict):
-                    # RTN P1: diagnostics only (never the dream window, D2). anchor_at stays the reviewed cycle.
-                    work["routine"] = dict(work["routine"], previous_fired_at=work["routine"].get("last_fired_at"),
-                                           last_fired_at=now)
-                work.update(status="ready", waiting_for="", waiting_question_id=None, waiting_question_ids=[], wake_at=None, updated_at=now)
-                self._save("works", work, "work.awakened")
+                if self._idle_skip_enabled(work):
+                    deferred.append(work)  # S1: decided after everything else this pass wakes or settles
+                    continue
+                self._fire_due(work, now)
                 count += 1
             count += self._settle_jobs(now)
             from . import countersign
             count += countersign.settle(self, now)  # #181: unanswered asks expire, unused approvals lapse
+            for work in deferred:
+                reason = self._idle_reason(work, now)
+                if reason is None:
+                    self._idle_skip(work, now)
+                else:
+                    work["routine"] = dict(work["routine"], idle_check=dict(at=now, result="fired", reason=reason))
+                    self._fire_due(work, now)
+                    count += 1
         return count
+
+    def _fire_due(self, work, now):
+        """Inside due_events' transaction: one work_due input; the work becomes ready."""
+        self._event(dict(sender="clock", body="Scheduled work is due: " + work["title"], kind="work_due", source="clock",
+                         external_id=work["id"] + ":" + work["wake_at"], work_id=work["id"], thread=None, reply_to=None))
+        if isinstance(work.get("routine"), dict):
+            # RTN P1: diagnostics only (never the dream window, D2). anchor_at stays the reviewed cycle.
+            work["routine"] = dict(work["routine"], previous_fired_at=work["routine"].get("last_fired_at"),
+                                   last_fired_at=now)
+        work.update(status="ready", waiting_for="", waiting_question_id=None, waiting_question_ids=[], wake_at=None, updated_at=now)
+        self._save("works", work, "work.awakened")
+
+    # -- Cost visibility S1 (plan r0 ruling r1 (a), h1-h5): the hourly-check idle skip -------------------------
+
+    @staticmethod
+    def _idle_skip_enabled(work):
+        """h1/h4: only an hourly review kind whose owner switch idle_skip is true (absent = off) may skip."""
+        from . import routines
+        r = work.get("routine")
+        return isinstance(r, dict) and r.get("kind") in routines.IDLE_SKIP_KINDS and r.get("idle_skip") is True
+
+    def _idle_since(self, routine):
+        """The reference time of "since its last review": the earlier of the re-arm and the reviewing run's start
+        (an input that arrived while that session ran may not have been in it). None when there is no review."""
+        last = routine.get("last_review")
+        rearmed = routine.get("last_rearmed_at")
+        if not isinstance(last, dict) or not rearmed or not last.get("run"):
+            return None
+        run = self._find("runs", last["run"])
+        if not run or not run.get("started_at"):
+            return None
+        return min(timestamp(rearmed), timestamp(run["started_at"]))
+
+    def _idle_reason(self, work, now):
+        """Why this due hourly routine must run a session, or None when nothing changed since its last review (h2).
+        Any input that can't be evaluated runs the session: fail open to a review, never to a skip."""
+        try:
+            return self._idle_reason_checked(work, now)
+        except Exception as exc:  # noqa: BLE001 - h2: unknown -> review
+            return "could not evaluate (%s)" % type(exc).__name__
+
+    def _idle_reason_checked(self, work, now):
+        from . import routines
+        routine = work["routine"]
+        since = self._idle_since(routine)
+        if since is None:
+            return "no previous review"
+        if routine.get("quarantine"):
+            return "quarantined"
+        if (routine.get("last_review") or {}).get("state") == "quarantined":
+            return "last review was a quarantine recovery"
+        for failure in routine.get("failures") or []:
+            if not failure.get("at") or timestamp(failure["at"]) > since:
+                return "failed since the last review"
+        full_every = routine.get("idle_full_every", routines.IDLE_FULL_EVERY)
+        if int(routine.get("idle_skips_since_review") or 0) >= int(full_every) - 1:
+            return "full review due (every %d due times)" % int(full_every)
+        if self.db.execute("SELECT 1 FROM events WHERE json_extract(data,'$.created_at') > ? LIMIT 1",
+                           (since,)).fetchone():
+            return "new events"
+        for q in self._all("questions"):
+            if q.get("answered_at") and timestamp(q["answered_at"]) > since:
+                return "a question was answered"
+        for job in self._all("jobs"):
+            if job.get("ended_at") and timestamp(job["ended_at"]) > since:
+                return "a job ended"
+        for other in self._all("works"):
+            if other["id"] == work["id"]:
+                continue
+            if other["status"] == "ready":
+                return "work in ready status"
+            if other["status"] == "waiting" and other.get("wake_at") and other["wake_at"] <= now:
+                return "another work's wake_at was reached"
+            if other.get("updated_at") and timestamp(other["updated_at"]) > since:
+                return "work changed since the last review"
+        stuck = self.outbox_stuck_from(self._all("messages"), self._all("channels"), routines.parse(now),
+                                       flag_hours=self.stuck_flag_hours())
+        window = (routines.parse(now) - routines.parse(since)).total_seconds()
+        for item in stuck["problem_rows"]:
+            threshold = (float(stuck["problems"]["stalled_after_hours"]) * 3600 if item["problem"] == "stalled"
+                         else self.STUCK_AFTER_SECONDS)
+            if item["age_minutes"] * 60 - threshold < window:
+                return "new outbox problem"
+        return None
+
+    def _idle_skip(self, work, now):
+        """Re-arm at the next anchor target without a session: no work_due input, no run, no review text."""
+        from . import routines
+        routine = dict(work["routine"])
+        wake = timestamp(routines.rearm_target(routine, routines.parse(now)))  # as routine_rearm: anchor-based
+        routine.update(anchor_at=wake, idle_skips=int(routine.get("idle_skips") or 0) + 1,
+                       idle_skips_since_review=int(routine.get("idle_skips_since_review") or 0) + 1,
+                       last_idle_skip_at=now, idle_check=dict(at=now, result="skipped", reason="nothing changed"))
+        self._routine_save(work, routine, now, "routine.idle_skipped", **self._routine_waiting(routine, wake))
 
     # -- #180 slice 3: detached jobs (synthetics/jobs.py, docs/jobs.md) ---------------------------------------
 
@@ -4038,6 +4137,8 @@ class Store:
                 routine = dict(v=1, kind=kind, every_minutes=minutes, anchor_at=anchor, seeded_at=stamp,
                                last_fired_at=None, previous_fired_at=None, last_rearmed_at=None, rearmed_by_run=None,
                                last_review=None, quarantine=None, failures=[], covered_through=None, coverage=None)
+                if kind in routines.IDLE_SKIP_KINDS:
+                    routine.update(idle_skip=True, idle_full_every=routines.IDLE_FULL_EVERY)  # S1 h4: on for new
                 work = dict(id="work-" + uuid.uuid4().hex, title="Routine: %s" % kind,
                             description="RTN routine (docs/routines.md). Guidance: prompts/routines.md ## %s. Fires "
                                         "every %d min; re-arm only with routine_rearm after the review." % (kind, minutes),
@@ -4054,6 +4155,24 @@ class Store:
             work = self._routine_open(kind)
             routine = dict(work["routine"], every_minutes=minutes)
             return self._routine_save(work, routine, timestamp(), "routine.cadence")
+
+    def routine_idle_skip(self, kind, on, full_every=None):
+        """S1 h4: the owner switch. Owner-only (CLI); only the hourly review kinds (h1)."""
+        from . import routines
+        self._operator_only("routine idle-skip")
+        if kind not in routines.IDLE_SKIP_KINDS:
+            raise ValueError("idle skip applies only to %s; %s always runs." % (" and ".join(routines.IDLE_SKIP_KINDS),
+                                                                                 kind))
+        if full_every is not None and (not isinstance(full_every, int) or isinstance(full_every, bool)
+                                       or full_every < 1):
+            raise ValueError("--full-every is a whole number of due times, at least 1 (1 = never skip).")
+        with self._tx():
+            work = self._routine_open(kind)
+            routine = dict(work["routine"], idle_skip=bool(on))
+            if full_every is not None:
+                routine["idle_full_every"] = full_every
+            routine.setdefault("idle_full_every", routines.IDLE_FULL_EVERY)
+            return self._routine_save(work, routine, timestamp(), "routine.idle_skip")
 
     RESTORED = "routine.restored"  # processed_run marker for a held work_due that `routine restore` consumed
 
@@ -4108,7 +4227,11 @@ class Store:
                      every_minutes=w["routine"].get("every_minutes"), last_fired_at=w["routine"].get("last_fired_at"),
                      last_rearmed_at=w["routine"].get("last_rearmed_at"), rearmed_by_run=w["routine"].get("rearmed_by_run"),
                      quarantined=bool(w["routine"].get("quarantine")), failures=len(w["routine"].get("failures") or []),
-                     covered_through=w["routine"].get("covered_through")) for w in works]
+                     covered_through=w["routine"].get("covered_through"),
+                     **({"idle_skip": w["routine"].get("idle_skip") is True,
+                         "idle_skips": int(w["routine"].get("idle_skips") or 0),
+                         "last_idle_skip_at": w["routine"].get("last_idle_skip_at")}
+                        if w["routine"].get("kind") in routines.IDLE_SKIP_KINDS else {})) for w in works]
         return {"routines": rows, "flags": routines.flags(works, moment, running), "route": self.routine_route()}
 
     def routine_rearm(self, work_id, review, cycle=None, covered_through=None, omissions=None, current=None):
@@ -4214,6 +4337,8 @@ class Store:
                 last_review["views"] = self.dream_views_written(run["started_at"])
             routine.update(anchor_at=wake or routine.get("anchor_at"), last_rearmed_at=stamp,
                            rearmed_by_run=self.run_id, quarantine=None, last_review=last_review)
+            if "idle_skips_since_review" in routine:
+                routine["idle_skips_since_review"] = 0  # S1 h3: a real review restarts the every-Nth count
             self.db.execute("UPDATE events SET processed_run=? WHERE processed_run IS NULL AND id IN (SELECT id FROM "
                             "events WHERE json_extract(data,'$.kind')='work_due' AND json_extract(data,'$.work_id')=?)",
                             (self.run_id, work_id))

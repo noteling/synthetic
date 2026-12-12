@@ -150,6 +150,8 @@ What changed in 0.2.1:
 - `init`, `setup` and `hire` seed the dream and compact routines (`init --routines none` seeds nothing).
 - A home on enforce without a compact routine has a capped snapshot that is never compacted. `doctor` and
   `upgrade check` name it: "enforce but no compact routine".
+- An hourly review may skip a due time when nothing changed since its last review (docs/routines.md "Idle skip").
+  New routines have it on; an older hourly-check or team-review routine shows "idle skip not set".
 
 The one command (owner, at the terminal; a dry run unless --confirm, one line per home, before -> after):
 
@@ -159,8 +161,10 @@ The one command (owner, at the terminal; a dry run unless --confirm, one line pe
 It seeds the missing dream/compact routines and, for a home set explicitly to `measure` or `off`, queues one runtime
 request for `enforce` (its other context_budget fields kept; recorded with --by; the worker restarts through the usual
 path). A worker started without --runtime-config gets an instruction line instead: set `"context_budget": {"mode":
-"enforce"}` in its runtime.json, or remove the key. `--keep HOME` (repeatable) leaves a deliberately-off home alone. A
-second run changes nothing.
+"enforce"}` in its runtime.json, or remove the key. It turns the idle skip on for an hourly routine that never set
+it (an explicit `off` is obeyed). `--keep HOME` (repeatable) leaves a deliberately-off home alone. `--keep-idle HOME`
+(repeatable) applies everything else but leaves that home's idle skip unset, for a home whose owner has not agreed
+yet. A second run changes nothing.
 
 Check: `synthetics --home H doctor` shows no `cost_defaults` warning, and the next run record's `context_budget.mode`
 is `enforce`.
