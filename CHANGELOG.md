@@ -15,6 +15,11 @@ Cost defaults: cost-saving settings are on for new and upgraded employees (docs/
 - A session may run the `upgrade cost-defaults` dry run: on its own home, and on other homes (`--all-homes`) only
   with worker.manage covering each of them. Its report lists only the home path, the routine changes and the
   context_budget mode change. `--confirm` stays owner-only.
+- `synthetics usage` says why cost grew (`why` in its output, docs/usage.md): the last 7 days against the 7
+  before ("partial week" with under 14 days of runs), what woke the runs (a person, a colleague, a routine by kind,
+  jobs, due work, watched documents), the 3 most expensive works and the share not tied to one work, and how much
+  of the tokens went to loading. Suggestions appear only when this week's numbers trigger them, each with its
+  number and one command, or labelled advice when there is no one-step fix. Unknown costs are counted, never zero.
 
 Codex executor
 - brain-config `executor.sandbox` (codex-cli only, owner-set and pinned): `workspace-write` (default) or
