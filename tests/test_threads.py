@@ -109,6 +109,8 @@ class ThreadTests(unittest.TestCase):
                 self.store.thread_history("a", **kwargs)
 
     def test_engine_context_excludes_uncaptured_and_late_inputs_from_all_threads(self):
+        # checks the uncut thread page (30 items): pin measure, the 0.2.0 default (0.2.1 defaults to enforce)
+        (Path(self.home) / "runtime.json").write_text(json.dumps({"context_budget": {"mode": "measure"}}))
         earlier = self.store.feed("david", "Earlier decision", thread="a")
         old_run = self.store.run_begin()
         self.store.run_finish(old_run["id"], "Learned the decision")

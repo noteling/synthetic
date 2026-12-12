@@ -69,10 +69,14 @@ class StaleRoot(unittest.TestCase):
         self.root = Path(self.temp.name) / "root"
         self.root.mkdir(mode=0o700)
         self.ana_home, self.bo_home = self.root / "ana", self.root / "bo"
+        # 0.2.1: both homes are on the cost defaults (dream + compact, no context_budget key), so these tests see
+        # only the server-move steps; test_cost_defaults covers the cost_defaults step
         with Store(self.ana_home) as s:
             self.ana = s.initialize("Ana", "engineer")["id"]
+            s.routine_seed(["dream", "compact"])
         with Store(self.bo_home) as s:
             self.bo = s.initialize("Bo", "engineer")["id"]
+            s.routine_seed(["dream", "compact"])
         with self.ps("open") as ps:
             ps.append([{"kind": "post", "body": {"topic": "a", "body": "x"}}], author=self.ana)
             ps.append([{"kind": "post", "body": {"topic": "b", "body": "y"}}], author=self.bo)
@@ -522,7 +526,7 @@ class Sheet(unittest.TestCase):
     def test_the_order_of_the_laptop_steps(self):
         order = ["stop", "Satchel", "install", "upgrade check", "project push --all --out", "project import",
                  "project grant", "company join", "--confirm D/projects", "roster company push --out", "start",
-                 "doctor"]
+                 "doctor", "cost defaults"]
         body = self.text.split("## Per laptop", 1)[1]
         at = [body.find(w) for w in order]
         self.assertTrue(all(i >= 0 for i in at), dict(zip(order, at)))
@@ -533,7 +537,7 @@ class Sheet(unittest.TestCase):
         self.assertEqual([h for _, h in heads],
                          ["stop", "Satchel", "install", "upgrade check", "project push --all --out", "project import",
                           "project grant", "company join", "project push --confirm D/projects",
-                          "roster company push --out", "start", "doctor"])
+                          "roster company push --out", "start", "doctor", "cost defaults"])  # 0.2.1 step 13
 
     def test_says_the_container_was_never_built_or_run_here(self):
         # Codex's wording (06:43Z 12-12), the same as the relay's operating.md

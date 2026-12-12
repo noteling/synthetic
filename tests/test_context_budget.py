@@ -46,9 +46,9 @@ class Base(unittest.TestCase):
 
 
 class Config(Base):
-    def test_defaults_and_mode_default_measure(self):
+    def test_defaults_and_mode_default_enforce(self):
         c = contextbudget.parse(None)
-        self.assertEqual(c["mode"], "measure")
+        self.assertEqual(c["mode"], "enforce")  # 0.2.1 cost defaults C1 (was measure)
         self.assertEqual(c["R"], 3.0)
         self.assertEqual(c["total"], 28000)  # #164 follow-up Q1
         self.assertEqual(c["caps"]["memory"], 11000)  # P2-fix A: + selection 1000
@@ -56,12 +56,12 @@ class Config(Base):
 
     def test_bad_values_fall_back_and_are_reported(self):
         c = contextbudget.parse({"mode": "loud", "R": 0, "total": True, "caps": {"work": -1, "nope": 5}, "x": 1})
-        self.assertEqual(c["mode"], "measure")
+        self.assertEqual(c["mode"], "enforce")  # 0.2.1 cost defaults C1 (was measure)
         self.assertEqual(c["R"], 3.0)
         self.assertEqual(c["total"], 28000)  # #164 follow-up Q1
         self.assertEqual(c["caps"]["work"], 5000)
         self.assertEqual(len(c["problems"]), 6)
-        self.assertEqual(contextbudget.parse("enforce")["mode"], "measure")
+        self.assertEqual(contextbudget.parse("measure")["mode"], "enforce")  # not an object: the default
 
     def test_runtime_key_never_invalidates_config_and_is_not_self_service(self):
         self.assertIn("context_budget", runtime.OPTIONAL)
@@ -87,6 +87,7 @@ class Modes(Base):
         self.assertIsNone(record)
 
     def test_measure_leaves_snapshot_byte_identical(self):
+        write_config(self.home, {"mode": "measure"})  # 0.2.1: measure is explicit now
         self.fill()
         run, ctx = self.session([("codex-manager", "x" * 20000)])
         before = render(ctx)
@@ -271,6 +272,7 @@ class Telemetry(Base):
 
     def test_run_finish_attaches_first_call_and_status_summary(self):
         from synthetics import ledgerline, sharedstatus
+        write_config(self.home, {"mode": "measure"})  # 0.2.1: measure is explicit now
         run, ctx = self.session([("codex-manager", "hello")])
         _, record = contextbudget.prepare(self.store, ctx, render)
         self.store.run_context_budget(run["id"], record)
@@ -297,7 +299,7 @@ class Doctor(Base):
         report = doctor.diagnose(self.home, launchd=lambda label: (False, None))
         codes = [f["code"] for f in report["findings"] if f["level"] == "warning"]
         self.assertIn("context_budget_config", codes)
-        self.assertEqual(report["context_budget"]["mode"], "measure")
+        self.assertEqual(report["context_budget"]["mode"], "enforce")  # 0.2.1 cost defaults C1 (was measure)
 
 
 class Threads(Base):
@@ -349,7 +351,8 @@ class EngineSessions(unittest.TestCase):
         with Store(self.home) as store:
             return seen["context"], store.context_budget_latest()
 
-    def test_measure_default_brain_gets_full_snapshot_and_run_keeps_accounting(self):
+    def test_explicit_measure_brain_gets_full_snapshot_and_run_keeps_accounting(self):
+        write_config(self.home, {"mode": "measure"})  # 0.2.1: was the default, now explicit
         context, latest = self.run_session("x" * 9000)
         self.assertIn("memories", context)
         self.assertNotIn("context_budget", context)
