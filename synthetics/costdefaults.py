@@ -7,8 +7,10 @@ and an open compact routine. The compact routine matters only under enforce: wit
 the working layer is never compacted ("enforce but no compact routine", ruling h1).
 
 ``state(home)`` is read-only (runtime files plus ``sqlro.connect_ro``, never ``Store()``), so doctor and
-``upgrade check`` can call it on any home. ``run(...)`` is ``synthetics upgrade cost-defaults``: owner-only, a dry run
-unless ``--confirm``. With --confirm it seeds the missing routines (idempotent ``routine_seed``) and, for an explicit
+``upgrade check`` can call it on any home. ``run(...)`` is ``synthetics upgrade cost-defaults``: a dry run unless
+``--confirm``, and --confirm is owner-only. A session may run the dry run on its own home, and on other homes only
+while it holds worker.manage covering each of them (Codex ruling event-44b6acaa); its report keeps only the home path,
+the routine changes and the context_budget mode change (``session_row``). With --confirm it seeds the missing routines (idempotent ``routine_seed``) and, for an explicit
 measure/off home not named by ``--keep``, queues one runtime request that sets context_budget mode enforce (the
 home's other context_budget fields are kept), recorded with --by.
 """
@@ -124,7 +126,7 @@ def plan(home, all_homes=False, keep=(), keep_idle=()) -> list:
 
 def run(home, *, by, all_homes=False, keep=(), keep_idle=(), confirm=False, env=None) -> dict:
     from . import authority
-    a = authority.owner_only("upgrade cost-defaults", env=env)
+    a = authority.owner_only("upgrade cost-defaults", env=env) if confirm else _dry_run_gate(home, all_homes, env)
     if not (by or "").strip():
         raise CostDefaultsError("usage_error", "--by names who is asking; it is recorded on the runtime request")
     rows = plan(home, all_homes=all_homes, keep=keep, keep_idle=keep_idle)
@@ -159,11 +161,76 @@ def run(home, *, by, all_homes=False, keep=(), keep_idle=(), confirm=False, env=
                         r["done"].append("runtime request %s (%s)" % (req["id"], req["status"]))
             authority.audit(r["home"], "upgrade.cost_defaults", {"what": "upgrade cost-defaults", "actor": "owner",
                                                                  "by": by.strip(), "done": r["done"]})
-    return {"confirm": bool(confirm), "by": by.strip(), "owner": bool(a["owner"]), "homes": rows,
-            "changes": sum(1 for r in rows if r["seed"] or r["enforce"] or r["idle_skip"])}  # restore lines are instructions only
+    changes = sum(1 for r in rows if r["seed"] or r["enforce"] or r["idle_skip"])  # restore lines are instructions only
+    if not a["owner"]:
+        rows = [session_row(r) for r in rows]
+    return {"confirm": bool(confirm), "by": by.strip(), "owner": bool(a["owner"]), "homes": rows, "changes": changes}
+
+
+def _dry_run_gate(home, all_homes, env) -> dict:
+    """The dry run's actor check (Codex ruling event-44b6acaa). The owner passes. A session passes on its own home;
+    every other home it would read (another --home, or --all-homes) must be covered by an active worker.manage
+    delegation's homes, audited authority.used with the delegation ID. A refusal (audited) names worker.manage, the
+    flag that needed it and the homes left uncovered. An unverifiable session raises as authority.actor does."""
+    from . import authority, companyjoin, roster
+    a = authority.actor(env)
+    if a["owner"]:
+        return a
+    targets = companyjoin.homes_of(Path(home).expanduser().absolute(), all_homes)
+    others = [h for h in targets if not authority.same_home(h, a["home"])]
+    if not others:
+        return a
+    what = "upgrade cost-defaults (dry run)"
+    flag = "--all-homes" if all_homes else "--home %s" % Path(home).expanduser().resolve()
+    state = roster.company_state_for_home(a["home"])
+    used, uncovered = set(), []
+    for h in others:
+        d = authority.covering(state, a["id"], "worker.manage",
+                               lambda sc, h=h: "homes" in sc and authority.homes_cover(sc["homes"], h, a["home"]))
+        if d is None:
+            uncovered.append(str(h.resolve()))
+        else:
+            used.add(d["id"])
+    row = {"what": what, "action": "worker.manage", "actor": a["id"], "run": a["run"], "flag": flag}
+    if uncovered:
+        authority.audit(a["home"], "authority.refused", dict(row, code="worker_manage_needed", uncovered=uncovered))
+        raise authority.AuthorityError(
+            "worker_manage_needed", "%s from a session reads only its own home (%s) unless it holds worker.manage "
+            "covering every other home; %s needs worker.manage for: %s" % (what, a["home"], flag, ", ".join(uncovered)),
+            action="worker.manage")
+    authority.audit(a["home"], "authority.used", dict(row, delegation=", ".join(sorted(used))))
+    return a
+
+
+SESSION_ROW = ("home", "seed", "restore", "idle_skip", "idle_kept", "kept", "enforce")
+
+
+def session_row(r: dict) -> dict:
+    """A session's dry-run row (ruling condition 1): the home path, the routine changes and the context_budget mode
+    change only; no employee ID and no problem text."""
+    out = {k: r[k] for k in SESSION_ROW}
+    out["mode_from"], out["mode_to"] = r["mode"], ("enforce" if r["enforce"] else r["mode"])
+    return out
+
+
+def render_session(report: dict) -> str:
+    lines = []
+    for r in report["homes"]:
+        parts = (["context_budget %s -> enforce" % r["mode_from"]] if r["enforce"] else []) + (
+            ["would seed " + ", ".join(r["seed"])] if r["seed"] else []) + (
+            ["would turn idle skip on for " + ", ".join(r["idle_skip"])] if r["idle_skip"] else []) + (
+            ["not seed %s: closed as done (routine restore)" % k for k in r["restore"]])
+        after = ("kept (--keep): unchanged" if r["kept"] else "; ".join(parts) if parts else
+                 "already on the cost defaults")
+        lines.append("home %s: %s" % (r["home"], after))
+    lines.append("dry run: nothing written; the owner runs it again with --confirm" if report["changes"] else
+                 "dry run: nothing to change")
+    return "\n".join(lines) + "\n"
 
 
 def render(report: dict) -> str:
+    if not report.get("owner", True):
+        return render_session(report)
     lines = []
     for r in report["homes"]:
         before = "%s%s; dream %s, compact %s" % (
@@ -211,7 +278,8 @@ def cli(args, home) -> int:
 def add_parser(us) -> None:
     c = us.add_parser("cost-defaults", help="0.2.1: seed missing dream/compact routines, turn an explicit "
                                             "measure/off context_budget to enforce and an unset hourly idle skip "
-                                            "on; owner-only, dry run unless --confirm")
+                                            "on; dry run unless --confirm (owner-only); a session's dry run covers "
+                                            "its own home, other homes need worker.manage")
     c.add_argument("--all-homes", action="store_true", help="every home on H's root, not H alone")
     c.add_argument("--confirm", action="store_true", help="write: seed routines and queue the runtime requests")
     c.add_argument("--keep", action="append", default=[], metavar="HOME",
