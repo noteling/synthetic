@@ -154,7 +154,22 @@ Every step below runs in an owner shell (no `SYNTHETICS_SESSION_RUN`); see the t
    An unchanged running worker stays up. `--no-start` stages only: a loaded job still uses
    its previous definition. Rerun without that flag to apply. A pending marker under
    `HOME/services` keeps a staged or failed reload from looking applied on retry.
-   This does not migrate runtime files across executor pins.
+   **Changing the configured connection.** For a persistent worker (including
+   `--brain-config`; use `--runtime-config` when switching back to Claude), a different
+   config path or fingerprint, adding a pin or removing it can require replacing saved
+   settings. Install refuses this with a loaded job and `--no-start`. Otherwise it waits
+   for confirmed unload before replacing files. It reports `runtime_backup`: a private
+   directory under the home with 0600 copies of the prior runtime files and plist that
+   existed. Keep it private. Matching files stay unchanged. Replacements keep tuning
+   including context budget, use the new executor and model, and drop old request IDs.
+   Invalid unrelated settings need manual review. With neither file present the worker
+   seeds them on start as usual.
+   On write failure check the reported restore status before retrying. On uncertain
+   startup, new files remain: verify service status and executor before taking action.
+   To restore manually, first ensure the home is idle and the worker unloaded. Restore
+   both runtime files and the plist together (remove newly created files absent from a
+   complete backup), restore the old connection file separately if edited, then start.
+   File replacements are atomic individually, not as a group across a machine crash.
 2. **Seed.** `synthetics --home H routine seed --kinds hourly-check` (developer), or `--kinds team-review` for
    the manager (team review includes the manager's own check, so it doesn't also need hourly-check). Add
    `dream` for any employee whose memory should be consolidated daily (`--kinds hourly-check,dream`,
