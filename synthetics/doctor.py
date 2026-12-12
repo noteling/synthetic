@@ -265,7 +265,7 @@ def relay_cross_check(home, identity_id, channels, relay_file, relay_channel="fi
 def diagnose(home, label=None, compare=None, key_files=(), launchd=_launchd_pid, now=None, collector_plists=(),
              collector_dirs=(), relay_routes=None, relay_channel="fieldpost", brain_config=None,
              remote_channel="relay", ready=False, executor_probe=None, probe_model=None, launch_agents_dir=None,
-             runner=None):
+             runner=None, company_transport=None, company_timeout=None):
     """ready / executor_probe (Distribution D1): the only options that run a process (readiness.py); never a
     model call. executor_probe None = off, "" = the selected executable, else that path."""
     from .store import Store
@@ -673,6 +673,7 @@ def diagnose(home, label=None, compare=None, key_files=(), launchd=_launchd_pid,
         db.close()
     collector_checks(home, collector_plists, collector_dirs, add, report)
     lantern_checks(home, report, add, now)
+    company_checks(home, add, report, company_transport, company_timeout)
     if executor_probe is not None:
         probe_checks(report, add, executor_probe, probe_model, runner)
     if ready:
@@ -681,6 +682,41 @@ def diagnose(home, label=None, compare=None, key_files=(), launchd=_launchd_pid,
     if ready:
         report["ready"] = readiness.verdict(report, report["ready"])
     return report
+
+
+def company_checks(home, add, report, transport=None, timeout=None):
+    """Corp deploy CD4: with company.json in this home, the checks `company join` makes (the files are 0600 and
+    parse, https, /v1/health ok with this engine's pin, the token accepted) and any unpushed local log, with its push
+    commands. No company.json: nothing runs and no network call is made. Network waits are companyjoin's
+    NET_TIMEOUT_S (above the relay's database connect timeout); a server that never answers is server_timeout."""
+    from . import companyjoin, remoteproject
+    if not remoteproject.is_company(home):
+        return
+    timeout = companyjoin.NET_TIMEOUT_S if timeout is None else timeout
+    out = report["company"] = {"server": None, "tenant": None}
+    try:
+        config = remoteproject.load_config(home, check_migrated=False)
+    except remoteproject.CompanyConfigError as exc:
+        add("error", "company_config", str(exc).split(": ", 1)[-1])
+        return
+    out.update(server=config.server, tenant=config.tenant)
+    try:
+        remoteproject._check_migrated(home)
+    except remoteproject.CompanyConfigError as exc:
+        add("error", exc.code, str(exc).split(": ", 1)[-1])
+    try:
+        health = companyjoin.check_health(config.server, transport, timeout)
+        out["pin"] = health.get("pin")
+    except companyjoin.JoinError as exc:
+        add("error", exc.code, str(exc).split(": ", 1)[-1])
+        return
+    try:
+        out.update(companyjoin.check_token(config, transport, timeout))
+    except companyjoin.JoinError as exc:
+        add("error", exc.code, str(exc).split(": ", 1)[-1])
+        return
+    add("info", "company_ok", "company mode: %s tenant %s, health ok, pin matches, token accepted (company grant: "
+        "%s)" % (config.server, config.tenant, out.get("company_grant") or "none"))
 
 
 def probe_checks(report, add, executable, model, runner):

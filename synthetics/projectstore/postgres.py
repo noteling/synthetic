@@ -224,6 +224,14 @@ class PostgresProjectBackend(ProjectBackend):
         applied = self._applied()
         return max(applied) if applied else 0
 
+    def schema_state(self) -> dict:
+        """Corp deploy CD4 (Codex's CD2 ruling 1): the public read the relay's /v1/health needs, instead of the
+        private _applied(). {"version": highest applied migration (0 when none), "missing": this engine's migrations
+        the database has not applied, ascending}. Read-only; takes no lock."""
+        applied = self._applied()
+        return {"version": max(applied) if applied else 0,
+                "missing": sorted(v for v, _name, _stmts in MIGRATIONS if v not in applied)}
+
     # ---- connection and transactions ----------------------------------------------------------
     def close(self) -> None:
         if self.conn is not None:
