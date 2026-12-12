@@ -1,0 +1,35 @@
+# Changelog
+
+## 0.2.0 (2026-12-12)
+
+The first release a company's IT can deploy on its own server and Postgres. Laptops running an earlier
+build (0.1.0, 12-08 or 12-09) follow docs/corp-upgrade.md; `synthetics upgrade check` lists what is left.
+
+Corp deploy
+- `synthetics company join`: one owner step moves a host into company mode; the laptop's engine must match the
+  relay's pinned files, and doctor checks the company setup (#261).
+- `synthetics upgrade check` and docs/corp-upgrade.md: the steps that move a stale root to the company server (#262),
+  with the two grant batches and their error lines (#263).
+
+Shared storage (project memory and the company log on the company server)
+- Project memory behind a backend contract, with a Postgres backend and company mode (#244, #245, #246).
+- Host mirror of company projects; the company log on the server; owner-granted vouch; warrants re-checked on the
+  server, where only the owner changes access (#247, #248, #250, #251).
+- `roster company push` / `pull` and `project push` / `pull` move a host's logs to the server and back, with no split
+  company log after a push (#252, #253, #254, #256, #257, #260).
+- Narrower relay_app rights (#258, closes issue #255) and a public opener for one server project (#259).
+
+Team work
+- Team ask: one question to a project team, one holder at a time, also across hosts (#230, #235, #236, #237).
+- Who's on it: one follow-up per human request that reached several employees, also across hosts (#238, #239, #241,
+  #242, #243).
+
+Acting in apps
+- Act policy: no question by default for clicks and app acts; payment refuses, sign-in and passwords ask (#232).
+- Browser forms: fill a signed-in web page's fields by label (#233, #234).
+- floor_show meeting tool (#249).
+
+Fixes
+- doctor without a home says to run setup first; `--ready` no longer raises KeyError (#229).
+- A final failed reconcile ends a message with one notice (#231).
+- Tests keep off real LaunchAgents (#240); the Lookout snapshot test uses one fixed clock (#264).
