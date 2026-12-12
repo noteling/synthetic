@@ -68,6 +68,13 @@ def write_launch_agent(label, argv, working_directory, logs_directory, launch_ag
     A caller running Claude should explicitly supply its legitimate HOME, PATH
     and the module's PYTHONPATH as needed.
     """
+    return write_prepared_agent(*prepare_launch_agent(label, argv, working_directory, logs_directory,
+                                                      launch_agents_dir, keep_alive, environment))
+
+
+def prepare_launch_agent(label, argv, working_directory, logs_directory, launch_agents_dir=None,
+                         keep_alive=False, environment=None):
+    """Validate and render without touching the old definition or creating directories."""
     label = _label(label)
     if (not isinstance(argv, (list, tuple)) or not argv
             or any(not isinstance(item, str) or not item or "\x00" in item for item in argv)):
@@ -108,7 +115,12 @@ def write_launch_agent(label, argv, working_directory, logs_directory, launch_ag
         configuration["ThrottleInterval"] = 30
     data = plistlib.dumps(configuration, fmt=plistlib.FMT_XML, sort_keys=True)
     data = data.replace(b"<plist version", MANAGED_MARKER + b"\n<plist version", 1)
-    # Validate everything before creating directories or altering an existing file.
+    return target, logs, data
+
+
+def write_prepared_agent(target, logs, data):
+    """Publish a definition rendered by prepare_launch_agent."""
+    agents, label = target.parent, target.stem
     logs.mkdir(parents=True, exist_ok=True, mode=0o700)
     logs.chmod(0o700)
     agents.mkdir(parents=True, exist_ok=True, mode=0o700)

@@ -147,6 +147,14 @@ Every step below runs in an owner shell (no `SYNTHETICS_SESSION_RUN`); see the t
    `python -u -m synthetics --home H serve …`, with `PYTHONPATH` set to the checkout that `worker install`
    was run from. So it runs that tree, fixed at install time: update that checkout and restart the worker to
    load new code; to run a different checkout, reinstall from it.
+   **Owner reinstall.** A changed worker definition is reloaded, not just written. A running
+   worker must publish a matching PID and hold capability (use `--runtime-config`); a loaded
+   but stopped job also needs an idle home. If busy, wait for idle and rerun. If the running
+   worker cannot verify a hold, arrange a safe offline stop first. Never stop an active run.
+   An unchanged running worker stays up. `--no-start` stages only: a loaded job still uses
+   its previous definition. Rerun without that flag to apply. A pending marker under
+   `HOME/services` keeps a staged or failed reload from looking applied on retry.
+   This does not migrate runtime files across executor pins.
 2. **Seed.** `synthetics --home H routine seed --kinds hourly-check` (developer), or `--kinds team-review` for
    the manager (team review includes the manager's own check, so it doesn't also need hourly-check). Add
    `dream` for any employee whose memory should be consolidated daily (`--kinds hourly-check,dream`,

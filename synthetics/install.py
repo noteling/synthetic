@@ -300,11 +300,89 @@ def handle(args, home):
                        brain=selected, codex=codex, allow_codex=getattr(args, "allow_codex", ()),
                        brain_config=configuration_path)
     agents = Path(args.launch_agents_dir).absolute() if args.launch_agents_dir else None
-    plist = write_worker(home, label, argv, agents)
+    return _owner_install(home, identity, label, argv, agents, args.no_start)
+
+
+def _owner_job(label):
+    """One print for load state and PID. Only launchd's service-not-found means absent."""
+    try:
+        check = subprocess.run(["/bin/launchctl", "print", "gui/%s/%s" % (os.getuid(), label)],
+                               capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return "unknown", None
+    if check.returncode == 113:
+        return "absent", None
+    if check.returncode == 0:
+        match = re.search(r"^\s*pid = ([1-9][0-9]*)\s*$", check.stdout, re.M)
+        if match:
+            return "running", int(match.group(1))
+        if re.search(r"^\s*state = (not running|exited|waiting)\s*$", check.stdout, re.M):
+            return "stopped", None
+    return "unknown", None
+
+
+def _owner_install(home, identity, label, argv, agents, no_start):
+    from . import service
+    from .store import Store
+
+    prepared = service.prepare_launch_agent(label, argv, ROOT, home / "services", agents,
+                                            keep_alive="on-failure", environment=service_environment())
+    plist, logs, data = prepared
+    # A staged write or failed bootout leaves disk ahead of launchd. Do not
+    # treat a subsequent identical install as an already-applied definition.
+    pending = logs / (label + ".pending")
+    changed = pending.exists() or not plist.exists() or plist.read_bytes() != data
     result = {"employee": identity["id"], "label": label, "plist": str(plist), "argv": argv,
-              "logs": str(home / "services")}
-    if not args.no_start:
+              "logs": str(logs)}
+    state, pid = _owner_job(label)
+    def mark_pending():
+        logs.mkdir(mode=0o700, exist_ok=True)
+        try:
+            os.close(os.open(pending, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+        except FileExistsError:
+            if pending.is_symlink() or not pending.is_file():
+                raise
+
+    if no_start:
+        if changed and state != "absent":
+            mark_pending()
+        service.write_prepared_agent(*prepared)
+        result["status"] = ("staged, load state unknown" if state == "unknown" else
+                            "staged, old definition still loaded" if state != "absent" else "staged")
+        return result
+
+    retry = "; wait for idle, verify the worker and rerun worker install"
+    if state == "unknown":
+        raise RuntimeError("cannot determine launchd state" + retry)
+    if state == "absent":
+        service.write_prepared_agent(*prepared)
+        result["service"] = service.bootstrap_launch_agent(plist)
+    elif not changed:
         result["service"] = start_if_needed(plist)
+        return result
+    else:
+        with Store(home) as store:
+            hold = store.worker_hold_acquire({"op": "install", "actor": "owner"})
+            if not hold:
+                raise RuntimeError("worker busy" + retry)
+            try:
+                def verify():
+                    if (_owner_job(label) != (state, pid)
+                            or (pid and target_controller(home, pid) != "current")
+                            or (store.worker_hold() or {}).get("token") != hold["token"]):
+                        raise RuntimeError("cannot verify worker hold" + retry)
+
+                verify()
+                mark_pending()
+                service.write_prepared_agent(*prepared)
+                verify()
+                service.stop_launch_agent(label)
+                if wait_unloaded(label) is not True or _owner_job(label)[0] != "absent":
+                    raise RuntimeError("cannot confirm unload; new plist staged" + retry)
+                result["service"] = dict(service.bootstrap_launch_agent(plist), reloaded=True)
+            finally:
+                store.worker_hold_release(hold["token"])
+    pending.unlink(missing_ok=True)
     return result
 
 
