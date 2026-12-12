@@ -267,15 +267,46 @@ class Brain(Protocol):
     def run(self, context: Dict[str, Any]) -> BrainResult: ...
 
 
-def executor_capabilities(backend="claude"):
-    """Execution guarantees, not claims about the model's judgment or OS isolation."""
+def executor_capabilities(backend="claude", sandbox=None):
+    """Execution guarantees, not claims about the model's judgment or OS isolation. ``sandbox`` (A2) is the owner-set
+    Codex shell sandbox in effect; None means the default."""
     if backend not in ("claude", "codex"):
         raise ValueError("Unknown brain backend: %s" % backend)
     claude = backend == "claude"
+    if claude:
+        shell = "host-account"
+    else:
+        from .brainconfig import DEFAULT_SANDBOX, SANDBOXES
+        shell = DEFAULT_SANDBOX if sandbox is None else sandbox
+        if shell not in SANDBOXES:
+            raise ValueError("Unknown Codex sandbox: %s" % shell)
     return dict(backend=backend, session_budget_cap=claude, usage_cost=claude,
-                native_tool_allow_list=claude,
-                shell_sandbox="host-account" if claude else "workspace-write",
-                live_meetings=claude)
+                native_tool_allow_list=claude, shell_sandbox=shell, live_meetings=claude)
+
+
+# A2 X3 (Codex ruling 2): provider token counts on the run record, under one set of names. Codex: codexevents
+# TOKEN_FIELDS. Claude: its result JSON's usage. A field the provider didn't give is left out, never set to 0.
+_TOKEN_MAP = {
+    "codex": (("input_tokens", "input"), ("cached_input_tokens", "cached_input"), ("output_tokens", "output"),
+              ("reasoning_output_tokens", "reasoning_output")),
+    "claude": (("input_tokens", "input"), ("cache_read_input_tokens", "cached_input"),
+               ("cache_creation_input_tokens", "cache_write"), ("output_tokens", "output")),
+}
+TOKEN_NAMES = ("input", "cached_input", "cache_write", "output", "reasoning_output")
+
+
+def _count(value):
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def run_tokens(raw):
+    """{input, cached_input, cache_write, output, reasoning_output} subset from a brain result's raw, or None."""
+    if not isinstance(raw, dict) or not isinstance(raw.get("usage"), dict):
+        return None
+    usage = raw["usage"]
+    fields = _TOKEN_MAP["codex" if raw.get("provider") == "codex" else "claude"]
+    tokens = {name: usage[key] for key, name in fields if _count(usage.get(key))}
+    return tokens or None
 
 
 def make_brain(home, brain="claude", claude="claude", codex="codex", model=None,
@@ -308,7 +339,7 @@ class ClaudeBrain:
 
     @property
     def capabilities(self):
-        return executor_capabilities(self.backend)
+        return executor_capabilities(self.backend, sandbox=getattr(self, "sandbox", None))
 
     def __init__(self, home, executable="claude", model="claude-opus-5-5", timeout=300, budget=100.0,
                  stream_output=True, configured_login=False):

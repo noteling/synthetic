@@ -30,6 +30,10 @@ _ADAPTER_PROTOCOLS = {
     "claude-cli": frozenset(("claude-login",)),
     "codex-cli": frozenset(("chatgpt-login", "openai-responses")),
 }
+# A2 (Codex ruling 1, event-afaf7b0b): the Codex shell's reach, set only by the owner in this file (so the runtime
+# policy's sha pin covers it). host-account = the same OS-account reach a Claude shell has; not an isolation boundary.
+SANDBOXES = ("workspace-write", "host-account")
+DEFAULT_SANDBOX = "workspace-write"
 _ENV = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}\Z")
 _HEADER = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]{1,128}\Z")
 _RESERVED_HEADERS = frozenset(("authorization", "cookie", "host"))
@@ -67,6 +71,13 @@ class BrainConfig:
     @property
     def executable(self):
         return self.executor["executable"]
+
+    @property
+    def sandbox(self):
+        """The Codex shell sandbox in effect ("workspace-write" when the key is absent); None for claude-cli."""
+        if self.adapter != "codex-cli":
+            return None
+        return self.executor.get("sandbox", DEFAULT_SANDBOX)
 
     @property
     def protocol(self):
@@ -202,6 +213,20 @@ def _connection(value, adapter):
     return result
 
 
+def _sandbox(value, adapter):
+    """A2 h2: the refusal names the key, the bad value and the allowed values; doctor shows this same text."""
+    if adapter != "codex-cli":
+        raise BrainConfigError("executor.sandbox is only for adapter codex-cli (this file has %s); remove the key."
+                               % adapter)
+    if not isinstance(value, str) or value not in SANDBOXES:
+        shown = json.dumps(value, ensure_ascii=True)
+        if len(shown) > 64:
+            shown = shown[:61] + "..."
+        raise BrainConfigError("executor.sandbox %s is not allowed; use one of: %s."
+                               % (shown, ", ".join(SANDBOXES)))
+    return value
+
+
 def _pairs(items):
     result = {}
     for key, value in items:
@@ -243,7 +268,7 @@ def load(path):
     if type(config["version"]) is not int or config["version"] != VERSION:
         raise BrainConfigError("Brain config version must be 1.")
     executor = config["executor"]
-    _object(executor, ("adapter", "executable"), ("adapter", "executable"), "executor")
+    _object(executor, ("adapter", "executable", "sandbox"), ("adapter", "executable"), "executor")
     adapter = executor["adapter"]
     if not isinstance(adapter, str) or adapter not in _ADAPTER_PROTOCOLS:
         raise BrainConfigError("executor.adapter is unsupported.")
@@ -251,6 +276,9 @@ def load(path):
                       executor=dict(adapter=adapter, executable=_executable(
                           executor["executable"], config_path.parent)),
                       connection=_connection(config["connection"], adapter))
+    if "sandbox" in executor:
+        # Present only when the owner wrote it, so a config without the key keeps its pre-A2 fingerprint.
+        normalized["executor"]["sandbox"] = _sandbox(executor["sandbox"], adapter)
     canonical = json.dumps(normalized, ensure_ascii=True, sort_keys=True,
                            separators=(",", ":")).encode("utf-8")
     return BrainConfig(path=config_path, fingerprint=hashlib.sha256(canonical).hexdigest(),

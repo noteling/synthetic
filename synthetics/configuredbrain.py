@@ -9,7 +9,7 @@ from .brainconfig import load
 def capabilities(configuration):
     """Runtime guarantees and redacted connection provenance; never credential values."""
     backend = {"claude-cli": "claude", "codex-cli": "codex"}[configuration.adapter]
-    result = executor_capabilities(backend)
+    result = executor_capabilities(backend, sandbox=configuration.sandbox)
     result.update(configuration.metadata(), backend="configured", live_meetings=False)
     return result
 
@@ -32,7 +32,8 @@ class ConfiguredBrain:
                        budget=budget, stream_output=stream_output)
         if config.adapter == "codex-cli":
             from .codexbrain import CodexBrain
-            self.delegate = CodexBrain(home, connection=config.to_dict()["connection"], **options)
+            self.delegate = CodexBrain(home, connection=config.to_dict()["connection"], sandbox=config.sandbox,
+                                       **options)
         else:
             self.delegate = ClaudeBrain(home, configured_login=True, **options)
 

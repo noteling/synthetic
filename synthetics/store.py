@@ -64,6 +64,44 @@ def _known_cost(value):
     return float(value)
 
 
+# A2 X3: the run record's token names. brain.TOKEN_NAMES must equal this (tested); kept here so the store doesn't
+# import the executor module.
+RUN_TOKEN_NAMES = ("input", "cached_input", "cache_write", "output", "reasoning_output")
+
+
+def _run_tokens_valid(tokens):
+    """A2 X3: a non-empty dict of RUN_TOKEN_NAMES to non-negative ints (bools are not counts)."""
+    return (isinstance(tokens, dict) and bool(tokens) and set(tokens) <= set(RUN_TOKEN_NAMES)
+            and all(isinstance(v, int) and not isinstance(v, bool) and v >= 0 for v in tokens.values()))
+
+
+RUN_MODEL_SOURCES = ("runtime", "brain-config", "cli-default")
+
+
+def _run_model_valid(model):
+    """A2 X3 (Codex r1): the model the engine ASKED for and where that came from. Neither stream names the
+    answering model, so this never claims one. cli-default means nothing was asked (requested is None)."""
+    if not isinstance(model, dict) or set(model) != {"requested", "source"}:
+        return False
+    requested, source = model["requested"], model["source"]
+    if source not in RUN_MODEL_SOURCES:
+        return False
+    if source == "cli-default":
+        return requested is None
+    return isinstance(requested, str) and 0 < len(requested) <= 512
+
+
+def run_executor_of(run):
+    """A2 X4: "codex" for a Codex run (directly or a configured codex-cli), else "claude" (an old record with no
+    executor field is a Claude run)."""
+    executor = run.get("executor")
+    if executor == "codex":
+        return "codex"
+    if executor == "configured" and (run.get("executor_config") or {}).get("adapter") == "codex-cli":
+        return "codex"
+    return "claude"
+
+
 RECORD_ONLY_RUN_KEYS = ("context_budget", "compaction", "compaction_check", "work_ids", "attribution")  # #177 D4
 
 
@@ -4793,9 +4831,11 @@ class Store:
                             record=run["context_budget"])
         return None
 
-    def run_finish(self, run_id, summary, cost=None, host_slept_s=None):
+    def run_finish(self, run_id, summary, cost=None, host_slept_s=None, tokens=None, model=None):
         """host_slept_s (gap 12-05): seconds the computer slept during the session, measured by the engine; stored
-        only when it is a non-negative int (no reading -> no field, never 0)."""
+        only when it is a non-negative int (no reading -> no field, never 0). A2 X3: ``tokens`` (brain.run_tokens)
+        and ``model`` {requested, source} are stored only when valid; an invalid value is dropped, never fails
+        the run."""
         with self._tx():
             run = self._get("runs", run_id)
             if run["status"] != "running":
@@ -4803,6 +4843,10 @@ class Store:
             run.update(status="finished", summary=summary, cost=cost, finished_at=timestamp())
             if _host_slept(host_slept_s) is not None:
                 run["host_slept_s"] = host_slept_s
+            if _run_tokens_valid(tokens):
+                run["tokens"] = dict(tokens)
+            if _run_model_valid(model):
+                run["model"] = dict(model)
             self._context_budget_first_call(run)
             run["receipt_chain"] = self._receipt_chain(run_id)
             self._stream_chain(run, run_id)
@@ -4981,8 +5025,10 @@ class Store:
                 recovered.append({"run_id": run["id"], "cost": cost})
         return {"recovered": recovered, "total_usd": round(sum(r["cost"] for r in recovered), 6)}
 
-    def usage(self, day=None, days=7):
-        """Per-UTC-day session cost. Unknown costs are counted, never treated as zero."""
+    def usage(self, day=None, days=7, by_executor=False):
+        """Per-UTC-day session cost. Unknown costs are counted, never treated as zero. A2 X4 (Codex r3): the
+        ``by_executor`` split is for `synthetics usage` only; the session snapshot leaves it out (it is paid for in
+        every session's context)."""
         if day is None:
             day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
         days = max(1, int(days))
@@ -4992,22 +5038,39 @@ class Store:
             key = str(started)[:10]
             if not key:
                 continue
-            entry = totals.setdefault(key, {"day": key, "cost_usd": 0.0, "runs": 0, "unknown_cost_runs": 0, "running": 0})
-            entry["runs"] += 1
+            entry = totals.setdefault(key, {"day": key, "cost_usd": 0.0, "runs": 0, "unknown_cost_runs": 0, "running": 0,
+                                            "by_executor": {}})
+            # A2 X4 (Codex r3, h1): the same field names for every executor; Codex cost is unknown (counted in
+            # unknown_cost_runs), never zero.
+            split = entry["by_executor"].setdefault(run_executor_of(run), {
+                "runs": 0, "running": 0, "cost_usd": 0.0, "unknown_cost_runs": 0, "tokens": {}})
+            for target in (entry, split):
+                target["runs"] += 1
             if run.get("status") == "running":
                 entry["running"] += 1
+                split["running"] += 1
                 continue
+            tokens = run.get("tokens")
+            if _run_tokens_valid(tokens):
+                for name, count in tokens.items():
+                    split["tokens"][name] = split["tokens"].get(name, 0) + count
             cost = _known_cost(run.get("cost"))
-            if cost is None:
-                entry["unknown_cost_runs"] += 1
-            else:
-                entry["cost_usd"] += cost
+            for target in (entry, split):
+                if cost is None:
+                    target["unknown_cost_runs"] += 1
+                else:
+                    target["cost_usd"] += cost
         anchor = datetime.strptime(day, "%Y-%m-%d").replace(tzinfo=timezone.utc)
         recent = []
         for offset in range(days):
             key = datetime.fromtimestamp(anchor.timestamp() - offset * 86400, timezone.utc).strftime("%Y-%m-%d")
-            entry = dict(totals.get(key) or {"day": key, "cost_usd": 0.0, "runs": 0, "unknown_cost_runs": 0, "running": 0})
+            entry = dict(totals.get(key) or {"day": key, "cost_usd": 0.0, "runs": 0, "unknown_cost_runs": 0, "running": 0,
+                                             "by_executor": {}})
             entry["cost_usd"] = round(entry["cost_usd"], 6)
+            for split in entry["by_executor"].values():
+                split["cost_usd"] = round(split["cost_usd"], 6)
+            if not by_executor:
+                entry.pop("by_executor")
             recent.append(entry)
         return {"timezone": "UTC", "today": recent[0], "recent": recent}
 

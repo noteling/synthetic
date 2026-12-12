@@ -9,6 +9,15 @@ Cost defaults: cost-saving settings are on for new and upgraded employees (docs/
 - `synthetics upgrade cost-defaults`: one owner step (dry run unless --confirm) for older homes; doctor warns
   `cost_defaults` and `upgrade check` lists the step until it has run.
 
+Codex executor
+- brain-config `executor.sandbox` (codex-cli only, owner-set and pinned): `workspace-write` (default) or
+  `host-account` (`--sandbox danger-full-access`, the same reach as a Claude shell). An unknown value stops the
+  worker at load with a message naming the allowed values; doctor shows the value in effect.
+- Run records carry `tokens` and the requested `model` {requested, source}; `synthetics usage` splits each day
+  `by_executor` (Codex cost stays unknown, not zero).
+- Lookout shows "unknown" rather than "not loaded" when `launchctl list` gives no answer.
+- docs/executors.md lists the known differences from Claude.
+
 ## 0.2.0 (2026-12-12)
 
 The first release a company's IT can deploy on its own server and Postgres. Laptops running an earlier
