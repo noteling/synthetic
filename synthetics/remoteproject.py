@@ -21,6 +21,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import socket
 import stat
 from pathlib import Path
 from urllib import error as urlerror
@@ -42,6 +43,11 @@ class CompanyConfigError(ProjectError):
 
 class Unreachable(Exception):
     """The server could not be reached or answered 5xx. The text never carries the token."""
+
+
+class TimedOut(Unreachable):
+    """Corp deploy CD4: the server did not answer within the timeout (connect or read). Callers that only know
+    Unreachable keep treating it as project_unreachable; `company join` and doctor name it server_timeout."""
 
 
 def _private(path: Path, what: str) -> None:
@@ -184,6 +190,8 @@ def urllib_transport(method: str, url: str, headers: dict, data: bytes | None, t
         return exc.code, body
     except (urlerror.URLError, OSError, ValueError) as exc:
         reason = getattr(exc, "reason", exc)
+        if isinstance(reason, socket.timeout):  # TimeoutError on 3.10+, socket.timeout on 3.9
+            raise TimedOut(type(reason).__name__)
         raise Unreachable(type(reason).__name__)
 
 

@@ -536,6 +536,46 @@ In company mode (a home with `company.json`) the company log is on the company s
   `projects/<p>/memory.sqlite3` with entries (`projects_unmigrated`, storage P5a): the refusal names each project
   and its three commands. The projects go first, the company log last.
 
+## Joining a company server: `company join` (corp deploy CD4)
+
+One owner step puts a laptop's homes in company mode. It is a dry run unless `--confirm`:
+
+```
+synthetics --home H company join --server https://relay.corp --tenant T --token-dir D --all-homes            # check
+synthetics --home H company join --server https://relay.corp --tenant T --token-dir D --all-homes --confirm  # write
+```
+
+- Tokens: `--token-dir D` holds `<employee-id>.token` for each home. D must be a real directory owned by you with
+  mode 0700, and each token file a regular 0600 file owned by you. `--token-file F` is for one home (without
+  `--all-homes`; together they are a usage error, exit 2). A token is never printed.
+- Per home it checks the server is https (http only to a loopback host), `GET /v1/health` (sent without a token)
+  is ok and pins this engine's code, and the token is accepted (`GET /v1/project`; a 401 is `token_refused`). It
+  shows whether the employee has the company grant. Failures are `server_not_https`, `health_missing` (a relay older
+  than CD2), `server_not_ready` (with the health reason), `pin_mismatch` (naming both sides and which to upgrade),
+  `pin_unverifiable`, `token_refused`, `token_missing`, `token_unusable`, `token_file_unsafe`, `token_dir_unsafe`,
+  `server_timeout` and `project_unreachable`.
+- The pin: the relay's `/v1/health` lists `pin_files` (each file of its PROJECTS_PIN with its sha256), `pin` (the
+  engine commit it was tested with) and `engine_version`. A file name is a path relative to the engine root, the
+  directory that holds the `synthetics` package (site-packages, a `pip install --target` folder, or a checkout).
+  This laptop's engine matches when every listed file hashes the same here (sha256 of the raw bytes,
+  `companyjoin.pinned_differences`); a listed file missing here is a mismatch, never a skip. A health answer without
+  `pin_files` is `pin_unverifiable`, and nothing skips the check. On `pin_mismatch` the versions decide who upgrades,
+  compared as numbers: the lower side upgrades; equal versions mean reinstall this laptop's engine from that release;
+  a version that does not parse gives no direction (install both from the same release). The message names the
+  server's pin commit and version and this engine's version (with its commit when it runs from a git checkout).
+- `--confirm` writes `company.json` (0600; the token file as an absolute path) in every home, or in none: one line
+  per failing home names everything that failed, so it can be fixed in one pass. A home whose `company.json` already
+  names the same server, tenant and token file is `unchanged`. A different one is refused (`company_json_exists`)
+  with the exact path to remove; nothing renames it.
+- Join never grants, imports or pushes. It prints what is left: the push commands of this root's unpushed project
+  and company logs (run them after join: their step 3 needs `company.json` in every home), and IT's
+  `relay company grant T EMPLOYEE` for an employee without the company grant.
+- Each network call waits at most 30 s, longer than the database `connect_timeout` (10 s) the relay is told to use,
+  so a relay whose database hangs answers 503 first. A server that never answers is `server_timeout`.
+- `synthetics doctor` makes the same checks for a home with `company.json` (`company_config`, the codes above, and
+  `company_unmigrated` / `projects_unmigrated` with their push commands); without `company.json` it makes no
+  network call.
+
 ## Moving a host's company log to the company server (storage P4d)
 
 Three owner steps; the engine never holds a database login. Run them with every worker on the host stopped:
