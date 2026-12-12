@@ -156,13 +156,21 @@ class Retention(HomeCase):
         self.make_runs(52)
         self.make_runs(1, status="failed", cost=0.25)  # claude.json holds a cost the row lacks: pinned
         self.store.run_cost_backfill()
+        fixed = datetime.now(timezone.utc)  # one clock for both pages: lookout.page() stamps "generated" itself
+
+        class Fixed(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return fixed
+
         def snapshot():
             agents = {}
-            return {"usage": self.store.usage(days=60), "backfill": self.store.run_cost_backfill(),
-                    "recover": self.store.recover_runs(),
-                    "runs": [{k: r.get(k) for k in ("id", "status", "cost")} for r in self.store.run_list(limit=100)],
-                    "team": lookout.team_page(self.home.parent, agents=agents, now=datetime.now(timezone.utc)),
-                    "doctor": sorted(f["code"] for f in doctor.diagnose(self.home)["findings"])}
+            with mock.patch.object(lookout, "datetime", Fixed):
+                return {"usage": self.store.usage(days=60), "backfill": self.store.run_cost_backfill(),
+                        "recover": self.store.recover_runs(),
+                        "runs": [{k: r.get(k) for k in ("id", "status", "cost")} for r in self.store.run_list(limit=100)],
+                        "team": lookout.team_page(self.home.parent, agents=agents, now=fixed),
+                        "doctor": sorted(f["code"] for f in doctor.diagnose(self.home)["findings"])}
         before = snapshot()
         result = self.store.runs_prune(now=LATER)
         self.assertEqual(result["runs"], 3)
