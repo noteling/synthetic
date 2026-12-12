@@ -86,6 +86,7 @@ OWNER_ONLY = {
     "work --override": "evidence integrity: it closes work without citable evidence",
     "history import": "fabricated provenance: it writes events with chosen senders into a home's record",
     "init": "defines who is human in a new home (humans.json)",
+    "upgrade cost-defaults": "it seeds routines and requests worker restarts in every named home (0.2.1 cost defaults)",
     "routine seed": "provisioning (RTN, docs/routines.md); a session re-arms its own routine with routine_rearm",
     "routine cadence": "provisioning (RTN, docs/routines.md); a session re-arms its own routine with routine_rearm",
     "routine restore": "provisioning (RTN, docs/routines.md); a session clears its own quarantine with routine_rearm",

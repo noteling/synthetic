@@ -3,9 +3,9 @@
 Three modes, set by the operator-only runtime key ``context_budget`` (Codex Q4/Q7):
 
 - ``off``: the snapshot is today's, nothing is measured.
-- ``measure`` (default): the snapshot the model sees is today's, byte for byte. The accounting of that snapshot and
+- ``measure``: the snapshot the model sees is today's, byte for byte. The accounting of that snapshot and
   of the layered view it *would* get is recorded on the run record and shown on status surfaces only.
-- ``enforce``: the model gets the layered view: bounded memory layers, capped work/runs/threads/event bodies, and a
+- ``enforce`` (default since 0.2.1, cost defaults C1; an absent or invalid key means enforce): the model gets the layered view: bounded memory layers, capped work/runs/threads/event bodies, and a
   ``context_budget`` section naming every capped field's continuation tool.
 
 Sizes are estimates: ``est_tokens = ceil(utf8 bytes / R)``, one stated R everywhere (default 3.0). Nothing here
@@ -18,6 +18,7 @@ import json
 import math
 
 MODES = ("off", "measure", "enforce")
+DEFAULT_MODE = "enforce"  # 0.2.1 cost defaults C1 (Codex GO q1): explicit measure/off is the operator off-switch
 METHOD = "estimate (utf8 bytes / R)"
 DEFAULT_R = 3.0
 # Starting targets in est. tokens (#164 issue table; Codex Q1 event-f7216409). Tunable, not owner tradeoffs.
@@ -87,7 +88,7 @@ def estimate(nbytes, r):
 def parse(raw):
     """``raw`` = the runtime key's value (or None). Returns {mode, R, total, caps, problems}."""
     from . import compaction
-    config = {"mode": "measure", "R": DEFAULT_R, "total": DEFAULT_TOTAL, "caps": dict(DEFAULT_CAPS), "problems": [],
+    config = {"mode": DEFAULT_MODE, "R": DEFAULT_R, "total": DEFAULT_TOTAL, "caps": dict(DEFAULT_CAPS), "problems": [],
               "compaction": dict(compaction.DEFAULTS)}
     if raw is None:
         return config
@@ -97,11 +98,11 @@ def parse(raw):
         return config
     for name in sorted(set(raw) - {"mode", "R", "total", "caps", "compaction"}):
         problems.append("context_budget.%s is not a known setting; ignored" % name)
-    mode = raw.get("mode", "measure")
+    mode = raw.get("mode", DEFAULT_MODE)
     if mode in MODES:
         config["mode"] = mode
     else:
-        problems.append("context_budget.mode must be off, measure or enforce; measure used")
+        problems.append("context_budget.mode must be off, measure or enforce; %s used" % DEFAULT_MODE)
     if "R" in raw:
         r = raw["R"]
         if (isinstance(r, bool) or not isinstance(r, (int, float)) or not math.isfinite(r)
@@ -140,6 +141,12 @@ def _cap_ok(value):
 def load(home):
     """The effective context_budget: the running worker's effective runtime settings, else runtime.json as written,
     else defaults. Never raises."""
+    return parse(raw_setting(home))
+
+
+def raw_setting(home):
+    """The context_budget value as set (running worker's effective settings, else runtime.json), or None when no
+    source sets the key (0.2.1: None means enforce). Never raises."""
     from . import runtime
     raw = None
     try:
@@ -159,7 +166,7 @@ def load(home):
                 break
     except Exception:  # noqa: BLE001 - a broken runtime file never blocks a session
         raw = None
-    return parse(raw)
+    return raw
 
 
 # ---------------------------------------------------------------------------------------------------------------

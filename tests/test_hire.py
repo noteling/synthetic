@@ -86,7 +86,7 @@ class HireTests(HireCase):
         with Store(target) as s:
             self.assertEqual(s.identity()["id"], out["employee"])
             self.assertEqual(sorted(r["routine"]["kind"] for r in s.work_list()
-                                    if r.get("routine")), ["dream", "hourly-check"])
+                                    if r.get("routine")), ["compact", "dream", "hourly-check"])  # 0.2.1 C2
         with self.company() as cs:
             state = cs.state()
         self.assertEqual(state["people"][out["employee"]]["kind"], "employee")

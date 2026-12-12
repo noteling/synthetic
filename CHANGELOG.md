@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.1
+
+Cost defaults: cost-saving settings are on for new and upgraded employees (docs/corp-upgrade.md,
+**0.2.0 -> 0.2.1: cost defaults**).
+- context_budget defaults to enforce (the capped, layered snapshot); an explicit measure or off is still obeyed.
+- `init`, `setup` and `hire` seed the dream and compact routines; `init --routines none` seeds nothing.
+- `synthetics upgrade cost-defaults`: one owner step (dry run unless --confirm) for older homes; doctor warns
+  `cost_defaults` and `upgrade check` lists the step until it has run.
+
 ## 0.2.0 (2026-12-12)
 
 The first release a company's IT can deploy on its own server and Postgres. Laptops running an earlier

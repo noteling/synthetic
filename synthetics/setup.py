@@ -9,7 +9,7 @@ Steps:
   preflight  python >= 3.9; the executor answers --version/--help with every flag the brain passes (readiness)
   employee   init --human OWNER --human-channel postern: (skipped when the home already has its employee)
   channel    channel provision postern-<id8> --route OWNER (idempotent) and the Postern config + inbox dir
-  routines   routine seed --kinds dream,hourly-check (idempotent)
+  routines   routine seed --kinds dream,hourly-check,compact (idempotent)
   worker     worker install --runtime-config --daily-limit 0 --limit-notify OWNER (RunAtLoad + KeepAlive)
   adapter    adapter install com.synthetics.adapter.postern-<id16> -- python -m synthetics postern run --config C
   ready      doctor --ready (exit 0 only when ready)
@@ -50,7 +50,7 @@ from .store import DEFAULT_CHANNEL_DIR, SESSION_ENV, timestamp
 
 STEPS = ("preflight", "employee", "channel", "routines", "preset", "worker", "adapter", "ready")
 PRESETS = ("super",)
-ROUTINE_KINDS = "dream,hourly-check"
+ROUTINE_KINDS = "dream,hourly-check,compact"  # 0.2.1 cost defaults C2
 SOURCE_PREFIX = "postern:"
 ADAPTER_NAME_RE = re.compile(r"[a-z][a-z0-9-]{0,31}")
 RESERVED_ADAPTER_NAMES = frozenset({"postern", "selftest", "telegram", "relay", "fieldpost", "floor-import", "board"})

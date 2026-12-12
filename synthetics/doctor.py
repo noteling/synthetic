@@ -583,6 +583,12 @@ def diagnose(home, label=None, compare=None, key_files=(), launchd=_launchd_pid,
             line = compaction.ineffective_line(state)
             if line:
                 add("warning", "context_budget_compaction", line)
+            # 0.2.1 cost defaults C3 (h1): one warning per cause; the fix is `upgrade cost-defaults`
+            from . import costdefaults
+            cost = costdefaults.state(home)
+            report["context_budget"]["cost_defaults"] = cost["problems"]
+            for problem in cost["problems"]:
+                add("warning", "cost_defaults", "%s; fix: %s" % (problem, costdefaults.COMMAND))
         except Exception as exc:  # noqa: BLE001 - the rest of the report still matters
             add("warning", "context_budget_unreadable", "context budget check failed: %s" % type(exc).__name__)
 

@@ -171,7 +171,7 @@ def hire(store, run_id, arguments, env=None, agents=None):
             # mandatory receipt in the new home before anything else is recorded about it
             s.audit_note(RECEIPT[HIRE], warrant["delegation"], dict(authority.receipt(warrant), what=what,
                                                                     target=ident["id"], home=str(target)))
-            s.routine_seed(["dream", "hourly-check"])
+            s.routine_seed(["dream", "hourly-check", "compact"])  # 0.2.1 cost defaults C2
         return ident
     ident = authority.fenced_file(warrant, body)
     hid = ident["id"]

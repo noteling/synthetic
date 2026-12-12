@@ -25,7 +25,7 @@ no new authority.
 | preflight | Python >= 3.9; owner ID shape; `--model` is 1-512 printable characters; `--adapter` inputs (below); the executor passes `doctor --executor-probe` (version plus every flag the brain passes) | repeats the checks |
 | employee | `init --human OWNER --human-channel postern:` | `already` when the home has its employee and `default_human` is the owner; refused if the owner is someone else (setup never rewrites `humans.json`) |
 | channel | `channel provision postern-<id8> --route OWNER`; Postern config at `~/.local/share/synthetics/postern/<id8>/postern.json` (0600), `inbox/` (0700) | `already` when the channel routes the owner and its key exists; a config with other settings is refused (move it aside or pass `--postern-dir`) |
-| routines | `routine seed --kinds dream,hourly-check` | existing routines are untouched |
+| routines | `routine seed --kinds dream,hourly-check,compact` | existing routines are untouched |
 | preset | only with `--preset super`: the warning and a yes/no question (default no); on yes, the company profiles it needs and `authority preset super --yes` (below) | `already` when an active preset exists; `declined` when the answer isn't yes |
 | worker | `worker install --runtime-config --daily-limit 0 --limit-notify OWNER`: launchd plist with RunAtLoad and KeepAlive {SuccessfulExit: false} | `already` when the plist has the same arguments; different arguments fail and name `--reinstall` |
 | adapter | `adapter install com.synthetics.adapter.postern-<id16> -- python -m synthetics postern run --config C`: KeepAlive true | same as worker |

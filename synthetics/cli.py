@@ -736,6 +736,8 @@ def parser():
                       help="source prefix of a channel that carries this human's words (repeatable; needs --human)")
     init.add_argument("--profile", help="role profile for this home (writes profile.json; docs/profiles.md); "
                       "default: none")
+    init.add_argument("--routines", choices=("default", "none"), default="default",
+                      help="default seeds the dream and compact routines (0.2.1 cost defaults); none seeds nothing")
 
     feed = sub.add_parser("feed", help="deliver a message or other event")
     feed.add_argument("body")
@@ -1259,6 +1261,10 @@ def main(argv=None):
             return companyjoin.cli(args, home)
         if args.command == "upgrade":
             # Corp deploy CD5: read-only and offline; never opens a Store (owner_only inside a session).
+            if args.upgrade_command == "cost-defaults":
+                # 0.2.1 cost defaults C4: owner-only; a dry run opens no Store.
+                from . import costdefaults
+                return costdefaults.cli(args, home)
             from . import upgradecheck
             return upgradecheck.cli(args, home)
         if args.command == "system-prompt":
@@ -1580,6 +1586,10 @@ def main(argv=None):
         with Store(home) as store:
             if args.command == "init":
                 result = store.initialize(args.name, args.role, purpose=args.purpose)
+                seeded = []
+                if args.routines == "default":
+                    from . import costdefaults
+                    seeded = [c["kind"] for c in store.routine_seed(list(costdefaults.SEED_KINDS))["created"]]
                 if canonical is None:
                     store.entity_put(colleague, args.colleague_name or colleague, "person",
                                      "Initial colleague; provides onboarding and discusses work.")
@@ -1590,7 +1600,7 @@ def main(argv=None):
                            % (args.name, args.role, args.purpose),
                            kind="onboarding", source="provisioning", external_id="welcome")
                 shown = {"identity": result, "home": str(home), "workspace": str(home / "workspace"),
-                         "humans": humans_written,
+                         "humans": humans_written, "routines": seeded,
                          "colleague": {"id": canonical or colleague, "company_person": canonical is not None}}
                 if args.profile is not None:
                     from . import profiles
