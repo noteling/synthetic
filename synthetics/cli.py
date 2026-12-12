@@ -1208,7 +1208,12 @@ def _usage_view(store, days):
                   last_idle_skip_at=w["routine"].get("last_idle_skip_at"))
              for w in store.work_list("open") if routines.is_routine(w)
              and w["routine"].get("kind") in routines.IDLE_SKIP_KINDS]
-    return dict(view, idle_skips=skips)
+    # Cost visibility V1 + S2: why usage grew (7 days against the 7 before) and what to change. CLI only, like above.
+    from . import capture, costwhy
+    works = {w["id"]: w for w in store.work_list()}
+    why = costwhy.why(store._all("runs"), works, capture.humans(store), home=str(store.home),
+                      today=view["today"]["day"])
+    return dict(view, idle_skips=skips, why=why)
 
 
 def _routine_command(store, args):
