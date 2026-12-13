@@ -164,3 +164,101 @@ rerouted; denied outbound claims fail permanently (`address_denied`). Keep
 home channel routes consistent with this list. A channel post is visible to
 all its Slack members, not just listed humans. This limits routing, not
 Slack membership, adapter access to the inbound spool, or OS access to homes.
+
+## One Slack workspace, several laptops
+
+Use **one hub** instead of `pennant run` and one **connector** per employee.
+The hub can run on an ordinary laptop. It needs outbound connections to
+Slack and an existing trusted HTTPS relay, not a public listener. When the
+hub sleeps, Slack messages may be missed: Socket Mode is not a history
+sync. Already queued replies wait. When just an employee sleeps, the
+relay holds their incoming messages. Don't run a second hub for failover.
+
+### Prepare the relay and keys
+
+Use a separate relay tenant per workspace. The relay operator can read
+pending text; this is not end-to-end encrypted. Follow the relay's
+docs/pennant.md for migration and issue these credentials privately:
+
+* Hub: `token issue ID pennant-hub hub --host LABEL`.
+* Each employee: `token issue ID pennant EMPLOYEE --host LABEL`.
+  Use the actual canonical employee ID, not a display name. Verify the
+  tenant, workspace, employee and recipient **before** handing over each
+  token. An empty poll cannot detect a swapped token: outgoing messages
+  would be attributed to the token's employee. A typo in the hub roster
+  can fill a queue even if nobody has a token for it.
+
+Keep config and state in operator-only directories (0700), tokens in
+separate regular files (0600), outside employee workspaces. Never send
+Slack credentials or the hub token to connectors, or employee channel
+keys to the hub. Stop old adapters first. Keep one state directory with
+its original tenant and workspace; don't reuse addresses or IDs.
+
+### Hub laptop
+
+Install the Slack extra and prepare both Slack tokens as above. Write
+`hub.json` (substitute real IDs, addresses and HTTPS origin):
+
+```json
+{"v":1,"team_id":"T0123ABCD","state_dir":"hub-state",
+ "bot_token_file":"slack-bot.token","app_token_file":"slack-app.token",
+ "relay":"https://relay.example","relay_token_file":"hub.token",
+ "employees":[
+   {"employee_id":"employee-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"Ada","icon_emoji":":owl:"},
+   {"employee_id":"employee-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","name":"Bea","icon_emoji":":bee:"}],
+ "humans":{"alex":{"slack_user":"U0123ABCD","real_name":"Alex Smith",
+                   "default_employee":"employee-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}},
+ "channels":{"eng":"C0123ABCD"},
+ "channel_defaults":{"eng":"employee-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
+ "access":{"employee-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa":["alex"],
+           "employee-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb":["alex","eng"]}}
+```
+
+With access lists, **to must be an address key** (alex or eng here),
+not a raw Slack ID. Include both human and channel for channel messages.
+A thread stays with its recorded owner, even if defaults change. Changing
+access doesn't recall items already in transit. Run
+`python3 -m synthetics pennant hub --config hub.json`. Adding `--once`
+still contacts Slack and may send queued posts; it skips the socket.
+
+### Employee laptop
+
+For Ada, provision a dedicated local key and route only her addresses:
+
+```sh
+python3 -m synthetics channel provision pennant --home /homes/ada \
+  --source-prefix slack:T0123ABCD: --route alex --key-dir /private-keys/ada
+```
+
+Write `connector.json` beside Ada's relay token (paths relative to config
+or absolute, no tilde):
+
+```json
+{"home":"/homes/ada","employee_id":"employee-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+ "team_id":"T0123ABCD","key_file":"/private-keys/ada/pennant.key",
+ "relay":"https://relay.example","relay_token_file":"ada.token"}
+```
+
+Run `python3 -m synthetics pennant connector --config connector.json`.
+Repeat for Bea with her own ID, home, key directory, token, and both
+`--route alex --route eng`. Check a DM to Ada and a channel message to Bea,
+then reply in each thread. Check names, icons and the receiving homes.
+
+### Stop and recover
+
+* Use `python3 -m synthetics pennant off --hub --config hub.json`
+  to pause hub forwarding; substitute on to resume. Stop the processes to
+  disconnect. Revoke lost tokens on the relay. A post in progress cannot
+  be recalled.
+* Relay acceptance is not Slack delivery. The connector marks a submitted
+  post uncertain until it sees delivered or rejected. Unlike local mode,
+  even a definitive Slack rate refusal after a relay claim is final.
+  Check Slack before replacing a rejected post. For ambiguous results
+  or missing records, inspect the original conversation and use channel
+  reconciliation (channel-contract.md §4); don't blindly resend.
+* Restart with the same state to retry outstanding finishes, not Slack
+  posts. Protect hub.sqlite3 and spool files as private message data.
+  Monitor disk and unrouted.jsonl: oversized requests (over 64 KiB
+  including encoding) can be rejected. Full queues cause backoff; bring
+  the affected connector online. Pending text has no automatic expiry;
+  relay deduplication records grow until tenant deletion.
