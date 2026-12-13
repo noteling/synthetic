@@ -205,6 +205,9 @@ def total(metric, pending):
     return str(value)
 
 
+_LEVEL_TEXT = ("", "Usage is getting high", "Usage is high", "Weekly allowance reached")
+
+
 def render(name, r, policy):
     def date(t):
         return t.astimezone(r["tz"]).isoformat(sep=" ") if t else "none"
@@ -232,9 +235,9 @@ def render(name, r, policy):
                      (executor, unit, total(r, r["running"] if unit != "sessions" else 0), policy["allowance"]))
         if r["value"] is None or r["unknown"] or (r["unclassified"] and policy["executor"] != "all"):
             lines.append("Coverage incomplete. Thresholds use measured sessions only.")
-        names = {"warn": "Warning", "trim": "Upper threshold", "limit": "Allowance"}
+        names = {"warn": _LEVEL_TEXT[1], "trim": _LEVEL_TEXT[2], "limit": _LEVEL_TEXT[3]}
         if r["level"]:
-            lines.append("%s reached." % names[r["level"]])
+            lines.append("%s." % names[r["level"]])
         lines.append("Warning at %s%%; upper threshold at %s%%." %
                      (policy["warn_pct"], policy["trim_pct"]))
     return "\n".join(lines)
@@ -363,10 +366,10 @@ def compact(number):
 def notice(name, r, p, rank):
     rolling = p["window"]["kind"] == "rolling7d"
     when = r["next"].astimezone(r["tz"]).strftime("%b %d %Y %H:%M %Z")
-    return ("%s: about %s of %s %s %s (%s)%s.\n%s %s; warning only; work keeps going." %
+    return ("%s: about %s of %s %s %s. %s%s.\n%s %s; warning only; work keeps going." %
             (" ".join(name.split())[:60], compact(r["value"]), compact(p["allowance"]),
              "USD equivalent" if p["unit"] == "usd_equivalent" else p["unit"],
-             "in the last 168 hours" if rolling else "this week", ("", "warn", "high", "reached")[rank],
+             "in the last 168 hours" if rolling else "this week", _LEVEL_TEXT[rank],
              "; estimate may be low" if incomplete(r, p) or r["earliest"] > r["start"] else "",
              "Next session expires" if rolling else "Resets", when))
 
