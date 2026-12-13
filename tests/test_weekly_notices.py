@@ -96,3 +96,95 @@ class Notices(unittest.TestCase):
         with Store(self.home) as s:
             self.assertFalse(s._all("messages"))
         self.assertEqual(len(self.evaluate(80)), 1)
+
+    def seed(self, count=1):
+        with Store(self.home) as s:
+            s.db.execute("DELETE FROM runs")
+            for i in range(count):
+                s._save("runs", fixtures.run(i, NOW, summary="SECRET", tokens={"input": 7}), "test")
+
+    @mock.patch("synthetics.weekly.now", return_value=NOW)
+    def test_idle(self, clock):
+        from synthetics.engine import Engine
+        self.seed()
+        self.arm(allowance=1)
+        worker = Engine(self.home, None)
+        stop = mock.Mock()
+        stop.is_set.side_effect = [False, False, True]
+        with mock.patch.object(weekly, "projection", wraps=weekly.projection) as scan:
+            worker.serve(stop=stop)
+            self.assertEqual(scan.call_count, 1)
+            clock.return_value += timedelta(days=1)
+            worker._step()
+            self.assertEqual(scan.call_count, 2)
+            clock.return_value = NOW
+            worker._step()
+            self.assertEqual(scan.call_count, 3)
+        with Store(self.home) as s:
+            self.assertEqual(len(s._all("messages")), 1)
+            self.assertNotIn("SECRET", str(list(weekly.projection(s))))
+            self.assertEqual(weekly.compute(weekly.projection(s), NOW), weekly.compute(s._all("runs"), NOW))
+
+    def test_failure_after(self):
+        from synthetics.engine import Engine
+        self.seed(0)
+        self.arm(allowance=1)
+        worker = Engine(self.home, None)
+
+        def fail():
+            self.seed()
+            raise RuntimeError("original")
+
+        with mock.patch.object(worker, "_step", side_effect=fail), mock.patch.object(weekly, "now", return_value=NOW):
+            with self.assertRaisesRegex(RuntimeError, "original"):
+                worker.run()
+        with Store(self.home) as s:
+            self.assertEqual(len(s._all("messages")), 1)
+
+    @mock.patch("synthetics.weekly.now", return_value=NOW)
+    def test_route_backoff(self, clock):
+        from synthetics.engine import Engine
+        self.seed()
+        self.arm(allowance=1)
+        updates = []
+        worker = Engine(self.home, None, on_update=updates.append)
+        route = self.home / "humans.json"
+        raw = route.read_bytes()
+        route.unlink()
+        worker.run()
+        worker._step()
+        self.assertEqual(sum(u["type"] == "weekly_failed" for u in updates), 1)
+        with Store(self.home) as s:
+            self.assertFalse(s._all("messages"))
+        route.write_bytes(raw)
+        clock.return_value += timedelta(minutes=2)
+        worker._step()
+        with Store(self.home) as s:
+            self.assertEqual(len(s._all("messages")), 1)
+
+    def test_delivery(self):
+        self.arm()
+        m, = self.evaluate(80)
+        for outcome, label in [("uncertain", "uncertain"), ("failed", "failed"), ("delivered", "delivery confirmed")]:
+            with Store(self.home) as s:
+                m["channel_states"] = {"fake": {"state": outcome}}
+                s._save("messages", m, "test")
+            self.assertIn("Last warning: " + label, self.call("--weekly"))
+            self.assertEqual(len(self.evaluate(80)), 1)
+
+    def test_clear_during_read(self):
+        self.arm()
+
+        def interrupt():
+            self.call("--clear-weekly")
+            yield fixtures.run(1)
+
+        with Store(self.home) as s:
+            weekly.evaluate(s, NOW, interrupt())
+            self.assertFalse(s._all("messages"))
+            self.assertNotIn("enabled", weekly._state(s))
+
+    def test_compact(self):
+        self.arm(unit="usd_equivalent", allowance=1)
+        body = self.evaluate(1, cost=1.23456789012345e+90)[0]["body"]
+        self.assertLess(len(body.split("about ")[1].split(" of ")[0]), 14)
