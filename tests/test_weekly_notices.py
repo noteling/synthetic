@@ -47,17 +47,22 @@ class Notices(unittest.TestCase):
     def test_levels(self):
         self.arm()
         self.assertFalse(self.evaluate(79))
-        for n, name, level, i in [(80, "warn", "background", 1), (90, "high", "background", 2),
-                                  (100, "reached", "normal", 3)]:
+        for n, name, level, i in [
+            (80, "Usage is getting high", "background", 1),
+            (90, "Usage is high", "background", 2),
+            (100, "Weekly allowance reached", "normal", 3),
+        ]:
             messages = self.evaluate(n)
             self.assertEqual(len(messages), i)
             m = messages[-1]
             self.assertEqual((m["to"], m.get("level", "normal")), ("person", level))
             self.assertFalse(m.get("project"))
             self.assertLessEqual(len(m["body"].splitlines()), 3)
-            for part in ("Nobody", "about %s of 100 sessions this week (%s)" % (n, name),
+            for part in ("Nobody", "about %s of 100 sessions this week. %s" % (n, name),
                          "Dec 14", "warning only; work keeps going"):
                 self.assertIn(part, m["body"])
+            reading = weekly.compute([fixtures.run(j) for j in range(n)], NOW, fixtures.RULE)
+            self.assertIn(name + ".", weekly.render("Nobody", reading, fixtures.RULE))
             self.assertEqual(self.evaluate(n), messages)
         self.assertIn("queued", self.call("--weekly"))
 
