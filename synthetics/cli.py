@@ -906,6 +906,10 @@ def parser():
     event.add_argument("id")
     usage = sub.add_parser("usage", help="per-UTC-day session cost (unknown costs counted separately)")
     usage.add_argument("--all-homes", action="store_true", help="owner: compare employees on this root (7 UTC days vs previous 7)")
+    usage.add_argument("--weekly", action="store_true", help="owner: local weekly estimate for this home")
+    usage.add_argument("--preview", type=Path, help="with --weekly: try a policy file without installing")
+    usage.add_argument("--install-weekly", type=Path, help="owner: install a weekly estimate policy")
+    usage.add_argument("--clear-weekly", action="store_true", help="owner: remove the weekly policy")
     usage.add_argument("--days", type=int, default=7)
     limit = sub.add_parser("limit", help="operator override for the worker's daily soft limit")
     limit_sub = limit.add_subparsers(dest="limit_command", required=True)
@@ -1297,6 +1301,17 @@ def main(argv=None):
             _refuse_in_session("company join")
             from . import companyjoin
             return companyjoin.cli(args, home)
+        if args.command == "usage" and (args.weekly or args.preview or args.install_weekly or args.clear_weekly):
+            from . import authority, weekly
+            authority.owner_only("usage --weekly")
+            if args.all_homes or sum((args.weekly, bool(args.install_weekly), args.clear_weekly)) != 1 or (
+                    args.preview and not args.weekly):
+                raise ValueError("Choose --weekly [--preview FILE], --install-weekly FILE or --clear-weekly alone")
+            with Store(home) as store:
+                store.identity()
+                print(weekly.report(store, args.preview, explicit=True) if args.weekly
+                      else weekly.change(store, args.install_weekly))
+            return 0
         if args.command == "usage" and args.all_homes:
             from . import usageall
             output(usageall.report(home))
@@ -1752,7 +1767,13 @@ def main(argv=None):
                 elif args.command == "event":
                     output(store.event_get(args.id))
                 elif args.command == "usage":
-                    output(_usage_view(store, args.days))
+                    view = _usage_view(store, args.days)
+                    if not os.environ.get(SESSION_ENV):
+                        from . import weekly
+                        summary = weekly.report(store)
+                        if summary:
+                            view["weekly"] = summary
+                    output(view)
                 elif args.command == "routine":
                     output(_routine_command(store, args))
                 elif args.command == "backfill-cost":
