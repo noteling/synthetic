@@ -1,0 +1,299 @@
+"""Owner's local weekly estimate. Nothing on the worker or admission path."""
+import hashlib
+import json
+import os
+import re
+import stat
+import tempfile
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal, localcontext
+from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from . import capture
+from .store import RUN_TOKEN_NAMES, _run_tokens_valid
+
+UTC = timezone.utc
+WEEK = timedelta(days=7)
+DAYS = "mon tue wed thu fri sat sun".split()
+EXECUTORS = ("claude", "codex", "configured:claude-cli", "configured:codex-cli")
+KEYS = set("version scope executor window unit allowance warn_pct trim_pct action notify".split())
+
+
+def now():
+    return datetime.now(UTC)
+
+
+def local_zone():
+    if os.environ.get("TZ"):
+        return zone(os.environ["TZ"])
+    with open("/etc/localtime", "rb") as f:
+        return ZoneInfo.from_file(f)
+
+
+def zone(name):
+    if not isinstance(name, str) or not re.fullmatch(r"[a-zA-Z0-9_+./-]{1,100}", name):
+        raise ValueError("Expected an IANA time zone")
+    try:
+        return ZoneInfo(name)
+    except (ZoneInfoNotFoundError, OSError, ValueError):
+        raise ValueError("Unavailable time zone") from None
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def validate(p):
+    require(isinstance(p, dict), "Expected a weekly policy object")
+    tokens = p.get("unit") == "tokens"
+    require(set(p) == (KEYS | {"token_fields"} if tokens else KEYS), "Unexpected or missing weekly setting")
+    require(type(p["version"]) is int and p["version"] == 1 and p["scope"] == "home", "Expected version 1, home scope")
+    executor = p["executor"]
+    require(executor in EXECUTORS or (not tokens and executor == "all"), "Choose a supported executor")
+    require(p["action"] in ("notify", "trim_optional"), "Unknown action")
+    require(isinstance(p["notify"], str) and p["notify"].strip(), "Expected an owner address")
+    require(p["unit"] in ("tokens", "sessions", "usd_equivalent"), "Unknown unit")
+    if tokens:
+        fields = p["token_fields"]
+        require(isinstance(fields, list) and fields and all(k in RUN_TOKEN_NAMES for k in fields)
+                and len(fields) == len(set(fields)), "Expected distinct token fields")
+        if "codex" in executor:
+            require("cache_write" not in fields and not {"input", "cached_input"} <= set(fields)
+                    and not {"output", "reasoning_output"} <= set(fields), "Unsupported or overlapping Codex fields")
+        else:
+            require("reasoning_output" not in fields, "Unsupported Claude field")
+    for k in ("allowance", "warn_pct", "trim_pct"):
+        v = p[k]
+        require(type(v) in (int, float, Decimal) and Decimal(str(v)).is_finite() and v > 0, "Expected positive numbers")
+        number = Decimal(str(v))
+        require(abs(number.adjusted()) <= 308 and len(number.as_tuple().digits) <= 100, "Number out of range")
+    require(p["unit"] == "usd_equivalent" or type(p["allowance"]) is int, "Expected an integer allowance")
+    require(p["warn_pct"] < p["trim_pct"] < 100, "Expected increasing percentages below 100")
+    w = p["window"]
+    if w != {"kind": "rolling7d"}:
+        require(isinstance(w, dict) and set(w) == {"kind", "weekday", "time", "zone"} and w["kind"] == "fixed"
+                and w["weekday"] in DAYS and isinstance(w["time"], str)
+                and re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", w["time"]), "Invalid fixed week")
+        zone(w["zone"])
+
+
+def boundary(day, clock, tz):
+    # First occurrence on overlap; walk forward over a gap (including a skipped date).
+    h, m = map(int, clock.split(":"))
+    wall = datetime(day.year, day.month, day.day, h, m)
+    while True:
+        instant = wall.replace(tzinfo=tz, fold=0).astimezone(UTC)
+        if instant.astimezone(tz).replace(tzinfo=None) == wall:
+            return instant
+        wall += timedelta(minutes=1)
+
+
+def window(at, w):
+    if w and w["kind"] == "rolling7d":
+        return at - WEEK, None, UTC
+    tz = zone(w["zone"]) if w else local_zone()
+    weekday, clock = (DAYS.index(w["weekday"]), w["time"]) if w else (0, "00:00")
+    day = at.astimezone(tz).date()
+    day -= timedelta(days=(day.weekday() - weekday) % 7)
+    if boundary(day, clock, tz) > at:
+        day -= WEEK
+    return boundary(day, clock, tz), boundary(day + WEEK, clock, tz), tz
+
+
+def identity(row):
+    name = row.get("executor")
+    if name == "configured":
+        config = row.get("executor_config")
+        name = "configured:" + str(config.get("adapter")) if isinstance(config, dict) else None
+    return name if name in EXECUTORS else None
+
+
+def reading(row, unit, fields):
+    if unit == "sessions":
+        return 1
+    if row.get("status") == "running":
+        return None
+    if unit == "usd_equivalent":
+        value = row.get("cost")
+        if type(value) in (int, float):
+            cost = Decimal(str(value))
+            if cost.is_finite() and cost >= 0:
+                return cost
+    else:
+        counts = row.get("tokens")
+        if _run_tokens_valid(counts) and all(k in counts for k in fields):
+            return sum(counts[k] for k in fields)
+    return None
+
+
+def measure(rows, unit, fields=()):
+    known = [reading(row, unit, fields) for row in rows]
+    missing = known.count(None)
+    value = sum(x for x in known if x is not None) if missing < len(rows) or not rows else None
+    return dict(value=value, unknown=missing if unit == "sessions" else
+                missing - sum(r.get("status") == "running" for r in rows))
+
+
+def level(value, policy):
+    if value is not None:
+        for name, pct in (("limit", 100), ("trim", policy["trim_pct"]), ("warn", policy["warn_pct"])):
+            if value * 100 >= Decimal(str(policy["allowance"])) * Decimal(str(pct)):
+                return name
+    return None
+
+
+def compute(runs, at, policy=None):
+    at = at.astimezone(UTC)
+    start, end, tz = window(at, policy and policy["window"])
+    executor = policy["executor"] if policy else "all"
+    report = dict(start=start, next=end, at=at, tz=tz, earliest=None, invalid_time=0, estimated=0,
+                  unclassified=0, excluded=0)
+    seen, rows = set(), []
+    for row in runs:
+        if row["id"] in seen:
+            continue
+        seen.add(row["id"])
+        raw = row.get("started_at") or row.get("created_at")
+        try:
+            stamp = datetime.fromisoformat(raw[:-1] + "+00:00" if raw.endswith("Z") else raw)
+            if stamp.tzinfo is None or stamp > at:
+                raise ValueError
+            stamp = stamp.astimezone(UTC)
+        except (ValueError, TypeError, AttributeError, OverflowError):
+            report["invalid_time"] += 1
+            continue
+        report["earliest"] = min(report["earliest"] or stamp, stamp)
+        if stamp < start or (end is None and stamp == start):
+            continue
+        if not row.get("started_at"):
+            report["estimated"] += 1
+        name = identity(row)
+        if name is None:
+            report["unclassified"] += 1
+        if executor != "all" and name != executor:
+            if name is not None:
+                report["excluded"] += 1
+            continue
+        rows.append(row)
+        if end is None:
+            report["next"] = min(report["next"] or stamp + WEEK, stamp + WEEK)
+    report.update(sessions=len(rows), running=sum(r.get("status") == "running" for r in rows))
+    with localcontext() as ctx:
+        ctx.prec = 800  # span of finite binary64 costs, including subnormals
+        report["usd"] = measure(rows, "usd_equivalent")
+        report["tokens"] = {k: measure(rows, "tokens", [k]) for k in RUN_TOKEN_NAMES}
+        if policy:
+            report.update(measure(rows, policy["unit"], policy.get("token_fields")))
+            report["level"] = level(report["value"], policy)
+    return report
+
+
+def total(metric, pending):
+    value, unknown = metric["value"], metric["unknown"]
+    if value is None:
+        return "unknown (%d unmeasured)" % unknown if unknown else "pending"
+    if pending and not unknown:
+        return "at least %s" % value
+    if unknown:
+        return "at least %s + %d unmeasured" % (value, unknown)
+    return str(value)
+
+
+def render(name, r, policy):
+    def date(t):
+        return t.astimezone(r["tz"]).isoformat(sep=" ") if t else "none"
+
+    rolling = policy and policy["window"]["kind"] == "rolling7d"
+    lines = ["%s — local estimate for this employee, not the provider's balance." % name,
+             "%s %s through %s" % ("After" if rolling else "From", date(r["start"]), date(r["at"])),
+             "%s: %s" % ("Next session expires" if rolling else "Week resets", date(r["next"])),
+             "%d sessions (%d still running); USD equivalent: %s" %
+             (r["sessions"], r["running"], total(r["usd"], r["running"]))]
+    for key, metric in r["tokens"].items():
+        if metric["value"] is not None and r["sessions"]:
+            lines.append("%s tokens: %s" % (key.replace("_", " ").capitalize(), total(metric, r["running"])))
+    lines.append("First retained session: %s. Estimated starts: %d. Invalid or future times omitted: %d." %
+                 (date(r["earliest"]), r["estimated"], r["invalid_time"]))
+    lines.append("Other executors excluded: %d. Unknown executor: %d." % (r["excluded"], r["unclassified"]))
+    if r["invalid_time"] or r["estimated"] or not r["earliest"] or r["earliest"] > r["start"]:
+        lines.append("History may be incomplete for this week.")
+    if policy:
+        unit = policy["unit"].replace("_", " ")
+        if unit == "tokens":
+            unit += " (" + " + ".join(k.replace("_", " ") for k in policy["token_fields"]) + ")"
+        executor = policy["executor"].replace("configured:", "configured ").replace("-cli", "")
+        lines.append("%s — %s: %s; allowance %s." %
+                     (executor, unit, total(r, r["running"] if unit != "sessions" else 0), policy["allowance"]))
+        if r["value"] is None or r["unknown"] or (r["unclassified"] and policy["executor"] != "all"):
+            lines.append("Coverage incomplete. Thresholds use measured sessions only.")
+        names = {"warn": "Warning", "trim": "Upper threshold", "limit": "Allowance"}
+        if r["level"]:
+            lines.append("%s reached." % names[r["level"]])
+        lines.append("Warning at %s%%; upper threshold at %s%%. Preview only: no notices or work changes." %
+                     (policy["warn_pct"], policy["trim_pct"]))
+    return "\n".join(lines)
+
+
+def unique(pairs):
+    if len(dict(pairs)) != len(pairs):
+        raise ValueError("Duplicate weekly setting")
+    return dict(pairs)
+
+
+def load(store, path):
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        raise
+    except OSError:
+        raise ValueError("Cannot open weekly policy") from None
+    with os.fdopen(fd, "rb") as f:
+        require(stat.S_ISREG(os.fstat(fd).st_mode), "Expected regular weekly policy file")
+        raw = f.read(16385)
+    require(len(raw) <= 16384, "Weekly policy too large")
+    try:
+        p = json.loads(raw.decode("utf8"), object_pairs_hook=unique, parse_float=Decimal)
+    except (RecursionError, ArithmeticError, ValueError):
+        raise ValueError("Invalid weekly policy JSON") from None
+    validate(p)
+    require(capture.default_human(store) == p["notify"] and store.routed_by(p["notify"]),
+            "Expected a routed default human")
+    return p, raw
+
+
+def change(store, source):
+    path = store.home / "weekly.json"
+    if source is None:
+        path.unlink(missing_ok=True)
+        store.audit_note("weekly.clear", "weekly", {})
+        return "Weekly policy cleared."
+    _, raw = load(store, source)
+    with tempfile.NamedTemporaryFile(dir=store.home, delete=False) as tmp:
+        temp = Path(tmp.name)
+        try:
+            tmp.write(raw)
+            tmp.flush()
+            os.fsync(tmp.fileno())
+            temp.replace(path)
+        finally:
+            temp.unlink(missing_ok=True)
+    store.audit_note("weekly.install", "weekly", {"sha256": hashlib.sha256(raw).hexdigest()})
+    return "Weekly estimate installed. No notices or work changes."
+
+
+def report(store, preview=None, explicit=False):
+    policy, diagnostic = None, ""
+    if preview is not None:
+        policy, _ = load(store, preview)
+    else:
+        try:
+            policy, _ = load(store, store.home / "weekly.json")
+        except FileNotFoundError:
+            if not explicit:
+                return None
+        except (ValueError, OSError, ArithmeticError, RecursionError):
+            diagnostic = "Weekly policy invalid or unavailable; showing the local week instead.\n"
+    data = compute(store._all("runs"), now(), policy)
+    return diagnostic + render(store.identity()["name"], data, policy)

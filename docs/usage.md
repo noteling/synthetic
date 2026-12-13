@@ -43,3 +43,55 @@ Compare `week.tokens` and `week.last_week.tokens` by counter; missing counters m
 `change_pct` compares **known costs only**. Check `unknown_cost_runs` before interpreting a change,
 especially when switching executors. No work titles or messages are included. An unreadable home
 stops the report rather than silently dropping that employee.
+
+## How much have we used this week?
+
+At the owner terminal run `synthetics --home NAME usage --weekly`. This is a
+**local estimate for one employee**, not the provider's balance, a pooled
+account, a forecast, or cash spent. Without a policy the week starts Monday
+at midnight in the host's local time zone. The dates include UTC offsets.
+Ordinary `usage` stays unchanged without a policy.
+
+Count each retained session once by start time (even a failed attempt, retry,
+interruption or running session). A missing start falls back to creation time
+and is marked estimated. Future or unreadable dates are omitted. Check the
+earliest retained date: older history may be missing. Running sessions are
+shown separately, without final charges. Missing readings aren't zero:
+“at least 82 + 3 unmeasured” counts only known usage. Token lines are separate
+counters, **not** necessarily additive. USD equivalent may be entirely unknown.
+
+### Compare with a local allowance (optional, owner only)
+
+Example policy.json, not a recommendation or default:
+
+```json
+{"version":1,"scope":"home","executor":"all",
+ "window":{"kind":"fixed","weekday":"mon","time":"00:00","zone":"UTC"},
+ "unit":"sessions","allowance":100,"warn_pct":80,"trim_pct":90,
+ "action":"notify","notify":"owner-id"}
+```
+
+Use the home's actual default human address with a registered channel route.
+Try it first: `usage --weekly --preview policy.json` reads but does not install.
+`usage --install-weekly policy.json` validates and replaces the home's private
+weekly.json and audits its SHA-256. Ordinary owner `usage` then includes a
+weekly summary. Invalid policy or lost route? The report says so and shows
+the local week. `usage --clear-weekly` removes the policy. **Reporting only**:
+neither action (`notify` or `trim_optional`) sends notices, alters work, or
+blocks sessions. Thresholds compare unrounded totals at or above the given
+percentages, including 100% for the allowance itself. Both percentages must
+increase strictly between 0 and 100. Use positive numbers with at most 100
+significant digits and decimal order from −308 to 308; counts are integers.
+
+* Fixed: mon through sun, 24-hour HH:MM, installed IANA zone. Include the
+  reset instant. Use the first repeated time or first valid minute after a
+  skipped time. Or use `"window":{"kind":"rolling7d"}` for the last 168 hours
+  excluding the exact lower edge. The next expiry is not a weekly reset.
+* For `sessions` or `usd_equivalent`, select all or one exact executor:
+  `claude`, `codex`, `configured:claude-cli` or `configured:codex-cli`.
+  Records without a recognized executor count only under all.
+* For `tokens`, select one exact executor and include e.g.
+  `"token_fields":["input","output"]`. If any chosen field is missing the
+  session is unmeasured for that sum. Codex cached_input is part of input
+  and reasoning_output part of output: select at most one of each pair.
+  Claude reports input, cached_input, cache_write and output separately.
