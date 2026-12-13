@@ -455,7 +455,12 @@ class Pennant:
         line = dict(v=VERSION, sender=sender, body=text, provider=provider,
                     source="slack:%s:%s" % (team_id, channel), external_id=channel + ":" + ts,
                     thread="slack:%s:%s" % (channel, root))
-        if dm:
+        return self._inbound(owner, line, record)
+
+    def _inbound(self, owner, line, record):
+        user, channel = record["user"], record["channel"]
+        root = line["provider"].get("thread_ts") or record["ts"]
+        if channel.startswith("D"):
             _append_jsonl(self.state / "dm.jsonl", dict(user=user, channel=channel, root=root))
         try:
             rows = self._contract(owner["home"], "inbound", lines=[line])
