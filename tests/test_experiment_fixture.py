@@ -31,7 +31,7 @@ class FixtureTests(unittest.TestCase):
         # #188: store imports ids. #181: click imports countersign. image-send S1: store imports imagefile. Team ask T1: engine/store import asks. Claim C1: store imports requestclaims.
         # Storage P3a: capture imports remoteproject; engine imports runlease. P4a: engine imports projectmirror.
         for name in ("authmark.py", "capture.py", "projects.py", "projectlog.py", "roster.py", "rostertools.py", "board.py",
-                     "sqlro.py", "sharedstatus.py", "docket.py", "glance.py", "click.py", "routines.py", "ledgerline.py",
+                     "sqlro.py", "sharedstatus.py", "weekly.py", "docket.py", "glance.py", "click.py", "routines.py", "ledgerline.py",
                      "profiles.py", "contextbudget.py", "promptcontext.py", "compaction.py", "ids.py",
                      "jobs.py", "jobrun.py", "countersign.py", "imagefile.py", "asks.py", "actpolicy.py", "requestclaims.py",
                      "remoteproject.py", "runlease.py", "projectmirror.py"):

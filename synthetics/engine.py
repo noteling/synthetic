@@ -16,6 +16,7 @@ from . import click
 from . import projectmirror
 from . import runlease
 from . import sharedstatus
+from . import weekly
 from .store import SEALED_FILE, Store, WorkerHeld
 
 
@@ -227,6 +228,7 @@ class Engine:
     def __init__(self, home, brain, on_update=None, daily_limit=None, limit_notify=None, limit_allow=(), runtime=None):
         self.home = Path(home).resolve()
         self.brain = brain
+        self._warnings = weekly.Warnings()
         self.on_update = on_update or (lambda value: None)
         self.daily_limit = float(daily_limit) if daily_limit else None
         if self.daily_limit is not None and self.daily_limit < 0:
@@ -619,6 +621,7 @@ class Engine:
 
     def _step(self):
         with Store(self.home) as store:
+            self._warnings.poll(store, self.on_update)
             store.identity()  # A worker must have been provisioned.
             store.due_events()
             if capture.has_pending(store):
@@ -857,6 +860,24 @@ class Engine:
         self.on_update({"type": "yielded", "run_id": run_id, "meeting": yielded["meeting"]})
         return YieldStep(failed)
 
+    def _checked_step(self):
+        # Check again after a session, even on failure or yield. Idle
+        # polls need only the check at the start of _step.
+        result = None
+        failed = True
+        try:
+            result = self._step()
+            failed = False
+            return result
+        finally:
+            if failed or (result is not None and result is not PROVIDER_IDLE):
+                self._warnings.invalidate()
+                try:
+                    with Store(self.home) as store:
+                        self._warnings.poll(store, self.on_update)
+                except Exception:  # never replace the session's outcome
+                    pass
+
     def run(self, max_turns=1):
         if max_turns < 1:
             raise ValueError("max_turns must be at least 1")
@@ -864,9 +885,10 @@ class Engine:
             with Store(self.home) as store:
                 store.identity()
                 store.recover_runs()
+                self._warnings.invalidate()
             completed = []
             for _ in range(max_turns):
-                result = self._step()
+                result = self._checked_step()
                 if result is None or result is PROVIDER_IDLE:
                     break
                 completed.append(result)
@@ -886,6 +908,7 @@ class Engine:
                     self._runs_checked_day = today
                     return None
                 result = store.runs_prune(**self.retention)
+                self._warnings.invalidate()
                 with store._tx():
                     store.db.execute("INSERT INTO capture_meta(k,v) VALUES (?,?) ON CONFLICT(k) DO UPDATE SET "
                                      "v=excluded.v", (self.PRUNE_KEY, today))
@@ -913,6 +936,7 @@ class Engine:
             with Store(self.home) as store:
                 store.identity()
                 recovered = store.recover_runs()
+                self._warnings.invalidate()
                 streak = failure_streak(store.run_list(FAILURE_SCAN))
                 if streak and read_limit_override(self.home).get("resume_after_run") != streak:
                     self.failure_pause = streak
@@ -937,7 +961,7 @@ class Engine:
                         stop.wait(min(poll_seconds, 1.0))
                         continue
                 try:
-                    result = self._step()
+                    result = self._checked_step()
                     if not isinstance(result, (ProviderStep, YieldStep)) and result is not PROVIDER_IDLE:
                         failures = 0  # #98 P1, #101: a provider-refused or yielded run, or a pause, neither counts nor resets
                 except Exception as error:

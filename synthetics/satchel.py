@@ -58,6 +58,7 @@ EXCLUDED_FILES = {
     "state.sqlite3-shm": "SQLite side file (WAL index, no persistent state)",
     "state.sqlite3-journal": "SQLite side file",
     "runtime.state.json": "per-process state", "runtime.last-good.json": "per-process state",
+    ".weekly.lock": "installer lock", "weekly.json": "local weekly policy; reinstall on the destination",
     "worker.lock": "per-process lock", "telegram.lock": "per-process lock", "usage_limit.json": "per-process state",
     "telegram.json": "adapter config naming a token file; re-installed by the operator",
     "telegram_state.json": "adapter state; re-installed by the operator",
@@ -653,6 +654,7 @@ def extract(home, out, timeout=DEFAULT_TIMEOUT, temp_base=None, now=None, kind="
             # Belt (Codex r2): overwrite freed cells as they are freed; the second VACUUM INTO below is the guard.
             conn.execute("PRAGMA secure_delete=ON")
             conn.execute("BEGIN")
+            conn.execute("DROP TABLE IF EXISTS weekly_state")  # local consent never moves
             conn.execute("DELETE FROM channels")
             counts = mask_database(conn, masker)
             counts["channels"] = 0
@@ -1145,6 +1147,7 @@ def _restore_store(store, kind, created, attest, archive_name, report):
     now = timestamp()
     out = {"interrupted_runs": [], "revoked_grants": [], "held_messages": [], "held_captures": 0}
     with store._tx():
+        store.db.execute("DROP TABLE IF EXISTS weekly_state")
         for run in store._all("runs"):
             if run.get("status") == "running":
                 run.update(status="interrupted", finished_at=now,

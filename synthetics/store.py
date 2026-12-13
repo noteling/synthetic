@@ -9,7 +9,7 @@ import re
 import signal
 import sqlite3
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -1572,7 +1572,7 @@ class Store:
         return [work for work in self.work_list("ready") if not (work.get("routine") or {}).get("quarantine")]
 
     def _send(self, to, body, work_id, key, question, thread=None, in_reply_to=None, recipient_work_id=None,
-              project=None, work_ids=None, relays=None, marks=None, level=None, image=None, team_pass=None):
+              project=None, work_ids=None, relays=None, marks=None, level=None, image=None, team_pass=None, *, in_tx=False):
         """team_pass (team ask T2): {project, ask} of a leg this home passes; the row becomes kind "team_pass" (body =
         the reason, in_reply_to = the leg event) so the relay client sends a structured pass, never text.
         marks: engine-only fields stored on the question record (never a model tool argument), e.g. the
@@ -1663,7 +1663,12 @@ class Store:
         claimed = requestclaims.gate(self, to, in_reply_to) if team_pass is None else None
         # Claim C2: on a host whose coordinator (claims_via) is elsewhere, the follow-up waits for its answer.
         hold = requestclaims.hold_for(self, to, in_reply_to) if team_pass is None else None
-        with self._tx():
+        # Only a standalone notice can share its caller's transaction. No
+        # capture drain, claim follow-up or external effects before commit.
+        if in_tx and (not self.db.in_transaction or question or work_id or thread or in_reply_to
+                      or project or claimed or hold or image or team_pass):
+            raise ValueError("Expected standalone notice inside a transaction")
+        with nullcontext() if in_tx else self._tx():
             old = self._once(namespace, key, payload)
             if old:
                 for item in dict.fromkeys([payload.get("work_id")] + list(payload.get("work_ids") or [])):

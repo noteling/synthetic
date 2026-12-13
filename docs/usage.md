@@ -76,12 +76,9 @@ Try it first: `usage --weekly --preview policy.json` reads but does not install.
 `usage --install-weekly policy.json` validates and replaces the home's private
 weekly.json and audits its SHA-256. Ordinary owner `usage` then includes a
 weekly summary. Invalid policy or lost route? The report says so and shows
-the local week. `usage --clear-weekly` removes the policy. **Reporting only**:
-neither action (`notify` or `trim_optional`) sends notices, alters work, or
-blocks sessions. Thresholds compare unrounded totals at or above the given
+the local week. `usage --clear-weekly` removes the policy. **Reporting only by default**: neither action changes or blocks work. Thresholds compare unrounded totals at or above the given
 percentages, including 100% for the allowance itself. Both percentages must
-increase strictly between 0 and 100. Use positive numbers with at most 100
-significant digits and decimal order from −308 to 308; counts are integers.
+increase strictly between 0 and 100. Use positive numbers; counts must be whole numbers.
 
 * Fixed: mon through sun, 24-hour HH:MM, installed IANA zone. Include the
   reset instant. Use the first repeated time or first valid minute after a
@@ -95,3 +92,26 @@ significant digits and decimal order from −308 to 308; counts are integers.
   session is unmeasured for that sum. Codex cached_input is part of input
   and reasoning_output part of output: select at most one of each pair.
   Claude reports input, cached_input, cache_write and output separately.
+
+### Optional owner warnings
+
+To receive warnings, run `usage --install-weekly policy.json --enable-notices`.
+Existing installs stay silent. Consent applies only to those exact file bytes
+in this home. Reinstall without the switch or clear to turn off new warnings;
+queued messages remain. Satchel leaves the policy and consent behind.
+
+The worker checks before and after sessions, including failed attempts.
+It doesn't wake the model. If the worker is off, use `usage --weekly` for
+current readings and the last warning's delivery status. Queued doesn't
+mean delivered; delivery doesn't mean read. Check the channel before acting
+on an uncertain outcome. A missing route or invalid policy prevents enqueue;
+the worker reports `weekly_failed` and retries after a minute.
+
+Each employee warns separately at the warning and high percentages
+(background) and at the allowance (normal). A jump sends only the highest
+new level. Missing measurements alone never trigger a message. Both actions
+only warn. Fixed weeks start fresh at reset. Rolling warnings rearm after
+reliable usage falls to five percentage points below the warning level
+(or zero if that would be negative). Changing policy bytes starts a new
+comparison. Reusing identical bytes resumes recent history, which can be
+discarded after 15 days inactive.
