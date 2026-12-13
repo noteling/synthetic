@@ -71,17 +71,28 @@ def display_name(name, suffix):
     return "%s (%s)" % (name, suffix)
 
 
-def load_config(path):
+def load_config(path, *, hub=False):
     path = Path(path).expanduser()
-    config = json.loads(path.read_text())
+    if hub:
+        from .pennantrelay import unique
+        config = json.loads(path.read_text(), object_pairs_hook=unique)
+    else:
+        config = json.loads(path.read_text())
     if not isinstance(config, dict) or config.get("v") != VERSION:
         raise PennantError("Pennant config %s must be a JSON object with \"v\": 1." % path)
-    for field in ("key_file", "bot_token_file", "state_dir", "employees"):
+    required = ("app_token_file", "relay_token_file", "relay", "access") if hub else ("key_file",)
+    for field in required + ("bot_token_file", "state_dir", "employees"):
         if not config.get(field):
             raise PennantError("Pennant config %s is missing %r." % (path, field))
     base = path.parent
     resolve = lambda value: (base / Path(value).expanduser()).resolve()
-    config["key_file"] = str(resolve(config["key_file"]))
+    if hub:
+        # Keep final component unresolved for the O_NOFOLLOW token reader.
+        config["relay_token_file"] = base / Path(config["relay_token_file"]).expanduser()
+        if config.get("api_base", DEFAULT_API) != DEFAULT_API or "key_file" in config:
+            raise PennantError("Hub needs the Slack API and no local channel key.")
+    else:
+        config["key_file"] = str(resolve(config["key_file"]))
     config["bot_token_file"] = str(resolve(config["bot_token_file"]))
     if config.get("app_token_file"):
         config["app_token_file"] = str(resolve(config["app_token_file"]))
@@ -98,9 +109,14 @@ def load_config(path):
         raise PennantError("Pennant config \"employees\" must be a list of {home, employee_id, name}.")
     employees = []
     for entry in config["employees"]:
+        if hub and isinstance(entry, dict):
+            if "home" in entry or not re.fullmatch("employee-[0-9a-f]{32}", str(entry.get("employee_id"))):
+                raise PennantError("Hub needs canonical employee IDs without local homes.")
+            entry = dict(entry, home=entry["employee_id"])
         if not isinstance(entry, dict) or not all(entry.get(k) for k in ("home", "employee_id", "name")):
             raise PennantError("Each Pennant employee needs \"home\", \"employee_id\" and \"name\".")
-        entry = dict(entry, home=str(resolve(entry["home"])))
+        if not hub:
+            entry = dict(entry, home=str(resolve(entry["home"])))
         if entry.get("icon_url") and not entry.get("icon_emoji"):
             pass  # an explicit icon_url is allowed; the default stays icon_emoji so Slack fetches no URL
         elif not entry.get("icon_emoji"):
@@ -108,6 +124,9 @@ def load_config(path):
         employees.append(entry)
     config["employees"] = employees
     check_config(config)
+    if hub:
+        for entry in employees:
+            del entry["home"]
     return config
 
 
@@ -455,7 +474,12 @@ class Pennant:
         line = dict(v=VERSION, sender=sender, body=text, provider=provider,
                     source="slack:%s:%s" % (team_id, channel), external_id=channel + ":" + ts,
                     thread="slack:%s:%s" % (channel, root))
-        if dm:
+        return self._inbound(owner, line, record)
+
+    def _inbound(self, owner, line, record):
+        user, channel = record["user"], record["channel"]
+        root = line["provider"].get("thread_ts") or record["ts"]
+        if channel.startswith("D"):
             _append_jsonl(self.state / "dm.jsonl", dict(user=user, channel=channel, root=root))
         try:
             rows = self._contract(owner["home"], "inbound", lines=[line])
@@ -645,7 +669,7 @@ def off_state(state_dir):
 
 def set_off(state_dir, reason, by):
     state = Path(state_dir)
-    state.mkdir(parents=True, exist_ok=True)
+    state.mkdir(mode=0o700, parents=True, exist_ok=True)
     _atomic_write(state / "OFF", (json.dumps(dict(reason=reason, by=by, at=_now()), sort_keys=True) + "\n").encode())
 
 
@@ -735,7 +759,7 @@ def _loop(pennant, auth, once, interval, out):
 def cli(args, out=None):
     """off / on / status / sent. They read pennant.json; only status calls the contract (to count uncertain)."""
     out = out or sys.stdout
-    config = load_config(args.config)
+    config = load_config(args.config, hub=getattr(args, "hub", False))
     if args.pennant_command == "off":
         set_off(config["state_dir"], args.reason or "turned off by the operator", args.by)
         result = dict(off=off_state(config["state_dir"]))
@@ -771,12 +795,22 @@ def add_parser(sub):
     run_parser.add_argument("--config", required=True)
     run_parser.add_argument("--once", action="store_true", help="one cycle, then exit")
     run_parser.add_argument("--interval", type=float, default=5.0)
+    hub_parser = psub.add_parser("hub", help="bridge Slack and the Pennant relay from one laptop")
+    hub_parser.add_argument("--config", required=True)
+    hub_parser.add_argument("--once", action="store_true", help="drain local spool and poll; no socket")
+    hub_parser.add_argument("--interval", type=float, default=5.0)
+    connector = psub.add_parser("connector", help="bridge one employee home and the Pennant relay")
+    connector.add_argument("--config", required=True)
+    connector.add_argument("--once", action="store_true")
+    connector.add_argument("--interval", type=float, default=5.0)
     off_parser = psub.add_parser("off", help="stop every post now (writes state_dir/OFF); cannot unsend")
     off_parser.add_argument("--config", required=True)
     off_parser.add_argument("--reason")
     off_parser.add_argument("--by", default="operator")
     on_parser = psub.add_parser("on", help="remove the off switch")
     on_parser.add_argument("--config", required=True)
+    for switch in (off_parser, on_parser):
+        switch.add_argument("--hub", action="store_true", help="use a hub config")
     status_parser = psub.add_parser("status", help="off state and counts of sent, uncertain and unrouted messages")
     status_parser.add_argument("--config", required=True)
     sent_parser = psub.add_parser("sent", help="one employee's sent log")
