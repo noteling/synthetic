@@ -24,6 +24,7 @@ class HubTests(unittest.TestCase):
 
     def restart(self):
         self.hub = Hub(self.cfg, relay=self.relay, client=Mock())
+        self.hub.client.post.return_value = p.SlackResult("uncertain")
         self.addCleanup(self.hub.close)
 
     def receive(self, ts="1.1", root=None, user="U1"):
@@ -244,8 +245,12 @@ class HubCommand(unittest.TestCase):
         self.relay.return_value.assert_not_called()
 
     def test_off_on(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
         for cmd in ("off", "on"):
-            self.assertEqual(self.main(["pennant", cmd, "--hub", "--config", str(self.path)]), 0)
+            with redirect_stdout(StringIO()) as output:
+                self.assertEqual(self.main(["pennant", cmd, "--hub", "--config", str(self.path)]), 0)
+            self.assertEqual(bool(json.loads(output.getvalue())["off"]), cmd == "off")
             self.assertEqual(self.main(self.args), 0)
             self.assertEqual(self.relay.return_value.call_count, int(cmd == "on"))
 
