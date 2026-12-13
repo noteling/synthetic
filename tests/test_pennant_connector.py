@@ -63,6 +63,11 @@ class ConnectorTests(unittest.TestCase):
     def test_reject_extra_fields_wrong_team_and_bad_item(self):
         rows = [dict(self.row, body=json.dumps(dict(self.line, **kw))) for kw in
                 [dict(level="urgent"), dict(source="slack:T2:D1"), dict(external_id="x")]]
+        # The home also rejects an unregistered prefix. Even if the channel
+        # accepts several prefixes, this connector must check its own team first.
+        with patch.object(self.app, "_contract", return_value=[dict(result="accepted")]) as inbound:
+            self.assertFalse(self.app._accept(rows[1]))
+            inbound.assert_not_called()
         self.relay.side_effect = [dict(items=rows)] + [dict(state="rejected")]*3
         self.app.cycle()
         self.assertEqual([c.args[0]["result"] for c in self.relay.call_args_list[1:]], ["rejected"]*3)
