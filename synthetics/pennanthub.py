@@ -22,11 +22,13 @@ class Hub(p.Pennant):
         try:
             self.db.executescript("""
                 CREATE TABLE IF NOT EXISTS workspace(singleton INTEGER PRIMARY KEY, team TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS backoff(singleton INTEGER PRIMARY KEY, employee TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS roots(channel TEXT, root TEXT, employee TEXT NOT NULL, member TEXT,
                                                  PRIMARY KEY(channel, root));
                 CREATE TABLE IF NOT EXISTS outbound(employee TEXT, item TEXT, result TEXT NOT NULL,
                                                     finished INTEGER NOT NULL, PRIMARY KEY(employee,item));
                 CREATE TABLE IF NOT EXISTS inbound(item TEXT PRIMARY KEY, employee TEXT NOT NULL, body TEXT);
+                CREATE INDEX IF NOT EXISTS inbound_queue ON inbound(employee) WHERE body IS NOT NULL;
             """)
             with self.db:
                 self.db.execute("INSERT OR IGNORE INTO workspace VALUES(1, ?)", (config["team_id"],))
@@ -66,8 +68,18 @@ class Hub(p.Pennant):
 
     def flush(self):
         """Called separately from Socket Mode drain. Lost responses replay identical puts."""
-        rows = self.db.execute("SELECT item, employee, body FROM inbound WHERE body IS NOT NULL "
-                               "ORDER BY rowid LIMIT 100").fetchall()
+        # A 429 may mean a shared rate limit OR one full mailbox. Respect the
+        # delay globally, then rotate the first attempt. Keep each mailbox FIFO.
+        cursor = self.db.execute("SELECT employee FROM backoff").fetchone()
+        if cursor:
+            rows = self.db.execute("""
+                SELECT item, employee, body FROM inbound WHERE body IS NOT NULL
+                ORDER BY row_number() OVER (PARTITION BY employee ORDER BY rowid),
+                         employee <= ?, employee LIMIT 100
+            """, cursor).fetchall()
+        else:
+            rows = self.db.execute("SELECT item, employee, body FROM inbound WHERE body IS NOT NULL "
+                                   "ORDER BY rowid LIMIT 100").fetchall()
         for item, employee, body in rows:
             if self.off_reason() is not None:
                 return
@@ -83,6 +95,10 @@ class Hub(p.Pennant):
                 try:
                     reply = self.relay(dict(op="put", employee=employee, item=item, body=body))
                 except RelayError as exc:
+                    if exc.status == 429:
+                        with self.db:
+                            self.db.execute("INSERT OR REPLACE INTO backoff VALUES(1, ?)", (employee,))
+                        raise
                     if exc.status not in (400, 409, 413):
                         raise
                     self._unrouted(dict(direction="inbound", reason="relay_%d" % exc.status, item=item))
@@ -91,6 +107,10 @@ class Hub(p.Pennant):
                         raise p.PennantError("Unexpected relay put response.")
             with self.db:
                 self.db.execute("UPDATE inbound SET body=NULL WHERE item=?", (item,))
+
+        if cursor and len(rows) < 100:
+            with self.db:
+                self.db.execute("DELETE FROM backoff")
 
     def _destination(self, employee, body):
         """Only the authenticated queue identifies the sender. Never downgrade a reply."""
