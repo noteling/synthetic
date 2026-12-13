@@ -339,6 +339,19 @@ sys.exit(cli.main(sys.argv[1:]))
         with contextlib.closing(sqlite3.connect(self.db)) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM votes").fetchone(), (0,))
 
+    def test_failed_first_init_requires_owner_recovery(self):
+        with patch("synthetics.steward_review._commit", side_effect=OSError):
+            self.call(None, "init", *self.scope, error=True)
+        self.assertEqual(self.db.stat().st_size, 0)
+        result = self.call(None, "init", *self.scope, error=True)
+        self.assertEqual(result["error"], "wrong_schema")
+        self.assertIn("docs/steward.md", result["recovery"])
+        self.assertEqual(self.db.stat().st_size, 0)
+        saved = self.db.with_suffix(".failed")
+        self.db.rename(saved)
+        self.init()
+        self.assertEqual(saved.stat().st_size, 0)
+
     def test_wrong_schema_and_paths(self):
         self.call("one", "show", ID, error=True)
         self.assertFalse(self.db.exists())
