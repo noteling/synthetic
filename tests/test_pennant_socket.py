@@ -1,4 +1,5 @@
 """Socket Mode admission, acknowledgement and restart; only local fake services."""
+import json
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -43,6 +44,34 @@ class SocketTests(unittest.TestCase):
             event, = store.event_search("socket-test")
             self.assertEqual(event["auth"]["channel"], "pennant")
             self.assertEqual(event["sender"], "david")
+
+    def test_drain_quarantines_failures_and_continues(self):
+        app = self.bridge(check=False)
+        inbox = app.state / "inbox"
+        inbox.mkdir()
+        good = json.dumps(self.request.payload)
+        broken = {"1.json": "{", "2.json": '{"event":"private"}', "3.json": good}
+        for name, body in dict(broken, **{"4.json": good}).items():
+            (inbox / name).write_text(body)
+        with patch.object(app, "_contract", side_effect=[RuntimeError("secret"), [{"result": "accepted"}]]) as call:
+            app.drain(self.auth)
+            self.assertEqual(call.call_count, 2)
+        self.assertFalse(list(inbox.glob("*.json")))
+        bad = inbox / "bad"
+        self.assertEqual(bad.stat().st_mode & 0o777, 0o700)
+        self.assertEqual({p.name: p.read_text() for p in bad.iterdir()}, broken)
+        log = (app.state / "unrouted.jsonl").read_text()
+        for sensitive in ("secret", "private", "socket-test"):
+            self.assertNotIn(sensitive, log)
+        self.assertEqual([(r["direction"], r["reason"], r["file"]) for r in map(json.loads, log.splitlines())],
+                         [("inbound", "receive_failed", name) for name in broken])
+
+    def test_drain_does_not_quarantine_interrupt(self):
+        app = self.bridge(check=False)
+        app.envelope(Mock(), self.request, SimpleNamespace)
+        with patch.object(app, "receive", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            app.drain(self.auth)
+        self.assertEqual(len(list((app.state / "inbox").glob("*.json"))), 1)
 
     def test_no_ack_when_write_fails(self):
         socket = Mock()
