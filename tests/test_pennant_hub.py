@@ -141,3 +141,27 @@ class HubTests(unittest.TestCase):
         self.relay.side_effect = [{"items":[row]}, {"permit":True}, {"state":"rejected"}]
         self.hub.outbound()
         self.assertEqual(self.hub.client.post.call_count, 1)
+
+    def test_off_during_gate(self):
+        self.hub._gate = lambda target: self.hub.turn_off("stop")
+        self.outgoing(finish={"state": "rejected"})
+        self.hub.client.post.assert_not_called()
+        self.assertEqual(self.relay.call_args.args[0]["result"], "rejected")
+
+    def test_exception_after_permit_does_not_repost(self):
+        self.hub.client.post.side_effect = TimeoutError()
+        with self.assertRaises(TimeoutError):
+            self.outgoing()
+        self.restart()
+        self.outgoing()
+        self.hub.client.post.assert_not_called()
+        self.assertEqual(self.relay.call_count, 2)
+
+    def test_dead_token_rejected_then_stops(self):
+        self.hub.client.post.return_value = p.SlackResult("not_posted", error="invalid_auth")
+        self.outgoing(finish={"state":"rejected"})
+        self.assertEqual(self.relay.call_args.args[0]["result"], "rejected")
+        self.assertTrue(self.hub.off_reason())
+        self.relay.reset_mock()
+        self.hub.outbound()
+        self.relay.assert_not_called()

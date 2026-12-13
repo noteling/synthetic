@@ -21,8 +21,10 @@ class Hub(p.Pennant):
         try:
             self.db.executescript("""
                 CREATE TABLE IF NOT EXISTS workspace(singleton INTEGER PRIMARY KEY, team TEXT NOT NULL);
-                CREATE TABLE IF NOT EXISTS roots(channel TEXT, root TEXT, employee TEXT NOT NULL,
+                CREATE TABLE IF NOT EXISTS roots(channel TEXT, root TEXT, employee TEXT NOT NULL, member TEXT,
                                                  PRIMARY KEY(channel, root));
+                CREATE TABLE IF NOT EXISTS outbound(employee TEXT, item TEXT, result TEXT NOT NULL,
+                                                    finished INTEGER NOT NULL, PRIMARY KEY(employee,item));
                 CREATE TABLE IF NOT EXISTS inbound(item TEXT PRIMARY KEY, employee TEXT NOT NULL, body TEXT);
             """)
             with self.db:
@@ -54,7 +56,8 @@ class Hub(p.Pennant):
         with self.db:
             if self.db.execute("SELECT 1 FROM inbound WHERE item=?", (item,)).fetchone():
                 return
-            self.db.execute("INSERT OR IGNORE INTO roots VALUES(?,?,?)", (channel, root, employee))
+            member = line["provider"]["user"] if channel.startswith("D") else None
+            self.db.execute("INSERT OR IGNORE INTO roots VALUES(?,?,?,?)", (channel, root, employee, member))
             if self._owner(channel, root) != owner:
                 raise p.PennantError("Conflicting thread owner.")
             self.db.execute("INSERT INTO inbound VALUES(?,?,?)",
@@ -81,3 +84,94 @@ class Hub(p.Pennant):
                     raise p.PennantError("Unexpected relay put response.")
             with self.db:
                 self.db.execute("UPDATE inbound SET body=NULL WHERE item=?", (item,))
+
+    def _destination(self, employee, body):
+        """Only the authenticated queue identifies the sender. Never downgrade a reply."""
+        entry = next((e for e in self.employees if e["employee_id"] == employee), None)
+        if not entry:
+            return None
+        try:
+            row = json.loads(body)
+            if not isinstance(row, dict) or set(row) - {"to", "body", "thread"}:
+                return None
+            to, text, thread = row.get("to"), row.get("body"), row.get("thread")
+            if (to not in self.config["access"][employee] or not isinstance(text, str)
+                    or not text.strip() or "\0" in text):
+                return None
+            text.encode("utf8")
+            target = self._target(to)
+            if thread is None:
+                return entry, text, target, target, None
+            if not isinstance(thread, str):
+                return None
+            match = re.fullmatch(r"slack:([DCG][A-Z0-9]+):([0-9]+\.[0-9]+)", thread)
+            if not match:
+                return None
+            channel, root = match.groups()
+            binding = self.db.execute("SELECT employee, member FROM roots WHERE channel=? AND root=?",
+                                      (channel, root)).fetchone()
+            if binding != (employee, target if channel.startswith("D") else None):
+                return None
+            if not channel.startswith("D") and channel != target:
+                return None
+            return entry, text, target, channel, root
+        except (ValueError, RecursionError):
+            return None
+
+    def _post_once(self, destination):
+        if destination is None:
+            return "rejected"
+        entry, text, target, channel, root = destination
+        self._gate(target)
+        if self.off_reason() is not None:
+            return "rejected"
+        result = self.client.post(channel, text, p.display_name(entry["name"], self.config["suffix"]),
+                                  icon_emoji=entry.get("icon_emoji"), icon_url=entry.get("icon_url"),
+                                  thread_ts=root)
+        self._next[target] = self.clock() + (result.retry_after or p.CHANNEL_GAP)
+        if result.status == "not_posted":
+            if result.error in p.TOKEN_DEAD:
+                self.turn_off("Slack refused the bot token")
+            return "rejected"
+        if result.status != "posted" or not result.ts or not result.channel:
+            return "uncertain"
+        if root is None:
+            member = target if target.startswith(("U", "W")) else None
+            self.db.execute("INSERT INTO roots VALUES(?,?,?,?)",
+                            (result.channel, result.ts, entry["employee_id"], member))
+        return "delivered"
+
+    def _finish(self, employee, item, result):
+        reply = self.relay(dict(op="finish", employee=employee, item=item, result=result))
+        if reply.get("state") != result:
+            raise p.PennantError("Unexpected relay finish response.")
+        with self.db:
+            self.db.execute("UPDATE outbound SET finished=1 WHERE employee=? AND item=?", (employee, item))
+
+    def outbound(self):
+        """Persist uncertainty before Slack. Only finish requests can be replayed."""
+        pending = self.db.execute("SELECT employee, item, result FROM outbound WHERE finished=0 "
+                                  "AND result!='uncertain'").fetchall()
+        for args in pending:
+            self._finish(*args)
+        if self.off_reason() is not None:
+            return
+        for row in self.relay(dict(op="poll"))["items"]:
+            if self.off_reason() is not None:
+                return
+            employee, item = row["employee"], row["item"]
+            permit = self.relay(dict(op="claim", employee=employee, item=item))
+            if permit.get("permit") is not True:
+                continue
+            with self.db:
+                inserted = self.db.execute("INSERT OR IGNORE INTO outbound VALUES(?,?,'uncertain',0)",
+                                           (employee, item)).rowcount
+            if not inserted:
+                continue
+            with self.db:
+                result = self._post_once(self._destination(employee, row["body"]))
+                if result == "uncertain":
+                    continue
+                self.db.execute("UPDATE outbound SET result=? WHERE employee=? AND item=?",
+                                (result, employee, item))
+            self._finish(employee, item, result)
