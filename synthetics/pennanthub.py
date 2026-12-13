@@ -4,6 +4,7 @@ import re
 import sqlite3
 
 from . import pennant as p
+from .pennantrelay import RelayError, unique
 
 
 class Hub(p.Pennant):
@@ -79,9 +80,15 @@ class Hub(p.Pennant):
                                                           for a in allowed))):
                 self._unrouted(dict(direction="inbound", reason="access_changed", item=item))
             else:
-                reply = self.relay(dict(op="put", employee=employee, item=item, body=body))
-                if reply.get("state") not in ("pending", "delivered", "rejected"):
-                    raise p.PennantError("Unexpected relay put response.")
+                try:
+                    reply = self.relay(dict(op="put", employee=employee, item=item, body=body))
+                except RelayError as exc:
+                    if exc.status not in (400, 409, 413):
+                        raise
+                    self._unrouted(dict(direction="inbound", reason="relay_%d" % exc.status, item=item))
+                else:
+                    if reply.get("state") not in ("pending", "delivered", "rejected"):
+                        raise p.PennantError("Unexpected relay put response.")
             with self.db:
                 self.db.execute("UPDATE inbound SET body=NULL WHERE item=?", (item,))
 
@@ -91,7 +98,7 @@ class Hub(p.Pennant):
         if not entry:
             return None
         try:
-            row = json.loads(body)
+            row = json.loads(body, object_pairs_hook=unique)
             if not isinstance(row, dict) or set(row) - {"to", "body", "thread"}:
                 return None
             to, text, thread = row.get("to"), row.get("body"), row.get("thread")

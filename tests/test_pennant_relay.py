@@ -21,6 +21,7 @@ class RelayTests(unittest.TestCase):
         self.conn = self.open.return_value
         self.response = self.conn.getresponse.return_value
         self.response.status = 200
+        self.response.length = 0
         self.response.read.return_value = b'{"items":[]}'
         self.relay = Relay(self.server, self.path, "hub")
 
@@ -77,3 +78,15 @@ class RelayTests(unittest.TestCase):
             self.relay({"op":"poll"})
         self.assertNotIn("dummy", str(err.exception))
         self.conn.close.assert_called_once()
+
+    def test_only_complete_unique_boolean_permit(self):
+        for raw in (b'{"permit":false,"permit":true}', b'{"permit":1}', b'{"permit":false}'):
+            self.response.read.return_value = raw
+            with self.assertRaises(RelayError):
+                self.relay({"op":"claim"})
+        self.response.read.return_value = b'{"permit":true}'
+        self.response.length = 1
+        with self.assertRaises(RelayError):
+            self.relay({"op":"claim"})
+        self.response.length = 0
+        self.assertIs(self.relay({"op":"claim"})["permit"], True)
