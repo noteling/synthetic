@@ -247,6 +247,10 @@ class HubCommand(unittest.TestCase):
     def test_off_on(self):
         from contextlib import redirect_stdout
         from io import StringIO
+        import os
+        # An operator can turn off a fresh hub before its first run.
+        old = os.umask(0o022)
+        self.addCleanup(os.umask, old)
         for cmd in ("off", "on"):
             with redirect_stdout(StringIO()) as output:
                 self.assertEqual(self.main(["pennant", cmd, "--hub", "--config", str(self.path)]), 0)
