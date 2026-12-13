@@ -903,6 +903,7 @@ def parser():
     event = sub.add_parser("event", help="read the original source of a remembered event")
     event.add_argument("id")
     usage = sub.add_parser("usage", help="per-UTC-day session cost (unknown costs counted separately)")
+    usage.add_argument("--all-homes", action="store_true", help="owner: compare employees on this root (7 UTC days vs previous 7)")
     usage.add_argument("--days", type=int, default=7)
     limit = sub.add_parser("limit", help="operator override for the worker's daily soft limit")
     limit_sub = limit.add_subparsers(dest="limit_command", required=True)
@@ -1285,6 +1286,10 @@ def main(argv=None):
             _refuse_in_session("company join")
             from . import companyjoin
             return companyjoin.cli(args, home)
+        if args.command == "usage" and args.all_homes:
+            from . import usageall
+            output(usageall.report(home))
+            return 0
         if args.command == "upgrade":
             # Corp deploy CD5: read-only and offline; never opens a Store (owner_only inside a session).
             if args.upgrade_command == "cost-defaults":

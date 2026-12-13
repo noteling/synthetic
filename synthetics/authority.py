@@ -73,6 +73,7 @@ NOT_YET = "not yet implemented under delegation"
 
 # Not in the catalogue, with the authority they actually lack (docs/authority.md, D2/D3).
 OWNER_ONLY = {
+    "usage --all-homes": "cross-employee usage is private to the owner",
     "project import": "recovery-only: rebuilds an empty store from an export",
     "company import": "recovery-only: rebuilds an empty company store from an export",
     "company redact": "the company log has no source bytes; retract instead",

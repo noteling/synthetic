@@ -20,6 +20,8 @@ Cost defaults: cost-saving settings are on for new and upgraded employees (docs/
   jobs, due work, watched documents), the 3 most expensive works and the share not tied to one work, and how much
   of the tokens went to loading. Suggestions appear only when this week's numbers trigger them, each with its
   number and one command, or labelled advice when there is no one-step fix. Unknown costs are counted, never zero.
+- Owners can compare weekly costs and tokens, the leading wake source and a suggested saving for each
+  employee on this root with `synthetics usage --all-homes` (docs/usage.md).
 
 Codex executor
 - brain-config `executor.sandbox` (codex-cli only, owner-set and pinned): `workspace-write` (default) or

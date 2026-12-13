@@ -29,3 +29,17 @@ Each appears only when this week's numbers trigger it, and carries the number th
 | `cost_defaults` | fix | the latest run's context budget is not enforce, or there is no compact routine | `synthetics --home H upgrade cost-defaults` (a dry run first) |
 | `repeated_wakes` | advice | 20 or more wakes from one colleague | ask that colleague to send receipts and status notes as background |
 | `oversized_load` | advice | at least 10 runs with a layered snapshot and half or more over the cap | names the layer furthest over its cap |
+
+## Compare employees on this computer
+
+From the directory containing the employee homes, run
+`synthetics --home NAME usage --all-homes` as the owner. Use one home's folder name for NAME.
+The report covers sibling homes on this root, not other computers. Run suggested commands from
+that same directory. No settings are changed, and employee sessions cannot request this report.
+
+Each row in `employees` gives the employee ID, the two 7-day UTC periods (fixed regardless of
+`--days`), the top wake source by known cost (then run count), and the first suggested step, if any.
+Compare `week.tokens` and `week.last_week.tokens` by counter; missing counters mean no measurement.
+`change_pct` compares **known costs only**. Check `unknown_cost_runs` before interpreting a change,
+especially when switching executors. No work titles or messages are included. An unreadable home
+stops the report rather than silently dropping that employee.

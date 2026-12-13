@@ -171,14 +171,13 @@ def why(runs, works, cfg, *, home, today=None):
     partial = first_day is None or first_day > last_start
 
     total_now, total_before = _Sum(), _Sum()
-    tokens = {}
-    for run in this:
-        total_now.add(run)
-        if _run_tokens_valid(run.get("tokens")):
-            for name, count in run["tokens"].items():
-                tokens[name] = tokens.get(name, 0) + count
-    for run in last:
-        total_before.add(run)
+    tokens, previous = {}, {}
+    for records, total, counts in ((this, total_now, tokens), (last, total_before, previous)):
+        for run in records:
+            total.add(run)
+            if _run_tokens_valid(run.get("tokens")):
+                for name, count in run["tokens"].items():
+                    counts[name] = counts.get(name, 0) + count
     known = total_now.cost
 
     by_waker, by_work, untied, by_sender = {}, {}, _Sum(), {}
@@ -229,7 +228,7 @@ def why(runs, works, cfg, *, home, today=None):
         rest.unknown += total.unknown
 
     week = {"from": week_start, "to": today, "partial_week": partial, **total_now.view(), "tokens": tokens,
-            "last_week": dict(total_before.view(), **{"from": last_start}),
+            "last_week": dict(total_before.view(), tokens=previous, **{"from": last_start}),
             "change_pct": None if partial else _pct(total_now.cost, total_before.cost)}
     view = {"week": week, "woke_by": wakers, "top_works": top, "other_works": rest.view(known),
             "not_tied_to_one_work": untied.view(known), "loading": load}
