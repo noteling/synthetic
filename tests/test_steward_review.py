@@ -102,7 +102,7 @@ class Review(unittest.TestCase):
         return pair
 
     def test_cli_owner_and_scope(self):
-        self.call("one", "init", *self.scope, error=True)
+        self.assertEqual(self.call("one", "init", *self.scope, error=True)["error"], "owner_required")
         for scope in [self.scope[:1], self.scope[:1]*2, ["one", self.scope[1]],
                       [self.scope[0], "employee-" + "f"*32]]:
             self.call(None, "init", *scope, error=True)
@@ -165,7 +165,7 @@ class Review(unittest.TestCase):
         self.init()
         pair = self.quorum()
         self.call(None, "reset", *self.scope)
-        self.call("author", "verify", *pair, error=True)
+        self.assertEqual(self.call("author", "verify", *pair, error=True)["error"], "policy_changed")
         self.call("two", "revoke", *pair)
 
     def test_expiry_and_rollback(self):
@@ -222,7 +222,7 @@ class Review(unittest.TestCase):
         pair = self.quorum()
         with patch("synthetics.remoteproject.is_company", return_value=True), \
                 patch("synthetics.roster.company_state_for_home", side_effect=AssertionError):
-            self.call("one", "verify", *pair, error=True)
+            self.assertEqual(self.call("one", "verify", *pair, error=True)["error"], "remote_company")
             self.call(None, "reset", *self.scope, error=True)
         moved = self.root / "moved"
         self.homes["one"].rename(moved)
@@ -255,7 +255,8 @@ import os, sys, pwd
 from types import SimpleNamespace
 pwd.getpwuid = lambda uid: SimpleNamespace(pw_dir=os.environ['HOME'])
 from synthetics import cli, steward_review
-from tests.test_steward import NOW
+import datetime as dt
+NOW = dt.datetime(2030, 1, 1, tzinfo=dt.timezone.utc)
 steward_review._now = lambda: NOW
 assert sys.stdin.readline() == 'go\\n'
 sys.exit(cli.main(sys.argv[1:]))
@@ -293,3 +294,97 @@ sys.exit(cli.main(sys.argv[1:]))
         rc = self.concurrent(("two", "revoke", *pair), ("one", "verify", *pair))
         self.assertEqual(rc[0], 0)
         self.call("author", "verify", *pair, error=True)
+
+    def test_redacted_status_and_pin_changes(self):
+        self.init()
+        pair = self.quorum()
+        status = self.call("other", "show", pair[0])
+        self.assertEqual(status["reason"], "two_reviews_recorded")
+        pins = {k: v for k, v in status.items() if k not in {
+            "status", "reason", "review_digest", "reviewers", "audited", "dry_run", "approved", "executable"}}
+        raw = json.dumps(pins, sort_keys=True, separators=(",", ":")).encode()
+        self.assertEqual(pair[1], hashlib.sha256(b"steward-review-v1\0" + raw).hexdigest())
+        self.assertEqual(pins["timeout_seconds"], 30)
+        self.assertEqual(set(pins["runtime"]), {"python", "synthetics.cli", "synthetics.steward",
+                                                "synthetics.steward_review", "synthetics.authority",
+                                                "synthetics.roster"})
+        from synthetics import steward_review as review
+        for name in pins["runtime"]:
+            drift = dict(pins["runtime"], **{name: "0" * 64})
+            with patch.object(review, "_runtime", return_value=drift):
+                self.assertEqual(self.call("one", "show", pair[0])["reason"], "pins_changed")
+                self.call("author", "verify", *pair, error=True)
+        for name in pins:
+            changed = dict(pins, **{name: "changed"})
+            self.assertNotEqual(review._digest(changed), pair[1])
+        self.now += dt.timedelta(seconds=1)
+        self.assertEqual(self.call("one", "show", pair[0])["reason"], "expired")
+
+    def test_session_and_clock_rechecked(self):
+        self.init()
+        pair = self.submit()
+        from synthetics import steward_review as review
+        original = review._actor
+        def finish():
+            a = original()
+            with Store(self.homes["one"]) as store:
+                store.run_finish(self.runs["one"], "done")
+            return a
+        with patch.object(review, "_actor", side_effect=finish):
+            self.assertEqual(self.call("one", "approve", *pair, CHECKED, error=True)["error"],
+                             "session_not_running")
+        with patch.object(review, "_now", side_effect=[NOW, NOW, NOW + dt.timedelta(seconds=1),
+                                                       NOW + dt.timedelta(seconds=1)]):
+            self.assertEqual(self.call("two", "approve", *pair, CHECKED, error=True)["error"], "expired")
+        with contextlib.closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM votes").fetchone(), (0,))
+
+    def test_wrong_schema_and_paths(self):
+        self.call("one", "show", ID, error=True)
+        self.assertFalse(self.db.exists())
+        self.init()
+        self.private.chmod(0o755)
+        self.assertFalse(self.call("one", "show", ID, error=True)["audited"])
+        self.private.chmod(0o700)
+        saved = self.private / "saved"
+        self.db.rename(saved)
+        self.db.symlink_to(saved)
+        self.assertFalse(self.call("one", "show", ID, error=True)["audited"])
+        self.db.unlink()
+        os.mkfifo(self.db, 0o600)
+        self.assertFalse(self.call("one", "show", ID, error=True)["audited"])
+        self.db.unlink()
+        saved.rename(self.db)
+        with contextlib.closing(sqlite3.connect(self.db)) as db:
+            db.execute("PRAGMA user_version=2")
+            self.assertEqual(self.call("one", "show", ID, error=True)["error"], "wrong_schema")
+            db.execute("PRAGMA user_version=1")
+            db.execute("CREATE TABLE unexpected (x TEXT)")
+        self.assertEqual(self.call("one", "show", ID, error=True)["error"], "wrong_schema")
+
+    def test_same_company_home_changed_and_contributor_retired(self):
+        self.init()
+        self.bundle("author", "other")
+        pair = self.quorum()
+        self.roster("retire", self.ids["other"], "--reason", "test")
+        self.assertEqual(self.call("author", "verify", *pair, error=True)["error"], "inactive_employee")
+        moved = self.homes["one"].with_name("renamed")
+        self.homes["one"].rename(moved)
+        self.homes["one"] = moved
+        self.assertEqual(self.call("one", "revoke", *pair, error=True)["error"], "original_reviewer_required")
+        self.call("two", "revoke", *pair)
+
+    def test_reason_codes_and_no_grant_bypass(self):
+        self.init()
+        pair = self.submit()
+        with patch.object(authority, "member_home", return_value=False):
+            self.assertEqual(self.call("one", "approve", *pair, CHECKED, error=True)["error"],
+                             "not_active_member")
+        self.assertEqual(self.call("other", "approve", *pair, CHECKED, error=True)["error"],
+                         "outside_scope")
+        self.assertEqual(self.call("one", "approve", *pair, error=True)["error"], "review_not_attested")
+        self.call("one", "approve", *pair, CHECKED)
+        self.assertEqual(self.call("one", "approve", *pair, CHECKED, error=True)["error"], "already_reviewed")
+        self.call("one", "revoke", *pair)
+        self.assertEqual(self.call("two", "show", pair[0])["reason"], "revoked")
+        self.assertEqual(self.call("two", "approve", *pair, CHECKED, error=True)["error"], "revoked")
