@@ -71,3 +71,73 @@ class HubTests(unittest.TestCase):
         for cfg in (dict(self.cfg, team_id="T2"), dict(self.cfg, access=None)):
             with self.assertRaises(p.PennantError):
                 Hub(cfg, relay=self.relay, client=Mock())
+
+    def outgoing(self, employee=None, body=None, permit=True, finish=None):
+        self.relay.reset_mock()
+        row = dict(employee=employee or self.a, item="msg", body=body or '{"to":"eng","body":"Hi"}')
+        self.relay.side_effect = [{"items": [row]}, {"permit": permit}, finish or {"state": "delivered"}]
+        self.hub.outbound()
+
+    def test_no_permit_no_post(self):
+        for permit in (False, 1, "true", None):
+            self.outgoing(permit=permit)
+            self.hub.client.post.assert_not_called()
+            self.assertEqual(self.relay.call_count, 2)
+
+    def test_finish_after_restart_and_pin(self):
+        self.hub.client.post.return_value = p.SlackResult("posted", "C1", "1.1")
+        with self.assertRaises(TimeoutError):
+            self.outgoing(finish=TimeoutError())
+        self.hub.client.post.assert_called_once_with("C1", "Hi", p.display_name("Ada", p.DEFAULT_SUFFIX),
+                                                     icon_url=None, icon_emoji=None, thread_ts=None)
+        poll, claim, finish = self.relay.call_args_list
+        self.assertEqual(claim.args[0], dict(op="claim", employee=self.a, item="msg"))
+        self.assertEqual(finish.args[0], dict(op="finish", employee=self.a, item="msg", result="delivered"))
+        self.cfg["channel_defaults"]["eng"] = self.b
+        self.restart()
+        self.relay.side_effect = [{"state":"delivered"}, {"items":[]}]
+        self.hub.outbound()
+        self.assertEqual(self.relay.call_args_list[-2:], [finish, poll])
+        self.hub.client.post.assert_not_called()
+        self.receive("2.2", "1.1")
+        self.relay.side_effect = None
+        self.hub.flush()
+        self.assertEqual(self.relay.call_args.args[0]["employee"], self.a)
+
+    def test_uncertain_never_finished_or_reposted(self):
+        self.hub.client.post.return_value = p.SlackResult("uncertain")
+        self.outgoing()
+        self.assertEqual(self.relay.call_count, 2)
+        self.restart()
+        self.outgoing()  # even a stale poll + duplicate permit must not post again
+        self.hub.client.post.assert_not_called()
+
+    def test_denied_and_malformed(self):
+        self.receive()
+        for n, (employee, body) in enumerate([
+            (self.a, "{"), (self.a, "[]"), (self.a, '{"to":"sam","body":"Hi"}'),
+            (self.b, '{"to":"eng","thread":"slack:C1:1.1","body":"Hi"}'),
+            (self.a, '{"to":"eng","username":"Sam","body":"Hi"}'),
+            (self.a, '{"to":"eng","thread":"slack:C1:9.9","body":"Hi"}'),
+            ("employee-" + "c"*32, '{"to":"eng","body":"Hi"}'),
+            (self.a, '{"to":"eng","body":"\\ud800"}'),
+        ]):
+            row = dict(employee=employee, item=str(n), body=body)
+            self.relay.side_effect = [{"items":[row]}, {"permit":True}, {"state":"rejected"}]
+            self.hub.outbound()
+            self.assertEqual(self.relay.call_args.args[0]["result"], "rejected")
+        self.hub.client.post.assert_not_called()
+
+    def test_dm_bound_to_member(self):
+        self.cfg["humans"]["alex"]["default_employee"] = self.b
+        event = dict(type="message", channel="D1", ts="1.1", user="U1", text="Hi")
+        self.hub.receive(dict(team_id="T1", event=event), team_id="T1", bot_user="UB")
+        self.restart()
+        self.hub.client.post.return_value = p.SlackResult("posted", "D1", "2.2")
+        self.outgoing(self.b, '{"to":"alex","thread":"slack:D1:1.1","body":"Hi"}')
+        self.assertEqual(self.hub.client.post.call_args.args[0], "D1")
+        self.assertEqual(self.hub.client.post.call_args.kwargs["thread_ts"], "1.1")
+        row = dict(employee=self.b, item="other", body='{"to":"sam","thread":"slack:D1:1.1","body":"Hi"}')
+        self.relay.side_effect = [{"items":[row]}, {"permit":True}, {"state":"rejected"}]
+        self.hub.outbound()
+        self.assertEqual(self.hub.client.post.call_count, 1)
