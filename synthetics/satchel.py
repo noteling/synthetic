@@ -58,6 +58,7 @@ EXCLUDED_FILES = {
     "state.sqlite3-shm": "SQLite side file (WAL index, no persistent state)",
     "state.sqlite3-journal": "SQLite side file",
     "runtime.state.json": "per-process state", "runtime.last-good.json": "per-process state",
+    ".weekly.lock": "installer lock", "weekly.json": "local weekly policy; reinstall on the destination",
     "worker.lock": "per-process lock", "telegram.lock": "per-process lock", "usage_limit.json": "per-process state",
     "telegram.json": "adapter config naming a token file; re-installed by the operator",
     "telegram_state.json": "adapter state; re-installed by the operator",

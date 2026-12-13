@@ -160,6 +160,8 @@ def compute(runs, at, policy=None):
         raw = row.get("started_at") or row.get("created_at")
         try:
             stamp = datetime.fromisoformat(raw[:-1] + "+00:00" if raw.endswith("Z") else raw)
+            if stamp.tzinfo is not None and stamp > at:
+                report["future"] = min(report.get("future", stamp), stamp)
             if stamp.tzinfo is None or stamp > at:
                 raise ValueError
             stamp = stamp.astimezone(UTC)
@@ -286,7 +288,10 @@ def change(store, source, enable=False):
         fcntl.flock(lock, fcntl.LOCK_EX)
         with store._tx():
             state = _state(store)
-            if state.pop("enabled", None):
+            previous = state.pop("enabled", None)
+            if previous:
+                if previous in state.get("history", {}):
+                    state["history"][previous]["seen"] = now().timestamp()
                 _save_state(store, state)
                 store._audit("weekly.disable", "weekly", {})
         if source is None:
@@ -351,11 +356,15 @@ def incomplete(r, p):
             or (p["unit"] != "sessions" and r["running"]))
 
 
+def compact(number):
+    return str(number) if len(str(number)) <= 12 else format(Decimal(number), ".4g")
+
+
 def notice(name, r, p, rank):
     rolling = p["window"]["kind"] == "rolling7d"
     when = r["next"].astimezone(r["tz"]).strftime("%b %d %Y %H:%M %Z")
     return ("%s: about %s of %s %s %s (%s)%s.\n%s %s; warning only; work keeps going." %
-            (" ".join(name.split())[:60], r["value"], p["allowance"],
+            (" ".join(name.split())[:60], compact(r["value"]), compact(p["allowance"]),
              "USD equivalent" if p["unit"] == "usd_equivalent" else p["unit"],
              "in the last 168 hours" if rolling else "this week", ("", "warn", "high", "reached")[rank],
              "; estimate may be low" if incomplete(r, p) or r["earliest"] > r["start"] else "",
@@ -408,4 +417,48 @@ def evaluate(store, at, runs):
                                   project="", level="normal" if rank == 3 else "background", in_tx=True)
             record["last"] = message["id"]
         _save_state(store, state)
-    return r["next"]
+    return min((t for t in (r["next"], r.get("future")) if t), default=None)
+
+
+def projection(store):
+    # Multi-path extraction preserves JSON booleans and nested token maps.
+    keys = ("started_at", "created_at", "status", "executor", "executor_config", "tokens", "cost")
+    paths = ", ".join("'$.%s'" % k for k in keys)
+    for key, data in store.db.execute("SELECT id, json_extract(data, %s) FROM runs" % paths):
+        yield dict(zip(keys, json.loads(data)), id=key)
+
+
+class Warnings:
+    """Per worker. Only this worker can start/finish sessions in this home."""
+
+    revision = checked = due = retry = None
+
+    def invalidate(self):
+        self.revision = None
+
+    def poll(self, store, update):
+        try:
+            at = now()
+            if self.retry and self.checked <= at < self.retry:
+                return
+            self.retry = None
+            try:
+                info = (store.home / "weekly.json").lstat()
+            except FileNotFoundError:
+                self.invalidate()
+                return
+            rev = (info.st_ino, info.st_ctime_ns, info.st_mtime_ns, _state(store).get("enabled"))
+            if rev == self.revision and self.checked <= at and (not self.due or at < self.due):
+                self.checked = at
+                return
+            self.checked = at
+            self.due = evaluate(store, at, projection(store)) if rev[-1] else None
+            self.revision = rev
+        except Exception as error:  # diagnostic only; never gate work
+            self.invalidate()
+            try:
+                self.checked = now()
+                self.retry = self.checked + timedelta(minutes=1)
+                update({"type": "weekly_failed", "error": type(error).__name__})
+            except Exception:
+                pass

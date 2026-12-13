@@ -123,7 +123,8 @@ class Notices(unittest.TestCase):
         with Store(self.home) as s:
             self.assertEqual(len(s._all("messages")), 1)
             self.assertNotIn("SECRET", str(list(weekly.projection(s))))
-            self.assertEqual(weekly.compute(weekly.projection(s), NOW), weekly.compute(s._all("runs"), NOW))
+            self.assertEqual(weekly.compute(weekly.projection(s), NOW, fixtures.RULE),
+                             weekly.compute(s._all("runs"), NOW, fixtures.RULE))
 
     def test_failure_after(self):
         from synthetics.engine import Engine
@@ -188,3 +189,57 @@ class Notices(unittest.TestCase):
         self.arm(unit="usd_equivalent", allowance=1)
         body = self.evaluate(1, cost=1.23456789012345e+90)[0]["body"]
         self.assertLess(len(body.split("about ")[1].split(" of ")[0]), 14)
+
+    @mock.patch("synthetics.weekly.now", return_value=NOW)
+    def test_hold_then_admit(self, clock):
+        from synthetics.engine import Engine
+        from tests.test_engine import Brain
+        self.seed()
+        self.arm(allowance=1)
+        brain = Brain(lambda ctx: None)
+        with Store(self.home) as s:
+            s.feed("test", "hello")
+            hold = s.worker_hold_acquire({})
+        self.assertEqual(Engine(self.home, brain).run(), [])
+        with Store(self.home) as s:
+            self.assertEqual(len(s._all("messages")), 1)
+            s.worker_hold_release(hold["token"])
+        self.assertEqual(len(Engine(self.home, brain).run()), 1)
+        self.assertEqual(brain.calls, 1)
+
+    def test_restore(self):
+        from synthetics import satchel
+        self.arm()
+        satchel.extract(self.home, self.home.parent)
+        with Store(self.home) as s:
+            self.assertIn("enabled", weekly._state(s))
+            satchel._restore_store(s, "backup", NOW.isoformat(), True, "test", {})
+            self.assertFalse(weekly._state(s))
+        self.assertFalse(self.evaluate(100))
+
+    def test_retire(self):
+        self.arm()
+        self.evaluate(80)
+        later = NOW + timedelta(days=20)
+        with mock.patch.object(weekly, "now", return_value=later):
+            self.arm(allowance=10)
+        self.evaluate(10, later)
+        with Store(self.home) as s:
+            self.assertEqual(len(weekly._state(s)["history"]), 2)
+        self.evaluate(10, later + timedelta(days=16))
+        with Store(self.home) as s:
+            self.assertEqual(len(weekly._state(s)["history"]), 1)
+
+    def test_rollback(self):
+        self.arm()
+        with Store(self.home) as s:
+            for table in ("messages", "audit", "weekly_state"):
+                s.db.execute("CREATE TEMP TRIGGER fault BEFORE INSERT ON " + table +
+                             " BEGIN SELECT RAISE(ABORT, 'fault'); END")
+                import sqlite3
+                with self.assertRaisesRegex(sqlite3.IntegrityError, "fault"):
+                    weekly.evaluate(s, NOW, [fixtures.run(i) for i in range(80)])
+                self.assertFalse(s._all("messages"))
+                self.assertNotIn("history", weekly._state(s))
+                s.db.execute("DROP TRIGGER fault")
+        self.assertEqual(len(self.evaluate(80)), 1)
