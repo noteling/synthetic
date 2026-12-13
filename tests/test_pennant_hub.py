@@ -165,3 +165,13 @@ class HubTests(unittest.TestCase):
         self.relay.reset_mock()
         self.hub.outbound()
         self.relay.assert_not_called()
+
+    def test_oversize_does_not_hold_next_item(self):
+        from synthetics.pennantrelay import RelayError
+        self.receive()
+        self.receive("2.2")
+        self.relay.side_effect = [RelayError(413), {"state":"pending"}]
+        self.hub.flush()
+        self.hub.flush()
+        self.assertEqual(self.relay.call_count, 2)
+        self.assertEqual(self.relay.call_args.args[0]["item"], "C1:2.2")
