@@ -712,6 +712,19 @@ def parser():
     steward = sub.add_parser("steward", help="inspect a proposal without approving or running it")
     actions = steward.add_subparsers(dest="steward_command", required=True)
     actions.add_parser("inspect").add_argument("artifact")
+    for name in ("init", "reset"):
+        actions.add_parser("dry-" + name).add_argument("scope", nargs="+")
+    submit = actions.add_parser("dry-submit", allow_abbrev=False)
+    submit.add_argument("artifact")
+    submit.add_argument("digest")
+    submit.add_argument("--all-contributors-listed", action="store_true")
+    for name in ("show", "approve", "verify", "revoke"):
+        review = actions.add_parser("dry-" + name, allow_abbrev=False)
+        review.add_argument("id")
+        if name != "show":
+            review.add_argument("review_digest")
+        if name == "approve":
+            review.add_argument("--reviewed-provenance-and-effects", action="store_true")
     from .telegram_cli import add_commands
     from .install import add_commands as add_install_commands
     add_commands(sub)
@@ -1265,8 +1278,12 @@ def _routine_command(store, args):
 def main(argv=None):
     args = parser().parse_args(argv)
     if args.command == "steward":
-        from .steward import inspect_bundle
-        report = inspect_bundle(args.artifact)
+        if args.steward_command == "inspect":
+            from .steward import inspect_bundle
+            report = inspect_bundle(args.artifact)
+        else:
+            from .steward_review import rehearse
+            report = rehearse(args)
         output(report)
         return int("error" in report)
     home = Path(args.home).expanduser().resolve()

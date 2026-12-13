@@ -41,7 +41,8 @@ The rest of this section shows the separate commands that setup runs.
 
 Choose an employee home. The employee commands below use the same directory.
 [Steward inspection](docs/steward.md) is separate: it reads a proposed meetings
-directory change from the account inbox, without approving it or using an employee home. `--home` comes
+directory change from the account inbox, without approving it or using an employee home. Optional dry reviews use local
+employee sessions but cannot authorize execution. `--home` comes
 before the subcommand. Without it, the default is `~/.synthetics/default`; setting
 `SYNTHETICS_HOME` is another way to choose the employee. The examples below use a
 home for an example employee called Rowan.
