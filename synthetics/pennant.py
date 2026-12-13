@@ -160,6 +160,26 @@ def check_config(config):
         if "default_employee" in human and human["default_employee"] not in ids:
             raise PennantError("Unknown default_employee in humans.")
 
+    if "access" in config:
+        access = config["access"]
+        if not isinstance(access, dict) or set(access) != set(ids):
+            raise PennantError("access must list exactly the configured employee IDs.")
+        if (any(not isinstance(u, str) or not re.fullmatch(r"[UW][A-Z0-9]+", u) for u in users)
+                or any(not isinstance(c, str) or not re.fullmatch(r"[CG][A-Z0-9]+", c)
+                       for c in channels.values())):
+            raise PennantError("With access, use Slack member IDs U/W and channel IDs C/G.")
+        known = set(humans) | set(channels)
+        for addresses in access.values():
+            if (not isinstance(addresses, list)
+                    or any(not isinstance(a, str) or a not in known for a in addresses)
+                    or len(set(addresses)) != len(addresses)):
+                raise PennantError("Each access list must contain distinct known addresses.")
+        for name, human in humans.items():
+            if "default_employee" in human and name not in access[human["default_employee"]]:
+                raise PennantError("DM default employee lacks access to the sender.")
+        for name, default in config.get("channel_defaults", {}).items():
+            if name not in access[default]:
+                raise PennantError("Channel default employee lacks access to the channel.")
 
 
 def read_token(path, *, app=False):
@@ -422,6 +442,13 @@ class Pennant:
         if owner is None:
             return self._unrouted(dict(record, reason="no_route"))
 
+        if "access" in self.config:
+            allowed = self.config["access"][owner["employee_id"]]
+            address = next((name for name, value in self.config["channels"].items() if value == channel), None)
+            if sender not in allowed or (not dm and address not in allowed):
+                record.pop("preview")
+                return self._unrouted(dict(record, reason="address_denied"))
+
         provider = dict(team_id=team_id, channel=channel, ts=ts, user=user)
         if event.get("thread_ts"):
             provider["thread_ts"] = root
@@ -508,6 +535,11 @@ class Pennant:
         message_id = row["message_id"]
         if row.get("kind", "message") not in POST_KINDS:
             self._ack(home, message_id, "failed", detail=dict(reason="unsupported_kind", kind=row.get("kind")))
+            return "failed"
+        if "access" in self.config and row.get("to") not in self.config["access"][entry["employee_id"]]:
+            self._ack(home, message_id, "failed", detail=dict(reason="address_denied"))
+            self._unrouted(dict(direction="outbound", home=Path(home).name, message_id=message_id,
+                                to=row.get("to"), reason="address_denied"))
             return "failed"
         target, thread_ts = self._reply_target(row.get("to"), row.get("thread"))
         if target is None:

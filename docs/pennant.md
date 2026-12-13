@@ -141,3 +141,26 @@ python3 -c 'from slack_sdk.socket_mode import SocketModeClient'
 ```
 
 Use a clean environment so an older installed engine with the same version isn't retained.
+
+## Separate teams on one host
+
+By default, Pennant uses the shared address book for all employees. To restrict
+who can exchange messages, add a top-level `access` object in pennant.json:
+
+```json
+"access": {"employee-ada": ["alex", "eng"], "employee-bea": ["sam", "ops"]}
+```
+
+Use actual employee IDs, keys from `humans` (Slack U/W IDs) and keys from
+`channels` (C/G IDs). List every employee, even if their list is empty.
+A DM default must include its sender; a channel default must include its
+channel. Restart Pennant after changes. Older versions ignore this field:
+upgrade before relying on it.
+
+Ada may DM Alex and post in eng, not ops. She receives eng messages only
+from Alex. Even replies to her earlier posts must pass both checks. Denied
+messages go to the adapter's unrouted log without a body preview and aren't
+rerouted; denied outbound claims fail permanently (`address_denied`). Keep
+home channel routes consistent with this list. A channel post is visible to
+all its Slack members, not just listed humans. This limits routing, not
+Slack membership, adapter access to the inbound spool, or OS access to homes.
