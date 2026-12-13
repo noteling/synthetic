@@ -15,6 +15,7 @@ class InboundTests(unittest.TestCase):
                       humans={"alex": dict(slack_user="U1", default_employee="employee-ada")},
                       channels={"eng": "C1"}, channel_defaults={"eng": "employee-bea"})
         self.app = pennant.Pennant(config, client=Mock(), check=False)
+        self.app.client.post.return_value = pennant.SlackResult("posted")
         self.app._contract = Mock(return_value=[dict(v=1, result="accepted", event_id="event-1")])
         self.root = "1700000000.000001"
         self.ts = "1700000001.000002"
@@ -130,3 +131,9 @@ class InboundTests(unittest.TestCase):
         self.assertEqual(self.app._reply_target("alex", "slack:D2:" + self.ts), ("U1", None))
         self.app.config["humans"]["alex"]["slack_user"] = "U3"
         self.assertEqual(self.app._reply_target("alex", "slack:D1:" + self.ts), ("U3", None))
+
+    def test_app_notice_omits_identity_fields(self):
+        client = pennant.SlackClient("http://localhost", "fake", 1)
+        client._request = Mock(side_effect=OSError())
+        client.post("D1", "notice")
+        client._request.assert_called_once_with("chat.postMessage", dict(channel="D1", text="notice"))
