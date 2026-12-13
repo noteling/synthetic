@@ -204,6 +204,8 @@ class Inspect(unittest.TestCase):
             self.e.write_bytes(TEXT)
 
     def test_account(self):
+        with patch("os.geteuid", return_value=0), patch("pathlib.Path.lstat", side_effect=AssertionError):
+            self.assertEqual(self.inspect(), {"error": "unsafe_account"})
         for uid in [0, os.geteuid()+1]:
             with patch("os.geteuid", return_value=uid):
                 self.assertEqual(self.inspect(), {"error": "unsafe_account"})
