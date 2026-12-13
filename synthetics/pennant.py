@@ -1,4 +1,4 @@
-"""Pennant: the Slack adapter for the channel contract v1 (Slack slice S1: outbound).
+"""Pennant: the Slack adapter for the channel contract v1.
 
 One Pennant process serves one company: one Slack app, many employee homes. Each employee posts under
 their own name and icon (chat.postMessage ``username`` + ``icon_emoji``; Slack scope chat:write.customize).
@@ -21,6 +21,7 @@ The bot token is read from a 0600 file and never logged.
 """
 import datetime
 import json
+import logging
 import os
 import re
 import socket
@@ -82,6 +83,8 @@ def load_config(path):
     resolve = lambda value: (base / Path(value).expanduser()).resolve()
     config["key_file"] = str(resolve(config["key_file"]))
     config["bot_token_file"] = str(resolve(config["bot_token_file"]))
+    if config.get("app_token_file"):
+        config["app_token_file"] = str(resolve(config["app_token_file"]))
     config["state_dir"] = resolve(config["state_dir"])
     config.setdefault("channel", "pennant")
     config.setdefault("api_base", DEFAULT_API)
@@ -139,20 +142,39 @@ def check_config(config):
     homes = [entry["home"] for entry in config["employees"]]
     if len(set(homes)) != len(homes):
         raise PennantError("Refusing to start: a home is listed twice under \"employees\".")
+    ids = [entry["employee_id"] for entry in config["employees"]]
+    if len(set(ids)) != len(ids) or len({Path(home).name for home in homes}) != len(homes):
+        raise PennantError("Pennant needs distinct employee IDs and distinct home basenames.")
+    humans, channels = config["humans"], config["channels"]
+    users = [h.get("slack_user") for h in humans.values()]
+    if (len(set(users)) != len(users) or set(humans).intersection(channels)
+            or len(set(channels.values())) != len(channels)):
+        raise PennantError("Ambiguous Pennant user, channel or address mapping.")
+    if config.get("app_token_file"):
+        if not config.get("team_id") or not all(isinstance(u, str) and u for u in users):
+            raise PennantError("Socket Mode requires team_id and slack_user for every mapped human.")
+    for name, default in config.get("channel_defaults", {}).items():
+        if name not in channels or default not in ids:
+            raise PennantError("Unknown channel or employee in channel_defaults.")
+    for human in humans.values():
+        if "default_employee" in human and human["default_employee"] not in ids:
+            raise PennantError("Unknown default_employee in humans.")
 
 
-def read_token(path):
+
+def read_token(path, *, app=False):
+    kind, prefix = ("app", "xapp-") if app else ("bot", "xoxb-")
     path = Path(path)
     try:
         mode = path.stat().st_mode
     except FileNotFoundError:
-        raise PennantError("Bot token file %s does not exist." % path)
+        raise PennantError("%s token file %s does not exist." % (kind, path))
     if mode & (stat.S_IRWXG | stat.S_IRWXO):
-        raise PennantError("Refusing to start: bot token file %s is readable by others (mode %o). Run: chmod 600 %s"
-                           % (path, stat.S_IMODE(mode), path))
+        raise PennantError("Refusing to start: %s token file %s is readable by others (mode %o). Run: chmod 600 %s"
+                           % (kind, path, stat.S_IMODE(mode), path))
     token = path.read_text().strip()
-    if not token.startswith("xoxb-"):
-        raise PennantError("Bot token file %s does not hold a bot token (xoxb-...)." % path)
+    if not token.startswith(prefix):
+        raise PennantError("Expected a %s token (%s...) in %s." % (kind, prefix, path))
     return token
 
 
@@ -165,7 +187,7 @@ class SlackResult:
 
 
 class SlackClient:
-    """The two Web API calls S1 needs, over the standard library (S2 adds slack_sdk for Socket Mode)."""
+    """The two bot Web API calls, over the standard library (slack_sdk is only needed for Socket Mode)."""
 
     def __init__(self, api_base, token, timeout):
         self.api_base = api_base.rstrip("/")
@@ -304,6 +326,56 @@ class Pennant:
         _append_jsonl(self.state / "unrouted.jsonl", dict(record, at=_now()))
 
     # -- inbound (serialized with outbound by the run loop) --------------------
+    def check_team(self, auth):
+        if not auth.get("user_id") or auth.get("team_id") != self.config["team_id"]:
+            raise PennantError("auth.test does not match the configured Slack workspace.")
+
+    def connect(self):
+        try:
+            from slack_sdk import WebClient
+            from slack_sdk.socket_mode import SocketModeClient
+            from slack_sdk.socket_mode.response import SocketModeResponse
+        except ImportError:
+            raise PennantError("Socket Mode needs the optional synthetics[slack] package.") from None
+        # SDK exceptions/logs can include signed WebSocket URLs and entire events.
+        logger = logging.Logger("pennant.socket")
+        logger.disabled = True
+        token = read_token(self.config["app_token_file"], app=True)
+        web = WebClient(base_url=self.config["api_base"].rstrip("/") + "/",
+                        timeout=self.config["timeout"], logger=logger)
+        client = SocketModeClient(app_token=token, web_client=web, logger=logger, concurrency=1)
+        client.socket_mode_request_listeners.append(
+            lambda socket, request: self.envelope(socket, request, SocketModeResponse))
+        try:
+            client.connect()
+        except Exception:
+            client.close()
+            raise PennantError("Socket Mode connection failed; check the app token and network.") from None
+        return client
+
+    def envelope(self, socket, request, response):
+        # SDK thread: persist before ack. Never wait here for subprocesses or rate limits.
+        try:
+            if request.type == "events_api" and request.payload.get("team_id") == self.config["team_id"]:
+                inbox = self.state / "inbox"
+                inbox.mkdir(mode=0o700, exist_ok=True)
+                name = "%020d-%s.json" % (time.time_ns(), uuid.uuid4().hex)
+                _atomic_write(inbox / name, json.dumps(request.payload).encode())
+                fd = os.open(inbox, os.O_RDONLY)
+                try:
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
+            socket.send_socket_mode_response(response(envelope_id=request.envelope_id))
+        except Exception as exc:
+            sys.stderr.write("pennant: Socket Mode envelope not acknowledged (%s)\n" % type(exc).__name__)
+
+    def drain(self, auth):
+        # Main loop only: serialize contract, sent-log lookups and rate gates with outbound.
+        for path in sorted((self.state / "inbox").glob("*.json"))[:100]:
+            self.receive(json.loads(path.read_bytes()), team_id=auth["team_id"], bot_user=auth["user_id"])
+            path.unlink()
+
     def receive(self, payload, *, team_id, bot_user):
         event = payload.get("event") or {}
         user = event.get("user")
@@ -436,12 +508,16 @@ class Pennant:
         if self.off_reason() is not None:  # turned off between the claim and the call: nothing was posted
             self._ack(home, message_id, "failed", retryable=True, detail=dict(reason="pennant_off"))
             return "failed"
-        self._gate(target)
+        # Slack accepts U… for a top-level DM but D… for replies in that same DM.
+        rate_key = self._target(row.get("to"))
+        self._gate(rate_key)
+        if self.off_reason() is not None:
+            self._ack(home, message_id, "failed", retryable=True, detail=dict(reason="pennant_off"))
+            return "failed"
         result = self.client.post(target, row.get("body") or "", display_name(entry["name"], self.config["suffix"]),
                                   icon_emoji=entry.get("icon_emoji"), icon_url=entry.get("icon_url"),
                                   thread_ts=thread_ts)
-        self._next[target] = max(self._next.get(target, 0.0),
-                                 self.clock() + (result.retry_after or CHANNEL_GAP))
+        self._next[rate_key] = self.clock() + (result.retry_after or CHANNEL_GAP)
         if result.status == "posted":
             receipt = "slack:%s:%s" % (result.channel, result.ts)
             _append_jsonl(self._sent_path(entry), dict(message_id=message_id, to=row.get("to"),
@@ -566,7 +642,9 @@ def _atomic_write(path, data):
     tmp = path.with_name(".%s.%s.tmp" % (path.name, uuid.uuid4().hex[:8]))
     fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
-        os.write(fd, data)
+        remaining = memoryview(data)
+        while remaining:
+            remaining = remaining[os.write(fd, remaining):]
         os.fsync(fd)
     finally:
         os.close(fd)
@@ -577,10 +655,25 @@ def run(config_path, once=False, interval=5.0, out=None):
     out = out or sys.stdout
     config = load_config(config_path)
     pennant = Pennant(config)
-    pennant.client.auth_test()
+    auth = pennant.client.auth_test()
+    socket_client = None
+    if config.get("app_token_file"):
+        pennant.check_team(auth)
+        if not once:
+            socket_client = pennant.connect()
+    try:
+        return _loop(pennant, auth, once, interval, out)
+    finally:
+        if socket_client:
+            socket_client.close()
+
+
+def _loop(pennant, auth, once, interval, out):
     while True:
         report = dict(errors=[])
         try:
+            if pennant.config.get("app_token_file"):
+                pennant.drain(auth)
             report = pennant.cycle()
             busy = any(report[k] for k in ("delivered", "failed", "uncertain", "reconciled", "errors"))
             if once or busy:
@@ -632,7 +725,7 @@ class _NoClient:
 def add_parser(sub):
     parser = sub.add_parser("pennant", help="Pennant: Slack adapter (employees post under their own name and icon)")
     psub = parser.add_subparsers(dest="pennant_command", required=True)
-    run_parser = psub.add_parser("run", help="post pending messages from the configured homes to Slack")
+    run_parser = psub.add_parser("run", help="bridge Slack and configured homes")
     run_parser.add_argument("--config", required=True)
     run_parser.add_argument("--once", action="store_true", help="one cycle, then exit")
     run_parser.add_argument("--interval", type=float, default=5.0)
