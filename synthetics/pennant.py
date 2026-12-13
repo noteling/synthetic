@@ -669,7 +669,7 @@ def off_state(state_dir):
 
 def set_off(state_dir, reason, by):
     state = Path(state_dir)
-    state.mkdir(parents=True, exist_ok=True)
+    state.mkdir(mode=0o700, parents=True, exist_ok=True)
     _atomic_write(state / "OFF", (json.dumps(dict(reason=reason, by=by, at=_now()), sort_keys=True) + "\n").encode())
 
 
