@@ -174,7 +174,7 @@ class Notices(unittest.TestCase):
             self.assertEqual(len(self.evaluate(80)), 1)
 
     def test_clear_during_read(self):
-        self.arm()
+        self.arm(allowance=1)
 
         def interrupt():
             self.call("--clear-weekly")
@@ -293,3 +293,15 @@ class Notices(unittest.TestCase):
             self.assertEqual(worker.run(), ["completed"])
         with Store(self.home) as s:
             self.assertEqual(len(s._all("messages")), 1)
+
+    def test_edit_during_read(self):
+        self.arm(allowance=1)
+
+        def interrupt():
+            (self.home / "weekly.json").write_text(json.dumps(fixtures.RULE))
+            yield fixtures.run(1)
+
+        with Store(self.home) as s:
+            weekly.evaluate(s, NOW, interrupt())
+            self.assertFalse(s._all("messages"))
+            self.assertNotIn("history", weekly._state(s))
