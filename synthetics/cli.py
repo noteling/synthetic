@@ -709,6 +709,9 @@ def parser():
     p.add_argument("--home", default=os.environ.get("SYNTHETICS_HOME", str(Path.home() / ".synthetics" / "default")),
                    help="employee home (default: SYNTHETICS_HOME or ~/.synthetics/default)")
     sub = p.add_subparsers(dest="command", required=True)
+    steward = sub.add_parser("steward", help="inspect a proposal without approving or running it")
+    actions = steward.add_subparsers(dest="steward_command", required=True)
+    actions.add_parser("inspect").add_argument("artifact")
     from .telegram_cli import add_commands
     from .install import add_commands as add_install_commands
     add_commands(sub)
@@ -1261,6 +1264,11 @@ def _routine_command(store, args):
 
 def main(argv=None):
     args = parser().parse_args(argv)
+    if args.command == "steward":
+        from .steward import inspect_bundle
+        report = inspect_bundle(args.artifact)
+        output(report)
+        return int("error" in report)
     home = Path(args.home).expanduser().resolve()
     previous_term = None
     stopped_by_signal = []
