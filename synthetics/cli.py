@@ -1285,6 +1285,9 @@ def main(argv=None):
             from . import pennant
             if args.pennant_command != "off":
                 _refuse_in_session("pennant " + args.pennant_command)
+            if args.pennant_command == "connector":
+                from . import pennantconnector
+                return pennantconnector.run(args.config, once=args.once, interval=args.interval)
             if args.pennant_command == "hub":
                 from . import pennanthub
                 return pennanthub.run(args.config, once=args.once, interval=args.interval)
