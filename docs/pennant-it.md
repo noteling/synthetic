@@ -5,8 +5,8 @@ under their own name and icon, through one Slack app that the company owns. This
 asks for, what data leaves the company, and how to stop it. The app manifest is
 `docs/pennant-manifest.yaml`. Operator setup is in `docs/pennant.md`.
 
-This note covers Slack slice S1: posting only. Reading messages (S2) will come with its own update to
-this note and to the manifest.
+Install or reinstall from the manifest to approve the history scopes. Generate a separate app-level
+token under Basic Information with only connections:write. Enable the Messages tab for DMs.
 
 ## Scopes and why
 
@@ -14,15 +14,19 @@ this note and to the manifest.
 | --- | --- |
 | `chat:write` | Post messages as the app. |
 | `chat:write.customize` | Post with a per-employee name and icon. Slack: "Send messages as your Slack app with a customized username and avatar" (docs.slack.dev/reference/scopes/chat.write.customize/). |
+| `im:history` | Receive new DMs to the app (message.im). |
+| `channels:history` | Receive new messages in public channels the app joins (message.channels). |
 
 Not requested: `chat:write.public`. The app can post only in channels it was invited to, and in its own
 direct messages with people (docs.slack.dev/reference/scopes/chat.write.public/).
 
-S2 will add Socket Mode, so the app connects out to Slack and the company opens no inbound port
+Pennant uses Socket Mode, so the app connects out to Slack and the company opens no inbound port
 (docs.slack.dev/apis/events-api/using-socket-mode/). Socket Mode needs an app-level token (`xapp-`) with
 the scope `connections:write`, which "Grants permission to generate websocket URIs and connect to Socket
-Mode" (docs.slack.dev/reference/scopes/connections.write/). S2 will also need `im:history` and
-`channels:history` to read direct messages to the app and the channels it is invited to.
+Mode" (docs.slack.dev/reference/scopes/connections.write/). No history backfill. Slack sends the full events to the
+adapter, including messages not addressed to an employee. The host temporarily queues them on disk.
+Routed text goes into employee homes; unrouted messages can leave a 200-character preview. Unknown
+DM senders get at most one setup notice as the app, not an employee. Tell channel members before inviting it.
 
 ## Names are always marked
 
@@ -45,13 +49,14 @@ message was posted on their behalf, and it should be heavily signposted in advan
 - Nothing from an employee's memory, work records or project records is sent, unless an employee writes
   it into a message.
 
-The bot token is kept in a file readable only by its owner (mode 0600). Pennant refuses a token file
+Each token is kept in its own file readable only by its owner (mode 0600). Pennant refuses a token file
 that others can read, and it never writes the token to its logs.
 
 ## How to stop it
 
 - `synthetics pennant off --config pennant.json` stops all posting at once. Messages wait instead of
-  going out. `pennant on` resumes.
+  going out. `pennant on` resumes. While off, the socket still receives events; messages processed
+  then go to the unrouted log, not employee homes. Stop the adapter to stop reception.
 - Remove the app from a channel to stop posts there.
 - Uninstall the app, or revoke its token (docs.slack.dev/reference/methods/auth.revoke/). When Slack
   refuses the token (`invalid_auth`, `token_revoked`, ...), Pennant turns itself off.

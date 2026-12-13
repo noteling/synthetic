@@ -1,12 +1,11 @@
-# Slack app manifest for Pennant, Slack slice S1 (outbound only). See docs/pennant-it.md.
-# Create the app from this manifest (api.slack.com/apps -> Create New App -> From an app manifest),
-# install it to the workspace, then copy the Bot User OAuth Token (xoxb-...) into the bot token file.
-# S2 (inbound) will add Socket Mode, an app-level token with connections:write, im:history and
-# channels:history; this S1 manifest asks for nothing it does not use.
+# See docs/pennant-it.md. Generate a connections:write app token separately.
 display_information:
   name: Synthetics
   description: Digital employees post here under their own names, each marked (Synthetics).
 features:
+  app_home:
+    messages_tab_enabled: true
+    messages_tab_read_only_enabled: false
   bot_user:
     display_name: Synthetics
     always_online: false
@@ -15,7 +14,13 @@ oauth_config:
     bot:
       - chat:write
       - chat:write.customize
+      - im:history
+      - channels:history
 settings:
+  event_subscriptions:
+    bot_events:
+      - message.im
+      - message.channels
   org_deploy_enabled: false
-  socket_mode_enabled: false
+  socket_mode_enabled: true
   token_rotation_enabled: false
