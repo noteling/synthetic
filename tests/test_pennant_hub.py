@@ -175,3 +175,74 @@ class HubTests(unittest.TestCase):
         self.hub.flush()
         self.assertEqual(self.relay.call_count, 2)
         self.assertEqual(self.relay.call_args.args[0]["item"], "C1:2.2")
+
+
+class HubCommand(unittest.TestCase):
+    def setUp(self):
+        import os
+        from pathlib import Path
+        from unittest.mock import patch
+        from synthetics import cli
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name) / "config"
+        self.args = ["pennant", "hub", "--config", str(self.path), "--once"]
+        self.main = cli.main
+        employee = "employee-" + "a"*32
+        self.path.write_text(json.dumps(dict(
+            v=1, team_id="T1", app_token_file="app", bot_token_file="bot", state_dir="state",
+            relay="https://example.invalid", relay_token_file="token",
+            employees=[dict(name="Ada", employee_id=employee)], access={employee: []})))
+        for name, target in [("relay", "synthetics.pennantrelay.Relay"),
+                             ("client", "synthetics.pennant.SlackClient"),
+                             ("token", "synthetics.pennant.read_token"),
+                             ("connect", "synthetics.pennanthub.Hub.connect")]:
+            ctx = patch(target)
+            setattr(self, name, ctx.start())
+            self.addCleanup(ctx.stop)
+        ctx = patch.dict(os.environ, SYNTHETICS_SESSION_RUN="")
+        ctx.start()
+        self.addCleanup(ctx.stop)
+        self.client.return_value.auth_test.return_value = dict(team_id="T1", user_id="UB")
+        self.relay.return_value.return_value = dict(items=[])
+
+    def test_once_no_homes_or_socket(self):
+        self.assertEqual(self.main(self.args), 0)
+        self.connect.assert_not_called()
+        self.relay.assert_called_once_with("https://example.invalid", self.path.parent / "token", "hub")
+        self.relay.return_value.assert_called_once_with(dict(op="poll"))
+
+    def test_session_and_workspace_refusals(self):
+        from unittest.mock import patch
+        with patch.dict("os.environ", SYNTHETICS_SESSION_RUN="trial"):
+            self.assertNotEqual(self.main(self.args), 0)
+        self.token.assert_not_called()
+        self.client.return_value.auth_test.return_value["team_id"] = "T2"
+        self.assertNotEqual(self.main(self.args), 0)
+        self.relay.return_value.assert_not_called()
+
+    def test_off_on(self):
+        for cmd in ("off", "on"):
+            self.assertEqual(self.main(["pennant", cmd, "--hub", "--config", str(self.path)]), 0)
+            self.assertEqual(self.main(self.args), 0)
+            self.assertEqual(self.relay.return_value.call_count, int(cmd == "on"))
+
+    def test_exclusive(self):
+        import fcntl
+        state = self.path.parent / "state"
+        state.mkdir()
+        with (state / "hub.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.assertNotEqual(self.main(self.args), 0)
+        self.client.assert_not_called()
+
+    def test_poll_before_put_backoff_and_close(self):
+        from unittest.mock import patch
+        from synthetics.pennantrelay import RelayError
+        with patch.object(Hub, "flush", side_effect=RelayError(429, 30)), \
+                patch("time.sleep", side_effect=KeyboardInterrupt) as sleep:
+            with self.assertRaises(KeyboardInterrupt):
+                self.main(self.args[:-1])
+        self.relay.return_value.assert_called_once_with(dict(op="poll"))
+        sleep.assert_called_once_with(30)
+        self.connect.return_value.close.assert_called_once()
