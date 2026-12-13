@@ -453,7 +453,7 @@ class PennantS1Tests(unittest.TestCase):
 
 
 class PennantDocsTests(unittest.TestCase):
-    def test_manifest_asks_only_for_the_s1_scopes(self):
+    def test_manifest_asks_only_for_the_s2_scopes(self):
         lines = (ROOT / "docs" / "pennant-manifest.yaml").read_text().splitlines()
         start = [i for i, line in enumerate(lines) if line.strip() == "bot:"]
         self.assertEqual(len(start), 1)
@@ -462,8 +462,11 @@ class PennantDocsTests(unittest.TestCase):
             if not line.strip().startswith("- "):
                 break
             scopes.append(line.strip()[2:])
-        self.assertEqual(scopes, ["chat:write", "chat:write.customize"])
-        self.assertIn("socket_mode_enabled: false", lines[-2:] + [l.strip() for l in lines])
+        self.assertEqual(scopes, ["chat:write", "chat:write.customize", "im:history", "channels:history"])
+        for value in ("socket_mode_enabled: true", "- message.im", "- message.channels"):
+            self.assertIn(value, [line.strip() for line in lines])
+        self.assertIn("slack_sdk", (ROOT / "pyproject.toml").read_text())
+        self.assertIn("--find-links", (ROOT / "docs" / "pennant.md").read_text())
 
     def test_it_note_states_the_limits_plainly(self):
         note = " ".join((ROOT / "docs" / "pennant-it.md").read_text().split())
