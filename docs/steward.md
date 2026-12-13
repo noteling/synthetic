@@ -18,7 +18,7 @@ change. Links, mismatches and races must stop the action. An independent
 postcheck must verify type, ownership and mode. No reading contents or
 removing a directory on rollback. Any future approval needs actual provenance,
 runtime and policy pins, fresh expiry and host checks, and separate review.
-There is no approval ledger, installer or service in this increment.
+There is no execution authority, installer or service.
 
 ## Bundle format (v1)
 
@@ -52,3 +52,61 @@ digest is SHA-256 over ASCII steward-v1 followed by one NUL byte, then
 evidence.txt and manifest.json in that order. Each record is filename length,
 ASCII filename, permission mode (384 decimal), content length and exact file
 bytes. All integers are unsigned 64-bit big-endian. Whitespace counts.
+
+## Optional rehearsal: two independent reviews
+
+This is a disposable local exercise, **not an installation step**. All
+responses are dry_run=true, executable=false and approved=false. Nothing
+consumes a positive result. A future installer must start with fresh IDs,
+installed pins, reviews and checks at start time. Never promote a dry ledger.
+
+Use a prepared private inbox as above. The owner at a terminal, outside
+an employee session, selects an active local company member home and
+2–16 distinct active employee IDs (not aliases):
+
+    python3 -m synthetics --home MEMBER_HOME steward dry-init REVIEWER_ID REVIEWER_ID
+
+Use dry-reset with the same syntax to replace the list for that company,
+invalidate all earlier reviews and retain history. No delegated grant
+substitutes for this list. Company mode over a remote server isn't supported.
+
+In running employee sessions, use these subcommands after
+`python3 -m synthetics steward`. The session identifies the employee, not
+--home. ARTIFACT and DIGEST come from inspect; ID and REVIEW_DIGEST come
+from dry-submit. Use the full lowercase hex strings.
+
+    dry-submit ARTIFACT DIGEST --all-contributors-listed
+    dry-show ID
+    dry-approve ID REVIEW_DIGEST --reviewed-provenance-and-effects
+    dry-verify ID REVIEW_DIGEST
+    dry-revoke ID REVIEW_DIGEST
+
+The submitter must list themselves and **every** contributor. Reviewers:
+compare the show report with the proposal, evidence bytes, actual authors
+and intended effect independently. If provenance is uncertain or the list
+incomplete, do not attest. The software checks membership and conflicts
+against the list, not the truth of those assertions. Two different listed
+reviewers outside the contributor set must attest. Only dry-verify exit 0
+means the quorum checked out at that instant. Show can succeed with a
+stale or revoked record. Look at reason: two_reviews_required means more
+reviews are needed; expired, policy_changed or pins_changed require a new
+submission; inactive_employee requires a roster check. Either recorded
+reviewer in a running session at their original home and company may
+permanently revoke, even after retirement, rotation or loss of the bundle.
+Repeating revocation is safe.
+
+REVIEW_DIGEST hashes ASCII steward-review-v1, one NUL, then compact
+key-sorted ASCII JSON of the submit pins (omit review_digest, audited,
+dry_run, approved and executable at top level, and status). It binds the
+inspect report, contributor list, employee/run, hashed home identities,
+account, random ID, local policy and generation, timeout and on-disk
+Python and module fingerprints. It does not prove what code was loaded.
+External changes are not atomic with the SQLite transaction.
+
+Only the private account ledger .synthetics-steward/dry.sqlite3 (0600)
+records decisions and refusals. Parser errors precede auditing. If
+audited=false, do not assume anything committed or rolled back: check
+dry-show and the ledger before retrying. Check clock, locks, ownership,
+schema and unexpected sidecars; preserve suspect files for inspection,
+don't delete a journal to force progress. Same-account processes can
+alter files or strip session variables. This is an audit aid, not isolation.
