@@ -32,6 +32,7 @@ def golden(raw=RAW, text=TEXT):
     return hashlib.sha256(frame).hexdigest()
 
 
+@unittest.skipIf(os.geteuid() == 0, "requires a non-root account")
 class Inspect(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -207,7 +208,30 @@ class Inspect(unittest.TestCase):
             with patch("os.geteuid", return_value=uid):
                 self.assertEqual(self.inspect(), {"error": "unsafe_account"})
 
+    def test_pre_open_checks(self):
+        from types import SimpleNamespace
+        stat, opened = os.stat, os.open
+        for field in ["st_uid", "st_ino"]:
+            def changed(path, **kwargs):
+                info = stat(path, **kwargs)
+                if path != "manifest.json":
+                    return info
+                fields = {k: getattr(info, k) for k in dir(info) if k.startswith("st_")}
+                fields[field] += 1
+                return SimpleNamespace(**fields)
+
+            def guarded(path, flags, **kwargs):
+                self.assertTrue(flags & os.O_NOFOLLOW)
+                self.assertTrue(flags & os.O_NONBLOCK)
+                if field == "st_uid":
+                    self.assertNotEqual(path, "manifest.json")
+                return opened(path, flags, **kwargs)
+
+            with patch("os.stat", changed), patch("os.open", guarded):
+                self.refused()
+
     def test_cli(self):
+        cli.parser()  # import command modules (install resolves its own __file__)
         for valid in [True, False]:
             stdout, stderr = io.StringIO(), io.StringIO()
             if not valid:
