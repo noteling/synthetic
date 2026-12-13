@@ -60,6 +60,28 @@ class HubTests(unittest.TestCase):
         self.assertEqual([c.args[0]["employee"] for c in self.relay.call_args_list],
                          [self.a, self.a, self.b])
 
+    def test_full_queue_rotates_after_backoff_even_across_restart(self):
+        from synthetics.pennantrelay import RelayError
+        for n in range(101):
+            self.receive("%d.1" % (n+1))
+        self.cfg["channel_defaults"]["eng"] = self.b
+        self.restart()
+        self.receive("102.1")
+
+        def put(req):
+            if req["employee"] == self.a:
+                raise RelayError(429, 30)
+            return dict(state="pending")
+
+        self.relay.side_effect = put
+        for _ in range(2):
+            with self.assertRaises(RelayError):
+                self.hub.flush()
+            self.restart()
+        calls = [c.args[0] for c in self.relay.call_args_list]
+        self.assertEqual([c["employee"] for c in calls], [self.a, self.b, self.a])
+        self.assertEqual(calls[0], calls[2])
+
     def test_policy_revocation_stops_pending(self):
         self.receive()
         self.cfg["access"][self.a].remove("alex")

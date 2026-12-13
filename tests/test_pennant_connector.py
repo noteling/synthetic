@@ -100,3 +100,23 @@ class ConnectorTests(unittest.TestCase):
             self.assertEqual(self.pc.run(path, once=True), 0)
             relay.assert_called_once_with(self.cfg["relay"], self.cfg["relay_token_file"], "employee")
             self.relay.assert_called_once_with(dict(op="poll"))
+
+    def test_cli_lock_session_and_backoff(self):
+        import fcntl
+        from synthetics import cli
+        path = self.home.parent / "connector.json"
+        path.write_text(json.dumps(self.cfg))
+        args = ["pennant", "connector", "--config", str(path)]
+        with patch.object(self.pc, "Relay", return_value=self.relay), \
+                patch.dict("os.environ", SYNTHETICS_SESSION_RUN="trial"), \
+                patch("time.sleep", side_effect=KeyboardInterrupt) as sleep:
+            self.assertNotEqual(cli.main(args + ["--once"]), 0)
+            self.pc.Relay.assert_not_called()
+            with patch.dict("os.environ", SYNTHETICS_SESSION_RUN=""):
+                with open(self.cfg["key_file"], "rb") as lock:
+                    fcntl.flock(lock, fcntl.LOCK_EX)
+                    self.assertNotEqual(cli.main(args + ["--once"]), 0)
+                self.relay.assert_not_called()
+                self.relay.side_effect = RelayError(429, 60)
+                self.assertEqual(cli.main(args), 130)
+                sleep.assert_called_once_with(60)
