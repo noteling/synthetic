@@ -112,6 +112,11 @@ Mode; `--once` drains existing queued events but never connects to the socket. A
 `state_dir/inbox` before acknowledgment and removed after processing. Retries use the channel
 contract's deduplication. Keep this directory private; it can contain complete event payloads.
 
+If decoding or processing raises an exception, Pennant moves that event to `inbox/bad/`
+(mode 0700), records `receive_failed` and the filename in `unrouted.jsonl`, and continues.
+These private files contain the original payload and are not retried automatically. Check the
+destination before manual recovery: delivery may already have happened. Remove resolved files.
+
 For a mapped human, a reply to a logged employee root post goes to that employee, even in a DM.
 Otherwise DMs use the human's default_employee and channels use channel_defaults. No matching
 employee or unknown sender: inspect unrouted.jsonl (includes a preview). Unmapped DMs trigger

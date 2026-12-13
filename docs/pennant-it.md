@@ -24,7 +24,7 @@ Pennant uses Socket Mode, so the app connects out to Slack and the company opens
 (docs.slack.dev/apis/events-api/using-socket-mode/). Socket Mode needs an app-level token (`xapp-`) with
 the scope `connections:write`, which "Grants permission to generate websocket URIs and connect to Socket
 Mode" (docs.slack.dev/reference/scopes/connections.write/). No history backfill. Slack sends the full events to the
-adapter, including messages not addressed to an employee. The host temporarily queues them on disk.
+adapter, including messages not addressed to an employee. The host queues them on disk. Events that raise processing errors can remain in private quarantine until the operator removes them.
 Routed text goes into employee homes; unrouted messages can leave a 200-character preview. Unknown
 DM senders get at most one setup notice as the app, not an employee. Tell channel members before inviting it.
 

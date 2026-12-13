@@ -373,8 +373,18 @@ class Pennant:
     def drain(self, auth):
         # Main loop only: serialize contract, sent-log lookups and rate gates with outbound.
         for path in sorted((self.state / "inbox").glob("*.json"))[:100]:
-            self.receive(json.loads(path.read_bytes()), team_id=auth["team_id"], bot_user=auth["user_id"])
-            path.unlink()
+            raw = path.read_bytes()
+            try:
+                self.receive(json.loads(raw), team_id=auth["team_id"], bot_user=auth["user_id"])
+            except Exception:
+                # An acknowledged event must not wedge every restart. Retain the original
+                # for manual recovery; neither exception text nor payload belongs in logs.
+                bad = path.parent / "bad"
+                bad.mkdir(mode=0o700, exist_ok=True)
+                path.rename(bad / path.name)
+                self._unrouted(dict(direction="inbound", reason="receive_failed", file=path.name))
+            else:
+                path.unlink()
 
     def receive(self, payload, *, team_id, bot_user):
         event = payload.get("event") or {}
