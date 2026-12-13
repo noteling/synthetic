@@ -11,6 +11,9 @@ license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]
 dependencies = []
 
+[project.optional-dependencies]
+slack = ["slack_sdk==3.51.0"]
+
 [project.scripts]
 synthetics = "synthetics.cli:main"
 

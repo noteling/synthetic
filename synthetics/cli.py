@@ -1275,7 +1275,7 @@ def main(argv=None):
             from . import postern
             return postern.run(args.config, once=args.once, interval=args.interval)
         if args.command == "pennant":
-            # The Slack adapter (Slack slice S1). run holds the bot token and a channel key; on reopens posting.
+            # The Slack adapter. run holds Slack tokens and a channel key; on reopens posting.
             # off stays open to anyone who can read pennant.json: stopping posts must never be harder than starting.
             from . import pennant
             if args.pennant_command in ("run", "on", "status", "sent"):

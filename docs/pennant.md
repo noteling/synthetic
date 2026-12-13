@@ -4,8 +4,8 @@ Pennant connects one company's Slack app to many employee homes through the chan
 (docs/channel-contract.md). Each employee posts under their own name and icon. Like Postern
 (docs/postern.md) it never imports the Store; it only runs `synthetics --home H channel ...`.
 
-This is Slack slice S1: posting (outbound), the sent log, the off switch and the name guard. Reading
-Slack messages (S2) is not built yet. The note for the company's Slack administrator is
+Posting needs only the standard library. To also receive messages install the Slack extra below.
+The note for the company's Slack administrator is
 docs/pennant-it.md, and the app manifest is docs/pennant-manifest.yaml.
 
 ## Setup
@@ -44,12 +44,26 @@ docs/pennant-it.md, and the app manifest is docs/pennant-manifest.yaml.
      `icon_url` per employee (the default icon is `icon_emoji` `:robot_face:`), `timeout` (seconds,
      default 10), `api_base` (https only; plain http only for a local test server).
 
-4. Try one cycle, then install it like Postern:
+4. For inbound add these top-level fields, replacing the IDs with your workspace and employee IDs.
+   The humans entry **replaces** the one above. Use a separate state directory per workspace.
+
+   ```json
+   {"team_id":"T0123ABCD","app_token_file":"slack-app.token",
+    "humans":{"david":{"slack_user":"U0123ABCD","real_name":"David Lu","default_employee":"employee-ada"}},
+    "channel_defaults":{"eng":"employee-bea"}}
+   ```
+
+   Save the app-level token (`xapp-`, scope `connections:write`) in a separate 0600 file next to
+   the config. Keep tokens, config and state operator-only. Verify each mapping: a Slack user ID
+   speaks as the mapped sender over an authenticated channel. Use distinct employee IDs, home
+   basenames, addresses, user IDs and channel IDs. Omit app_token_file for outbound only.
+
+5. Try one cycle, then install it like Postern:
 
    ```sh
    python3 -m synthetics pennant run --config /srv/pennant/pennant.json --once
    python3 -m synthetics adapter install --label com.synthetics.adapter.pennant -- \
-       /usr/bin/python3 -m synthetics pennant run --config /srv/pennant/pennant.json
+       /path/to/venv/bin/python3 -m synthetics pennant run --config /srv/pennant/pennant.json
    ```
 
 ## What a post does
@@ -91,7 +105,34 @@ then run `synthetics --home H channel reconcile --message ID --outcome delivered
 
 `run`, `on`, `status` and `sent` are refused inside an employee session.
 
-## Dependencies
+## Receiving messages
 
-S1 uses only the Python standard library. S2's Socket Mode client will use `slack_sdk` as an optional
-extra, the same way `psycopg` is optional.
+Run one instance. It checks the workspace against auth.test. The continuous process opens Socket
+Mode; `--once` drains existing queued events but never connects to the socket. An event is saved in
+`state_dir/inbox` before acknowledgment and removed after processing. Retries use the channel
+contract's deduplication. Keep this directory private; it can contain complete event payloads.
+
+For a mapped human, a reply to a logged employee root post goes to that employee, even in a DM.
+Otherwise DMs use the human's default_employee and channels use channel_defaults. No matching
+employee or unknown sender: inspect unrouted.jsonl (includes a preview). Unmapped DMs trigger
+at most one setup notice per user under the app's name; channels stay silent. Bot messages and
+subtypes such as edits are ignored. While off, messages processed go to the unrouted log instead
+of an employee. Stop the adapter to disconnect. No history replay is requested.
+
+## Corporate wheelhouse and install
+
+On a connected build host with the same target Python, from the reviewed source root:
+
+```sh
+python3 -m pip wheel --wheel-dir wheelhouse '.[slack]'
+```
+
+Transfer the reviewed wheelhouse (including slack_sdk 3.51.0) through the company's approved
+artifact process. In the adapter's virtual environment on the destination:
+
+```sh
+python3 -m pip install --no-index --find-links wheelhouse 'synthetics[slack]'
+python3 -c 'from slack_sdk.socket_mode import SocketModeClient'
+```
+
+Use a clean environment so an older installed engine with the same version isn't retained.
