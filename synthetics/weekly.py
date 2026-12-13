@@ -1,5 +1,7 @@
-"""Owner's local weekly estimate. Nothing on the worker or admission path."""
+"""Owner's local weekly estimate. Opt-in warnings, never admission control."""
+import fcntl
 import hashlib
+import uuid
 import json
 import os
 import re
@@ -231,7 +233,7 @@ def render(name, r, policy):
         names = {"warn": "Warning", "trim": "Upper threshold", "limit": "Allowance"}
         if r["level"]:
             lines.append("%s reached." % names[r["level"]])
-        lines.append("Warning at %s%%; upper threshold at %s%%. Preview only: no notices or work changes." %
+        lines.append("Warning at %s%%; upper threshold at %s%%." %
                      (policy["warn_pct"], policy["trim_pct"]))
     return "\n".join(lines)
 
@@ -263,24 +265,63 @@ def load(store, path):
     return p, raw
 
 
-def change(store, source):
+def _state(store):
+    if not store.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='weekly_state'").fetchone():
+        return {}
+    return store._find("weekly_state", "local") or {}
+
+
+def _save_state(store, state):
+    store.db.execute("CREATE TABLE IF NOT EXISTS weekly_state (id TEXT PRIMARY KEY, data TEXT NOT NULL)")
+    store.db.execute("INSERT OR REPLACE INTO weekly_state VALUES ('local', ?)", (json.dumps(state),))
+
+
+def change(store, source, enable=False):
     path = store.home / "weekly.json"
-    if source is None:
-        path.unlink(missing_ok=True)
-        store.audit_note("weekly.clear", "weekly", {})
-        return "Weekly policy cleared."
-    _, raw = load(store, source)
-    with tempfile.NamedTemporaryFile(dir=store.home, delete=False) as tmp:
-        temp = Path(tmp.name)
-        try:
-            tmp.write(raw)
-            tmp.flush()
-            os.fsync(tmp.fileno())
-            temp.replace(path)
-        finally:
-            temp.unlink(missing_ok=True)
-    store.audit_note("weekly.install", "weekly", {"sha256": hashlib.sha256(raw).hexdigest()})
+    if source is not None:
+        _, raw = load(store, source)
+    # Serialize installers across the two commits. A crash at any point
+    # after disarming and before the audit commits must leave notices off.
+    with open(store.home / ".weekly.lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        with store._tx():
+            state = _state(store)
+            if state.pop("enabled", None):
+                _save_state(store, state)
+                store._audit("weekly.disable", "weekly", {})
+        if source is None:
+            path.unlink(missing_ok=True)
+            store.audit_note("weekly.clear", "weekly", {})
+            return "Weekly policy cleared."
+        with tempfile.NamedTemporaryFile(dir=store.home, delete=False) as tmp:
+            temp = Path(tmp.name)
+            try:
+                tmp.write(raw)
+                tmp.flush()
+                os.fsync(tmp.fileno())
+                temp.replace(path)
+            finally:
+                temp.unlink(missing_ok=True)
+        digest = hashlib.sha256(raw).hexdigest()
+        with store._tx():
+            store._audit("weekly.install", "weekly", {"sha256": digest})
+            if enable:
+                state["enabled"] = digest
+                _save_state(store, state)
+                store._audit("weekly.enable", "weekly", {"sha256": digest})
+                return "Weekly estimate installed. Owner warnings on; work keeps going."
     return "Weekly estimate installed. No notices or work changes."
+
+
+def notice_status(store, digest):
+    state = _state(store)
+    line = "Owner warnings: %s." % ("on" if state.get("enabled") == digest else "off")
+    last = state.get("history", {}).get(digest, {}).get("last")
+    if last:
+        row = store._find("messages", last)
+        status = store.delivery_summary(row) if row else "unknown"
+        line += " Last warning: %s." % {"pending": "queued", "delivered": "delivery confirmed"}.get(status, status)
+    return line
 
 
 def report(store, preview=None, explicit=False):
@@ -289,11 +330,82 @@ def report(store, preview=None, explicit=False):
         policy, _ = load(store, preview)
     else:
         try:
-            policy, _ = load(store, store.home / "weekly.json")
+            policy, raw = load(store, store.home / "weekly.json")
         except FileNotFoundError:
             if not explicit:
                 return None
         except (ValueError, OSError, ArithmeticError, RecursionError):
             diagnostic = "Weekly policy invalid or unavailable; showing the local week instead.\n"
     data = compute(store._all("runs"), now(), policy)
-    return diagnostic + render(store.identity()["name"], data, policy)
+    text = diagnostic + render(store.identity()["name"], data, policy)
+    if preview is not None:
+        return text + "\nPreview only: no notices or work changes."
+    if policy:
+        text += "\n" + notice_status(store, hashlib.sha256(raw).hexdigest())
+    return text
+
+
+def incomplete(r, p):
+    return (r["unknown"] or r["invalid_time"] or r["estimated"]
+            or (p["executor"] != "all" and r["unclassified"])
+            or (p["unit"] != "sessions" and r["running"]))
+
+
+def notice(name, r, p, rank):
+    rolling = p["window"]["kind"] == "rolling7d"
+    when = r["next"].astimezone(r["tz"]).strftime("%b %d %Y %H:%M %Z")
+    return ("%s: about %s of %s %s %s (%s)%s.\n%s %s; warning only; work keeps going." %
+            (" ".join(name.split())[:60], r["value"], p["allowance"],
+             "USD equivalent" if p["unit"] == "usd_equivalent" else p["unit"],
+             "in the last 168 hours" if rolling else "this week", ("", "warn", "high", "reached")[rank],
+             "; estimate may be low" if incomplete(r, p) or r["earliest"] > r["start"] else "",
+             "Next session expires" if rolling else "Resets", when))
+
+
+def crossing(record, r, p):
+    rank = (None, "warn", "trim", "limit").index(r["level"])
+    if p["window"]["kind"] == "fixed":
+        start = r["start"].isoformat()
+        if start < record.get("week", ""):
+            return 0  # clock moved back into a retired week
+        if start != record.get("week"):
+            record.update(week=start, high=0)
+    elif r["value"] is not None and not incomplete(r, p):
+        with localcontext() as ctx:
+            ctx.prec = 800
+            floor = max(0, Decimal(str(p["warn_pct"])) - 5)
+            if r["value"] * 100 <= Decimal(str(p["allowance"])) * floor and record.get("high"):
+                record.update(high=0, episode=record.get("episode", 0) + 1)
+    if rank <= record.get("high", 0):
+        return 0
+    record["high"] = rank
+    return rank
+
+
+def evaluate(store, at, runs):
+    digest = _state(store).get("enabled")
+    if not digest:
+        return None
+    path = store.home / "weekly.json"
+    policy, raw = load(store, path)
+    if hashlib.sha256(raw).hexdigest() != digest:
+        return None
+    r = compute(runs, at, policy)
+    with store._tx():
+        state = _state(store)
+        if state.get("enabled") != digest or load(store, path)[1] != raw:
+            return None
+        history = state.setdefault("history", {})
+        for key, old in list(history.items()):
+            if key != digest and old["seen"] < (at - timedelta(days=15)).timestamp():
+                del history[key]
+        record = history.setdefault(digest, {})
+        record["seen"] = at.timestamp()
+        rank = crossing(record, r, policy)
+        if rank:
+            body = notice(store.identity()["name"], r, policy, rank)
+            message = store._send(policy["notify"], body, None, "weekly:" + uuid.uuid4().hex, False,
+                                  project="", level="normal" if rank == 3 else "background", in_tx=True)
+            record["last"] = message["id"]
+        _save_state(store, state)
+    return r["next"]
