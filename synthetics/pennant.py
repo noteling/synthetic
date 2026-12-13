@@ -188,8 +188,10 @@ class SlackClient:
             raise PennantError("auth.test refused the bot token: %s" % _scrub(body.get("error")))
         return body
 
-    def post(self, channel, text, username, icon_emoji=None, icon_url=None, thread_ts=None):
-        payload = dict(channel=channel, text=text, username=username)
+    def post(self, channel, text, username=None, icon_emoji=None, icon_url=None, thread_ts=None):
+        payload = dict(channel=channel, text=text)
+        if username:
+            payload["username"] = username
         if icon_emoji:
             payload["icon_emoji"] = icon_emoji
         elif icon_url:
@@ -301,6 +303,89 @@ class Pennant:
     def _unrouted(self, record):
         _append_jsonl(self.state / "unrouted.jsonl", dict(record, at=_now()))
 
+    # -- inbound (serialized with outbound by the run loop) --------------------
+    def receive(self, payload, *, team_id, bot_user):
+        event = payload.get("event") or {}
+        user = event.get("user")
+        if (not team_id or payload.get("team_id") != team_id or event.get("type") != "message"
+                or event.get("bot_id") or event.get("subtype") or user == bot_user):
+            return
+        channel, ts = event.get("channel"), event.get("ts")
+        text = event.get("text") or ""
+        record = dict(direction="inbound", channel=channel, ts=ts, user=user, preview=text[:200])
+        if self.off_reason() is not None:
+            return self._unrouted(dict(record, reason="pennant_off"))
+        if not (user and channel and ts and text.strip()):
+            return self._unrouted(dict(record, reason="incomplete_message"))
+
+        dm = channel.startswith("D")
+        humans = self.config.get("humans") or {}
+        senders = [name for name, human in humans.items() if human.get("slack_user") == user]
+        if len(senders) != 1:
+            self._unrouted(dict(record, reason="unmapped_sender"))
+            if dm and not senders:
+                self._notify_once(user, channel)
+            return
+        sender = senders[0]
+        root = event.get("thread_ts") or ts
+        owner = self._owner(channel, root) if event.get("thread_ts") else None
+        if owner is None:
+            if dm:
+                default = humans[sender].get("default_employee")
+            else:
+                defaults = self.config.get("channel_defaults") or {}
+                default = next((defaults[name] for name, value in self.config.get("channels", {}).items()
+                                if value == channel and name in defaults), None)
+            owner = next((e for e in self.employees if e["employee_id"] == default), None)
+        if owner is None:
+            return self._unrouted(dict(record, reason="no_route"))
+
+        provider = dict(team_id=team_id, channel=channel, ts=ts, user=user)
+        if event.get("thread_ts"):
+            provider["thread_ts"] = root
+        line = dict(v=VERSION, sender=sender, body=text, provider=provider,
+                    source="slack:%s:%s" % (team_id, channel), external_id=channel + ":" + ts,
+                    thread="slack:%s:%s" % (channel, root))
+        if dm:
+            _append_jsonl(self.state / "dm.jsonl", dict(user=user, channel=channel, root=root))
+        try:
+            rows = self._contract(owner["home"], "inbound", lines=[line])
+        except PennantError:
+            return self._unrouted(dict(record, reason="contract_error"))
+        if len(rows) != 1 or rows[0].get("result") not in ("accepted", "duplicate"):
+            self._unrouted(dict(record, reason="contract_rejected"))
+
+    def _owner(self, channel, root):
+        for entry in self.employees:
+            if any(row.get("channel") == channel and row.get("ts") == root
+                   for row in _read_jsonl(self._sent_path(entry))):
+                return entry
+        return None
+
+    def _notify_once(self, user, channel):
+        path = self.state / "autoreplied.jsonl"
+        if any(row.get("user") == user for row in _read_jsonl(path)):
+            return
+        self._gate(channel)
+        if self.off_reason() is not None:
+            return
+        # Reserve before posting: a crash or uncertain response must not cause a second notice.
+        _append_jsonl(path, dict(user=user, channel=channel, at=_now()))
+        result = self.client.post(channel, "This app isn't set up for you yet; ask your Slack admin.")
+        self._next[channel] = self.clock() + (result.retry_after or CHANNEL_GAP)
+        if result.error in TOKEN_DEAD:
+            self.turn_off("slack refused the bot token: %s" % result.error)
+
+    def _reply_target(self, to, thread):
+        target = self._target(to)
+        if target and isinstance(thread, str) and thread.startswith("slack:D"):
+            # A user address maps to U…, not D…. Never trust an employee-supplied
+            # thread to redirect a private message to another conversation.
+            for row in reversed(_read_jsonl(self.state / "dm.jsonl")):
+                if row["user"] == target and _thread_ts(thread, row["channel"]) == row["root"]:
+                    return row["channel"], row["root"]
+        return target, _thread_ts(thread, target)
+
     # -- outbound --------------------------------------------------------------
     def _target(self, to):
         human = (self.config.get("humans") or {}).get(to)
@@ -342,7 +427,7 @@ class Pennant:
         if row.get("kind", "message") not in POST_KINDS:
             self._ack(home, message_id, "failed", detail=dict(reason="unsupported_kind", kind=row.get("kind")))
             return "failed"
-        target = self._target(row.get("to"))
+        target, thread_ts = self._reply_target(row.get("to"), row.get("thread"))
         if target is None:
             self._ack(home, message_id, "failed", detail=dict(reason="unmapped_address", to=row.get("to")))
             self._unrouted(dict(direction="outbound", home=Path(home).name, message_id=message_id,
@@ -354,7 +439,7 @@ class Pennant:
         self._gate(target)
         result = self.client.post(target, row.get("body") or "", display_name(entry["name"], self.config["suffix"]),
                                   icon_emoji=entry.get("icon_emoji"), icon_url=entry.get("icon_url"),
-                                  thread_ts=_thread_ts(row.get("thread"), target))
+                                  thread_ts=thread_ts)
         self._next[target] = max(self._next.get(target, 0.0),
                                  self.clock() + (result.retry_after or CHANNEL_GAP))
         if result.status == "posted":
