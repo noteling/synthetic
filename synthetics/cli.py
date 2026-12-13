@@ -1283,8 +1283,11 @@ def main(argv=None):
             # The Slack adapter. run holds Slack tokens and a channel key; on reopens posting.
             # off stays open to anyone who can read pennant.json: stopping posts must never be harder than starting.
             from . import pennant
-            if args.pennant_command in ("run", "on", "status", "sent"):
+            if args.pennant_command != "off":
                 _refuse_in_session("pennant " + args.pennant_command)
+            if args.pennant_command == "hub":
+                from . import pennanthub
+                return pennanthub.run(args.config, once=args.once, interval=args.interval)
             if args.pennant_command == "run":
                 return pennant.run(args.config, once=args.once, interval=args.interval)
             return pennant.cli(args)

@@ -182,3 +182,51 @@ class Hub(p.Pennant):
                 self.db.execute("UPDATE outbound SET result=? WHERE employee=? AND item=?",
                                 (result, employee, item))
             self._finish(employee, item, result)
+
+
+def run(path, *, once=False, interval=5.0):
+    import fcntl
+    import sys
+    import time
+    from contextlib import ExitStack
+    from .pennantrelay import Relay
+
+    if not 1 <= interval <= 3600:
+        raise p.PennantError("Hub interval must be 1–3600 seconds.")
+    config = p.load_config(path, hub=True)
+    state = config["state_dir"]
+    state.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if state.stat().st_mode & 0o077:
+        raise p.PennantError("Hub needs a private state directory (0700).")
+    with ExitStack() as stack:
+        lock = stack.enter_context((state / "hub.lock").open("a"))
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise p.PennantError("Another hub owns this state directory.") from None
+        try:
+            relay = Relay(config["relay"], config["relay_token_file"], "hub")
+        except RelayError as exc:
+            raise p.PennantError(str(exc)) from None
+        hub = Hub(config, relay=relay)
+        stack.callback(hub.close)
+        auth = hub.client.auth_test()
+        hub.check_team(auth)
+        if not once:
+            stack.callback(hub.connect().close)
+        while True:
+            delay = interval
+            try:
+                if hub.off_reason() is None:
+                    hub.drain(auth)
+                    # Poll first: a full inbound queue must not freeze Slack posts.
+                    hub.outbound()
+                    hub.flush()
+            except RelayError as exc:
+                if once:
+                    raise p.PennantError(str(exc)) from None
+                delay = max(interval, exc.delay)
+                sys.stderr.write("pennant hub: %s; next cycle in %gs\n" % (exc, delay))
+            if once:
+                return 0
+            time.sleep(delay)

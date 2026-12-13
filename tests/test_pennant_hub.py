@@ -230,7 +230,7 @@ class HubCommand(unittest.TestCase):
     def test_exclusive(self):
         import fcntl
         state = self.path.parent / "state"
-        state.mkdir()
+        state.mkdir(mode=0o700)
         with (state / "hub.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             self.assertNotEqual(self.main(self.args), 0)
@@ -241,8 +241,7 @@ class HubCommand(unittest.TestCase):
         from synthetics.pennantrelay import RelayError
         with patch.object(Hub, "flush", side_effect=RelayError(429, 30)), \
                 patch("time.sleep", side_effect=KeyboardInterrupt) as sleep:
-            with self.assertRaises(KeyboardInterrupt):
-                self.main(self.args[:-1])
+            self.assertEqual(self.main(self.args[:-1]), 130)
         self.relay.return_value.assert_called_once_with(dict(op="poll"))
         sleep.assert_called_once_with(30)
         self.connect.return_value.close.assert_called_once()
