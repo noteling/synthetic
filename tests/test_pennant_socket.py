@@ -41,7 +41,7 @@ class SocketTests(unittest.TestCase):
         self.assertFalse(list((app.state / "inbox").glob("*.json")))
         with Store(self.homes[0]) as store:
             event, = store.event_search("socket-test")
-            self.assertEqual(event["auth"], "pennant")
+            self.assertEqual(event["auth"]["channel"], "pennant")
             self.assertEqual(event["sender"], "david")
 
     def test_no_ack_when_write_fails(self):
@@ -81,14 +81,38 @@ class SocketTests(unittest.TestCase):
 
     def test_sdk_listener(self):
         try:
-            from slack_sdk.socket_mode import SocketModeClient
+            from slack_sdk.socket_mode.builtin import client as builtin
         except ImportError:
             self.skipTest("optional Slack SDK not installed")
         app = self.bridge(check=False)
-        with patch.object(SocketModeClient, "connect") as connect:
+        with patch.object(builtin, "Connection") as connection:
             client = app.connect()
             self.addCleanup(client.close)
-            connect.assert_called_once()
+            connection.return_value.connect.assert_called_once()
+            self.assertEqual(connection.call_args.kwargs["url"], "wss://127.0.0.1/fake")
+            self.assertEqual(self.slack.calls[-1]["auth"], "Bearer xapp-fake")
             with patch.object(client, "send_socket_mode_response") as send:
                 client.socket_mode_request_listeners[0](client, self.request)
                 self.assertEqual(send.call_args.args[0].to_dict(), {"envelope_id": "en1"})
+
+    def test_channel_gate_shared_by_dm_and_thread(self):
+        app = self.bridge(check=False)
+        app._ack = Mock()
+        app._contract = Mock(return_value=[dict(result="accepted")])
+        app.receive(self.request.payload, team_id="T0TEST", bot_user="U0BOT")
+        entry = app.employees[0]
+        for i, thread in enumerate([None, "slack:D1:1700000001.000001", None]):
+            app._send(entry, entry["home"], dict(message_id=str(i), body="out", to="david", thread=thread))
+        self.assertEqual([p["channel"] for p in self.slack.posts], ["U1", "D1", "U1"])
+        self.assertEqual(self.slept, [1, 1])
+
+    def test_loop_drains_before_poll_and_closes_on_exit(self):
+        app = self.bridge(check=False)
+        app.connect = Mock()
+        app.drain = Mock()
+        app.cycle = Mock(side_effect=KeyboardInterrupt)
+        with patch.object(pennant, "Pennant", return_value=app), self.assertRaises(KeyboardInterrupt):
+            pennant.run(self.config_path)
+        app.connect.assert_called_once()
+        app.drain.assert_called_once()
+        app.connect.return_value.close.assert_called_once()

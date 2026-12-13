@@ -55,6 +55,8 @@ class FakeSlack:
                     return
                 if kind == "error":
                     data = dict(ok=False, error=answer[1])
+                elif method == "apps.connections.open":
+                    data = dict(ok=True, url="wss://127.0.0.1/fake")
                 elif method == "auth.test":
                     data = dict(ok=True, team_id="T0TEST", user_id="U0BOT", bot_id="B0BOT")
                 else:
