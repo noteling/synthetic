@@ -243,3 +243,53 @@ class Notices(unittest.TestCase):
                 self.assertNotIn("history", weekly._state(s))
                 s.db.execute("DROP TRIGGER fault")
         self.assertEqual(len(self.evaluate(80)), 1)
+
+    def test_projection(self):
+        self.seed(0)
+        with Store(self.home) as s:
+            for i, cost in enumerate([1.0000000000000002, 5e-324, 1e308, True, None]):
+                s._save("runs", fixtures.run(i, created_at=None, cost=cost, tokens={"input": 2**55 + i},
+                                            executor="configured", executor_config={"adapter": "codex-cli"}), "test")
+            rows = sorted(weekly.projection(s), key=lambda r: r["id"])
+            self.assertEqual(rows, sorted(s._all("runs"), key=lambda r: r["id"]))
+            self.assertIs(rows[3]["cost"], True)
+
+    @mock.patch("synthetics.weekly.now", return_value=NOW)
+    def test_future_and_expiry(self, clock):
+        self.seed(0)
+        self.arm(window={"kind": "rolling7d"}, allowance=1)
+        worker = weekly.Warnings()
+        with Store(self.home) as s:
+            future = NOW + timedelta(hours=1)
+            s._save("runs", fixtures.run(1, future), "test")
+            worker.poll(s, self.fail)
+            self.assertFalse(s._all("messages"))
+            clock.return_value = future
+            worker.poll(s, self.fail)
+            self.assertEqual(len(s._all("messages")), 1)
+            clock.return_value += timedelta(days=7)
+            worker.poll(s, self.fail)
+            record, = weekly._state(s)["history"].values()
+            self.assertEqual(record["high"], 0)
+
+    def test_invalid_no_rearm(self):
+        self.arm(window={"kind": "rolling7d"})
+        self.evaluate(90)
+        self.evaluate(1, started_at="invalid")
+        self.assertEqual(len(self.evaluate(90)), 1)
+
+    @mock.patch("synthetics.weekly.now", return_value=NOW)
+    def test_success_after(self, clock):
+        from synthetics.engine import Engine
+        self.seed(0)
+        self.arm(allowance=1)
+        worker = Engine(self.home, None)
+
+        def success():
+            self.seed()
+            return "completed"
+
+        with mock.patch.object(worker, "_step", side_effect=success):
+            self.assertEqual(worker.run(), ["completed"])
+        with Store(self.home) as s:
+            self.assertEqual(len(s._all("messages")), 1)
