@@ -85,6 +85,43 @@ class Live(LiveFixture):
         self.act("author", "queue", "already_queued", **q)
         self.assertFalse(self.target.exists())
 
+    def test_start_needs_queue_even_after_quorum(self):
+        self.enable()
+        q = self.request()
+        for reviewer in ("one", "two"):
+            self.act(reviewer, "approve", reviewed=True, **q)
+        self.act(None, "start", "queue_required", **q)
+        self.act("author", "queue", **q)
+        self.act(None, "start", **q)
+
+    def test_session_switch_rolls_back_vote(self):
+        self.enable()
+        q = self.request()
+        original = dry._actor
+        actors = iter(("one", "two"))
+
+        def switched():
+            actor = original()
+            return dict(actor, id=self.ids[next(actors)])
+
+        with patch.object(dry, "_actor", side_effect=switched):
+            self.act("one", "approve", "session_changed", reviewed=True, **q)
+        self.act("one", "approve", reviewed=True, **q)
+
+    def test_expiry_at_commit_rolls_back_start(self):
+        self.enable()
+        q = self.queue()
+        decide = self.live._decide
+
+        def crossing(*args):
+            result = decide(*args)
+            self.now += dt.timedelta(seconds=1)
+            return result
+
+        with patch.object(self.live, "_decide", side_effect=crossing):
+            self.act(None, "start", "expired", **q)
+        self.assertEqual(self.act(None, "show", **q)["status"], "queued")
+
     def test_dry_is_separate(self):
         self.init()
         key, digest = self.quorum()

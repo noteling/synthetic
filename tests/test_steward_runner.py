@@ -212,6 +212,15 @@ return digest
         pins["policy"]["release"] = "f"*64
         self.assertIsNone(launch(pins))
 
+    def test_child_has_independent_deadline(self):
+        pins = self.archive("""
+import signal
+assert signal.getsignal(signal.SIGALRM) == signal.SIG_DFL
+assert 0 < signal.getitimer(signal.ITIMER_REAL)[0] <= 30
+return digest
+""")
+        self.assertEqual(self.launch(pins), self.live._digest(pins))
+
     def test_child_requires_pinned_config(self):
         pins = self.archive("assert data == b'policy'\nreturn digest")
         self.assertEqual(self.launch(pins), self.live._digest(pins))
