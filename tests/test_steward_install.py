@@ -394,7 +394,7 @@ class Stage(Company):
                            config=hashlib.sha256(data.encode()).hexdigest(),
                            executable="/python", runtime="c"*64)
         # Only bypass isolated interpreter/runtime checks, not installed file pins.
-        p = patch.object(si.boot, "verify", side_effect=lambda pins:
+        p = patch.object(si.boot, "verify", side_effect=lambda pins, source=False:
                          si.boot.read_pin(pins["archive"], pins["release"], 16 << 20, 0o400))
         p.start()
         self.addCleanup(p.stop)
@@ -614,3 +614,72 @@ class Stage(Company):
         with self.assertRaises(ValueError):
             self.cycle(agent)
         self.assertFalse((self.private / "lifecycle.lock").exists())
+
+    def paste(self, agent, answers, tty=True):
+        from contextlib import redirect_stdout
+        from unittest.mock import patch
+        path = Path(self.source["archive"])
+        if not path.exists():
+            path.write_bytes(self.payload)
+            path.chmod(0o400)
+        out = io.StringIO()
+        with patch.object(self.si, "Agent", return_value=agent), redirect_stdout(out), \
+                patch.object(sys.stdin, "isatty", return_value=tty), \
+                patch.object(sys.stdout, "isatty", return_value=tty), \
+                patch("builtins.input", side_effect=answers) as ask:
+            rc = self.si.entry("install", self.source, self.source["policy"].encode())
+        return rc, out.getvalue(), ask.call_count
+
+    def test_terminal_and_preview(self):
+        agent = self.automatic()
+        self.assertEqual(self.paste(agent, ["INSTALL", "ENABLE"], False)[::2], (1, 0))
+        rc, output, prompts = self.paste(agent, ["yes"])
+        self.assertEqual((rc, prompts), (1, 1))
+        for word in ("same-account", "Root via Board", "meetings.mkdir", agent.label,
+                     "30", "submitter", "stop", "uninstall", self.source["release"], *self.scope):
+            self.assertIn(word, output)
+        self.assertFalse(self.calls)
+        self.assertFalse((self.private / "lifecycle.lock").exists())
+
+    def test_cancel_enable_then_uninstall_command(self):
+        from contextlib import redirect_stdout
+        from unittest.mock import patch
+        agent = self.automatic()
+        self.assertEqual(self.paste(agent, ["INSTALL", "enable"])[::2], (1, 2))
+        current = self.generations[-1]
+        self.assertEqual(self.si.live.status(current)["status"], "disabled")
+        with self.si.lifecycle(self.root) as j:
+            pins = j.current["pins"]
+        data = self.si.boot.installed(pins)
+        with patch.object(self.si, "Agent", return_value=agent), redirect_stdout(io.StringIO()):
+            with patch.object(sys, "argv", ["-c", "uninstall", "--force"]):
+                self.assertEqual(self.si.entry("command", pins, data), 1)
+            agent.verify(pins)
+            with patch.object(sys, "argv", ["-c", "uninstall"]):
+                self.assertEqual(self.si.entry("command", pins, data), 0)
+        agent.absent()
+
+    def test_reverify_on_confirmation(self):
+        agent = self.automatic()
+        def change(prompt):
+            if not self.generations:
+                return "INSTALL"
+            self.loaded = "other"
+            return "ENABLE"
+        self.assertEqual(self.paste(agent, change)[::2], (1, 2))
+        self.assertEqual(self.si.live.status(self.generations[-1])["status"], "disabled")
+
+    def test_lost_enable_ack(self):
+        from unittest.mock import patch
+        agent = self.automatic()
+        decide = self.si.live.decide
+        def lost(installed, action, **kwargs):
+            result = decide(installed, action, **kwargs)
+            if action == "enable":
+                raise OSError("lost")
+            return result
+        with patch.object(self.si.live, "decide", side_effect=lost):
+            rc, output, count = self.paste(agent, ["INSTALL", "ENABLE"])
+        self.assertEqual((rc, count), (1, 2))
+        self.assertIn("status", output)
+        self.assertEqual(self.si.live.status(self.generations[-1])["status"], "enabled")
