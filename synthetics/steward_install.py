@@ -391,3 +391,77 @@ class Agent:
         self.path.unlink()
         _sync_parent(self.path)
         self.absent()
+
+
+def _pause(deadline):
+    import time
+    require(time.monotonic() < deadline)
+    time.sleep(0.2)
+
+
+def _retire(agent, journal, pins, wait):
+    import time
+    from contextlib import ExitStack
+    from . import steward_runner
+
+    require(journal.current and journal.current["pins"] == pins
+            and journal.current["phase"] in {"loading", "ready", "disabled", "unloading"})
+    installed = layout(agent.root, pins, boot.installed(pins))
+    require(live.decide(installed, "stop").get("status") == "stopped")
+    deadline = time.monotonic() + wait
+    while True:
+        with ExitStack() as stack:
+            try:
+                steward_runner._service(stack, agent.root)
+            except review.Refusal as exc:
+                if str(exc) != "service_busy":
+                    raise
+            else:
+                state = live.status(installed)
+                require(state.get("status") == "stopped")
+                if not state["in_flight"]:
+                    if journal.current["phase"] != "unloading":
+                        journal.mark("unloading", pins)
+                    agent.remove(pins)
+                    journal.mark("retired", pins)
+                    result = dict(status="retired")
+                    if any(n["delivery"] != "delivered" for n in state["notices"]):
+                        result["warning"] = "Outstanding notices; inspect steward-live status."
+                    return result
+        _pause(deadline)
+
+
+def uninstall(agent, pins, wait=15):
+    with lifecycle(agent.root) as journal:
+        return _retire(agent, journal, pins, wait)
+
+
+def verify_cycle(agent, source, data, payload, wait=38):
+    """Exercise service twice under different pins. Return disabled, never enable."""
+    import time
+
+    agent.absent()
+    with lifecycle(agent.root) as journal:
+        service = journal.path.parent / "service"
+        if not journal.current:
+            service.mkdir(mode=0o700, exist_ok=True)
+            _sync_parent(service)
+        boot.private(service)
+        for attempt in range(2):
+            agent.absent()
+            prepared = prepare(agent.root, source, data)
+            pins = prepared[0]
+            installed = stage(journal, prepared, payload)
+            agent.load(journal)
+            deadline = time.monotonic() + wait
+            while True:
+                state = live.decide(installed, "status")
+                require(state.get("status") == "disabled" and not state["in_flight"])
+                if state["canary"] == installed.generation:
+                    break
+                _pause(deadline)
+            agent.verify(pins)
+            if not attempt:
+                _retire(agent, journal, pins, wait)
+        journal.mark("ready", pins)
+        return pins, installed
