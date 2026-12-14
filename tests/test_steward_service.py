@@ -75,7 +75,7 @@ class Tick(LiveFixture):
         self.queue()
         with steward_runner.claim(self.install, **q) as result:
             self.assertEqual(result["status"], "started")
-            self.assertEqual(self.tick()["error"], "service_busy")
+            self.assertEqual(self.tick().get("error"), "service_busy")
         with patch.object(Store, "message_send", side_effect=OSError):
             result = self.tick()
             self.assertIsNone(result["effect"])

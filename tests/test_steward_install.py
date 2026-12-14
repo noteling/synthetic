@@ -113,6 +113,8 @@ def entry(mode, pins, data):
             for run in ("", "run-test"):
                 self.invoke(mode, markers={"SYNTHETICS_SESSION_RUN": run})
             self.invoke(mode, args=["--home", "/test"])
+        for key in markers:
+            self.invoke(markers={**markers, key: ""})
         self.invoke(markers={"SYNTHETICS_SESSION_RUN": ""})
         self.invoke(markers={"SYNTHETICS_SESSION_RUN": "run-test"})
 
