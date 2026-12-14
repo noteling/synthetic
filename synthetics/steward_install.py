@@ -1,6 +1,9 @@
 """Owner-pinned installed policy. No environment or command line overrides."""
 import hashlib
 import json
+import os
+import secrets
+import tempfile
 from pathlib import Path
 import re
 
@@ -43,6 +46,50 @@ def layout(root, pins, data):
         return pins["release"]
 
     return live.Install(homes[manager], homes, scope, generation, verify_release, pins["config"])
+
+
+def prepare(root, source, data):
+    """Derive final pins without touching disk. Never accept a supplied generation."""
+    require(set(source) == {"archive", "config", "release", "runtime", "executable", "policy"})
+    require(source["policy"].encode("ascii") == data
+            and hashlib.sha256(data).hexdigest() == source["config"])
+    cfg = json.loads(data.decode("ascii"))
+    require(isinstance(cfg, dict) and set(cfg) == {"v", "manager", "homes", "scope"}
+            and review._json(cfg).encode("ascii") == data)
+    pins = {key: source[key] for key in ("release", "runtime", "executable")}
+    pins["archive"] = str(root / ".synthetics-steward" / "release.zip")
+    cfg.update(pins, generation=secrets.token_hex(16))
+    final = review._json(cfg).encode("ascii")
+    pins["config"] = hashlib.sha256(final).hexdigest()
+    return pins, final, layout(root, pins, final)
+
+
+def publish(path, data, mode, *, previous=None):
+    """Private install directory only. Caller serializes rotations."""
+    boot.private(path.parent)
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fchmod(f.fileno(), mode)
+            os.fsync(f.fileno())
+        if previous is None:
+            os.link(tmp, path)
+        else:
+            boot.read_pin(path, previous, 16 << 20, mode)
+            os.replace(tmp, path)
+            tmp = None
+    finally:
+        if tmp is not None:
+            os.unlink(tmp)
+    directory = os.open(path.parent, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+    boot.read_pin(path, hashlib.sha256(data).hexdigest(), len(data), mode)
+
 
 _USAGE = """steward-live (exact arguments, in order):
   submit ARTIFACT SHA256 --all-contributors-listed --consent-to-automated-notices
