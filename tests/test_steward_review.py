@@ -23,7 +23,7 @@ CHECKED = "--reviewed-provenance-and-effects"
 
 
 @unittest.skipIf(os.geteuid() == 0, "requires non-root account")
-class Review(unittest.TestCase):
+class Company(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -101,6 +101,8 @@ class Review(unittest.TestCase):
         self.call("author", "verify", *pair)
         return pair
 
+
+class Review(Company):
     def test_cli_owner_and_scope(self):
         self.assertEqual(self.call("one", "init", *self.scope, error=True)["error"], "owner_required")
         for scope in [self.scope[:1], self.scope[:1]*2, ["one", self.scope[1]],

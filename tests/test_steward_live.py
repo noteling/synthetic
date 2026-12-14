@@ -1,0 +1,146 @@
+"""Private transaction API only; no launcher, real homes or external services."""
+import datetime as dt
+import hashlib
+import json
+import os
+import sqlite3
+from unittest.mock import patch
+
+from synthetics import authority, steward_review as dry
+from tests.test_steward import ID
+from tests.test_steward_review import Company
+
+
+class Live(Company):
+    def setUp(self):
+        super().setUp()
+        from synthetics import steward_live as live
+        self.live = live
+        self.path = self.private / "live.sqlite3"
+        self.target = self.root / "Synthetics-meetings"
+        self.release = "a" * 64
+        self.install = live.Install(self.homes["other"], self.homes, self.scope,
+                                    "b" * 32, lambda: self.release)
+        self.data = dict(artifact=ID, digest=self.digest, listed=True, consent=True)
+        p = patch.object(dry, "_now", side_effect=lambda: self.now)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def act(self, name, action, expected=None, **args):
+        env = {} if not name else {authority.SESSION_ENV: self.runs[name],
+                                   authority.HOME_ENV: str(self.homes[name])}
+        with patch.dict(os.environ, env):
+            r = self.live.decide(self.install, action, **args)
+        for secret in ("sentinel", str(self.root)):
+            self.assertNotIn(secret, json.dumps(r))
+        self.assertEqual(r.get("error"), expected, r)
+        if not expected:
+            self.assertTrue(r["audited"])
+        return r
+
+    def enable(self):
+        self.act(None, "install")
+        self.act(None, "enable")
+
+    def request(self):
+        r = self.act("author", "submit", **self.data)
+        self.assertTrue(r["pins"]["consent"])
+        self.assertEqual(r["pins"]["manager"], self.ids["other"])
+        raw = json.dumps(r["pins"], sort_keys=True, separators=(",", ":")).encode()
+        self.assertEqual(r["review_digest"], hashlib.sha256(b"steward-live-v1\0"+raw).hexdigest())
+        self.assertNotEqual(dry._digest(r["pins"]), r["review_digest"])
+        return dict(id=r["pins"]["id"], review_digest=r["review_digest"])
+
+    def queue(self):
+        q = self.request()
+        for n in ("one", "two"):
+            self.act(n, "approve", reviewed=True, **q)
+        self.assertEqual(self.act("author", "queue", **q)["status"], "queued")
+        return q
+
+    def test_install_consent_and_quorum(self):
+        self.act("one", "install", "owner_required")
+        self.assertFalse(self.path.exists())
+        self.act(None, "install")
+        self.act("author", "submit", "disabled", **self.data)
+        self.act(None, "enable")
+        self.act(None, "submit", "session_required", **self.data)
+        for k, reason in (("listed", "contributors_not_attested"), ("consent", "notice_consent_required"),
+                          ("digest", "bundle_digest_mismatch")):
+            self.act("author", "submit", reason, **dict(self.data, **{k:False}))
+        q = self.request()
+        self.act("other", "approve", "outside_scope", reviewed=True, **q)
+        self.act("one", "approve", "review_not_attested", **q)
+        self.act("one", "approve", "review_digest_mismatch", reviewed=True,
+                 **dict(q, review_digest="f"*64))
+        self.act("one", "approve", reviewed=True, **q)
+        self.act("one", "approve", "already_reviewed", reviewed=True, **q)
+        self.act("author", "queue", "two_reviews_required", **q)
+        self.act("two", "approve", reviewed=True, **q)
+        self.act("two", "queue", "submitter_required", **q)
+        self.act("author", "queue", **q)
+        self.act("author", "queue", "already_queued", **q)
+        self.assertFalse(self.target.exists())
+
+    def test_dry_is_separate(self):
+        self.init()
+        key, digest = self.quorum()
+        self.enable()
+        self.act("author", "queue", "unknown_id", id=key, review_digest=digest)
+        q = self.queue()
+        self.call("one", "show", q["id"], error=True)
+
+    def test_claim_spends_and_blocks(self):
+        self.enable()
+        q, other = self.queue(), self.queue()
+        for name in ("one", "author"):
+            self.act(name, "start", "owner_required", **q)
+        self.assertEqual(self.act(None, "start", **q)["status"], "started")
+        self.act(None, "start", "spent", **q)
+        self.act(None, "start", "reconciliation_required", **other)
+        self.act("one", "revoke", "in_flight", **q)
+        self.assertEqual(self.act(None, "stop")["in_flight"], [q["id"]])
+        self.assertEqual(self.act(None, "show", id=q["id"])["status"], "started")
+        self.assertFalse(self.target.exists())
+
+    def test_revoke_after_retirement_and_stop(self):
+        self.enable()
+        q, other = self.queue(), self.queue()
+        self.act("other", "revoke", "original_reviewer_required", **q)
+        self.roster("retire", self.ids["one"], "--reason", "test")
+        self.act(None, "start", "inactive_employee", **q)
+        self.act("one", "revoke", **q)
+        self.act(None, "start", "revoked", **q)
+        self.act(None, "stop")
+        self.act(None, "enable", "stopped")
+        self.act(None, "start", "disabled", **other)
+
+    def test_recheck(self):
+        self.enable()
+        q = self.queue()
+        self.target.symlink_to(self.root)
+        self.act(None, "start", "unsafe_target", **q)
+        self.target.unlink()
+        self.target.mkdir(mode=0o700)
+        self.act(None, "start", "target_changed", **q)
+        self.target.rmdir()
+        self.release = "c" * 64
+        self.act(None, "start", "release_changed", **q)
+        self.release = "a" * 64
+        self.bundle("author", "other")
+        self.act(None, "start", "bundle_changed", **q)
+        self.bundle("author")
+        self.now += dt.timedelta(seconds=1)
+        self.act(None, "start", "expired", **q)
+
+    def test_conflict_and_lost_audit(self):
+        self.enable()
+        self.bundle("author", "one")
+        self.data.update(digest=self.digest)
+        self.act("one", "approve", "contributor_conflict", reviewed=True, **self.request())
+        self.bundle("author")
+        self.data.update(digest=self.digest)
+        q = self.queue()
+        with sqlite3.connect(self.path) as db:
+            db.execute("DELETE FROM audit WHERE action='approve'")
+        self.act(None, "start", "invalid_record", **q)
