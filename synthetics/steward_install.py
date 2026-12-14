@@ -196,6 +196,7 @@ _USAGE = """steward-live (exact arguments, in order):
 Owner:
   status
   stop
+  uninstall
   reconcile ID REVIEW_DIGEST --inspected-target-and-audit
 Notices go from the submitter's home to the submitter and manager.
 Stop blocks new starts; it does not cancel an in-flight action."""
@@ -231,14 +232,24 @@ def entry(mode, pins, data):
     import sys
 
     try:
-        installed = layout(live._root(), pins, data)
-        if mode == "service":
-            from . import steward_service
-            return int("error" in steward_service.tick(installed))
-        require(mode == "command")
-        result = command(installed, sys.argv[1:])
-    except Exception:
-        result = dict(error="command_unconfirmed", recovery="Inspect installed status before retrying.")
+        root = live._root()
+        if mode == "install":
+            result = interactive(Agent(root, launchctl), pins, data)
+        else:
+            installed = layout(root, pins, data)
+            if mode == "service":
+                from . import steward_service
+                return int("error" in steward_service.tick(installed))
+            require(mode == "command")
+            if sys.argv[1:] == ["uninstall"]:
+                result = uninstall(Agent(root, launchctl), pins)
+            else:
+                result = command(installed, sys.argv[1:])
+    except (Exception, KeyboardInterrupt):
+        result = dict(error="command_unconfirmed", recovery=(
+            "Do not assume disabled. Inspect steward-live status; stop to prevent new starts. "
+            "Check in-flight effects and reconcile uncertainty before uninstall. "
+            "If unavailable, use the emergency instructions in docs/steward.md."))
     if result.get("error") == "usage":
         print(_USAGE, file=sys.stderr)
     else:
@@ -465,3 +476,38 @@ def verify_cycle(agent, source, data, payload, wait=38):
                 _retire(agent, journal, pins, wait)
         journal.mark("ready", pins)
         return pins, installed
+
+
+def interactive(agent, source, data):
+    import sys
+
+    require(sys.stdin.isatty() and sys.stdout.isatty() and review._actor()["owner"])
+    payload = boot.verify(source, source=True)
+    prepare(agent.root, source, data)
+    risk = "Audit and accident protection only; no same-account isolation."
+    print("Root via Board: install or rotate Steward for two-review meetings.mkdir only.")
+    print(risk)
+    print("Policy:", data.decode("ascii"))
+    print("Release:", source["release"], "Python:", ascii(source["executable"]), source["runtime"])
+    print("GUI job:", agent.label, "every 30 seconds; action timeout 30 seconds.")
+    print("Target:", ascii(str(agent.root / "Synthetics-meetings")))
+    print("Automated notices from submitter to submitter and manager; local status is authoritative.")
+    print("Two disabled service checks with rotation. No automatic enable.")
+    print("Use ~/.synthetics-steward/steward-live with status, stop or uninstall.")
+    print("Stop prevents new starts only. Uninstall retains ledger, audit and target.")
+    if input("Type INSTALL to proceed: ") != "INSTALL":
+        return dict(error="cancelled")
+
+    pins, installed = verify_cycle(agent, source, data, payload)
+    print("Disabled service checks passed.", risk)
+    if input("Type ENABLE to allow reviewed meetings actions: ") != "ENABLE":
+        return dict(error="not_enabled", recovery="Check steward-live status and uninstall.")
+    with lifecycle(agent.root) as journal:
+        require(journal.current and journal.current["phase"] == "ready"
+                and journal.current["pins"] == pins)
+        agent.verify(pins)
+        boot.read_pin(journal.path.with_name("steward-live"),
+                      hashlib.sha256(_wrapper(pins)).hexdigest(), 1 << 20, 0o500)
+        result = live.decide(installed, "enable")
+        require(result.get("status") == "enabled")
+        return result
