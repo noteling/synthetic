@@ -237,3 +237,28 @@ class Commands(LiveFixture):
         self.assertEqual(self.command(None, "stop")["status"], "stopped")
         self.assertEqual(self.command(None, "reconcile", *q, "--inspected-target-and-audit")["error"],
                          "not_uncertain")
+
+    def test_entry_stop_and_config_drift(self):
+        from contextlib import redirect_stdout
+        import hashlib
+        import json
+        from unittest.mock import patch
+        from synthetics import steward_install as module, steward_review
+        pins = dict(runtime="d"*64, release=self.release, executable="/python",
+                    archive=str(self.private / "release.zip"))
+        data = steward_review._json(dict(v=1, generation=self.install.generation,
+                                         homes={i:str(h) for i,h in self.install.homes.items()},
+                                         manager=self.ids["other"], scope=self.scope, **pins)).encode()
+        pins["config"] = hashlib.sha256(data).hexdigest()
+        self.enable()
+        with patch.object(sys, "argv", ["-c", "stop"]):
+            out = io.StringIO()
+            with redirect_stdout(out):
+                self.assertEqual(module.entry("command", pins, data+b"sentinel"), 1)
+            self.assertNotIn("sentinel", out.getvalue())
+            self.assertEqual(self.command(None, "status")["status"], "enabled")
+            out = io.StringIO()
+            with redirect_stdout(out):
+                self.assertEqual(module.entry("command", pins, data), 0)
+            self.assertEqual(json.loads(out.getvalue())["status"], "stopped")
+            self.assertEqual(self.command(None, "status")["status"], "stopped")

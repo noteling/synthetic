@@ -43,3 +43,58 @@ def layout(root, pins, data):
         return pins["release"]
 
     return live.Install(homes[manager], homes, scope, generation, verify_release, pins["config"])
+
+_USAGE = """steward-live (exact arguments, in order):
+  submit ARTIFACT SHA256 --all-contributors-listed --consent-to-automated-notices
+  show ID
+  approve ID REVIEW_DIGEST --reviewed-provenance-and-effects
+  revoke ID REVIEW_DIGEST
+  queue ID REVIEW_DIGEST
+Owner:
+  status
+  stop
+  reconcile ID REVIEW_DIGEST --inspected-target-and-audit
+Notices go from the submitter's home to the submitter and manager.
+Stop blocks new starts; it does not cancel an in-flight action."""
+
+
+def command(installed, argv):
+    """Explicit allowlist: internal ledger verbs aren't installed commands."""
+    action, rest = (argv[0], argv[1:]) if argv else (None, [])
+    if action == "status" and not rest:
+        return live.status(installed)
+    if action == "stop" and not rest:
+        return live.decide(installed, "stop")
+    if action == "show" and len(rest) == 1:
+        return live.decide(installed, "show", id=rest[0])
+    if len(rest) >= 2:
+        first, second, *flags = rest
+        if action == "submit" and flags == ["--all-contributors-listed",
+                                            "--consent-to-automated-notices"]:
+            return live.decide(installed, "submit", artifact=first, digest=second,
+                               listed=True, consent=True)
+        request = dict(id=first, review_digest=second)
+        if action in ("queue", "revoke") and not flags:
+            return live.decide(installed, action, **request)
+        if action == "approve" and flags == ["--reviewed-provenance-and-effects"]:
+            return live.decide(installed, "approve", reviewed=True, **request)
+        if action == "reconcile" and flags == ["--inspected-target-and-audit"]:
+            return live.decide(installed, "reconcile", checked=True, **request)
+    return dict(error="usage", usage=_USAGE, audited=False)
+
+
+def entry(mode, pins, data):
+    """Called after isolated bootstrap verification. Never print raw exceptions."""
+    import sys
+
+    try:
+        require(mode == "command")
+        installed = layout(live._root(), pins, data)
+        result = command(installed, sys.argv[1:])
+    except Exception:
+        result = dict(error="command_unconfirmed", recovery="Inspect installed status before retrying.")
+    if result.get("error") == "usage":
+        print(_USAGE, file=sys.stderr)
+    else:
+        print(review._json(result))
+    return 1 if "error" in result else 0
