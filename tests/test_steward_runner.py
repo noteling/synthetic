@@ -1,0 +1,86 @@
+"""Disposable owner root only. No launcher or real employee data."""
+import os
+from unittest.mock import patch
+
+from tests import test_steward_live as fixtures
+
+
+class Runner(fixtures.LiveFixture):
+
+    def setUp(self):
+        from synthetics import steward_runner as runner
+        self.runner = runner
+        super().setUp()
+        self.service = self.private / "service"
+        self.service.mkdir(mode=0o700)
+        self.enable()
+        self.q = self.queue()
+
+    def claim(self):
+        return self.runner.claim(self.install, **self.q)
+
+    def test_verified_stage(self):
+        original = self.runner._verify
+        def inspect(fd, report):
+            self.assertEqual(os.fstat(fd).st_mode & 0o777, 0o500)
+            for name in ("manifest.json", "evidence.txt"):
+                self.assertEqual(os.stat(name, dir_fd=fd).st_mode & 0o777, 0o400)
+            return original(fd, report)
+        with patch.object(self.runner, "_verify", side_effect=inspect) as check:
+            with self.claim() as result:
+                self.assertEqual(result["status"], "started")
+                check.assert_called_once()
+                self.act(None, "show", **self.q)
+                with self.claim() as other:
+                    self.assertEqual(other["error"], "service_busy")
+        self.assertEqual(list(self.service.iterdir()), [])
+        with self.claim() as spent:
+            self.assertEqual(spent["error"], "spent")
+
+    def test_stage_corruption(self):
+        original = self.runner._verify
+        for edit in ("bytes", "extra", "mode"):
+            def corrupt(fd, report):
+                os.fchmod(fd, 0o700)
+                name = "extra" if edit == "extra" else "evidence.txt"
+                if edit != "extra":
+                    os.chmod(name, 0o600, dir_fd=fd)
+                if edit != "mode":
+                    out = os.open(name, os.O_CREAT | os.O_WRONLY, 0o400, dir_fd=fd)
+                    os.write(out, b"x")
+                    os.close(out)
+                    os.chmod(name, 0o400, dir_fd=fd)
+                os.fchmod(fd, 0o500)
+                return original(fd, report)
+            with patch.object(self.runner, "_verify", side_effect=corrupt):
+                with self.claim() as r:
+                    self.assertEqual(r["error"], "unsafe_stage")
+            self.assertEqual(self.act(None, "show", **self.q)["status"], "queued")
+
+    def test_change_after_stage(self):
+        original = self.runner._verify
+        def swap(fd, report):
+            result = original(fd, report)
+            self.bundle("author", "other")
+            return result
+        with patch.object(self.runner, "_verify", side_effect=swap):
+            with self.claim() as r:
+                self.assertEqual(r["error"], "bundle_changed")
+        self.assertEqual(self.act(None, "show", **self.q)["status"], "queued")
+
+    def test_revoke_after_stage(self):
+        original = self.runner._verify
+        def revoke(fd, report):
+            result = original(fd, report)
+            self.act("two", "revoke", **self.q)
+            return result
+        with patch.object(self.runner, "_verify", side_effect=revoke):
+            with self.claim() as r:
+                self.assertEqual(r["error"], "revoked")
+
+    def test_unsafe_service(self):
+        self.service.rmdir()
+        self.service.symlink_to(self.folder)
+        with self.claim() as r:
+            self.assertIn("error", r)
+        self.assertEqual(self.act(None, "show", **self.q)["status"], "queued")

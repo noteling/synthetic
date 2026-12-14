@@ -12,7 +12,7 @@ from tests.test_steward import ID
 from tests.test_steward_review import Company
 
 
-class Live(Company):
+class LiveFixture(Company):
     def setUp(self):
         super().setUp()
         from synthetics import steward_live as live
@@ -59,6 +59,8 @@ class Live(Company):
         self.assertEqual(self.act("author", "queue", **q)["status"], "queued")
         return q
 
+
+class Live(LiveFixture):
     def test_install_consent_and_quorum(self):
         self.act("one", "install", "owner_required")
         self.assertFalse(self.path.exists())
