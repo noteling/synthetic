@@ -24,7 +24,7 @@ _SCHEMA = review._SCHEMA + (
     "CREATE TABLE receipts (id TEXT, recipient TEXT, sent INTEGER NOT NULL, PRIMARY KEY(id, recipient))",
 )
 _OUTCOMES = {"created", "unchanged", "failed", "uncertain"}
-_OWNER = {"notify", "rotate", "preflight", "install", "enable", "stop", "start", "handoff", "finish", "recover", "reconcile"}
+_OWNER = {"pick", "retry", "status", "notify", "rotate", "preflight", "install", "enable", "stop", "start", "handoff", "finish", "recover", "reconcile"}
 _SESSION = {"submit", "approve", "queue", "revoke"}
 
 
@@ -40,6 +40,7 @@ class Install:
     scope: list
     generation: str
     verify_release: Callable[[], str]
+    config_digest: str = ""
 
 
 def _digest(pins):
@@ -107,7 +108,7 @@ def _policy(layout, root):
     return dict(generation=layout.generation, scope=scope, company=_identity(manager.parent),
                 homes=homes, manager=manager_id, release=release, uid=os.geteuid(),
                 account=_identity(root), operation="meetings.mkdir",
-                python=runtime)
+                python=runtime, config=layout.config_digest)
 
 
 def _current(layout, root, policy):
@@ -253,6 +254,41 @@ def _record(db, key, audit):
     return pins, revoked, {who: home for who, home, _ in votes}, queued, spend
 
 
+def _select(db, action, state, policy, audit):
+    """Rotate after each selection, not just successes. Never authorize here."""
+    idle = dict(status="idle")
+    if action == "pick" and (state != "enabled" or _pending(db)):
+        return idle
+    last = db.execute("SELECT q.rowid FROM audit a JOIN queue q ON a.request=q.id "
+                      "WHERE a.action=? AND a.reason='ok' ORDER BY a.rowid DESC LIMIT 1",
+                      (action,)).fetchone()
+    where = ("r.revoked=0 AND q.id NOT IN (SELECT id FROM spends)" if action == "pick"
+             else "q.id IN (SELECT id FROM receipts WHERE sent=0)")
+    rows = db.execute("SELECT q.id, r.pins FROM queue q JOIN requests r USING(id) "
+                      "WHERE " + where + " ORDER BY q.rowid <= ?, q.rowid",
+                      (last[0] if last else 0,))
+    now = review._now()
+    for key, raw in rows:
+        if action == "pick":
+            pins = json.loads(raw)
+            if (pins["policy"] != policy or
+                    now >= dt.datetime.fromisoformat(pins["report"]["expires"][:-1] + "+00:00")):
+                continue
+        _record(db, key, audit)
+        return dict(status="selected", request=dict(id=key, review_digest=audit["digest"]))
+    return idle
+
+
+def _canary(db, policy):
+    # The installer generates a fresh 128-bit nonce for every generation.
+    # Bind the service receipt to the entire verified policy, not just a path.
+    digest = _digest(["disabled-canary", policy])
+    seen = db.execute("SELECT 1 FROM audit WHERE action='recover' AND actor='owner' "
+                      "AND request IS NULL AND run IS NULL AND reason='ok' AND digest=?",
+                      (digest,)).fetchone()
+    return digest, policy["generation"] if seen else None
+
+
 def _decide(db, layout, root, fresh, actor, action, args, audit):
     who = actor["id"]
     owner = actor["owner"]
@@ -282,7 +318,7 @@ def _decide(db, layout, root, fresh, actor, action, args, audit):
            == expected, "invalid_policy")
     _check(generation == (args.get("previous") if action == "rotate" else layout.generation),
            "generation_changed")
-    if action in {"notify", "rotate", "stop", "start", "handoff", "finish", "show", "recover", "reconcile"}:
+    if action in {"pick", "retry", "status", "notify", "rotate", "stop", "start", "handoff", "finish", "show", "recover", "reconcile"}:
         _history(db)
     if action == "stop":
         db.execute("UPDATE control SET state='stopped'")
@@ -291,6 +327,19 @@ def _decide(db, layout, root, fresh, actor, action, args, audit):
                       "AND reason='ok' ORDER BY rowid DESC LIMIT 1").fetchone()
     _check(state == {"install": "disabled", "rotate": "disabled", "enable": "enabled", "stop": "stopped"}[last[0]],
            "invalid_control")
+    if action in {"pick", "retry"}:
+        return _select(db, action, state, policy, audit)
+    if action == "status":
+        notices = []
+        for key, who, sent, raw in db.execute(
+                "SELECT r.id, recipient, sent, pins FROM receipts r JOIN requests USING(id) ORDER BY r.rowid"):
+            pins = json.loads(raw)
+            sender = pins["submitter"]
+            notices.append(dict(id=key, recipient=who, sender=sender,
+                                home_pin=pins["policy"]["homes"][sender],
+                                delivery="unknown" if sent else "not_enqueued"))
+        return dict(status=state, in_flight=_pending(db), notices=notices,
+                    canary=_canary(db, policy)[1])
     if action == "rotate":
         _check(state == "stopped", "stop_required")
         _check(not _pending(db), "reconciliation_required")
@@ -305,6 +354,8 @@ def _decide(db, layout, root, fresh, actor, action, args, audit):
     if action == "enable":
         _check(state == "disabled", "stopped" if state == "stopped" else "already_enabled")
         _current(layout, root, policy)
+        if policy["config"]:
+            _check(_canary(db, policy)[1] == generation, "canary_required")
         db.execute("UPDATE control SET state='enabled'")
         return dict(status="enabled")
 
@@ -312,6 +363,13 @@ def _decide(db, layout, root, fresh, actor, action, args, audit):
         _check(policy["homes"].get(who) == _identity(Path(actor["home"])), "home_changed")
     if action == "recover":
         starts = list(db.execute("SELECT id FROM spends WHERE status='started'"))
+        if state == "disabled" and policy["config"]:
+            _check(not _pending(db), "reconciliation_required")
+            _current(layout, root, policy)
+            digest, seen = _canary(db, policy)
+            if not seen:
+                audit["digest"] = digest
+            return dict(status="canary")
         if not starts:
             return dict(status="idle")
         _check(len(starts) == 1, "invalid_history")
@@ -424,6 +482,12 @@ def _transaction(db, layout, root, fresh, stable, action, args):
         result = {"error": str(exc)}
         end = review._now()
     _check(end >= start, "clock_rollback")
+    # No decision or mutation on an empty timer poll. Closing rolls back
+    # the read transaction; don't grow the ledger three rows every 30s.
+    if action == "recover" and result == {"status": "canary"} and not audit["digest"]:
+        return dict(result, audited=False)
+    if action in {"recover", "pick", "retry"} and result == {"status": "idle"}:
+        return dict(result, audited=False)
     db.execute("INSERT INTO audit VALUES (?,?,?,?,?,?,?)",
                (end.isoformat(), action, audit["actor"], audit["run"], audit["request"],
                 audit["digest"], result.get("error", "ok")))
@@ -446,3 +510,43 @@ def decide(layout, action, **args):
         return dict(error=str(exc), audited=False)
     except Exception:
         return dict(error="ledger_or_input_unavailable", audited=False)
+
+
+def status(layout):
+    """Snapshot obligations under the ledger lock, then observe adapter receipts.
+
+    Never resend or create a missing store. An unavailable sender cannot
+    obscure an unresolved effect or turn a warning into a drain blocker.
+    """
+    from contextlib import closing
+    from .sqlro import connect_ro
+    from .store import Store
+
+    result = decide(layout, "status")
+    groups = {}
+    for notice in result.get("notices", []):
+        pin = notice.pop("home_pin")
+        if notice["delivery"] == "unknown":
+            groups.setdefault((notice["sender"], pin), []).append(notice)
+    for (sender, pin), notices in groups.items():
+        try:
+            home = layout.homes[sender]
+            if home != home.resolve(strict=True) or _identity(home) != pin:
+                continue
+            path = home / "state.sqlite3"
+            if not stat.S_ISREG(path.lstat().st_mode):
+                continue
+            with closing(connect_ro(path, timeout=0.2)) as db:
+                if json.loads(db.execute("SELECT data FROM identity LIMIT 1").fetchone()[0])["id"] != sender:
+                    continue
+                for item in notices:
+                    key = "steward-live-v1:{id}:{recipient}".format(**item)
+                    row = db.execute("SELECT m.data FROM idempotency i JOIN messages m ON i.record_id=m.id "
+                                     "WHERE i.namespace='message' AND i.key=?", (key,)).fetchone()
+                    if row:
+                        msg = json.loads(row[0])
+                        if msg["to"] == item["recipient"] and item["id"] in msg["body"]:
+                            item["delivery"] = Store.delivery_summary(msg)
+        except Exception:
+            continue  # Missing, locked or malformed: leave unverified rows unknown.
+    return result

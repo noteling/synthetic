@@ -2,6 +2,7 @@
 from contextlib import ExitStack, contextmanager
 import fcntl
 import os
+from pathlib import Path
 import re
 import secrets
 import selectors
@@ -10,7 +11,7 @@ import subprocess
 import sys
 import time
 
-from . import steward, steward_live as live, steward_review as review
+from . import steward_boot, steward, steward_live as live, steward_review as review
 from .steward_review import Refusal, _check
 
 _DIR = steward._READ | os.O_DIRECTORY
@@ -163,22 +164,23 @@ def _postcheck(pins, proof):
 
 _LIMIT = 30
 # Installed zip only. No script, interpreter, path or options from the bundle.
-_BOOT = """
-import hashlib, os, stat, sys
-archive, release, runtime, key, digest, lock, channel = sys.argv[1:]
+# If the parent dies, the inherited service lock must not outlive a hung
+# child indefinitely. Arm before checking the archive or importing its code.
+_BOOT = f"""
+import signal
+signal.signal(signal.SIGALRM, signal.SIG_DFL)
+signal.pthread_sigmask(signal.SIG_UNBLOCK, [signal.SIGALRM])
+signal.alarm({_LIMIT})
+""" + steward_boot._VERIFY + """
+archive, release, runtime, config, key, digest, lock, channel = sys.argv[1:]
 os.environ.clear()
 os.umask(0o077)
-if hashlib.sha256(open(sys.executable, 'rb').read()).hexdigest() != runtime:
-    sys.exit(1)
-s = os.lstat(archive)
-if not stat.S_ISREG(s.st_mode) or s.st_uid != os.geteuid() or stat.S_IMODE(s.st_mode) != 0o400:
-    sys.exit(1)
-with open(archive, 'rb') as f:
-    if hashlib.sha256(f.read()).hexdigest() != release:
-        sys.exit(1)
+pins = dict(archive=archive, executable=sys.executable, runtime=runtime,
+            release=release, config=config)
+data = installed(pins)
 sys.path.insert(0, archive)
 from synthetics.steward_service import child_main
-os.write(int(channel), child_main(key, digest).encode('ascii'))
+os.write(int(channel), child_main(key, digest, pins, data).encode('ascii'))
 """
 
 
@@ -218,8 +220,9 @@ def _launch(pins, service):
     with os.fdopen(reader, "rb") as source:
         try:
             child = subprocess.Popen(
-                [sys.executable, "-I", "-S", "-B", "-c", _BOOT, str(archive),
-                 policy["release"], policy["python"], pins["id"], live._digest(pins), str(service), str(writer)],
+                [str(Path(sys.executable).resolve(strict=True)), "-I", "-S", "-B", "-c", _BOOT, str(archive),
+                 policy["release"], policy["python"], policy["config"], pins["id"],
+                 live._digest(pins), str(service), str(writer)],
                 cwd="/", env={}, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL, pass_fds=(service, writer), start_new_session=True)
         finally:
