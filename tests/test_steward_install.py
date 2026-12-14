@@ -52,6 +52,20 @@ class Distribution(unittest.TestCase):
 
 
 class Bootstrap(unittest.TestCase):
+    def test_install_paste_one_line(self):
+        import hashlib
+        policy = """{"note":"it's $HOME; $(echo unexpected)"}"""
+        self.pins.update(policy=policy, config=hashlib.sha256(policy.encode()).hexdigest())
+        paste = self.boot.paste(self.pins)
+        self.assertEqual(paste.splitlines(), [paste])
+        for shell in ("/bin/sh", "/bin/zsh"):
+            if not Path(shell).is_file():
+                continue
+            result = subprocess.run([shell, "-fc", paste], env={}, cwd=self.directory,
+                                    timeout=10, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, "imported\ninstall " + policy + " [] [] /\n")
+
     def setUp(self):
         import hashlib
         from synthetics import steward_boot as boot
