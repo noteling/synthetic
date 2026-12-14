@@ -855,7 +855,10 @@ class HomesAdapter:
               directive: Optional[str] = None) -> Dict[str, Any]:
         from .telegram import UpdateProcessor, _tg_date_to_iso
         if body is None:
-            body, _kind = UpdateProcessor._extract_content(None, message)  # type: ignore[arg-type]
+            from .telegram_media import receive
+            content = UpdateProcessor._extract_content(None, message)  # type: ignore[arg-type]
+            body, _kind = receive(self.client, Path(home["home"]) / "workspace", self.state.bot_id,
+                                  update_id, message, *content)
         line: Dict[str, Any] = dict(v=1, external_id="tg:%s:%s" % (self.state.bot_id, update_id),
                                     sender=home["colleague_id"], body=body, source="telegram:%s" % self.state.bot_id,
                                     thread=self._thread(home))

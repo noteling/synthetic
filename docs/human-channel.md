@@ -30,6 +30,23 @@ The native 2.1.326 installation passed signature, official checksum, and startup
 checks when the Homebrew 2.1.311 executable was blocked before application startup
 on November 17. Preserve that executable choice when replacing worker settings.
 
+## Receiving an image on Telegram
+
+Send a photo, or send a PNG or JPEG as a document with the corresponding MIME type
+to avoid Telegram recompression. The adapter picks the largest photo by pixel area.
+Each album message is separate. A caption is text for the recipient, not a routing
+command. Select the recipient or reply to their message as usual. A held message
+downloads only when released to a home.
+
+The paired sender's image goes into that home's private `workspace/inbox-media/`
+(directory 0700, files 0600). The event contains a local path and any caption,
+not image bytes. The file stays until removed; it isn't part of a home export.
+A retry replaces the same bot/update filename, so copy it before editing it.
+The adapter checks the PNG/JPEG header (not a full decode), the same dimensions
+as outbound images and a 10 MiB limit. If download, validation or storage fails,
+the event says the image is unavailable and keeps the caption. Resend a smaller
+image if necessary. Other attachment types remain unsupported.
+
 ## Sending an image to the owner (image-send S1)
 
 An employee can attach one picture to a message: `message_send(to=<default human>, body=<caption>,

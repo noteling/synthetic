@@ -27,8 +27,7 @@ class Receive(unittest.TestCase):
         self.store.workspace = Path(tmp.name)
         self.folder = self.store.workspace / "inbox-media"
         state = _paired_state(tmp.name, user_id=42, chat_id=42, bot_id=99)
-        self.processor = UpdateProcessor(state, "david")
-        self.processor.client = TelegramClient(TOKEN)
+        self.processor = UpdateProcessor(state, "david", client=TelegramClient(TOKEN))
         p = patch("urllib.request.build_opener")
         self.opener = p.start()
         self.addCleanup(p.stop)
@@ -99,13 +98,26 @@ class Receive(unittest.TestCase):
             self.serve(data, file_size=1)
             self.failed(self.send())
         self.request.side_effect = [io.BytesIO(b'{"ok":false,"error_code":400}'), TimeoutError(TOKEN)]
-        with self.assertNoLogsCompat():
+        with patch("logging.Logger._log") as log:
             self.failed(self.send())
             self.failed(self.send())
         self.assertFalse(self.folder.exists())
 
-    def assertNoLogsCompat(self):
-        return patch("logging.Logger._log", side_effect=AssertionError("unexpected log"))
+        log.assert_not_called()
+
+    def test_download_timeout_and_truncated_response(self):
+        for bad in (TimeoutError(TOKEN), io.BytesIO(PNG)):
+            if isinstance(bad, io.BytesIO):
+                bad.headers = {"Content-Length": "1000"}
+            self.request.side_effect = [io.BytesIO(b'{"ok":true,"result":{"file_path":"photos/a.jpg"}}'), bad]
+            self.assertIsNone(self.processor.client.fetch_image("big"))
+
+    def test_private_directory_required(self):
+        self.folder.mkdir()
+        self.folder.chmod(0o755)
+        self.serve()
+        self.failed(self.send())
+        self.assertFalse(list(self.folder.iterdir()))
 
     def test_symlink(self):
         self.folder.symlink_to(self.store.workspace)

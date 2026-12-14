@@ -686,6 +686,10 @@ class TelegramClient:
         self._token = token
         self._api_base = api_base.rstrip("/")
 
+    def fetch_image(self, file_id: str) -> Optional[bytes]:
+        from .telegram_media import fetch_image
+        return fetch_image(self._api_base, self._token, file_id)
+
     def _url(self, method: str) -> str:
         return f"{self._api_base}/bot{self._token}/{method}"
 
@@ -818,7 +822,9 @@ class UpdateProcessor:
     """
 
     def __init__(self, state: TelegramChannelState, colleague_id: str,
-                 local_thread: Optional[str] = None, credential: Optional[bytes] = None):
+                 local_thread: Optional[str] = None, credential: Optional[bytes] = None,
+                 client: Optional[TelegramClient] = None):
+        self.client = client
         self.state = state
         self.colleague_id = colleague_id
         self._local_thread = local_thread
@@ -946,7 +952,9 @@ class UpdateProcessor:
     def _feed_message(self, update_id: int, message: Dict[str, Any],
                       store: Any) -> Dict[str, Any]:
         occurred_at = _tg_date_to_iso(message.get("date"))
-        body, kind = self._extract_content(message)
+        from .telegram_media import receive
+        body, kind = receive(self.client, getattr(store, "workspace", None), self.state.bot_id,
+                             update_id, message, *self._extract_content(message))
 
         # Extract provider reply metadata (generic in_reply_to)
         tg_in_reply_to: Optional[str] = None
@@ -1764,6 +1772,7 @@ class TelegramAdapter:
             self.config.colleague_id,
             local_thread=self.config.local_thread,
             credential=credential,
+            client=client,
         )
         outbox = OutboxDelivery(
             self.state,
