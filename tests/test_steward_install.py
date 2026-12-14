@@ -445,3 +445,94 @@ class Stage(Company):
             self.assertEqual(j.current["phase"], "retired")
             self.assertEqual(wrapper.read_bytes(), b"foreign")
             self.assertEqual(first.verify_release(), self.source["release"])
+
+    def agent(self):
+        import plistlib
+        directory = self.root / "Library" / "LaunchAgents"
+        directory.mkdir(parents=True, mode=0o755)
+        self.calls = []
+        self.loaded = None
+        self.gui = True
+        self.missing = 113
+        self.delay = False
+
+        def ctl(verb, target, *args):
+            self.calls.append(verb)
+            if verb == "print":
+                if target == agent.domain:
+                    return (0 if self.gui else 1, "")
+                self.assertEqual(target, agent.target)
+                if self.loaded is None:
+                    return self.missing, ""
+                return 0, self.loaded
+            if verb == "bootstrap":
+                self.assertEqual((target, args), (agent.domain, (str(agent.path),)))
+                job = plistlib.loads(agent.path.read_bytes())
+                self.assertEqual(job["Label"], "com.synthetics.steward.v1")
+                self.assertEqual(job["StartInterval"], 30)
+                self.assertIs(job["RunAtLoad"], True)
+                self.assertNotIn("KeepAlive", job)
+                argv = job["ProgramArguments"]
+                self.assertIn(self.pin, argv[-1])
+                self.assertNotIn("\n", argv[-1])
+                self.loaded = (agent.target + " = {\n\tpath = " + str(agent.path)
+                               + "\n\tprogram = /python\n\targuments = {\n\t\t"
+                               + "\n\t\t".join(argv) + "\n\t}\n}\n")
+            else:
+                self.assertEqual((verb, target), ("bootout", agent.target))
+                if not self.delay:
+                    self.loaded = None
+            return 0, ""
+
+        agent = self.si.Agent(self.root, ctl)
+        return agent
+
+    def test_agent_refuses_foreign_and_unknown(self):
+        agent = self.agent()
+        self.gui = False
+        with self.assertRaises(ValueError):
+            agent.absent()
+        self.gui = True
+        self.missing = 1
+        with self.assertRaises(ValueError):
+            agent.absent()
+        self.loaded = "foreign"
+        with self.assertRaises(ValueError):
+            agent.absent()
+        self.loaded = None
+        self.missing = 113
+        agent.absent()
+        agent.path.symlink_to("missing")
+        with self.assertRaises(ValueError):
+            agent.absent()
+        self.assertEqual(set(self.calls), {"print"})
+
+    def test_agent_definition_and_removal(self):
+        agent = self.agent()
+        with self.si.lifecycle(self.root) as j:
+            self.stage(j)
+            pins = j.current["pins"]
+            self.pin = pins["config"]
+            agent.load(j)
+            self.assertEqual(j.current["phase"], "loading")
+            self.assertEqual(agent.path.stat().st_mode & 0o777, 0o600)
+            original = self.loaded
+            for part in (str(agent.path), "program = /python", self.pin, "-I"):
+                self.loaded = original.replace(part, "wrong")
+                with self.assertRaises(ValueError):
+                    agent.remove(pins)
+                self.assertNotIn("bootout", self.calls)
+            self.loaded = original
+            self.delay = True
+            with self.assertRaises(ValueError):
+                agent.remove(pins, wait=0)
+            self.assertTrue(agent.path.exists())
+            self.loaded = None
+            raw = agent.path.read_bytes()
+            agent.path.write_bytes(b"foreign")
+            with self.assertRaises(ValueError):
+                agent.remove(pins)
+            self.assertEqual(agent.path.read_bytes(), b"foreign")
+            agent.path.write_bytes(raw)
+            agent.remove(pins)
+            agent.absent()
