@@ -84,3 +84,68 @@ class Runner(fixtures.LiveFixture):
         with self.claim() as r:
             self.assertIn("error", r)
         self.assertEqual(self.act(None, "show", **self.q)["status"], "queued")
+
+    def child(self):
+        return self.runner._child(self.install, **self.q)
+
+    def test_effect_and_independent_proof(self):
+        with self.assertRaises(self.runner.Refusal):
+            self.child()
+        self.assertFalse(self.target.exists())
+        with self.claim() as claim:
+            with patch("os.mkdir", wraps=os.mkdir) as make:
+                proof = self.child()
+                make.assert_called_once()
+                self.assertEqual(make.call_args.args, (self.target.name, 0o700))
+                self.assertIsInstance(make.call_args.kwargs["dir_fd"], int)
+            self.assertEqual(self.target.stat().st_mode & 0o7777, 0o700)
+            pins = claim["pins"]
+            check = self.runner._postcheck
+            self.assertEqual(check(pins, proof), "created")
+            with self.assertRaises(self.runner.Refusal):
+                self.child()
+            for bad in (None, "", "0"*64, proof+"\n"):
+                self.assertEqual(check(pins, bad), "uncertain")
+            self.target.rename(self.root / "first")
+            self.target.mkdir(mode=0o700)
+            self.assertEqual(check(pins, proof), "uncertain")
+            self.target.rmdir()
+            self.target.symlink_to(self.root / "first")
+            self.assertEqual(check(pins, proof), "uncertain")
+
+    def test_existing_no_touch(self):
+        self.target.mkdir(mode=0o700)
+        sentinel = self.target / "sentinel"
+        sentinel.write_bytes(b"private")
+        self.q = self.queue()
+        before = self.target.stat()
+        with self.claim() as claim, patch("os.mkdir", side_effect=AssertionError):
+            proof = self.child()
+            self.assertEqual(self.runner._postcheck(claim["pins"], proof), "unchanged")
+        self.assertEqual(before.st_ctime_ns, self.target.stat().st_ctime_ns)
+        self.assertEqual(sentinel.read_bytes(), b"private")
+
+    def test_after_handoff_swap(self):
+        original = self.live.decide
+        def race(*a, **kw):
+            r = original(*a, **kw)
+            self.assertEqual(r["status"], "handed_off")
+            self.target.symlink_to(self.folder)
+            return r
+        with self.claim(), patch.object(self.live, "decide", side_effect=race):
+            with self.assertRaises(self.runner.Refusal):
+                self.child()
+            self.assertTrue(self.target.is_symlink())
+
+    def test_missing_handoff_ack(self):
+        original = self.live.decide
+        def lost(*a, **kw):
+            self.assertEqual(original(*a, **kw)["status"], "handed_off")
+            return dict(error="storage", audited=False)
+        with self.claim():
+            with patch.object(self.live, "decide", side_effect=lost):
+                with self.assertRaises(self.runner.Refusal):
+                    self.child()
+            with self.assertRaises(self.runner.Refusal):
+                self.child()
+        self.assertFalse(self.target.exists())
