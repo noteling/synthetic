@@ -23,7 +23,7 @@ _SCHEMA = review._SCHEMA + (
     "CREATE TABLE receipts (id TEXT, recipient TEXT, sent INTEGER NOT NULL, PRIMARY KEY(id, recipient))",
 )
 _OUTCOMES = {"created", "unchanged", "failed", "uncertain"}
-_OWNER = {"rotate", "preflight", "install", "enable", "stop", "start", "handoff", "finish", "recover", "reconcile"}
+_OWNER = {"notify", "rotate", "preflight", "install", "enable", "stop", "start", "handoff", "finish", "recover", "reconcile"}
 _SESSION = {"submit", "approve", "queue", "revoke"}
 
 
@@ -164,6 +164,41 @@ def _execution(db, key, pins, spend, action, args, audit):
     return dict(status=outcome)
 
 
+def _notify(db, layout, root, policy, pins, spend):
+    """Transfer obligations to the durable outbox; this is not proof of delivery.
+
+    The two databases cannot commit together. A lost outbox ack or a rolled
+    back ledger transaction reuses exactly the same message key and payload.
+    """
+    from .store import Store
+
+    _check(spend and spend[0] in _OUTCOMES, "outcome_required")
+    _check(pins["consent"] is True, "notice_consent_required")
+    key, sender = pins["id"], pins["submitter"]
+    _current(layout, root, policy)
+    _check(policy["manager"] == pins["manager"], "manager_changed")
+    recipients = {sender, pins["manager"]}
+    for who in recipients:
+        _check(who in policy["homes"] and
+               policy["homes"][who] == pins["policy"]["homes"][who], "home_changed")
+    pending = list(db.execute("SELECT recipient FROM receipts WHERE id=? AND sent=0 "
+                              "ORDER BY recipient", (key,)))
+    body = ("Steward automated notice — not a session reply/approval. "
+            f"meetings.mkdir {key}: {spend[0]}. Check local Steward status.")
+    for (who,) in pending:
+        _check(who in recipients, "invalid_history")
+        try:
+            with Store(layout.homes[sender]) as store:
+                _check(store.identity()["id"] == sender, "home_changed")
+                store.message_send(who, body, key=f"steward-live-v1:{key}:{who}", project="")
+        except Refusal:
+            raise
+        except Exception:
+            raise Refusal("outbox_unavailable") from None
+        db.execute("UPDATE receipts SET sent=1 WHERE id=? AND recipient=?", (key, who))
+    return dict(status="enqueued", enqueued=len(pending))
+
+
 def _pending(db):
     return [r[0] for r in db.execute("SELECT id FROM spends WHERE status IN ('started','uncertain') AND id NOT IN (SELECT id FROM reconciled)")]
 
@@ -223,7 +258,7 @@ def _decide(db, layout, root, fresh, actor, action, args, audit):
            == expected, "invalid_policy")
     _check(generation == (args.get("previous") if action == "rotate" else layout.generation),
            "generation_changed")
-    if action in {"rotate", "stop", "start", "handoff", "finish", "show", "recover", "reconcile"}:
+    if action in {"notify", "rotate", "stop", "start", "handoff", "finish", "show", "recover", "reconcile"}:
         _history(db)
     if action == "stop":
         db.execute("UPDATE control SET state='stopped'")
@@ -259,7 +294,7 @@ def _decide(db, layout, root, fresh, actor, action, args, audit):
         key = starts[0][0]
         pins, _, _, _, spend = _record(db, key, audit)
         return _execution(db, key, pins, spend, action, dict(outcome="uncertain"), audit)
-    if action not in {"show", "revoke", "finish", "handoff", "reconcile"}:
+    if action not in {"notify", "show", "revoke", "finish", "handoff", "reconcile"}:
         _check(state == "enabled", "disabled")
     if action == "submit":
         _check(args.get("listed") is True, "contributors_not_attested")
@@ -289,6 +324,8 @@ def _decide(db, layout, root, fresh, actor, action, args, audit):
                   else "queued" if queued else "quorum" if len(votes) == 2 else "awaiting_reviews")
         return dict(status=status, pins=pins, review_digest=audit["digest"], reviewers=sorted(votes))
     _check(args["review_digest"] == audit["digest"], "review_digest_mismatch")
+    if action == "notify":
+        return _notify(db, layout, root, policy, pins, spend)
     if action == "reconcile":
         _check(args.get("checked") is True, "inspection_required")
         _check(spend == ("uncertain",), "not_uncertain")
