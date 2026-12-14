@@ -105,6 +105,7 @@ synthetics/sharedstatus.py
 synthetics/spyglass.py
 synthetics/sqlro.py
 synthetics/steward.py
+synthetics/steward_boot.py
 synthetics/steward_live.py
 synthetics/steward_review.py
 synthetics/steward_runner.py

@@ -129,3 +129,16 @@ def entry(mode, pins, data):
             self.invoke()
             path.unlink()
             alias.rename(path)
+
+    def test_install_stages_verified_copy_and_cleans_up(self):
+        self.config.unlink()
+        self.pins["policy"] = "policy"
+        self.assertEqual(self.invoke("install", refused=False), "imported\ninstall policy [] [] /\n")
+        self.assertEqual(list(self.directory.iterdir()), [self.archive])
+        self.pins["policy"] = "changed"
+        self.invoke("install")
+        self.pins["policy"] = "policy"
+        self.archive.chmod(0o600)
+        self.archive.write_bytes(self.archive.read_bytes() + b"drift")
+        self.archive.chmod(0o400)
+        self.invoke("install")
