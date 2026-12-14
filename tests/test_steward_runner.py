@@ -224,3 +224,44 @@ return digest
             self.assertIsNone(self.runner._launch(pins))
             kill.assert_called_once()
             self.assertEqual(kill.call_args.args[1], signal.SIGKILL)
+
+    def test_late_ready_proof(self):
+        from unittest.mock import Mock
+        child = Mock(returncode=0)
+        child.wait.return_value = 0
+        r, w = os.pipe()
+        os.write(w, b"f"*64)
+        os.close(w)
+        with os.fdopen(r, "rb"):
+            self.assertIsNone(self.runner._receive(child, r, 0))
+
+    def test_orphan(self):
+        other = self.queue()
+        with self.claim():
+            self.assertEqual(self.runner.recover(self.install)["error"], "service_busy")
+        self.assertEqual(self.runner.recover(self.install)["status"], "uncertain")
+        self.assertEqual(self.runner.recover(self.install)["status"], "idle")
+        with self.assertRaises(self.runner.Refusal):
+            self.child()
+        self.act(None, "start", "reconciliation_required", **other)
+        self.act("one", "reconcile", "owner_required", checked=True, **self.q)
+        self.act(None, "reconcile", "inspection_required", **self.q)
+        self.act(None, "reconcile", "review_digest_mismatch", checked=True,
+                 **dict(self.q, review_digest="0"*64))
+        self.act(None, "reconcile", checked=True, **self.q)
+        self.act(None, "reconcile", "already_reconciled", checked=True, **self.q)
+        self.assertEqual(self.act(None, "show", **self.q)["status"], "uncertain")
+        self.act(None, "start", "spent", **self.q)
+        self.act(None, "start", **other)
+        self.assertFalse(self.target.exists())
+
+    def test_service_lock_passed(self):
+        pins = self.archive("""
+import stat
+assert stat.S_ISDIR(os.fstat(int(sys.argv[-2])).st_mode)
+return digest
+""")
+        from contextlib import ExitStack
+        with ExitStack() as stack:
+            fd = self.runner._service(stack, self.root)
+            self.assertEqual(self.runner._launch(pins, fd), self.live._digest(pins))
