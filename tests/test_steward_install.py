@@ -374,3 +374,74 @@ class Lifecycle(unittest.TestCase):
                 self.fail(name)
             path.unlink()
             self.assertEqual(list(directory.iterdir()), [])
+
+
+from tests.test_steward_review import Company
+
+
+class Stage(Company):
+    def setUp(self):
+        super().setUp()
+        import hashlib
+        from unittest.mock import patch
+        from synthetics import steward_install as si
+        self.si = si
+        data = si.review._json(dict(v=1, manager=self.ids["other"], scope=self.scope,
+                                  homes={self.ids[k]: str(h) for k, h in self.homes.items()}))
+        self.payload = b"release"
+        self.source = dict(archive=str(self.root / "source.zip"), policy=data,
+                           release=hashlib.sha256(self.payload).hexdigest(),
+                           config=hashlib.sha256(data.encode()).hexdigest(),
+                           executable="/python", runtime="c"*64)
+        # Only bypass isolated interpreter/runtime checks, not installed file pins.
+        p = patch.object(si.boot, "verify", side_effect=lambda pins:
+                         si.boot.read_pin(pins["archive"], pins["release"], 16 << 20, 0o400))
+        p.start()
+        self.addCleanup(p.stop)
+
+    def stage(self, j):
+        return self.si.stage(j, self.si.prepare(self.root, self.source,
+                                               self.source["policy"].encode()), self.payload)
+
+    def test_disabled_then_rotate(self):
+        with self.si.lifecycle(self.root) as j:
+            first = self.stage(j)
+            self.assertEqual(j.current["phase"], "disabled")
+            self.assertEqual(self.si.live.status(first)["status"], "disabled")
+            wrapper = self.private / "steward-live"
+            original = wrapper.read_bytes()
+            self.assertEqual(wrapper.stat().st_mode & 0o777, 0o500)
+            with self.assertRaises(ValueError):
+                self.stage(j)
+            for phase in ("unloading", "retired"):
+                j.mark(phase, j.current["pins"])
+            with self.assertRaises(ValueError):
+                self.stage(j)
+            self.assertEqual(j.current["phase"], "retired")
+            self.si.live.decide(first, "stop")
+            second = self.stage(j)
+            self.assertNotEqual(first.generation, second.generation)
+            self.assertNotEqual(wrapper.read_bytes(), original)
+            self.assertEqual(self.si.live.status(second)["status"], "disabled")
+            self.assertEqual(self.si.live.status(first)["error"], "generation_changed")
+
+    def test_refuse_drift_before_replacement(self):
+        with self.si.lifecycle(self.root) as j:
+            self.payload += b"!"
+            with self.assertRaises(ValueError):
+                self.stage(j)
+            self.assertIsNone(j.current)
+            self.payload = b"release"
+            first = self.stage(j)
+            self.si.live.decide(first, "stop")
+            for phase in ("unloading", "retired"):
+                j.mark(phase, j.current["pins"])
+            wrapper = self.private / "steward-live"
+            wrapper.chmod(0o700)
+            wrapper.write_bytes(b"foreign")
+            wrapper.chmod(0o500)
+            with self.assertRaises(ValueError):
+                self.stage(j)
+            self.assertEqual(j.current["phase"], "retired")
+            self.assertEqual(wrapper.read_bytes(), b"foreign")
+            self.assertEqual(first.verify_release(), self.source["release"])
