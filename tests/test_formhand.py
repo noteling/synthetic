@@ -112,13 +112,17 @@ class DeskhandContractTests(FormBase):
                 self.assertEqual(out["reason"], "not_unique_field" if label == "Phone" else "no_such_field")
         self.assertEqual(self.questions(), [])
 
-    def test_all_sources_and_legacy_lists_match_but_not_bare_strings(self):
+    def test_description_can_match_when_title_differs(self):
         field = self.fake.page["fields"][0]
         field["labels"] = {"title": "Other", "description": "Caller *"}
         self.assertEqual(self.request()["reason"], "policy_auto")
-        field["labels"] = ["Caller"]
+
+    def test_flat_list_compatibility(self):
+        self.fake.page["fields"][0]["labels"] = ["Caller"]
         self.assertEqual(self.request()["reason"], "policy_auto")
-        field["labels"] = "Caller"
+
+    def test_bare_string_is_not_a_collection_of_labels(self):
+        self.fake.page["fields"][0]["labels"] = "Caller"
         self.assertEqual(self.request([{"label": "C", "value": "x"}])["reason"], "no_such_field")
 
 
