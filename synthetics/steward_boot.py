@@ -107,3 +107,13 @@ def argv(mode, pins):
     literal = ascii(dict(sorted(pins.items())))
     code = _VERIFY + "\nmode, pins = " + repr(mode) + ", " + literal + "\n" + _ENTRY
     return [pins["executable"], "-I", "-S", "-B", "-c", code]
+
+
+def paste(pins):
+    """Render a single shell line from independently verified release pins."""
+    import shlex
+
+    args = argv("install", pins)
+    require(args[0].isprintable() and args[0].startswith("/"))
+    args[-1] = "exec(" + ascii(args[-1]) + ")"
+    return shlex.join(args)

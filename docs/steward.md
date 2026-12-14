@@ -18,7 +18,7 @@ change. Links, mismatches and races must stop the action. An independent
 postcheck must verify type, ownership and mode. No reading contents or
 removing a directory on rollback. Any future approval needs actual provenance,
 runtime and policy pins, fresh expiry and host checks, and separate review.
-There is no execution authority, installer or service.
+Inspection has no execution authority. For the separate installer see below.
 
 ## Bundle format (v1)
 
@@ -57,7 +57,7 @@ bytes. All integers are unsigned 64-bit big-endian. Whitespace counts.
 
 This is a disposable local exercise, **not an installation step**. All
 responses are dry_run=true, executable=false and approved=false. Nothing
-consumes a positive result. A future installer must start with fresh IDs,
+consumes a positive result. The separate installer must start with fresh IDs,
 installed pins, reviews and checks at start time. Never promote a dry ledger.
 
 Use a prepared private inbox as above. The owner at a terminal, outside
@@ -116,9 +116,9 @@ all dry clients. Only if the owner confirms dry.sqlite3 is a newly created,
 empty regular file with no sidecars and no prior history, move it aside
 for inspection and repeat dry-init. Never apply this to a live ledger.
 
-## Installed decisions (internal runner core only)
+## Installed decisions (opt-in macOS GUI service)
 
-This revision does not install or enable a service. There is no live CLI.
+Checking out or upgrading the engine does not install or enable Steward.
 Dry approvals cannot authorize an installed request. The separate private
 live.sqlite3 starts disabled. Stop prevents new starts; it does not cancel
 an operation that already committed START. A stopped installation must
@@ -158,3 +158,80 @@ the actual target and audit before owner reconciliation. Reconciliation
 clears the block, never repeats or undoes the effect. Local status is
 authoritative. Receipt retries reuse outbox keys; enqueued does not mean
 delivered. Same-account tampering remains outside the trust boundary.
+
+### Release and activation
+
+Only Root via Board runs the reviewed local paste in an owner terminal,
+never an employee session. This is audit and accident protection, **not
+isolation** between programs on the same account. Trust the OS, Python
+installation and reviewed paste. There is no download or pip step.
+
+Release reviewers: from the clean reviewed commit, run
+`python3 -I -S -B scripts/steward_release.py FULL_COMMIT PRIVATE_PATH`
+with umask 077 in a canonical private location outside the checkout.
+Compare independent builds, inventory and hashes. Set the archive to 0400
+in a 0700 directory. Generate the line with
+`synthetics.steward_boot.paste(pins)` from that same revision. Pins are:
+
+* archive and executable: canonical absolute paths; release and runtime:
+  corresponding SHA-256 hex digests, independently checked.
+* policy: ASCII JSON string using the compact sorted encoding above with
+  v=1, manager employee ID, homes mapping employee IDs to canonical absolute
+  home paths, scope array of eligible reviewer IDs. config: SHA-256 hex of
+  that ASCII string. Check company, identities, homes and Fieldpost routes
+  (including submitter self-route). Paths and policy are not secrets.
+
+Review the **entire** line and compare the terminal preview. INSTALL runs
+two disabled service checks with fresh generations, unloading the first.
+Only type ENABLE if both pass and the policy still matches. The GUI job
+com.synthetics.steward.v1 runs on load and every 30 seconds. No GUI or
+unexpected loaded definition: stop and investigate; never run it manually.
+If interrupted or the reply is lost, check status, not the lifecycle file.
+Cancellation at ENABLE leaves a disabled installation; uninstall before retry.
+
+### Installed commands
+
+Use the absolute account path to ~/.synthetics-steward/steward-live.
+Session commands, in order (revoke is optional before START):
+
+    submit ARTIFACT SHA256 --all-contributors-listed --consent-to-automated-notices
+    show ID
+    approve ID REVIEW_DIGEST --reviewed-provenance-and-effects
+    revoke ID REVIEW_DIGEST
+    queue ID REVIEW_DIGEST
+
+Owner operations:
+
+    ~/.synthetics-steward/steward-live status
+    ~/.synthetics-steward/steward-live stop
+    ~/.synthetics-steward/steward-live reconcile ID REVIEW_DIGEST --inspected-target-and-audit
+    ~/.synthetics-steward/steward-live uninstall
+
+Stop first for updates. Allow in-flight work to finish; inspect uncertain
+effects before reconciliation. Check outstanding notices before uninstall:
+they warn but do not block retirement; automatic retries cease with the job.
+Uninstall stops, waits for drain, verifies and unloads the job and removes
+its matching plist. It retains the wrapper, release, config, ledger, audit
+and meetings directory. Check status again. A fresh reviewed paste rotates
+the retired installation; never swap code under a running service.
+
+### Emergency recovery (owner only)
+
+If the wrapper or interpreter is damaged, verify the account and job identity
+against the reviewed definition first. Do not unload a foreign job. In the
+affected GUI account, prevent relaunch and then unload:
+
+    target="gui/$(id -u)/com.synthetics.steward.v1"
+    /bin/launchctl print "$target"
+    /bin/launchctl disable "$target"
+    /bin/launchctl bootout "$target"
+    /bin/launchctl print "$target"
+
+Confirm service not found in a working GUI domain; other errors do not
+prove absence. Emergency unload may interrupt an action and **does not
+stop the ledger**. Preserve the plist, entire private directory including
+SQLite sidecars and lifecycle.json, and target. Treat possible starts as
+unresolved. For interrupted publication or drift, arrange reviewed repair
+of the exact pins and inspect audit and target before reconciliation.
+Do not delete locks, reset history, bootstrap or clear the persistent
+launchctl disable override as a shortcut to recovery.
