@@ -99,6 +99,29 @@ class HomesAdapterTest(unittest.TestCase):
             a.state.save()
         return a
 
+    def test_image_waits_for_selection_and_reply_stays_with_recipient(self):
+        from unittest.mock import Mock
+        from tests.test_telegram_media import JPEG, DOC
+        a = self.adapter(select=None)
+        self.client.fetch_image = Mock(return_value=JPEG)
+        u = msg(1, None)
+        u["message"].update(document=dict(DOC, mime_type="image/jpeg"), caption="for c: see")
+        a.process_update(u)
+        self.client.fetch_image.assert_not_called()
+        a.process_update(msg(2, a.homes[1]["button"]))
+        self.client.fetch_image.assert_called_once_with("big")
+        a.process_update(msg(3, a.homes[0]["button"]))
+        u2 = msg(4, None, reply_to=5001)
+        u2["message"].update(document=u["message"]["document"], media_group_id="album")
+        a.process_update(u2)
+        self.assertFalse((self.root / "synthetics/workspace/inbox-media").exists())
+        paths = list((self.root / "noteling/workspace/inbox-media").glob("*.jpg"))
+        self.assertEqual(len(paths), 2)
+        bodies = [e["body"] for e in self.events("noteling")[-2:]]
+        self.assertIn("for c: see", bodies[0])
+        for path in paths:
+            self.assertIn(str(path.resolve()), " ".join(bodies))
+
     def events(self, key):
         return [json.loads(r["data"]) for r in self.stores[key].db.execute("SELECT data FROM events ORDER BY rowid")]
 
