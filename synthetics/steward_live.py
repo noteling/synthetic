@@ -1,4 +1,5 @@
 """Installed decisions, not a CLI. Only the installed service may consume START."""
+from contextlib import contextmanager
 from dataclasses import dataclass
 import datetime as dt
 import hashlib
@@ -68,27 +69,45 @@ def _target_info(s):
     return [s.st_dev, s.st_ino, s.st_ctime_ns]
 
 
+@contextmanager
+def _reading(code):
+    """Keep existing refusals; never put external exception text in audit."""
+    try:
+        yield
+    except Refusal:
+        raise
+    except Exception:
+        raise Refusal(code) from None
+
+
 def _policy(layout, root):
-    manager = layout.manager.resolve(strict=True)
-    _check(not remoteproject.is_company(manager), "remote_company")
+    with _reading("company_unavailable"):
+        manager = layout.manager.resolve(strict=True)
+        _check(not remoteproject.is_company(manager), "remote_company")
     scope = sorted(layout.scope)
     _check(2 <= len(scope) <= 16 and len(set(scope)) == len(scope), "invalid_scope")
     _check(re.fullmatch("[a-f0-9]{32}", layout.generation), "invalid_generation")
-    manager_id = authority.home_identity(manager)
-    _check(manager_id in layout.homes and layout.homes[manager_id] == manager, "invalid_manager")
-    review._active(manager, list(layout.homes))
-    homes = {}
-    for person, home in layout.homes.items():
-        _check(home == home.resolve(strict=True) and authority.member_home(home, manager)
-               and authority.home_identity(home) == person, "home_changed")
-        homes[person] = _identity(home)
+    with _reading("home_unavailable"):
+        manager_id = authority.home_identity(manager)
+        _check(manager_id in layout.homes and layout.homes[manager_id] == manager, "invalid_manager")
+    with _reading("roster_unavailable"):
+        review._active(manager, list(layout.homes))
+    with _reading("home_unavailable"):
+        homes = {}
+        for person, home in layout.homes.items():
+            _check(home == home.resolve(strict=True) and authority.member_home(home, manager)
+                   and authority.home_identity(home) == person, "home_changed")
+            homes[person] = _identity(home)
     _check(set(scope) <= homes.keys(), "invalid_scope")
-    release = layout.verify_release()
-    _check(re.fullmatch("[a-f0-9]{64}", release), "invalid_release")
+    with _reading("release_unavailable"):
+        release = layout.verify_release()
+        _check(re.fullmatch("[a-f0-9]{64}", release), "invalid_release")
+    with _reading("runtime_unavailable"):
+        runtime = hashlib.sha256(Path(sys.executable).read_bytes()).hexdigest()
     return dict(generation=layout.generation, scope=scope, company=_identity(manager.parent),
                 homes=homes, manager=manager_id, release=release, uid=os.geteuid(),
                 account=_identity(root), operation="meetings.mkdir",
-                python=hashlib.sha256(Path(sys.executable).read_bytes()).hexdigest())
+                python=runtime)
 
 
 def _current(layout, root, policy):
@@ -113,15 +132,19 @@ def _history(db):
     cleared = set()
     handed = set()
     owed = set()
+    notified = set()
     requests = {key: json.loads(raw) for key, raw in db.execute("SELECT id, pins FROM requests")}
     events = db.execute("SELECT request, action, actor, run, digest FROM audit "
-                        "WHERE request IS NOT NULL AND action IN ('start','handoff','finish','recover','reconcile') AND reason='ok' ORDER BY rowid")
+                        "WHERE request IS NOT NULL AND action IN ('start','handoff','finish','recover','reconcile','notify') AND reason='ok' ORDER BY rowid")
     spends = dict(db.execute("SELECT id, status FROM spends"))
     for key, action, actor, run, digest in events:
         _check(key in requests and actor == "owner" and run is None, "invalid_history")
         pins = requests[key]
         expected = _digest(pins)
-        if action == "reconcile":
+        if action == "notify":
+            _check(states.get(key) in _OUTCOMES, "invalid_history")
+            notified.add(key)
+        elif action == "reconcile":
             _check(states.get(key) == "uncertain" and key not in cleared, "invalid_history")
             cleared.add(key)
         elif action == "start":
@@ -143,7 +166,8 @@ def _history(db):
         _check(digest == expected, "invalid_history")
     _check(cleared == {r[0] for r in db.execute("SELECT id FROM reconciled")}, "invalid_history")
     _check(states == spends and handed == {r[0] for r in db.execute("SELECT id FROM handoffs")}
-           and owed == set(db.execute("SELECT id, recipient FROM receipts")), "invalid_history")
+           and {(key, who, int(key in notified)) for key, who in owed}
+           == set(db.execute("SELECT id, recipient, sent FROM receipts")), "invalid_history")
 
 
 def _execution(db, key, pins, spend, action, args, audit):
@@ -346,11 +370,15 @@ def _decide(db, layout, root, fresh, actor, action, args, audit):
 
     _current(layout, root, policy)
     _check(policy == pins["policy"], "policy_changed")
-    _check(_target(root) == pins["target"], "target_changed")
-    report = review._inspect(pins["report"]["artifact"])
+    with _reading("target_unavailable"):
+        _check(_target(root) == pins["target"], "target_changed")
+    with _reading("bundle_unavailable"):
+        report = review._inspect(pins["report"]["artifact"])
     _check(report == pins["report"], "bundle_changed")
-    review._active(layout.manager, report["claimed_contributors"])
-    _check(_pins(root, policy, pins["submitter"], pins["run"], key, report) == pins, "pins_changed")
+    with _reading("roster_unavailable"):
+        review._active(layout.manager, report["claimed_contributors"])
+    with _reading("target_unavailable"):
+        _check(_pins(root, policy, pins["submitter"], pins["run"], key, report) == pins, "pins_changed")
     for person, home in votes.items():
         review._eligible(pins, person)
         _check(policy["homes"].get(person) == home, "reviewer_changed")
