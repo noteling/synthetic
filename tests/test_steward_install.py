@@ -312,3 +312,65 @@ class Preparation(unittest.TestCase):
         with self.assertRaises(ValueError):
             publish(alias, data, 0o600, previous=new["config"])
         self.assertTrue(alias.is_symlink())
+
+
+class Lifecycle(unittest.TestCase):
+    setUp = Policy.setUp
+    prepare = Preparation.prepare
+
+    def test_lock_and_interrupted_publication(self):
+        pins, _, _ = self.prepare()
+        lock = self.install.lifecycle
+        with lock(self.root) as journal:
+            self.assertIsNone(journal.current)
+            with self.assertRaises(BlockingIOError), lock(self.root):
+                self.fail("second installer entered")
+            journal.mark("publishing", pins)
+        with lock(self.root) as journal:
+            self.assertEqual(journal.current, dict(v=1, phase="publishing", pins=pins, previous=None))
+            with self.assertRaises(ValueError):
+                journal.mark("ready", pins)
+            with self.assertRaises(ValueError):
+                journal.mark("publishing", pins)
+        path = Path(pins["archive"]).with_name("lifecycle.json")
+        path.write_text("{}")
+        with self.assertRaises(ValueError), lock(self.root):
+            self.fail("corrupt journal")
+        path.unlink()
+        with self.assertRaises(ValueError), lock(self.root):
+            self.fail("missing journal")
+
+    def test_rotation_and_retirement(self):
+        pins, _, _ = self.prepare()
+        next_pins, _, _ = self.prepare()
+        lock = self.install.lifecycle
+        with lock(self.root) as journal:
+            for phase in ("publishing", "disabled", "loading", "ready", "unloading", "retired"):
+                with self.subTest(phase=phase):
+                    journal.mark(phase, pins)
+        with lock(self.root) as journal:
+            self.assertEqual(journal.current["phase"], "retired")
+            with self.assertRaises(ValueError):
+                journal.mark("publishing", pins)
+            journal.mark("publishing", next_pins)
+            self.assertEqual(journal.current["previous"], pins)
+            with self.assertRaises(ValueError):
+                journal.mark("disabled", pins)
+
+    def test_refuse_orphans_and_session(self):
+        import os
+        from unittest.mock import patch
+        lock = self.install.lifecycle
+        directory = Path(self.pins["archive"]).parent
+        with patch.dict(os.environ, SYNTHETICS_SESSION_RUN=""):
+            with self.assertRaises(ValueError), lock(self.root):
+                self.fail("session")
+        self.assertFalse(directory.exists())
+        directory.mkdir(mode=0o700)
+        for name in ("live.sqlite3", "config.json", "release.zip", "lifecycle.json", "steward-live"):
+            path = directory / name
+            path.symlink_to(directory / "absent")
+            with self.assertRaises(ValueError), lock(self.root):
+                self.fail(name)
+            path.unlink()
+            self.assertEqual(list(directory.iterdir()), [])
