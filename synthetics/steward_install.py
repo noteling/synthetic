@@ -1,4 +1,6 @@
 """Owner-pinned installed policy. No environment or command line overrides."""
+from contextlib import contextmanager
+import fcntl
 import hashlib
 import json
 import os
@@ -89,6 +91,96 @@ def publish(path, data, mode, *, previous=None):
     finally:
         os.close(directory)
     boot.read_pin(path, hashlib.sha256(data).hexdigest(), len(data), mode)
+
+
+_NEXT = {
+    None: {"publishing"},
+    "publishing": {"disabled"},
+    "disabled": {"loading", "unloading"},
+    "loading": {"ready", "unloading"},
+    "ready": {"unloading"},
+    "unloading": {"retired"},
+    "retired": {"publishing"},
+}
+
+
+class Journal:
+    """Last durable checkpoint, not authority to enable or proof of job state."""
+
+    def __init__(self, folder, fresh):
+        self.path = folder / "lifecycle.json"
+        self.current = self.digest = None
+        if fresh:
+            return
+        require(os.path.lexists(self.path))
+        before = review._safe(self.path)
+        require(0 < before.st_size <= 65536)
+        fd = os.open(self.path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as f:
+            require(os.fstat(fd) == before)
+            raw = f.read(65537)
+        self.digest = hashlib.sha256(raw).hexdigest()
+        boot.read_pin(self.path, self.digest, 65536, 0o600)
+        obj = json.loads(raw.decode("ascii"))
+        require(isinstance(obj, dict) and set(obj) == {"v", "phase", "pins", "previous"}
+                and review._json(obj).encode("ascii") == raw
+                and type(obj["v"]) is int and obj["v"] == 1
+                and isinstance(obj["phase"], str) and obj["phase"] in _NEXT)
+        self._validate(obj["pins"])
+        if obj["previous"] is not None:
+            self._validate(obj["previous"])
+            require(obj["previous"]["config"] != obj["pins"]["config"])
+        self.current = obj
+
+    def _validate(self, pins):
+        require(isinstance(pins, dict)
+                and set(pins) == {"config", "release", "archive", "runtime", "executable"}
+                and all(isinstance(value, str) for value in pins.values())
+                and pins["archive"] == str(self.path.with_name("release.zip"))
+                and Path(pins["executable"]).is_absolute()
+                and all(re.fullmatch("[0-9a-f]{64}", pins[k])
+                        for k in ("config", "release", "runtime")))
+
+    def mark(self, phase, pins):
+        self._validate(pins)
+        old = self.current or {}
+        require(phase in _NEXT[old.get("phase")])
+        if phase == "publishing":
+            previous = old.get("pins")
+            require(not previous or pins["config"] != previous["config"])
+        else:
+            require(pins == old["pins"])
+            previous = old["previous"]
+        raw = review._json(dict(v=1, phase=phase, pins=pins, previous=previous)).encode("ascii")
+        require(len(raw) <= 65536)
+        publish(self.path, raw, 0o600, previous=self.digest)
+        self.digest = hashlib.sha256(raw).hexdigest()
+        self.current = json.loads(raw)
+
+
+@contextmanager
+def lifecycle(root):
+    """Owner only. Keep lock inode across uninstall; never block emergency stop."""
+    require("SYNTHETICS_SESSION_RUN" not in os.environ and review._actor()["owner"])
+    folder = root / ".synthetics-steward"
+    folder.mkdir(mode=0o700, exist_ok=True)
+    boot.private(folder)
+    path = folder / "lifecycle.lock"
+    flags = os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK
+    fresh = not os.path.lexists(path)
+    if fresh:
+        require(not any(os.path.lexists(folder / name) for name in (
+            "live.sqlite3", "config.json", "release.zip", "lifecycle.json", "steward-live")))
+        flags |= os.O_CREAT | os.O_EXCL
+    else:
+        review._safe(path)
+    fd = os.open(path, flags, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        require(os.path.samestat(os.fstat(fd), review._safe(path)))
+        yield Journal(folder, fresh)
+    finally:
+        os.close(fd)
 
 
 _USAGE = """steward-live (exact arguments, in order):
