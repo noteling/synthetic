@@ -74,9 +74,9 @@ def _safe(path, directory=False):
 
 
 @contextmanager
-def _ledger(root, create):
+def _ledger(root, create, *, name="dry.sqlite3", schema=_SCHEMA):
     folder = root / ".synthetics-steward"
-    path = folder / "dry.sqlite3"
+    path = folder / name
     with ExitStack() as stack:
         before = _safe(folder, True)
         fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -120,11 +120,11 @@ def _ledger(root, create):
         db.execute("PRAGMA synchronous=FULL")
         db.execute("BEGIN IMMEDIATE")
         if fresh:
-            for sql in _SCHEMA:
+            for sql in schema:
                 db.execute(sql)
             db.execute("PRAGMA user_version=1")
-        schema = db.execute("SELECT sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY rowid")
-        _check(tuple(row[0] for row in schema) == _SCHEMA and
+        actual = db.execute("SELECT sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY rowid")
+        _check(tuple(row[0] for row in actual) == schema and
                db.execute("PRAGMA user_version").fetchone() == (1,), "wrong_schema")
         _check(db.execute("PRAGMA integrity_check").fetchall() == [("ok",)], "corrupt_ledger")
         yield db, fresh, stable
@@ -313,6 +313,8 @@ def rehearse(args):
         return dict(flags, **result)
     except Refusal as exc:
         reason = str(exc)
+        if reason == "wrong_schema" and args.steward_command == "dry-init":
+            flags["recovery"] = "Stop dry clients and preserve the ledger. See docs/steward.md before retrying."
     except Exception:
         # Never echo untrusted paths, evidence or exception text.
         reason = "ledger_or_input_unavailable"
