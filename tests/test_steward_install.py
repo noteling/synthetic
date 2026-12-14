@@ -49,3 +49,83 @@ class Distribution(unittest.TestCase):
         del self.sources["synthetics/__init__.py"]
         with self.assertRaises(ValueError):
             self.release.pack(self.sources)
+
+
+class Bootstrap(unittest.TestCase):
+    def setUp(self):
+        import hashlib
+        from synthetics import steward_boot as boot
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name).resolve()
+        self.directory = root / ".synthetics-steward"
+        self.directory.mkdir(mode=0o700)
+        self.archive = self.directory / "release.zip"
+        self.config = self.directory / "config.json"
+        with zipfile.ZipFile(self.archive, "w") as z:
+            z.writestr("synthetics/__init__.py", "print('imported')")
+            z.writestr("synthetics/steward_install.py", """
+import os, sys
+def entry(mode, pins, data):
+    print(mode, data.decode(), sys.argv[1:], sorted(os.environ.items()), os.getcwd())
+""")
+        self.config.write_bytes(b"policy")
+        self.config.chmod(0o600)
+        self.archive.chmod(0o400)
+        self.boot = boot
+        exe = Path(sys.executable).resolve()
+        sha = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()
+        self.pins = dict(executable=str(exe), runtime=sha(exe), archive=str(self.archive),
+                         release=sha(self.archive), config=sha(self.config))
+
+    def invoke(self, mode="command", args=(), markers=None, refused=True):
+        result = subprocess.run(self.boot.argv(mode, self.pins) + list(args),
+                                env={"OTHER": "untrusted", **(markers or {})},
+                                cwd=self.directory, timeout=10, capture_output=True, text=True)
+        if refused:
+            self.assertNotEqual(result.returncode, 0)
+            self.assertNotIn("imported", result.stdout)
+        else:
+            self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout
+
+    def test_environment(self):
+        markers = {"SYNTHETICS_SESSION_RUN": "run-test", "SYNTHETICS_HOME": "/home"}
+        self.assertEqual(self.invoke(args=["show"], markers=markers, refused=False),
+                         "imported\ncommand policy ['show'] " + repr(sorted(markers.items())) + " /\n")
+        self.assertEqual(self.invoke("service", refused=False), "imported\nservice policy [] [] /\n")
+        for mode in ("service", "install"):
+            for run in ("", "run-test"):
+                self.invoke(mode, markers={"SYNTHETICS_SESSION_RUN": run})
+            self.invoke(mode, args=["--home", "/test"])
+        self.invoke(markers={"SYNTHETICS_SESSION_RUN": ""})
+        self.invoke(markers={"SYNTHETICS_SESSION_RUN": "run-test"})
+
+    def test_drift_before_import(self):
+        for key in ("runtime", "config", "release"):
+            saved = self.pins[key]
+            self.pins[key] = "0" * 64
+            self.invoke()
+            self.pins[key] = saved
+        self.directory.chmod(0o755)
+        self.invoke()
+        self.directory.chmod(0o700)
+        for path, mode in ((self.archive, 0o400), (self.config, 0o600)):
+            path.chmod(0o644)
+            self.invoke()
+            path.chmod(mode)
+            alias = path.with_suffix(".alias")
+            import os
+            os.link(path, alias)
+            self.invoke()
+            path.unlink()
+            path.symlink_to(alias)
+            self.invoke()
+            path.unlink()
+            alias.rename(path)
+            path.rename(alias)
+            os.mkfifo(path, mode)
+            self.invoke()
+            path.unlink()
+            alias.rename(path)
