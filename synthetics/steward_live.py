@@ -359,7 +359,8 @@ def _decide(db, layout, root, fresh, actor, action, args, audit):
     if action in {"handoff", "finish"}:
         if action == "handoff" and spend == ("started",):
             _current(layout, root, policy)
-            _check(_target(root) == pins["target"], "target_changed")
+            with _reading("target_unavailable"):
+                _check(_target(root) == pins["target"], "target_changed")
         return _execution(db, key, pins, spend, action, args, audit)
     _check(not spend, "in_flight" if action == "revoke" and spend and spend[0] == "started" else "spent")
     _check(not revoked, "revoked")
