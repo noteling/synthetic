@@ -1,4 +1,5 @@
 """Private transaction API only; no launcher, real homes or external services."""
+from contextlib import closing
 import datetime as dt
 import hashlib
 import json
@@ -19,7 +20,7 @@ class Live(Company):
         self.path = self.private / "live.sqlite3"
         self.target = self.root / "Synthetics-meetings"
         self.release = "a" * 64
-        self.install = live.Install(self.homes["other"], self.homes, self.scope,
+        self.install = live.Install(self.homes["other"], {self.ids[n]: h for n, h in self.homes.items()}, self.scope,
                                     "b" * 32, lambda: self.release)
         self.data = dict(artifact=ID, digest=self.digest, listed=True, consent=True)
         p = patch.object(dry, "_now", side_effect=lambda: self.now)
@@ -141,6 +142,44 @@ class Live(Company):
         self.bundle("author")
         self.data.update(digest=self.digest)
         q = self.queue()
-        with sqlite3.connect(self.path) as db:
+        with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("DELETE FROM audit WHERE action='approve'")
         self.act(None, "start", "invalid_record", **q)
+
+    def test_missing_or_unsafe_ledger(self):
+        self.enable()
+        q = self.queue()
+        self.path.chmod(0o644)
+        self.act(None, "start", "unsafe_ledger", **q)
+        self.path.chmod(0o600)
+        side = self.path.with_name("live.sqlite3-wal")
+        side.touch()
+        self.act(None, "start", "unexpected_sidecar", **q)
+        side.unlink()
+        self.path.unlink()
+        self.act(None, "start", "ledger_or_input_unavailable", **q)
+        self.assertFalse(self.path.exists())
+
+    def test_lost_ack_spent_and_clock_guard(self):
+        self.enable()
+        q = self.queue()
+        self.now -= dt.timedelta(seconds=1)
+        self.act(None, "start", "clock_rollback", **q)
+        self.now += dt.timedelta(seconds=1)
+
+        def lose(db):
+            db.commit()
+            raise OSError("sentinel")
+
+        with patch.object(dry, "_commit", side_effect=lose):
+            r = self.act(None, "start", "ledger_or_input_unavailable", **q)
+            self.assertFalse(r["audited"])
+        self.act(None, "start", "spent", **q)
+
+    def test_stopped_state_cannot_be_flipped(self):
+        self.enable()
+        q = self.queue()
+        self.act(None, "stop")
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("UPDATE control SET state='enabled'")
+        self.act(None, "start", "invalid_control", **q)
