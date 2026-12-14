@@ -356,3 +356,39 @@ class Notices(LiveFixture):
             db.execute("UPDATE receipts SET recipient='david' WHERE recipient=?", (self.ids["other"],))
         self.act(None, "notify", "invalid_history", **self.q)
         self.assertFalse(self.messages())
+
+    def test_sent_must_match_notification_audit(self):
+        for value in (1, 2, -1):
+            with closing(sqlite3.connect(self.path)) as db, db:
+                db.execute("UPDATE receipts SET sent=?", (value,))
+            self.act(None, "notify", "invalid_history", **self.q)
+        self.assertFalse(self.messages())
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("UPDATE receipts SET sent=0")
+        self.act(None, "notify", **self.q)
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("UPDATE receipts SET sent=0")
+        self.act(None, "notify", "invalid_history", **self.q)
+
+
+class Unavailable(LiveFixture):
+    def test_audit_recheck_errors(self):
+        from dataclasses import replace
+        self.enable()
+        q = self.queue()
+        old = self.install
+
+        def missing(*args):
+            raise OSError("sentinel")
+
+        self.install = replace(old, verify_release=missing)
+        self.assertTrue(self.act(None, "start", "release_unavailable", **q)["audited"])
+        self.install = old
+        for obj, method, code in (
+                (dry, "_active", "roster_unavailable"),
+                (self.live, "_target", "target_unavailable"),
+                (authority, "member_home", "home_unavailable"),
+                (dry, "_inspect", "bundle_unavailable")):
+            with patch.object(obj, method, missing):
+                self.assertTrue(self.act(None, "start", code, **q)["audited"])
+        self.assertEqual(self.act(None, "show", **q)["status"], "queued")
