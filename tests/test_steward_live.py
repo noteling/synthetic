@@ -301,3 +301,58 @@ class Rotation(LiveFixture):
             db.execute("DELETE FROM policy WHERE generation=?", (old.generation,))
             db.commit()
         self.act(None, "enable", "invalid_policy")
+
+
+class Notices(LiveFixture):
+    def setUp(self):
+        super().setUp()
+        self.enable()
+        self.q = self.queue()
+        self.act(None, "start", **self.q)
+        self.act(None, "recover")
+
+    def messages(self, name="author"):
+        from synthetics.store import Store
+        with Store(self.homes[name]) as s:
+            return s.outbox_list()
+
+    def test_only_owner_pinned_outbox_after_stop(self):
+        self.act("author", "notify", "owner_required", **self.q)
+        self.assertFalse(self.messages())
+        self.act(None, "stop")
+        self.assertEqual(self.act(None, "notify", **self.q)["enqueued"], 2)
+        self.assertEqual(self.act(None, "notify", **self.q)["enqueued"], 0)
+        rows = self.messages()
+        self.assertEqual(len(rows), 2)
+        self.assertEqual({row["to"] for row in rows}, {self.ids["author"], self.ids["other"]})
+        self.assertFalse(self.messages("other"))
+        for row in rows:
+            self.assertEqual(row["body"], "Steward automated notice — not a session reply/approval. "
+                             "meetings.mkdir " + self.q["id"] + ": uncertain. Check local Steward status.")
+        self.assertFalse(self.target.exists())
+
+    def test_lost_ack_reuses_outbox_key(self):
+        from synthetics.store import Store
+        send = Store.message_send
+
+        def lost(*a, **kw):
+            send(*a, **kw)
+            raise RuntimeError("sentinel")
+        with patch.object(Store, "message_send", lost):
+            self.assertTrue(self.act(None, "notify", "outbox_unavailable", **self.q)["audited"])
+        self.assertEqual(len(self.messages()), 1)
+        self.act(None, "notify", **self.q)
+        self.assertEqual(len(self.messages()), 2)
+        self.assertEqual(self.act(None, "show", id=self.q["id"])["status"], "uncertain")
+
+    def test_changed_home_or_forged_recipient_refused(self):
+        import shutil
+        h = self.homes["author"]
+        h.rename(self.root / "old")
+        shutil.copytree(self.root / "old", h)
+        self.act(None, "notify", "home_changed", **self.q)
+        self.assertFalse(self.messages())
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("UPDATE receipts SET recipient='david' WHERE recipient=?", (self.ids["other"],))
+        self.act(None, "notify", "invalid_history", **self.q)
+        self.assertFalse(self.messages())
