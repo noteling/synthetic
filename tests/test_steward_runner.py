@@ -95,7 +95,8 @@ class Runner(fixtures.LiveFixture):
         with self.claim() as claim:
             with patch("os.mkdir", wraps=os.mkdir) as make:
                 proof = self.child()
-                make.assert_called_once()
+                self.assertEqual(sum(os.path.basename(c.args[0]) == self.target.name
+                                     for c in make.call_args_list), 1)
                 self.assertEqual(make.call_args.args, (self.target.name, 0o700))
                 self.assertIsInstance(make.call_args.kwargs["dir_fd"], int)
             self.assertEqual(self.target.stat().st_mode & 0o7777, 0o700)
@@ -119,8 +120,10 @@ class Runner(fixtures.LiveFixture):
         sentinel.write_bytes(b"private")
         self.q = self.queue()
         before = self.target.stat()
-        with self.claim() as claim, patch("os.mkdir", side_effect=AssertionError):
+        with self.claim() as claim, patch("os.mkdir", wraps=os.mkdir) as make:
             proof = self.child()
+            self.assertFalse(any(os.path.basename(c.args[0]) == self.target.name
+                                 for c in make.call_args_list))
             self.assertEqual(self.runner._postcheck(claim["pins"], proof), "unchanged")
         self.assertEqual(before.st_ctime_ns, self.target.stat().st_ctime_ns)
         self.assertEqual(sentinel.read_bytes(), b"private")

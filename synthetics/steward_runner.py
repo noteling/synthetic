@@ -93,3 +93,61 @@ def claim(layout, *, id, review_digest):
         except (ValueError, OSError, KeyError, TypeError):
             result = dict(error="unsafe_stage", audited=False)
         yield result
+
+
+_TARGET = "Synthetics-meetings"
+
+
+@contextmanager
+def _account(pins):
+    root = live._root()
+    fd = os.open(root, _DIR)
+    try:
+        def validate():
+            s = os.fstat(fd)
+            identity = review._digest([str(root.resolve(strict=True)), s.st_dev, s.st_ino])
+            _check(identity == pins["policy"]["account"] and s.st_uid == os.geteuid()
+                   and os.path.samestat(s, root.lstat()), "account_changed")
+        validate()
+        yield fd
+        validate()
+    finally:
+        os.close(fd)
+
+
+def _observe(fd):
+    try:
+        s = os.stat(_TARGET, dir_fd=fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+    return live._target_info(s)
+
+
+def _proof(pins, observed):
+    # Correlation, not authentication: no assertion against hostile same-uid code.
+    _check(observed is not None, "target_missing")
+    _check(pins["target"] is None or observed == pins["target"], "target_changed")
+    return live._digest(["meetings.mkdir", live._digest(pins), observed])
+
+
+def _child(layout, *, id, review_digest):
+    result = live.decide(layout, "handoff", id=id, review_digest=review_digest)
+    _check(result.get("status") == "handed_off" and result.get("audited") is True,
+           "handoff_required")
+    pins = result["pins"]
+    _check(pins["id"] == id and live._digest(pins) == review_digest, "handoff_mismatch")
+    with _account(pins) as fd:
+        _check(_observe(fd) == pins["target"], "target_changed")
+        if pins["target"] is None:
+            # EEXIST (including a concurrent mkdir) is not a successful no-op.
+            os.mkdir(_TARGET, 0o700, dir_fd=fd)
+        return _proof(pins, _observe(fd))
+
+
+def _postcheck(pins, proof):
+    try:
+        with _account(pins) as fd:
+            _check(_proof(pins, _observe(fd)) == proof, "postcheck_failed")
+    except (OSError, Refusal, RuntimeError):
+        return "uncertain"
+    return "created" if pins["target"] is None else "unchanged"

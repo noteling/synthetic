@@ -58,6 +58,10 @@ def _target(root):
         s = (root / "Synthetics-meetings").lstat()
     except FileNotFoundError:
         return None
+    return _target_info(s)
+
+
+def _target_info(s):
     _check(stat.S_ISDIR(s.st_mode) and stat.S_IMODE(s.st_mode) == 0o700
            and s.st_uid == os.geteuid(), "unsafe_target")
     return [s.st_dev, s.st_ino, s.st_ctime_ns]
