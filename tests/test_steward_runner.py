@@ -37,6 +37,23 @@ class Runner(fixtures.LiveFixture):
         with self.claim() as spent:
             self.assertEqual(spent["error"], "spent")
 
+    def test_refusal_audit(self):
+        with patch.object(self.runner, "_verify", side_effect=OSError("sentinel")):
+            with self.claim() as result:
+                self.assertEqual(result, dict(error="unsafe_stage", audited=True))
+        with fixtures.closing(fixtures.sqlite3.connect(self.path)) as db:
+            self.assertEqual(db.execute("SELECT action, request, digest, reason FROM audit "
+                                        "ORDER BY rowid DESC LIMIT 1").fetchone(),
+                             ("preflight", self.q["id"], self.q["review_digest"], "unsafe_stage"))
+            self.assertEqual(list(db.execute("SELECT * FROM spends")), [])
+        self.act(None, "preflight", "unsafe_stage", reason="sentinel", **self.q)
+
+    def test_cleanup_on_verify_failure(self):
+        with patch.object(self.runner, "_verify", side_effect=ValueError("sentinel")):
+            with self.claim() as result:
+                self.assertEqual(result["error"], "unsafe_stage")
+        self.assertEqual(list(self.service.iterdir()), [])
+
     def test_stage_corruption(self):
         original = self.runner._verify
         for edit in ("bytes", "extra", "mode"):
