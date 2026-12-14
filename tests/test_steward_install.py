@@ -536,3 +536,81 @@ class Stage(Company):
             agent.path.write_bytes(raw)
             agent.remove(pins)
             agent.absent()
+
+    def automatic(self, limit=2):
+        from synthetics import steward_service
+        agent = self.agent()
+        load = agent.load
+        self.generations = []
+
+        def bootstrap(journal):
+            pins = journal.current["pins"]
+            self.pin = pins["config"]
+            load(journal)
+            installed = self.si.layout(self.root, pins, self.si.boot.installed(pins))
+            self.generations.append(installed)
+            if len(self.generations) <= limit:
+                self.assertEqual(steward_service.tick(installed)["status"], "canary")
+        agent.load = bootstrap
+        return agent
+
+    def cycle(self, agent):
+        return self.si.verify_cycle(agent, self.source, self.source["policy"].encode(),
+                                    self.payload, wait=0)
+
+    def test_cycle_then_uninstall(self):
+        agent = self.automatic()
+        pins, current = self.cycle(agent)
+        self.assertEqual(len(self.generations), 2)
+        self.assertEqual(self.calls.count("bootout"), 1)
+        self.assertNotEqual(self.generations[0].generation, current.generation)
+        state = self.si.live.status(current)
+        self.assertEqual((state["status"], state["canary"]), ("disabled", current.generation))
+        with self.si.lifecycle(self.root) as j:
+            self.assertEqual(j.current["phase"], "ready")
+        self.assertEqual(self.si.live.decide(current, "enable")["status"], "enabled")
+        self.assertEqual(self.si.uninstall(agent, pins)["status"], "retired")
+        agent.absent()
+        self.assertEqual(self.si.live.status(current)["status"], "stopped")
+        self.assertTrue((self.private / "steward-live").exists())
+
+    def test_second_missing_canary_is_not_ready(self):
+        agent = self.automatic(limit=1)
+        with self.assertRaises(ValueError):
+            self.cycle(agent)
+        with self.si.lifecycle(self.root) as j:
+            self.assertEqual(j.current["phase"], "loading")
+            pins = j.current["pins"]
+        new = self.generations[-1]
+        self.assertEqual(self.si.live.status(new)["status"], "disabled")
+        self.assertEqual(self.si.live.decide(new, "enable")["error"], "canary_required")
+        self.si.uninstall(agent, pins)
+        agent.absent()
+
+    def test_retire_waits_for_service_and_warns(self):
+        from contextlib import ExitStack
+        from synthetics import steward_runner
+        from unittest.mock import patch
+        agent = self.automatic()
+        pins, current = self.cycle(agent)
+        with ExitStack() as stack:
+            steward_runner._service(stack, self.root)
+            with self.assertRaises(ValueError):
+                self.si.uninstall(agent, pins, wait=0)
+            self.assertEqual(self.si.live.status(current)["status"], "stopped")
+            agent.verify(pins)
+        state = self.si.live.status(current)
+        with patch.object(self.si.live, "status", return_value=dict(state, in_flight=["unknown"])):
+            with self.assertRaises(ValueError):
+                self.si.uninstall(agent, pins, wait=0)
+            agent.verify(pins)
+        with patch.object(self.si.live, "status", return_value=dict(state, notices=[dict(delivery="pending")])):
+            self.assertIn("warning", self.si.uninstall(agent, pins))
+        agent.absent()
+
+    def test_foreign_job_before_publication(self):
+        agent = self.automatic()
+        self.loaded = "other"
+        with self.assertRaises(ValueError):
+            self.cycle(agent)
+        self.assertFalse((self.private / "lifecycle.lock").exists())
