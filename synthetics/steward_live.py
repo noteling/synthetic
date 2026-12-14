@@ -18,8 +18,11 @@ _SCHEMA = review._SCHEMA + (
     "CREATE TABLE control (generation TEXT PRIMARY KEY, state TEXT NOT NULL)",
     "CREATE TABLE queue (id TEXT PRIMARY KEY)",
     "CREATE TABLE spends (id TEXT PRIMARY KEY, status TEXT NOT NULL)",
+    "CREATE TABLE handoffs (id TEXT PRIMARY KEY)",
+    "CREATE TABLE receipts (id TEXT, recipient TEXT, sent INTEGER NOT NULL, PRIMARY KEY(id, recipient))",
 )
-_OWNER = {"install", "enable", "stop", "start"}
+_OUTCOMES = {"created", "unchanged", "failed", "uncertain"}
+_OWNER = {"install", "enable", "stop", "start", "handoff", "finish"}
 _SESSION = {"submit", "approve", "queue", "revoke"}
 
 
@@ -99,6 +102,57 @@ def _pins(root, policy, who, run, key, report):
                 target=_target(root), timeout_seconds=30)
 
 
+def _history(db):
+    """Cross-check even unrelated spends: losing an orphan must not clear a hold."""
+    states = {}
+    handed = set()
+    owed = set()
+    requests = {key: json.loads(raw) for key, raw in db.execute("SELECT id, pins FROM requests")}
+    events = db.execute("SELECT request, action, actor, run, digest FROM audit "
+                        "WHERE action IN ('start','handoff','finish') AND reason='ok' ORDER BY rowid")
+    spends = dict(db.execute("SELECT id, status FROM spends"))
+    for key, action, actor, run, digest in events:
+        _check(key in requests and actor == "owner" and run is None, "invalid_history")
+        pins = requests[key]
+        expected = _digest(pins)
+        if action == "start":
+            _check(key not in states, "invalid_history")
+            states[key] = "started"
+        else:
+            _check(states.get(key) == "started", "invalid_history")
+            if action == "handoff":
+                _check(key not in handed, "invalid_history")
+                handed.add(key)
+            else:
+                outcome = spends.get(key)
+                _check(outcome in _OUTCOMES, "invalid_history")
+                _check(key in handed or outcome in {"failed", "uncertain"}, "invalid_history")
+                expected = _digest([expected, outcome])
+                states[key] = outcome
+                owed.update((key, who) for who in (pins["submitter"], pins["manager"]))
+        _check(digest == expected, "invalid_history")
+    _check(states == spends and handed == {r[0] for r in db.execute("SELECT id FROM handoffs")}
+           and owed == set(db.execute("SELECT id, recipient FROM receipts")), "invalid_history")
+
+
+def _execution(db, key, pins, spend, action, args, audit):
+    _check(spend, "not_started")
+    _check(spend == ("started",), "spent")
+    handed = db.execute("SELECT 1 FROM handoffs WHERE id=?", (key,)).fetchone()
+    if action == "handoff":
+        _check(not handed, "already_handed_off")
+        db.execute("INSERT INTO handoffs VALUES (?)", (key,))
+        return dict(status="handed_off", pins=pins)
+    outcome = args["outcome"]
+    _check(outcome in _OUTCOMES, "invalid_outcome")
+    _check(handed or outcome in {"failed", "uncertain"}, "handoff_required")
+    db.execute("UPDATE spends SET status=? WHERE id=?", (outcome, key))
+    for recipient in sorted({pins["manager"], pins["submitter"]}):
+        db.execute("INSERT INTO receipts VALUES (?,?,0)", (key, recipient))
+    audit["digest"] = _digest([audit["digest"], outcome])
+    return dict(status=outcome)
+
+
 def _pending(db):
     return [r[0] for r in db.execute("SELECT id FROM spends WHERE status IN ('started','uncertain')")]
 
@@ -165,7 +219,9 @@ def _decide(db, layout, root, fresh, actor, action, args, audit):
 
     if not owner:
         _check(policy["homes"].get(who) == _identity(Path(actor["home"])), "home_changed")
-    if action not in {"show", "revoke"}:
+    if action in {"start", "handoff", "finish", "show"}:
+        _history(db)
+    if action not in {"show", "revoke", "finish", "handoff"}:
         _check(state == "enabled", "disabled")
     if action == "submit":
         _check(args.get("listed") is True, "contributors_not_attested")
@@ -188,6 +244,11 @@ def _decide(db, layout, root, fresh, actor, action, args, audit):
                   else "queued" if queued else "quorum" if len(votes) == 2 else "awaiting_reviews")
         return dict(status=status, pins=pins, review_digest=audit["digest"], reviewers=sorted(votes))
     _check(args["review_digest"] == audit["digest"], "review_digest_mismatch")
+    if action in {"handoff", "finish"}:
+        if action == "handoff" and spend == ("started",):
+            _current(layout, root, policy)
+            _check(_target(root) == pins["target"], "target_changed")
+        return _execution(db, key, pins, spend, action, args, audit)
     _check(not spend, "in_flight" if action == "revoke" and spend and spend[0] == "started" else "spent")
     _check(not revoked, "revoked")
     if action == "revoke":

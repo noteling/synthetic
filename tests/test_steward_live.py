@@ -221,3 +221,27 @@ class Live(Company):
         self.act(None, "finish", outcome="uncertain", **q)
         self.assertEqual(self.act(None, "stop")["in_flight"], [q["id"]])
         self.act(None, "handoff", "spent", **q)
+
+    def test_finish_and_receipts_commit_together_even_if_ack_lost(self):
+        self.enable()
+        q = self.queue()
+        self.act(None, "start", **q)
+        self.act(None, "handoff", **q)
+        self.now += dt.timedelta(seconds=2)
+        with patch.object(dry, "_commit", side_effect=OSError("sentinel")):
+            self.act(None, "finish", "ledger_or_input_unavailable", outcome="uncertain", **q)
+        self.assertEqual(self.act(None, "show", id=q["id"])["status"], "started")
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertFalse(list(db.execute("SELECT * FROM receipts")))
+
+        def lose(db):
+            db.commit()
+            raise OSError("sentinel")
+
+        with patch.object(dry, "_commit", side_effect=lose):
+            self.act(None, "finish", "ledger_or_input_unavailable", outcome="uncertain", **q)
+        self.assertEqual(self.act(None, "show", id=q["id"])["status"], "uncertain")
+        with closing(sqlite3.connect(self.path)) as db, db:
+            self.assertEqual(len(list(db.execute("SELECT * FROM receipts"))), 2)
+            db.execute("DELETE FROM receipts")
+        self.act(None, "show", "invalid_history", id=q["id"])
