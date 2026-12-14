@@ -56,7 +56,7 @@ def _listing(fd):
         os.close(directory)
 
 
-def _read(root, uid, artifact):
+def _read(root, uid, artifact, *, staged_fd=None):
     # Hold every descriptor until the final check so inodes can't be
     # recycled underneath the comparison. This is not an atomic snapshot.
     with ExitStack() as stack:
@@ -73,7 +73,7 @@ def _read(root, uid, artifact):
                 flags |= os.O_DIRECTORY
             else:
                 _require(stat.S_ISREG(before.st_mode) and before.st_nlink == 1)
-                _require(stat.S_IMODE(before.st_mode) == 0o600)
+                _require(stat.S_IMODE(before.st_mode) == (0o600 if staged_fd is None else 0o400))
                 _require(0 < before.st_size <= limit)
             fd = os.open(name, flags, dir_fd=parent)
             stack.callback(os.close, fd)
@@ -82,9 +82,15 @@ def _read(root, uid, artifact):
             chain.append((parent, name, fd, expected))
             return fd, before
 
-        folder, _ = acquire(None, root)
-        for child in (".synthetics-steward", "inbox", artifact):
-            folder, _ = acquire(folder, child)
+        if staged_fd is None:
+            folder, _ = acquire(None, root)
+            for child in (".synthetics-steward", "inbox", artifact):
+                folder, _ = acquire(folder, child)
+        else:
+            folder = staged_fd
+            initial = os.fstat(folder)
+            _require(initial.st_uid == uid and stat.S_ISDIR(initial.st_mode)
+                     and stat.S_IMODE(initial.st_mode) == 0o500)
         _listing(folder)
         files = {}
         for name, limit in _LIMITS.items():
@@ -96,6 +102,8 @@ def _read(root, uid, artifact):
         for parent, name, fd, expected in reversed(chain):
             _require(_metadata(os.fstat(fd)) == expected)
             _require(_metadata(os.stat(name, dir_fd=parent, follow_symlinks=False)) == expected)
+        if staged_fd is not None:
+            _require(_metadata(initial) == _metadata(os.fstat(folder)))
         return files
 
 
