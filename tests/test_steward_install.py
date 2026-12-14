@@ -142,3 +142,49 @@ def entry(mode, pins, data):
         self.archive.write_bytes(self.archive.read_bytes() + b"drift")
         self.archive.chmod(0o400)
         self.invoke("install")
+
+
+class Policy(unittest.TestCase):
+    def setUp(self):
+        from synthetics import steward_install as install
+        self.install = install
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name).resolve()
+        self.ids = ["employee-" + c * 32 for c in "abc"]
+        self.homes = {i: str(self.root / i) for i in self.ids}
+        for home in self.homes.values():
+            Path(home).mkdir()
+        self.pins = dict(runtime="d"*64, release="e"*64, executable="/python",
+                         archive=str(self.root / ".synthetics-steward/release.zip"))
+        self.config = dict(v=1, generation="f"*32, homes=self.homes, manager=self.ids[0],
+                           scope=self.ids[1:], **self.pins)
+
+    def load(self, **changes):
+        import hashlib
+        from synthetics.steward_review import _json
+        data = _json(dict(self.config, **changes)).encode("ascii")
+        pins = dict(self.pins, config=hashlib.sha256(data).hexdigest())
+        return self.install.layout(self.root, pins, data)
+
+    def test_strict(self):
+        a, b, c = self.ids
+        for change in (dict(v=True), dict(v=1.0), dict(extra=None), dict(manager="alias"),
+                       dict(scope=[a]), dict(scope=[b,b]), dict(scope=[a,"employee-"+"0"*32]),
+                       dict(scope={a:1,b:1}), dict(generation="g"*32), dict(runtime="0"*64),
+                       dict(release="0"*64), dict(archive="/other"), dict(executable="/other"),
+                       dict(homes={**self.homes, b:self.homes[c]}),
+                       dict(homes={**self.homes, b:self.homes[b]+"/."}),
+                       dict(homes={**self.homes, "alias":str(self.root)})):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.load(**change)
+
+    def test_reverify(self):
+        from unittest.mock import patch
+        layout = self.load()
+        self.assertEqual(layout.manager, Path(self.homes[self.ids[0]]))
+        self.assertEqual(layout.scope, self.ids[1:])
+        with patch.object(self.install.boot, "installed", return_value=b"changed") as check:
+            with self.assertRaises(ValueError):
+                layout.verify_release()
+            self.assertEqual(check.call_args.args[0]["config"], layout.config_digest)

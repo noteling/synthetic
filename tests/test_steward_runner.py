@@ -178,10 +178,14 @@ class Runner(fixtures.LiveFixture):
         with zipfile.ZipFile(path, "w") as z:
             z.writestr("synthetics/__init__.py", "")
             z.writestr("synthetics/steward_service.py",
-                       "import os, sys\ndef child_main(key, digest):\n" +
+                       "import os, sys\ndef child_main(key, digest, pins, data):\n" +
                        "".join("    "+line+"\n" for line in body.splitlines()))
         path.chmod(0o400)
         pins = self.act(None, "show", **self.q)["pins"]
+        config = self.private / "config.json"
+        config.write_bytes(b"policy")
+        config.chmod(0o600)
+        pins["policy"]["config"] = hashlib.sha256(config.read_bytes()).hexdigest()
         pins["policy"]["release"] = hashlib.sha256(path.read_bytes()).hexdigest()
         return pins
 
@@ -207,6 +211,12 @@ return digest
         self.assertEqual(spawn.call_args.args[0][1:5], ["-I", "-S", "-B", "-c"])
         pins["policy"]["release"] = "f"*64
         self.assertIsNone(launch(pins))
+
+    def test_child_requires_pinned_config(self):
+        pins = self.archive("assert data == b'policy'\nreturn digest")
+        self.assertEqual(self.launch(pins), self.live._digest(pins))
+        (self.private / "config.json").write_bytes(b"other")
+        self.assertIsNone(self.launch(pins))
 
     def test_bad_proof_and_timeout(self):
         for body in ("return 'f'*65", "raise RuntimeError('sentinel')",
