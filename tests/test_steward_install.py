@@ -262,3 +262,53 @@ class Commands(LiveFixture):
                 self.assertEqual(module.entry("command", pins, data), 0)
             self.assertEqual(json.loads(out.getvalue())["status"], "stopped")
             self.assertEqual(self.command(None, "status")["status"], "stopped")
+
+
+class Preparation(unittest.TestCase):
+    setUp = Policy.setUp
+
+    def prepare(self, **changes):
+        import hashlib
+        from synthetics.steward_review import _json
+        policy = {k: self.config[k] for k in ("v", "manager", "homes", "scope")}
+        policy.update(changes)
+        data = _json(policy).encode("ascii")
+        source = dict(self.pins, archive=str(self.root / "source.zip"),
+                      policy=data.decode(), config=hashlib.sha256(data).hexdigest())
+        return self.install.prepare(self.root, source, data)
+
+    def test_fresh_config(self):
+        pins, data, layout = self.prepare()
+        self.assertEqual(pins["archive"], self.pins["archive"])
+        self.assertEqual(set(pins), set(self.pins) | {"config"})
+        self.assertEqual(layout.generation, self.install.layout(self.root, pins, data).generation)
+        other, _, second = self.prepare()
+        self.assertNotEqual(layout.generation, second.generation)
+        self.assertNotEqual(pins["config"], other["config"])
+        for change in (dict(generation="a"*32), dict(archive="/tmp"), dict(manager="invalid"),
+                       dict(scope=[]), dict(executable="/python")):
+            with self.assertRaises(ValueError):
+                self.prepare(**change)
+        self.assertFalse(Path(pins["archive"]).parent.exists())
+
+    def test_publish_exclusive_or_pinned_rotation(self):
+        pins, data, _ = self.prepare()
+        path = Path(pins["archive"]).with_name("config.json")
+        path.parent.mkdir(mode=0o700)
+        publish = self.install.publish
+        publish(path, data, 0o600)
+        read = self.install.boot.read_pin
+        self.assertEqual(read(path, pins["config"], 65536, 0o600), data)
+        new, updated, _ = self.prepare()
+        with self.assertRaises(FileExistsError):
+            publish(path, updated, 0o600)
+        with self.assertRaises(ValueError):
+            publish(path, updated, 0o600, previous="0"*64)
+        publish(path, updated, 0o600, previous=pins["config"])
+        self.assertEqual(read(path, new["config"], 65536, 0o600), updated)
+        self.assertEqual(list(path.parent.iterdir()), [path])
+        alias = path.with_suffix(".alias")
+        alias.symlink_to(path)
+        with self.assertRaises(ValueError):
+            publish(alias, data, 0o600, previous=new["config"])
+        self.assertTrue(alias.is_symlink())
