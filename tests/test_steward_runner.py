@@ -200,7 +200,11 @@ print('sentinel')
 return digest
 """)
         launch = self.launch
-        self.assertEqual(launch(pins), self.live._digest(pins))
+        # Some Python builds disable bytecode even without -B. Check argv too.
+        proc = self.runner.subprocess
+        with patch.object(proc, "Popen", wraps=proc.Popen) as spawn:
+            self.assertEqual(launch(pins), self.live._digest(pins))
+        self.assertEqual(spawn.call_args.args[0][1:5], ["-I", "-S", "-B", "-c"])
         pins["policy"]["release"] = "f"*64
         self.assertIsNone(launch(pins))
 
