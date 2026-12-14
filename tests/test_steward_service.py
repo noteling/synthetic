@@ -95,5 +95,20 @@ class Tick(LiveFixture):
             self.act(None, "stop")
             return real(layout, **kw)
         with patch.object(steward_runner, "run", side_effect=stop):
-            self.assertEqual(self.tick()["effect"]["error"], "not_queued")
+            self.assertEqual(self.tick()["effect"]["error"], "disabled")
         self.assertEqual(self.act(None, "show", **q)["status"], "disabled")
+
+    def test_failed_notice_rotates(self):
+        from unittest.mock import patch
+        first, second = self.queue(), self.queue()
+        for q in (first, second):
+            self.act(None, "start", **q)
+            self.act(None, "finish", outcome="failed", **q)
+        self.act(None, "stop")
+        with patch.object(Store, "message_send", side_effect=OSError):
+            self.assertEqual(self.tick()["notice"]["error"], "outbox_unavailable")
+        self.assertEqual(self.tick()["notice"]["enqueued"], 2)
+        rows = self.live.status(self.install)["notices"]
+        self.assertEqual({r["id"] for r in rows if r["delivery"] == "pending"}, {second["id"]})
+        self.assertEqual(self.tick()["notice"]["enqueued"], 2)
+        self.assertIsNone(self.tick()["notice"])

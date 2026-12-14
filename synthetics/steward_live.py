@@ -24,7 +24,7 @@ _SCHEMA = review._SCHEMA + (
     "CREATE TABLE receipts (id TEXT, recipient TEXT, sent INTEGER NOT NULL, PRIMARY KEY(id, recipient))",
 )
 _OUTCOMES = {"created", "unchanged", "failed", "uncertain"}
-_OWNER = {"status", "notify", "rotate", "preflight", "install", "enable", "stop", "start", "handoff", "finish", "recover", "reconcile"}
+_OWNER = {"pick", "retry", "status", "notify", "rotate", "preflight", "install", "enable", "stop", "start", "handoff", "finish", "recover", "reconcile"}
 _SESSION = {"submit", "approve", "queue", "revoke"}
 
 
@@ -253,6 +253,31 @@ def _record(db, key, audit):
     return pins, revoked, {who: home for who, home, _ in votes}, queued, spend
 
 
+def _select(db, action, state, policy, audit):
+    """Rotate after each selection, not just successes. Never authorize here."""
+    idle = dict(status="idle")
+    if action == "pick" and (state != "enabled" or _pending(db)):
+        return idle
+    last = db.execute("SELECT q.rowid FROM audit a JOIN queue q ON a.request=q.id "
+                      "WHERE a.action=? AND a.reason='ok' ORDER BY a.rowid DESC LIMIT 1",
+                      (action,)).fetchone()
+    where = ("r.revoked=0 AND q.id NOT IN (SELECT id FROM spends)" if action == "pick"
+             else "q.id IN (SELECT id FROM receipts WHERE sent=0)")
+    rows = db.execute("SELECT q.id, r.pins FROM queue q JOIN requests r USING(id) "
+                      "WHERE " + where + " ORDER BY q.rowid <= ?, q.rowid",
+                      (last[0] if last else 0,))
+    now = review._now()
+    for key, raw in rows:
+        if action == "pick":
+            pins = json.loads(raw)
+            if (pins["policy"] != policy or
+                    now >= dt.datetime.fromisoformat(pins["report"]["expires"][:-1] + "+00:00")):
+                continue
+        _record(db, key, audit)
+        return dict(status="selected", request=dict(id=key, review_digest=audit["digest"]))
+    return idle
+
+
 def _decide(db, layout, root, fresh, actor, action, args, audit):
     who = actor["id"]
     owner = actor["owner"]
@@ -282,7 +307,7 @@ def _decide(db, layout, root, fresh, actor, action, args, audit):
            == expected, "invalid_policy")
     _check(generation == (args.get("previous") if action == "rotate" else layout.generation),
            "generation_changed")
-    if action in {"status", "notify", "rotate", "stop", "start", "handoff", "finish", "show", "recover", "reconcile"}:
+    if action in {"pick", "retry", "status", "notify", "rotate", "stop", "start", "handoff", "finish", "show", "recover", "reconcile"}:
         _history(db)
     if action == "stop":
         db.execute("UPDATE control SET state='stopped'")
@@ -291,6 +316,8 @@ def _decide(db, layout, root, fresh, actor, action, args, audit):
                       "AND reason='ok' ORDER BY rowid DESC LIMIT 1").fetchone()
     _check(state == {"install": "disabled", "rotate": "disabled", "enable": "enabled", "stop": "stopped"}[last[0]],
            "invalid_control")
+    if action in {"pick", "retry"}:
+        return _select(db, action, state, policy, audit)
     if action == "status":
         notices = []
         for key, who, sent, raw in db.execute(
@@ -434,6 +461,10 @@ def _transaction(db, layout, root, fresh, stable, action, args):
         result = {"error": str(exc)}
         end = review._now()
     _check(end >= start, "clock_rollback")
+    # No decision or mutation on an empty timer poll. Closing rolls back
+    # the read transaction; don't grow the ledger three rows every 30s.
+    if action in {"recover", "pick", "retry"} and result == {"status": "idle"}:
+        return dict(result, audited=False)
     db.execute("INSERT INTO audit VALUES (?,?,?,?,?,?,?)",
                (end.isoformat(), action, audit["actor"], audit["run"], audit["request"],
                 audit["digest"], result.get("error", "ok")))
