@@ -85,12 +85,16 @@ def publish(path, data, mode, *, previous=None):
     finally:
         if tmp is not None:
             os.unlink(tmp)
+    _sync_parent(path)
+    boot.read_pin(path, hashlib.sha256(data).hexdigest(), len(data), mode)
+
+
+def _sync_parent(path):
     directory = os.open(path.parent, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
     try:
         os.fsync(directory)
     finally:
         os.close(directory)
-    boot.read_pin(path, hashlib.sha256(data).hexdigest(), len(data), mode)
 
 
 _NEXT = {
@@ -280,3 +284,110 @@ def stage(journal, prepared, payload):
     require(outcome == dict(status="disabled", audited=True))
     journal.mark("disabled", pins)
     return new
+
+
+def launchctl(*args):
+    import subprocess
+    # Do not collect the GUI domain dump.
+    capture = args[0] == "print" and args[1].endswith("/" + Agent.label)
+    check = subprocess.run(["/bin/launchctl", *args], stdin=subprocess.DEVNULL,
+                           stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, timeout=5, cwd="/", env={})
+    return check.returncode, (check.stdout or b"").decode("utf-8")
+
+
+class Agent:
+    label = "com.synthetics.steward.v1"
+
+    def __init__(self, root, ctl):
+        self.root = root
+        self.ctl = ctl
+        self.domain = "gui/%d" % os.getuid()
+        self.target = self.domain + "/" + self.label
+        self.path = root / "Library" / "LaunchAgents" / (self.label + ".plist")
+
+    def _probe(self):
+        import stat
+        require(self.root == live._root())
+        for directory in (self.path.parent.parent, self.path.parent):
+            info = directory.lstat()
+            require(directory.resolve(strict=True) == directory and stat.S_ISDIR(info.st_mode)
+                    and info.st_uid == os.geteuid() and not info.st_mode & 0o022)
+        require(self.ctl("print", self.domain)[0] == 0)
+        rc, output = self.ctl("print", self.target)
+        if rc == 113:  # launchctl: service not found; never infer from generic failure
+            return None
+        require(rc == 0)
+        return output
+
+    def absent(self):
+        require(self._probe() is None and not os.path.lexists(self.path))
+
+    def _job(self, pins):
+        # One line per argument for exact comparison with launchctl print.
+        argv = boot.argv("service", pins)
+        argv[-1] = "exec(" + ascii(argv[-1]) + ")"
+        return dict(Label=self.label, ProgramArguments=argv, WorkingDirectory="/",
+                    RunAtLoad=True, StartInterval=30)
+
+    def _bytes(self, pins):
+        import plistlib
+        return plistlib.dumps(self._job(pins))
+
+    def _check(self, pins, output):
+        import stat
+        info = self.path.lstat()
+        data = self._bytes(pins)
+        require(stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid()
+                and stat.S_IMODE(info.st_mode) == 0o600 and info.st_nlink == 1
+                and info.st_size == len(data))
+        fd = os.open(self.path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as f:
+            require(os.fstat(fd) == info and f.read(len(data) + 1) == data)
+        if output is None:
+            return
+        lines = [s.strip() for s in output.splitlines()]
+        argv = self._job(pins)["ProgramArguments"]
+        require(lines and lines[0] == self.target + " = {")
+        for key, expected in (("path", str(self.path)), ("program", argv[0]), ("arguments", "{")):
+            prefix = key + " = "
+            require([s for s in lines if s.startswith(prefix)] == [prefix + expected])
+        start = lines.index("arguments = {") + 1
+        require(lines[start:start + len(argv) + 1] == argv + ["}"])
+
+    def verify(self, pins):
+        output = self._probe()
+        require(output is not None)
+        self._check(pins, output)
+
+    def load(self, journal):
+        pins = journal.current["pins"]
+        self.absent()
+        boot.installed(pins)
+        journal.mark("loading", pins)
+        # Build privately, then publish exclusively into a possibly 0755 directory.
+        with tempfile.TemporaryDirectory(dir=str(journal.path.parent)) as tmp:
+            source = Path(tmp) / self.path.name
+            publish(source, self._bytes(pins), 0o600)
+            os.link(source, self.path)
+        _sync_parent(self.path)
+        self._check(pins, None)
+        require(self.ctl("bootstrap", self.domain, str(self.path))[0] == 0)
+        self.verify(pins)
+
+    def remove(self, pins, wait=5):
+        import time
+        output = self._probe()
+        if output is None and not os.path.lexists(self.path):
+            return
+        self._check(pins, output)
+        if output is not None:
+            require(self.ctl("bootout", self.target)[0] == 0)
+            deadline = time.monotonic() + wait
+            while self._probe() is not None:
+                require(time.monotonic() < deadline)
+                time.sleep(0.2)
+        self._check(pins, None)
+        self.path.unlink()
+        _sync_parent(self.path)
+        self.absent()
