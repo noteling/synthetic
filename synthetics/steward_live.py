@@ -279,6 +279,16 @@ def _select(db, action, state, policy, audit):
     return idle
 
 
+def _canary(db, policy):
+    # The installer generates a fresh 128-bit nonce for every generation.
+    # Bind the service receipt to the entire verified policy, not just a path.
+    digest = _digest(["disabled-canary", policy])
+    seen = db.execute("SELECT 1 FROM audit WHERE action='recover' AND actor='owner' "
+                      "AND request IS NULL AND run IS NULL AND reason='ok' AND digest=?",
+                      (digest,)).fetchone()
+    return digest, policy["generation"] if seen else None
+
+
 def _decide(db, layout, root, fresh, actor, action, args, audit):
     who = actor["id"]
     owner = actor["owner"]
@@ -328,7 +338,8 @@ def _decide(db, layout, root, fresh, actor, action, args, audit):
             notices.append(dict(id=key, recipient=who, sender=sender,
                                 home_pin=pins["policy"]["homes"][sender],
                                 delivery="unknown" if sent else "not_enqueued"))
-        return dict(status=state, in_flight=_pending(db), notices=notices)
+        return dict(status=state, in_flight=_pending(db), notices=notices,
+                    canary=_canary(db, policy)[1])
     if action == "rotate":
         _check(state == "stopped", "stop_required")
         _check(not _pending(db), "reconciliation_required")
@@ -343,6 +354,8 @@ def _decide(db, layout, root, fresh, actor, action, args, audit):
     if action == "enable":
         _check(state == "disabled", "stopped" if state == "stopped" else "already_enabled")
         _current(layout, root, policy)
+        if policy["config"]:
+            _check(_canary(db, policy)[1] == generation, "canary_required")
         db.execute("UPDATE control SET state='enabled'")
         return dict(status="enabled")
 
@@ -350,6 +363,13 @@ def _decide(db, layout, root, fresh, actor, action, args, audit):
         _check(policy["homes"].get(who) == _identity(Path(actor["home"])), "home_changed")
     if action == "recover":
         starts = list(db.execute("SELECT id FROM spends WHERE status='started'"))
+        if state == "disabled" and policy["config"]:
+            _check(not _pending(db), "reconciliation_required")
+            _current(layout, root, policy)
+            digest, seen = _canary(db, policy)
+            if not seen:
+                audit["digest"] = digest
+            return dict(status="canary")
         if not starts:
             return dict(status="idle")
         _check(len(starts) == 1, "invalid_history")
@@ -464,6 +484,8 @@ def _transaction(db, layout, root, fresh, stable, action, args):
     _check(end >= start, "clock_rollback")
     # No decision or mutation on an empty timer poll. Closing rolls back
     # the read transaction; don't grow the ledger three rows every 30s.
+    if action == "recover" and result == {"status": "canary"} and not audit["digest"]:
+        return dict(result, audited=False)
     if action in {"recover", "pick", "retry"} and result == {"status": "idle"}:
         return dict(result, audited=False)
     db.execute("INSERT INTO audit VALUES (?,?,?,?,?,?,?)",

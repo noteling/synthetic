@@ -18,7 +18,7 @@ def tick(layout):
     refused or the owner stopped the service. Never rerun a spent request.
     """
     recovery = runner.recover(layout)
-    if "error" in recovery:
+    if "error" in recovery or recovery.get("status") == "canary":
         return recovery
     effect = _dispatch(layout, "pick", runner.run)
     notice = _dispatch(layout, "retry", lambda install, **q: live.decide(install, "notify", **q))

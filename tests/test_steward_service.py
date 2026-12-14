@@ -156,3 +156,21 @@ class Canary(LiveFixture):
         self.tick(self.install)
         self.act(None, "stop")
         self.act(None, "enable", "stopped")
+
+    def test_installed_service_entry(self):
+        from unittest.mock import patch
+        from synthetics import steward_install as module, steward_review
+        policy = steward_review._json(dict(v=1, manager=self.ids["other"], scope=self.scope,
+                                          homes={k: str(v) for k, v in self.install.homes.items()}))
+        import hashlib
+        source = dict(archive="/source", release=self.release, runtime="a"*64, executable="/python",
+                      policy=policy, config=hashlib.sha256(policy.encode()).hexdigest())
+        pins, data, new = module.prepare(self.root, source, policy.encode())
+        self.act(None, "stop")
+        previous = self.install.generation
+        self.install = new
+        with patch.object(module.boot, "installed", return_value=data):
+            self.act(None, "rotate", previous=previous)
+            self.assertEqual(module.entry("service", pins, data), 0)
+            self.assertEqual(self.act(None, "status")["canary"], new.generation)
+            self.assertEqual(self.act(None, "enable")["status"], "enabled")

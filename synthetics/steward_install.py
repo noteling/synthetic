@@ -135,8 +135,11 @@ def entry(mode, pins, data):
     import sys
 
     try:
-        require(mode == "command")
         installed = layout(live._root(), pins, data)
+        if mode == "service":
+            from . import steward_service
+            return int("error" in steward_service.tick(installed))
+        require(mode == "command")
         result = command(installed, sys.argv[1:])
     except Exception:
         result = dict(error="command_unconfirmed", recovery="Inspect installed status before retrying.")
