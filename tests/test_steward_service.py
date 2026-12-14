@@ -112,3 +112,47 @@ class Tick(LiveFixture):
         self.assertEqual({r["id"] for r in rows if r["delivery"] == "pending"}, {second["id"]})
         self.assertEqual(self.tick()["notice"]["enqueued"], 2)
         self.assertIsNone(self.tick()["notice"])
+
+
+class Canary(LiveFixture):
+    def setUp(self):
+        super().setUp()
+        from dataclasses import replace
+        from synthetics import steward_service
+        self.tick = steward_service.tick
+        (self.private / "service").mkdir(mode=0o700)
+        self.install = replace(self.install, config_digest="c"*64)
+        self.act(None, "install")
+
+    def test_disabled_receipt_and_rotation(self):
+        from dataclasses import replace
+        from unittest.mock import patch
+        self.act(None, "enable", "canary_required")
+        self.assertIsNone(self.act(None, "status")["canary"])
+        with patch("synthetics.steward_service._dispatch") as dispatch:
+            self.assertEqual(self.tick(self.install)["status"], "canary")
+            before = self.path.read_bytes()
+            self.assertEqual(self.tick(self.install)["status"], "canary")
+            self.assertEqual(self.path.read_bytes(), before)
+            dispatch.assert_not_called()
+        self.assertEqual(self.act(None, "status")["canary"], self.install.generation)
+        self.act(None, "stop")
+        previous = self.install
+        self.install = replace(previous, generation="d"*32, config_digest="e"*64)
+        self.act(None, "rotate", previous=previous.generation)
+        self.assertEqual(self.tick(previous)["error"], "generation_changed")
+        self.act(None, "enable", "canary_required")
+        self.assertIsNone(self.act(None, "status")["canary"])
+        self.tick(self.install)
+        self.assertEqual(self.act(None, "status")["canary"], self.install.generation)
+        self.act(None, "enable")
+        self.assertFalse(self.target.exists())
+
+    def test_verify_first_and_stop_wins(self):
+        from dataclasses import replace
+        bad = replace(self.install, verify_release=lambda: "f"*64)
+        self.assertEqual(self.tick(bad)["error"], "release_changed")
+        self.act(None, "enable", "canary_required")
+        self.tick(self.install)
+        self.act(None, "stop")
+        self.act(None, "enable", "stopped")
