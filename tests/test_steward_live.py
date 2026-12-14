@@ -247,3 +247,57 @@ class Live(LiveFixture):
             self.assertEqual(len(list(db.execute("SELECT * FROM receipts"))), 2)
             db.execute("DELETE FROM receipts")
         self.act(None, "show", "invalid_history", id=q["id"])
+
+
+class Rotation(LiveFixture):
+    def rotate(self, generation, expected=None, name=None):
+        from dataclasses import replace
+        old = self.install
+        self.install = replace(old, generation=generation)
+        result = self.act(name, "rotate", expected, previous=old.generation)
+        if expected:
+            self.install = old
+        else:
+            self.assertEqual(result["status"], "disabled")
+
+    def test_rotate_stopped_drained_only(self):
+        self.enable()
+        new = "c"*32
+        self.rotate(new, "owner_required", "one")
+        self.rotate(new, "stop_required")
+        q = self.queue()
+        self.act(None, "start", **q)
+        self.act(None, "stop")
+        self.rotate(new, "reconciliation_required")
+        self.act(None, "recover")
+        self.rotate(new, "reconciliation_required")
+        self.act(None, "reconcile", checked=True, **q)
+        self.rotate(new)
+        self.act(None, "enable")
+        self.assertEqual(self.act(None, "show", **q)["status"], "uncertain")
+        self.act(None, "start", "spent", **q)
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM receipts").fetchone(), (2,))
+
+    def test_no_old_queue_or_generation_reuse(self):
+        self.enable()
+        old = self.install
+        q = self.queue()
+        self.act(None, "stop")
+        self.rotate("c"*32)
+        self.act("author", "submit", "disabled", **self.data)
+        self.act(None, "enable")
+        self.assertEqual(self.act(None, "show", **q)["status"], "superseded")
+        self.act(None, "start", "policy_changed", **q)
+        current = self.install
+        self.install = old
+        self.act(None, "stop", "generation_changed")
+        self.install = current
+        self.queue()
+        self.act(None, "stop")
+        self.rotate(old.generation, "generation_reused")
+        self.rotate("d"*32)
+        with closing(sqlite3.connect(self.path)) as db:
+            db.execute("DELETE FROM policy WHERE generation=?", (old.generation,))
+            db.commit()
+        self.act(None, "enable", "invalid_policy")
