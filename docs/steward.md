@@ -110,3 +110,8 @@ dry-show and the ledger before retrying. Check clock, locks, ownership,
 schema and unexpected sidecars; preserve suspect files for inspection,
 don't delete a journal to force progress. Same-account processes can
 alter files or strip session variables. This is an audit aid, not isolation.
+
+If the very first dry-init failed and a retry reports wrong_schema, stop
+all dry clients. Only if the owner confirms dry.sqlite3 is a newly created,
+empty regular file with no sidecars and no prior history, move it aside
+for inspection and repeat dry-init. Never apply this to a live ledger.

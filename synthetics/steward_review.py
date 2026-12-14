@@ -313,6 +313,8 @@ def rehearse(args):
         return dict(flags, **result)
     except Refusal as exc:
         reason = str(exc)
+        if reason == "wrong_schema" and args.steward_command == "dry-init":
+            flags["recovery"] = "Stop dry clients and preserve the ledger. See docs/steward.md before retrying."
     except Exception:
         # Never echo untrusted paths, evidence or exception text.
         reason = "ledger_or_input_unavailable"
