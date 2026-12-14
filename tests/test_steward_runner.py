@@ -157,11 +157,13 @@ class Runner(fixtures.LiveFixture):
         import hashlib
         import zipfile
         path = self.private / "release.zip"
+        path.unlink(missing_ok=True)
         with zipfile.ZipFile(path, "w") as z:
             z.writestr("synthetics/__init__.py", "")
             z.writestr("synthetics/steward_service.py",
                        "import os, sys\ndef child_main(key, digest):\n" +
                        "".join("    "+line+"\n" for line in body.splitlines()))
+        path.chmod(0o400)
         pins = self.act(None, "show", **self.q)["pins"]
         pins["policy"]["release"] = hashlib.sha256(path.read_bytes()).hexdigest()
         return pins
@@ -209,3 +211,16 @@ return digest
             self.assertEqual(self.runner.run(self.install, **self.q)["error"], "lost")
             launch.assert_not_called()
         self.assertEqual(self.act(None, "show", **self.q)["status"], "started")
+
+    def test_inherited_writer_deadline(self):
+        import signal
+        pins = self.archive("""
+import subprocess
+subprocess.Popen([sys.executable, '-I', '-S', '-c', 'import time; time.sleep(5)'],
+                 pass_fds=(int(sys.argv[-1]),))
+return digest
+""")
+        with patch.object(self.runner, "_LIMIT", 1), patch("os.killpg", wraps=os.killpg) as kill:
+            self.assertIsNone(self.runner._launch(pins))
+            kill.assert_called_once()
+            self.assertEqual(kill.call_args.args[1], signal.SIGKILL)

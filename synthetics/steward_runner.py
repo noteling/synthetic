@@ -4,6 +4,11 @@ import fcntl
 import os
 import re
 import secrets
+import selectors
+import signal
+import subprocess
+import sys
+import time
 
 from . import steward, steward_live as live, steward_review as review
 from .steward_review import Refusal, _check
@@ -151,3 +156,88 @@ def _postcheck(pins, proof):
     except (OSError, Refusal, RuntimeError):
         return "uncertain"
     return "created" if pins["target"] is None else "unchanged"
+
+
+_LIMIT = 30
+# Installed zip only. No script, interpreter, path or options from the bundle.
+_BOOT = """
+import hashlib, os, stat, sys
+archive, release, runtime, key, digest, channel = sys.argv[1:]
+os.environ.clear()
+os.umask(0o077)
+if hashlib.sha256(open(sys.executable, 'rb').read()).hexdigest() != runtime:
+    sys.exit(1)
+s = os.lstat(archive)
+if not stat.S_ISREG(s.st_mode) or s.st_uid != os.geteuid() or stat.S_IMODE(s.st_mode) != 0o400:
+    sys.exit(1)
+with open(archive, 'rb') as f:
+    if hashlib.sha256(f.read()).hexdigest() != release:
+        sys.exit(1)
+sys.path.insert(0, archive)
+from synthetics.steward_service import child_main
+os.write(int(channel), child_main(key, digest).encode('ascii'))
+"""
+
+
+def _receive(child, fd, deadline):
+    # Keep the leader unreaped until EOF: inherited writers cannot keep the
+    # pipe open past the deadline and the process group ID cannot be recycled.
+    data = bytearray()
+    try:
+        with selectors.DefaultSelector() as selector:
+            selector.register(fd, selectors.EVENT_READ)
+            while selector.select(max(0, deadline - time.monotonic())):
+                block = os.read(fd, 65 - len(data))
+                if not block:
+                    if child.wait(timeout=max(0, deadline - time.monotonic())) == 0:
+                        if re.fullmatch(b"[0-9a-f]{64}", data):
+                            return data.decode("ascii")
+                    break
+                data.extend(block)
+                if len(data) > 64:
+                    break
+    except subprocess.TimeoutExpired:
+        pass
+    finally:
+        if child.returncode is None:
+            try:
+                os.killpg(child.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            child.wait(timeout=2)
+
+
+def _launch(pins):
+    policy = pins["policy"]
+    archive = live._root() / ".synthetics-steward" / "release.zip"
+    deadline = time.monotonic() + min(_LIMIT, pins["timeout_seconds"])
+    reader, writer = os.pipe()
+    with os.fdopen(reader, "rb") as source:
+        try:
+            child = subprocess.Popen(
+                [sys.executable, "-I", "-S", "-B", "-c", _BOOT, str(archive),
+                 policy["release"], policy["python"], pins["id"], live._digest(pins), str(writer)],
+                cwd="/", env={}, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, pass_fds=(writer,), start_new_session=True)
+        finally:
+            os.close(writer)
+        return _receive(child, source.fileno(), deadline)
+
+
+def run(layout, *, id, review_digest):
+    request = dict(id=id, review_digest=review_digest)
+    with claim(layout, **request) as result:
+        if result.get("status") != "started" or result.get("audited") is not True:
+            return result
+        pins = result["pins"]
+        outcome = "uncertain"
+        try:
+            if pins["id"] == id and live._digest(pins) == review_digest:
+                proof = _launch(pins)
+                if proof is not None:
+                    outcome = _postcheck(pins, proof)
+        except Exception:
+            # Do not persist exception strings, paths or output. A failed
+            # finish leaves START unresolved, also blocking the next claim.
+            pass
+        return live.decide(layout, "finish", outcome=outcome, **request)
