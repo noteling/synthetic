@@ -50,7 +50,15 @@ def _stage(service, root, report):
     name = secrets.token_hex(16)
     os.mkdir(name, 0o700, dir_fd=service)
     fd = os.open(name, _DIR, dir_fd=service)
-    try:
+    def remove_empty():
+        # Never recurse into an unexpected entry. Leave it for owner inspection.
+        _check(os.path.samestat(os.fstat(fd), os.stat(name, dir_fd=service, follow_symlinks=False)),
+               "unsafe_stage")
+        os.rmdir(name, dir_fd=service)
+
+    with ExitStack() as stage:
+        stage.callback(os.close, fd)
+        stage.callback(remove_empty)
         with ExitStack() as cleanup:
             for leaf, (_, data) in files.items():
                 out = os.open(leaf, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW,
@@ -61,12 +69,6 @@ def _stage(service, root, report):
             os.fchmod(fd, 0o500)
             cleanup.callback(os.fchmod, fd, 0o700)
             _verify(fd, report)
-        # Never recurse into an unexpected entry. Leave it for owner inspection.
-        _check(os.path.samestat(os.fstat(fd), os.stat(name, dir_fd=service, follow_symlinks=False)),
-               "unsafe_stage")
-        os.rmdir(name, dir_fd=service)
-    finally:
-        os.close(fd)
 
 
 def _claim(stack, layout, key, digest, locks):
@@ -95,9 +97,9 @@ def claim(layout, *, id, review_digest, _locks=None):
         try:
             result = _claim(stack, layout, id, review_digest, [] if _locks is None else _locks)
         except Refusal as exc:
-            result = dict(error=str(exc), audited=False)
+            result = live.decide(layout, "preflight", id=id, reason=str(exc))
         except (ValueError, OSError, KeyError, TypeError):
-            result = dict(error="unsafe_stage", audited=False)
+            result = live.decide(layout, "preflight", id=id, reason="unsafe_stage")
         yield result
 
 

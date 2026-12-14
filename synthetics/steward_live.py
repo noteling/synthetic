@@ -23,7 +23,7 @@ _SCHEMA = review._SCHEMA + (
     "CREATE TABLE receipts (id TEXT, recipient TEXT, sent INTEGER NOT NULL, PRIMARY KEY(id, recipient))",
 )
 _OUTCOMES = {"created", "unchanged", "failed", "uncertain"}
-_OWNER = {"install", "enable", "stop", "start", "handoff", "finish", "recover", "reconcile"}
+_OWNER = {"preflight", "install", "enable", "stop", "start", "handoff", "finish", "recover", "reconcile"}
 _SESSION = {"submit", "approve", "queue", "revoke"}
 
 
@@ -258,6 +258,12 @@ def _decide(db, layout, root, fresh, actor, action, args, audit):
 
     key = args["id"]
     pins, revoked, votes, queued, spend = _record(db, key, audit)
+    if action == "preflight":
+        # This audit-only action cannot advance a request or store free text.
+        reason = args.get("reason")
+        allowed = ("service_busy", "unsafe_bundle", "directory_changed",
+                   "review_digest_mismatch", "spent", "not_queued", "invalid_id")
+        raise Refusal(reason if reason in allowed else "unsafe_stage")
     if action == "show":
         status = (spend[0] if spend else "revoked" if revoked else "disabled" if state != "enabled"
                   else "queued" if queued else "quorum" if len(votes) == 2 else "awaiting_reviews")
