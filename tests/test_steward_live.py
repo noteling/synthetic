@@ -183,3 +183,41 @@ class Live(Company):
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("UPDATE control SET state='enabled'")
         self.act(None, "start", "invalid_control", **q)
+
+    def test_unrelated_missing_or_forged_spend_blocks_claim(self):
+        self.enable()
+        q, other = self.queue(), self.queue()
+        self.act(None, "start", **q)
+        with closing(sqlite3.connect(self.path)) as db:
+            for change in ("UPDATE spends SET status='created'", "DELETE FROM spends"):
+                with db:
+                    db.execute(change)
+                self.act(None, "start", "invalid_history", **other)
+
+    def test_one_use_and_receipt_obligations(self):
+        self.enable()
+        q, other = self.queue(), self.queue()
+        self.act(None, "handoff", "not_started", **q)
+        self.act(None, "start", **q)
+        self.act("one", "handoff", "owner_required", **q)
+        self.act(None, "finish", "handoff_required", outcome="created", **q)
+        self.act(None, "handoff", **q)
+        self.act(None, "handoff", "already_handed_off", **q)
+        self.act(None, "finish", "invalid_outcome", outcome="sentinel", **q)
+        self.act(None, "finish", outcome="created", **q)
+        self.act(None, "finish", "spent", outcome="created", **q)
+        self.assertEqual(self.act(None, "show", id=q["id"])["status"], "created")
+        with closing(sqlite3.connect(self.path)) as db, db:
+            self.assertCountEqual(list(db.execute("SELECT * FROM receipts")),
+                                  [(q["id"], self.ids[n], 0) for n in ("author", "other")])
+            db.execute("UPDATE spends SET status='unchanged'")
+        self.act(None, "start", "invalid_history", **other)
+
+    def test_uncertain_after_stop(self):
+        self.enable()
+        q = self.queue()
+        self.act(None, "start", **q)
+        self.act(None, "stop")
+        self.act(None, "finish", outcome="uncertain", **q)
+        self.assertEqual(self.act(None, "stop")["in_flight"], [q["id"]])
+        self.act(None, "handoff", "spent", **q)
