@@ -476,7 +476,7 @@ class Stage(Company):
                 self.assertIn(self.pin, argv[-1])
                 self.assertNotIn("\n", argv[-1])
                 self.loaded = (agent.target + " = {\n\tpath = " + str(agent.path)
-                               + "\n\tprogram = /python\n\targuments = {\n\t\t"
+                               + "\n\tprogram = " + argv[0] + "\n\targuments = {\n\t\t"
                                + "\n\t\t".join(argv) + "\n\t}\n}\n")
             else:
                 self.assertEqual((verb, target), ("bootout", agent.target))
@@ -683,3 +683,59 @@ class Stage(Company):
         self.assertEqual((rc, count), (1, 2))
         self.assertIn("status", output)
         self.assertEqual(self.si.live.status(self.generations[-1])["status"], "enabled")
+
+    @unittest.skipUnless((ROOT / "scripts").is_dir(), "needs release builder")
+    def test_packaged_roundtrip(self):
+        import hashlib
+        import json
+        import sqlite3
+        from contextlib import closing
+        from scripts import steward_release as release
+        from synthetics import authority
+        from tests.test_steward import ID
+
+        # Test-only account and clock inside the isolated processes, including
+        # the real child. No production override, host launchctl or real home.
+        sources = {n: (ROOT / n).read_bytes() for n in release.INVENTORY}
+        sources["synthetics/__init__.py"] += f"""
+import pwd, types, datetime
+pwd.getpwuid = lambda uid: types.SimpleNamespace(pw_dir={str(self.root)!r})
+from . import steward_review
+steward_review._now = lambda: datetime.datetime(2030,1,1,tzinfo=datetime.timezone.utc)
+""".encode()
+        self.payload = release.pack(sources)
+        exe = Path(sys.executable).resolve()
+        self.source.update(executable=str(exe), runtime=hashlib.sha256(exe.read_bytes()).hexdigest(),
+                           release=hashlib.sha256(self.payload).hexdigest())
+        pins, current = self.cycle(self.automatic())
+        self.assertEqual(self.si.live.decide(current, "enable")["status"], "enabled")
+
+        def invoke(actor, *args):
+            env = {}
+            argv = [str(self.private / "steward-live"), *args]
+            if actor:
+                env = {authority.SESSION_ENV: self.runs[actor],
+                       authority.HOME_ENV: str(self.homes[actor])}
+            if not args:
+                argv = self.si.boot.argv("service", pins)
+            p = subprocess.run(argv, cwd="/", env=env, capture_output=True, timeout=45, text=True)
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+            if args:
+                return json.loads(p.stdout)
+
+        r = invoke("author", "submit", ID, self.digest, LISTED, Commands.consent)
+        q = [r["pins"]["id"], r["review_digest"]]
+        for reviewer in ("one", "two"):
+            invoke(reviewer, "approve", *q, CHECKED)
+        invoke("author", "queue", *q)
+        target = self.root / "Synthetics-meetings"
+        self.assertFalse(target.exists())
+        invoke(None)
+        self.assertEqual(invoke(None, "show", q[0])["status"], "created")
+        before = target.stat()
+        self.assertEqual(before.st_mode & 0o7777, 0o700)
+        invoke(None)
+        self.assertEqual(before, target.stat())
+        with closing(sqlite3.connect(self.private / "live.sqlite3")) as db:
+            self.assertCountEqual(list(db.execute("SELECT * FROM receipts")),
+                                  [(q[0], self.ids[k], 1) for k in ("author", "other")])
