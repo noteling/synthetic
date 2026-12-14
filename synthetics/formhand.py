@@ -118,6 +118,16 @@ def check(store, browser, fields, why, submit=None, out=None):
     return plan
 
 
+def _has_label(labels, key):
+    # Deskhand labelSources maps AX source names to text. Count each element once,
+    # even when several sources agree. Also accept the original flat list shape.
+    if isinstance(labels, dict):
+        labels = labels.values()
+    elif not isinstance(labels, list):
+        return False
+    return any(isinstance(text, str) and _norm_label(text) == key for text in labels)
+
+
 def match(report, plan):
     """(None, matched) with each field's role, or (refusal dict, None). Read-only: report is ``--fields``."""
     if not isinstance(report.get("fields"), list) or not isinstance(report.get("host"), str):
@@ -128,8 +138,7 @@ def match(report, plan):
     for n, field in enumerate(plan, 1):
         key = _norm_label(field["label"])
         hits = [e for e in report["fields"] if isinstance(e, dict) and e.get("visible") is True
-                and e.get("enabled") is True and isinstance(e.get("labels"), list)
-                and any(isinstance(lb, str) and _norm_label(lb) == key for lb in e["labels"])]
+                and e.get("enabled") is True and _has_label(e.get("labels"), key)]
         if not hits:
             return {"reason": "no_such_field", "field": n, "label": field["label"]}, None
         if len(hits) > 1:
