@@ -240,3 +240,43 @@ def entry(mode, pins, data):
     else:
         print(review._json(result))
     return 1 if "error" in result else 0
+
+
+def _wrapper(pins):
+    import shlex
+    return ('#!/bin/sh\nexec ' + shlex.join(boot.argv("command", pins)) + ' "$@"\n').encode()
+
+
+def stage(journal, prepared, payload):
+    """Under lifecycle lock after confirming job and plist absent. Never enable."""
+    pins, data, _ = prepared
+    folder = journal.path.parent
+    root = folder.parent
+    require(root == live._root())
+    new = layout(root, pins, data)
+    require(0 < len(payload) <= 16 << 20 and hashlib.sha256(payload).hexdigest() == pins["release"])
+    previous = {}
+    wrapper_digest = None
+    kwargs = {}
+    archive, config, wrapper = (folder / n for n in ("release.zip", "config.json", "steward-live"))
+    if journal.current:
+        require(journal.current["phase"] == "retired")
+        previous = journal.current["pins"].copy()
+        old = layout(root, previous, boot.installed(previous))
+        wrapper_digest = hashlib.sha256(_wrapper(previous)).hexdigest()
+        boot.read_pin(wrapper, wrapper_digest, 1 << 20, 0o500)
+        state = live.decide(old, "status")
+        require(state.get("status") == "stopped" and not state["in_flight"])
+        kwargs["previous"] = old.generation
+    else:
+        require(not any(os.path.lexists(p) for p in (archive, config, wrapper, folder / "live.sqlite3")))
+
+    journal.mark("publishing", pins)
+    publish(archive, payload, 0o400, previous=previous.get("release"))
+    publish(config, data, 0o600, previous=previous.get("config"))
+    publish(wrapper, _wrapper(pins), 0o500, previous=wrapper_digest)
+    new.verify_release()
+    outcome = live.decide(new, "rotate" if previous else "install", **kwargs)
+    require(outcome == dict(status="disabled", audited=True))
+    journal.mark("disabled", pins)
+    return new
