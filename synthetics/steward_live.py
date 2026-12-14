@@ -24,7 +24,7 @@ _SCHEMA = review._SCHEMA + (
     "CREATE TABLE receipts (id TEXT, recipient TEXT, sent INTEGER NOT NULL, PRIMARY KEY(id, recipient))",
 )
 _OUTCOMES = {"created", "unchanged", "failed", "uncertain"}
-_OWNER = {"notify", "rotate", "preflight", "install", "enable", "stop", "start", "handoff", "finish", "recover", "reconcile"}
+_OWNER = {"status", "notify", "rotate", "preflight", "install", "enable", "stop", "start", "handoff", "finish", "recover", "reconcile"}
 _SESSION = {"submit", "approve", "queue", "revoke"}
 
 
@@ -282,7 +282,7 @@ def _decide(db, layout, root, fresh, actor, action, args, audit):
            == expected, "invalid_policy")
     _check(generation == (args.get("previous") if action == "rotate" else layout.generation),
            "generation_changed")
-    if action in {"notify", "rotate", "stop", "start", "handoff", "finish", "show", "recover", "reconcile"}:
+    if action in {"status", "notify", "rotate", "stop", "start", "handoff", "finish", "show", "recover", "reconcile"}:
         _history(db)
     if action == "stop":
         db.execute("UPDATE control SET state='stopped'")
@@ -291,6 +291,16 @@ def _decide(db, layout, root, fresh, actor, action, args, audit):
                       "AND reason='ok' ORDER BY rowid DESC LIMIT 1").fetchone()
     _check(state == {"install": "disabled", "rotate": "disabled", "enable": "enabled", "stop": "stopped"}[last[0]],
            "invalid_control")
+    if action == "status":
+        notices = []
+        for key, who, sent, raw in db.execute(
+                "SELECT r.id, recipient, sent, pins FROM receipts r JOIN requests USING(id) ORDER BY r.rowid"):
+            pins = json.loads(raw)
+            sender = pins["submitter"]
+            notices.append(dict(id=key, recipient=who, sender=sender,
+                                home_pin=pins["policy"]["homes"][sender],
+                                delivery="unknown" if sent else "not_enqueued"))
+        return dict(status=state, in_flight=_pending(db), notices=notices)
     if action == "rotate":
         _check(state == "stopped", "stop_required")
         _check(not _pending(db), "reconciliation_required")
@@ -446,3 +456,43 @@ def decide(layout, action, **args):
         return dict(error=str(exc), audited=False)
     except Exception:
         return dict(error="ledger_or_input_unavailable", audited=False)
+
+
+def status(layout):
+    """Snapshot obligations under the ledger lock, then observe adapter receipts.
+
+    Never resend or create a missing store. An unavailable sender cannot
+    obscure an unresolved effect or turn a warning into a drain blocker.
+    """
+    from contextlib import closing
+    from .sqlro import connect_ro
+    from .store import Store
+
+    result = decide(layout, "status")
+    groups = {}
+    for notice in result.get("notices", []):
+        pin = notice.pop("home_pin")
+        if notice["delivery"] == "unknown":
+            groups.setdefault((notice["sender"], pin), []).append(notice)
+    for (sender, pin), notices in groups.items():
+        try:
+            home = layout.homes[sender]
+            if home != home.resolve(strict=True) or _identity(home) != pin:
+                continue
+            path = home / "state.sqlite3"
+            if not stat.S_ISREG(path.lstat().st_mode):
+                continue
+            with closing(connect_ro(path, timeout=0.2)) as db:
+                if json.loads(db.execute("SELECT data FROM identity LIMIT 1").fetchone()[0])["id"] != sender:
+                    continue
+                for item in notices:
+                    key = "steward-live-v1:{id}:{recipient}".format(**item)
+                    row = db.execute("SELECT m.data FROM idempotency i JOIN messages m ON i.record_id=m.id "
+                                     "WHERE i.namespace='message' AND i.key=?", (key,)).fetchone()
+                    if row:
+                        msg = json.loads(row[0])
+                        if msg["to"] == item["recipient"] and item["id"] in msg["body"]:
+                            item["delivery"] = Store.delivery_summary(msg)
+        except Exception:
+            continue  # Missing, locked or malformed: leave unverified rows unknown.
+    return result
