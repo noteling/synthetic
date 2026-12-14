@@ -287,3 +287,70 @@ return digest
         with ExitStack() as stack:
             fd = self.runner._service(stack, self.root)
             self.assertEqual(self.runner._launch(pins, fd), self.live._digest(pins))
+
+    def test_handoff_target_read_failure(self):
+        with self.claim(), patch.object(self.live, "_target", side_effect=OSError("sentinel")):
+            r = self.live.decide(self.install, "handoff", **self.q)
+            self.assertEqual(r, dict(error="target_unavailable", audited=True))
+        with fixtures.closing(fixtures.sqlite3.connect(self.path)) as db:
+            self.assertEqual(list(db.execute("SELECT * FROM handoffs")), [])
+
+    def _interrupt(self, after_start, action):
+        import threading
+        paused, resume = threading.Event(), threading.Event()
+        results = []
+        original = self.runner._verify
+
+        def pause():
+            paused.set()
+            if not resume.wait(5):
+                raise TimeoutError
+
+        def verify(fd, report):
+            original(fd, report)
+            if not after_start:
+                pause()
+
+        def launch(*args):
+            if after_start:
+                pause()
+            return self.child()
+
+        def run():
+            results.append(self.runner.run(self.install, **self.q))
+
+        with patch.object(self.runner, "_verify", side_effect=verify), patch.object(
+                self.runner, "_launch", side_effect=launch) as spawn:
+            worker = threading.Thread(target=run, daemon=True)
+            worker.start()
+            try:
+                self.assertTrue(paused.wait(5))
+                with self.claim() as other:
+                    self.assertEqual(other["error"], "service_busy")
+                if action == "stop":
+                    stopped = self.act(None, "stop")
+                    self.assertEqual(stopped["in_flight"], [self.q["id"]] if after_start else [])
+                else:
+                    self.act("one", "revoke", "in_flight" if after_start else None, **self.q)
+            finally:
+                resume.set()
+                worker.join(5)
+            self.assertFalse(worker.is_alive())
+            self.assertEqual(spawn.call_count, int(after_start))
+            self.assertEqual(self.target.exists(), after_start)
+            if after_start:
+                self.assertEqual(results[0]["status"], "created")
+            else:
+                self.assertEqual(results[0]["error"], "disabled" if action == "stop" else "revoked")
+
+    def test_stop_during_stage(self):
+        self._interrupt(False, "stop")
+
+    def test_revoke_during_stage(self):
+        self._interrupt(False, "revoke")
+
+    def test_stop_during_launch(self):
+        self._interrupt(True, "stop")
+
+    def test_revoke_during_launch(self):
+        self._interrupt(True, "revoke")
