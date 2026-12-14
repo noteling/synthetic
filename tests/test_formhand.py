@@ -5,6 +5,7 @@ helper is a fake launcher (no AX, no TCC, nothing on screen)."""
 import hashlib
 import json
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from synthetics import countersign, deskhand
@@ -15,7 +16,7 @@ SAFARI = "com.apple.Safari"
 
 
 def element(label, role="AXTextField", subrole=None, visible=True, enabled=True, value_len=0):
-    return {"role": role, "subrole": subrole, "labels": [label], "visible": visible, "enabled": enabled,
+    return {"role": role, "subrole": subrole, "labels": {"title": label}, "visible": visible, "enabled": enabled,
             "value_len": value_len}
 
 
@@ -88,6 +89,37 @@ class OfferTests(FormBase):
         self.assertFalse({"form_fill_request", "form_fill"} & names)
         with self.assertRaisesRegex(ValueError, "Unknown tool"):
             self.request()
+
+
+class DeskhandContractTests(FormBase):
+    def setUp(self):
+        super().setUp()
+        # Unedited Deskhand v2 --fields on Safari, helpers/deskhand/fixture/form.html (localhost).
+        self.fake.page = json.loads(Path(__file__).with_name("deskhand-fields.json").read_bytes())
+
+    def test_six_field_request_counts_elements_not_sources(self):
+        labels = ["Caller", "Short description", "Category", "Location", "Details", "Assignment group"]
+        out = self.request([{"label": name, "value": "a\nb" if name == "Details" else "x"} for name in labels])
+        self.assertEqual(out["reason"], "policy_auto")
+        self.assertEqual(out["host"], "127.0.0.1")
+        self.assertEqual([f["role"] for f in out["fields"]], ["AXTextField"] * 4 + ["AXTextArea", "AXComboBox"])
+        self.assertEqual(self.fake.calls, [["--fields", SAFARI]])
+
+    def test_ambiguous_disabled_and_source_keys_refuse(self):
+        for label in ("Phone", "Ticket number", "title", "placeholder"):
+            with self.subTest(label=label):
+                out = self.request([{"label": label, "value": "x"}])
+                self.assertEqual(out["reason"], "not_unique_field" if label == "Phone" else "no_such_field")
+        self.assertEqual(self.questions(), [])
+
+    def test_all_sources_and_legacy_lists_match_but_not_bare_strings(self):
+        field = self.fake.page["fields"][0]
+        field["labels"] = {"title": "Other", "description": "Caller *"}
+        self.assertEqual(self.request()["reason"], "policy_auto")
+        field["labels"] = ["Caller"]
+        self.assertEqual(self.request()["reason"], "policy_auto")
+        field["labels"] = "Caller"
+        self.assertEqual(self.request([{"label": "C", "value": "x"}])["reason"], "no_such_field")
 
 
 class RequestTests(FormBase):
