@@ -164,7 +164,14 @@ def _postcheck(pins, proof):
 
 _LIMIT = 30
 # Installed zip only. No script, interpreter, path or options from the bundle.
-_BOOT = steward_boot._VERIFY + """
+# If the parent dies, the inherited service lock must not outlive a hung
+# child indefinitely. Arm before checking the archive or importing its code.
+_BOOT = f"""
+import signal
+signal.signal(signal.SIGALRM, signal.SIG_DFL)
+signal.pthread_sigmask(signal.SIG_UNBLOCK, [signal.SIGALRM])
+signal.alarm({_LIMIT})
+""" + steward_boot._VERIFY + """
 archive, release, runtime, config, key, digest, lock, channel = sys.argv[1:]
 os.environ.clear()
 os.umask(0o077)
