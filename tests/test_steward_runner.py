@@ -168,6 +168,11 @@ class Runner(fixtures.LiveFixture):
         pins["policy"]["release"] = hashlib.sha256(path.read_bytes()).hexdigest()
         return pins
 
+    def launch(self, pins):
+        from contextlib import ExitStack
+        with ExitStack() as stack:
+            return self.runner._launch(pins, self.runner._service(stack, self.root))
+
     def test_isolated_channel(self):
         pins = self.archive("""
 assert sys.flags.isolated and sys.flags.no_site and sys.dont_write_bytecode
@@ -177,7 +182,7 @@ assert not set(os.environ) - {'LC_CTYPE'}
 print('sentinel')
 return digest
 """)
-        launch = self.runner._launch
+        launch = self.launch
         self.assertEqual(launch(pins), self.live._digest(pins))
         pins["policy"]["release"] = "f"*64
         self.assertIsNone(launch(pins))
@@ -187,10 +192,10 @@ return digest
                      "import time; time.sleep(5)"):
             pins = self.archive(body)
             with patch.object(self.runner, "_LIMIT", 0.5):
-                self.assertIsNone(self.runner._launch(pins))
+                self.assertIsNone(self.launch(pins))
 
     def test_run_and_replay(self):
-        with patch.object(self.runner, "_launch", side_effect=lambda pins: self.child()) as launch:
+        with patch.object(self.runner, "_launch", side_effect=lambda pins, service: self.child()) as launch:
             self.assertEqual(self.runner.run(self.install, **self.q)["status"], "created")
             self.assertEqual(self.runner.run(self.install, **self.q)["error"], "spent")
             launch.assert_called_once()
@@ -221,7 +226,7 @@ subprocess.Popen([sys.executable, '-I', '-S', '-c', 'import time; time.sleep(5)'
 return digest
 """)
         with patch.object(self.runner, "_LIMIT", 1), patch("os.killpg", wraps=os.killpg) as kill:
-            self.assertIsNone(self.runner._launch(pins))
+            self.assertIsNone(self.launch(pins))
             kill.assert_called_once()
             self.assertEqual(kill.call_args.args[1], signal.SIGKILL)
 

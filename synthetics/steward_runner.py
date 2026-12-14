@@ -69,10 +69,11 @@ def _stage(service, root, report):
         os.close(fd)
 
 
-def _claim(stack, layout, key, digest):
+def _claim(stack, layout, key, digest, locks):
     _check(review._actor()["owner"], "owner_required")
     root = live._root()
     service = _service(stack, root)
+    locks.append(service)
     shown = live.decide(layout, "show", id=key)
     if "error" in shown:
         return shown
@@ -89,10 +90,10 @@ def _claim(stack, layout, key, digest):
 
 
 @contextmanager
-def claim(layout, *, id, review_digest):
+def claim(layout, *, id, review_digest, _locks=None):
     with ExitStack() as stack:
         try:
-            result = _claim(stack, layout, id, review_digest)
+            result = _claim(stack, layout, id, review_digest, [] if _locks is None else _locks)
         except Refusal as exc:
             result = dict(error=str(exc), audited=False)
         except (ValueError, OSError, KeyError, TypeError):
@@ -162,7 +163,7 @@ _LIMIT = 30
 # Installed zip only. No script, interpreter, path or options from the bundle.
 _BOOT = """
 import hashlib, os, stat, sys
-archive, release, runtime, key, digest, channel = sys.argv[1:]
+archive, release, runtime, key, digest, lock, channel = sys.argv[1:]
 os.environ.clear()
 os.umask(0o077)
 if hashlib.sha256(open(sys.executable, 'rb').read()).hexdigest() != runtime:
@@ -190,7 +191,7 @@ def _receive(child, fd, deadline):
                 block = os.read(fd, 65 - len(data))
                 if not block:
                     if child.wait(timeout=max(0, deadline - time.monotonic())) == 0:
-                        if re.fullmatch(b"[0-9a-f]{64}", data):
+                        if time.monotonic() < deadline and re.fullmatch(b"[0-9a-f]{64}", data):
                             return data.decode("ascii")
                     break
                 data.extend(block)
@@ -207,7 +208,7 @@ def _receive(child, fd, deadline):
             child.wait(timeout=2)
 
 
-def _launch(pins):
+def _launch(pins, service):
     policy = pins["policy"]
     archive = live._root() / ".synthetics-steward" / "release.zip"
     deadline = time.monotonic() + min(_LIMIT, pins["timeout_seconds"])
@@ -216,9 +217,9 @@ def _launch(pins):
         try:
             child = subprocess.Popen(
                 [sys.executable, "-I", "-S", "-B", "-c", _BOOT, str(archive),
-                 policy["release"], policy["python"], pins["id"], live._digest(pins), str(writer)],
+                 policy["release"], policy["python"], pins["id"], live._digest(pins), str(service), str(writer)],
                 cwd="/", env={}, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL, pass_fds=(writer,), start_new_session=True)
+                stderr=subprocess.DEVNULL, pass_fds=(service, writer), start_new_session=True)
         finally:
             os.close(writer)
         return _receive(child, source.fileno(), deadline)
@@ -226,14 +227,15 @@ def _launch(pins):
 
 def run(layout, *, id, review_digest):
     request = dict(id=id, review_digest=review_digest)
-    with claim(layout, **request) as result:
+    locks = []
+    with claim(layout, _locks=locks, **request) as result:
         if result.get("status") != "started" or result.get("audited") is not True:
             return result
         pins = result["pins"]
         outcome = "uncertain"
         try:
             if pins["id"] == id and live._digest(pins) == review_digest:
-                proof = _launch(pins)
+                proof = _launch(pins, locks[0])
                 if proof is not None:
                     outcome = _postcheck(pins, proof)
         except Exception:
@@ -241,3 +243,17 @@ def run(layout, *, id, review_digest):
             # finish leaves START unresolved, also blocking the next claim.
             pass
         return live.decide(layout, "finish", outcome=outcome, **request)
+
+
+def recover(layout):
+    # The child inherits the flock. Never finalize an orphan while the
+    # creator or the isolated child could still be applying its effect.
+    with ExitStack() as stack:
+        try:
+            _check(review._actor()["owner"], "owner_required")
+            _service(stack, live._root())
+            return live.decide(layout, "recover")
+        except Refusal as exc:
+            return dict(error=str(exc), audited=False)
+        except OSError:
+            return dict(error="unsafe_service", audited=False)
