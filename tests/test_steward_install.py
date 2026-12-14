@@ -7,18 +7,23 @@ import tempfile
 import unittest
 import zipfile
 
-from scripts import steward_release as release
+ROOT = Path(__file__).resolve().parents[1]
 
 
+@unittest.skipUnless((ROOT / "scripts").is_dir(), "receiver fixture excludes build scripts")
 class Distribution(unittest.TestCase):
     def setUp(self):
-        package = Path(__file__).resolve().parents[1] / "synthetics"
-        self.sources = {"synthetics/" + p.relative_to(package).as_posix(): p.read_bytes()
-                        for p in package.rglob("*.py") if p.is_file() and not p.is_symlink()}
+        from scripts import steward_release
+        self.release = steward_release
+        self.sources = {}
+        for name in self.release.INVENTORY:
+            path = ROOT / name
+            self.assertFalse(path.is_symlink())
+            self.sources[name] = path.read_bytes()
 
     def test_reproducible_and_isolated(self):
-        data = release.pack(self.sources)
-        self.assertEqual(data, release.pack(dict(reversed(list(self.sources.items())))))
+        data = self.release.pack(self.sources)
+        self.assertEqual(data, self.release.pack(dict(reversed(list(self.sources.items())))))
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
             self.assertEqual(archive.namelist(), sorted(self.sources))
             for item in archive.infolist():
@@ -40,7 +45,7 @@ class Distribution(unittest.TestCase):
     def test_inventory_closed(self):
         for extra in ("synthetics/plugin.py", "../file", "synthetics/data.json"):
             with self.assertRaises(ValueError):
-                release.pack({**self.sources, extra: b""})
+                self.release.pack({**self.sources, extra: b""})
         del self.sources["synthetics/__init__.py"]
         with self.assertRaises(ValueError):
-            release.pack(self.sources)
+            self.release.pack(self.sources)
