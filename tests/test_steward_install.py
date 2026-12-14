@@ -188,3 +188,52 @@ class Policy(unittest.TestCase):
             with self.assertRaises(ValueError):
                 layout.verify_release()
             self.assertEqual(check.call_args.args[0]["config"], layout.config_digest)
+
+
+from tests.test_steward_live import LiveFixture
+from tests.test_steward_review import LISTED, CHECKED
+
+
+class Commands(LiveFixture):
+    consent = "--consent-to-automated-notices"
+
+    def command(self, who, *args):
+        import os
+        from unittest.mock import patch
+        from synthetics import authority, steward_install
+        env = {} if who is None else {authority.SESSION_ENV: self.runs[who],
+                                      authority.HOME_ENV: str(self.homes[who])}
+        with patch.dict(os.environ, env):
+            return steward_install.command(self.install, list(args))
+
+    def test_surface(self):
+        self.enable()
+        for verb in ("install", "enable", "start", "handoff", "finish", "recover",
+                     "notify", "pick", "retry", "service", "rotate", "preflight"):
+            for tail in ([], ["key", "digest"]):
+                self.assertEqual(self.command(None, verb, *tail)["error"], "usage")
+        for args in ([], ["stop", "--home", "/"], ["status", "secret"],
+                     ["submit", "bundle", self.digest, LISTED, "--consent"],
+                     ["approve", "id", "digest", "--reviewed"],
+                     ["reconcile", "id", "digest", CHECKED]):
+            self.assertEqual(self.command(None, *args)["error"], "usage")
+        for action in ("stop", "status"):
+            self.assertEqual(self.command("author", action)["error"], "owner_required")
+        self.assertEqual(self.command(None, "status")["status"], "enabled")
+
+    def test_flow(self):
+        self.enable()
+        submit = ["submit", self.data["artifact"], self.digest, LISTED]
+        self.assertIn("error", self.command("author", *submit))
+        r = self.command("author", *submit, self.consent)
+        q = [r["pins"]["id"], r["review_digest"]]
+        self.assertEqual(self.command("one", "show", q[0])["review_digest"], q[1])
+        self.assertIn("error", self.command("one", "approve", *q))
+        self.assertIn("error", self.command(None, "approve", *q, CHECKED))
+        self.assertEqual(self.command("one", "approve", *q, CHECKED)["status"], "awaiting_reviews")
+        self.assertEqual(self.command("two", "approve", *q, CHECKED)["status"], "quorum")
+        self.assertEqual(self.command("author", "queue", *q)["status"], "queued")
+        self.assertEqual(self.command("one", "revoke", *q)["status"], "revoked")
+        self.assertEqual(self.command(None, "stop")["status"], "stopped")
+        self.assertEqual(self.command(None, "reconcile", *q, "--inspected-target-and-audit")["error"],
+                         "not_uncertain")
