@@ -40,6 +40,7 @@ class Install:
     scope: list
     generation: str
     verify_release: Callable[[], str]
+    config_digest: str = ""
 
 
 def _digest(pins):
@@ -107,7 +108,7 @@ def _policy(layout, root):
     return dict(generation=layout.generation, scope=scope, company=_identity(manager.parent),
                 homes=homes, manager=manager_id, release=release, uid=os.geteuid(),
                 account=_identity(root), operation="meetings.mkdir",
-                python=runtime)
+                python=runtime, config=layout.config_digest)
 
 
 def _current(layout, root, policy):

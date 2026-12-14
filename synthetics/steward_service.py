@@ -23,3 +23,9 @@ def tick(layout):
     effect = _dispatch(layout, "pick", runner.run)
     notice = _dispatch(layout, "retry", lambda install, **q: live.decide(install, "notify", **q))
     return dict(effect=effect, notice=notice)
+
+
+def child_main(key, digest, pins, data):
+    from . import steward_install
+    layout = steward_install.layout(live._root(), pins, data)
+    return runner._child(layout, id=key, review_digest=digest)
