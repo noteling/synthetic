@@ -392,3 +392,7 @@ class Unavailable(LiveFixture):
             with patch.object(obj, method, missing):
                 self.assertTrue(self.act(None, "start", code, **q)["audited"])
         self.assertEqual(self.act(None, "show", **q)["status"], "queued")
+
+    def test_documented_encoding_vector(self):
+        self.assertEqual(self.live._digest(dict(v=1, timeout_seconds=30, consent=True)),
+                         "9cc4c1756a228c1d9b5d1869b9abce0ced34101b411a3e8a993c4b5125b42441")

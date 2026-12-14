@@ -115,3 +115,46 @@ If the very first dry-init failed and a retry reports wrong_schema, stop
 all dry clients. Only if the owner confirms dry.sqlite3 is a newly created,
 empty regular file with no sidecars and no prior history, move it aside
 for inspection and repeat dry-init. Never apply this to a live ledger.
+
+## Installed decisions (internal runner core only)
+
+This revision does not install or enable a service. There is no live CLI.
+Dry approvals cannot authorize an installed request. The separate private
+live.sqlite3 starts disabled. Stop prevents new starts; it does not cancel
+an operation that already committed START. A stopped installation must
+drain and rotate to a new disabled generation before enabling again.
+Rotation preserves history and spent IDs but invalidates old queued work.
+
+The submitter lists all contributors and explicitly consents to automatic
+notices from their home to themselves and the configured manager. Review
+the entire returned pins object: in particular the report and provenance,
+operation (only meetings.mkdir), target metadata or absence, account and
+company, installed generation, release and interpreter, employee homes and
+reviewer scope, submitter and run, request ID, consent and 30-second limit.
+Two distinct eligible non-contributors attest to that same review digest;
+the submitter must then explicitly queue it. Status is historical, not a
+guarantee it remains eligible. Revocation before START blocks execution.
+
+Hash only the complete pins object, not its response envelope. Use SHA-256
+over ASCII steward-live-v1, one NUL byte and Python json.dumps(pins,
+sort_keys=True, separators=(",", ":"), allow_nan=False) encoded as ASCII.
+Small encoding vector (not a valid request; no trailing newline):
+
+    printf 'steward-live-v1\0{"consent":true,"timeout_seconds":30,"v":1}' | shasum -a 256
+    9cc4c1756a228c1d9b5d1869b9abce0ced34101b411a3e8a993c4b5125b42441
+
+After staging, BEGIN IMMEDIATE rechecks the source, installed pins,
+reviewers, target and expiry. A *_changed refusal means inspect the drift
+and submit afresh; *_unavailable means restore access and verify status.
+For invalid_history or invalid_record stop processing and preserve the
+ledger and sidecars. With audited=false even commit status may be unknown.
+Never infer that a missing reply means the operation did not run.
+
+START spends the ID even on failure. The child may only create the private
+Synthetics-meetings directory under the account home or leave a matching
+one unchanged. Parent checks identity independently; this is not atomic with
+filesystem changes. Lost proof or orphan recovery leaves uncertain: inspect
+the actual target and audit before owner reconciliation. Reconciliation
+clears the block, never repeats or undoes the effect. Local status is
+authoritative. Receipt retries reuse outbox keys; enqueued does not mean
+delivered. Same-account tampering remains outside the trust boundary.
