@@ -23,7 +23,7 @@ _SCHEMA = review._SCHEMA + (
     "CREATE TABLE receipts (id TEXT, recipient TEXT, sent INTEGER NOT NULL, PRIMARY KEY(id, recipient))",
 )
 _OUTCOMES = {"created", "unchanged", "failed", "uncertain"}
-_OWNER = {"preflight", "install", "enable", "stop", "start", "handoff", "finish", "recover", "reconcile"}
+_OWNER = {"rotate", "preflight", "install", "enable", "stop", "start", "handoff", "finish", "recover", "reconcile"}
 _SESSION = {"submit", "approve", "queue", "revoke"}
 
 
@@ -208,22 +208,41 @@ def _decide(db, layout, root, fresh, actor, action, args, audit):
         audit["digest"] = _digest(policy)
         return dict(status="disabled")
 
-    rows = list(db.execute("SELECT generation, body, state FROM policy JOIN control USING(generation)"))
-    _check(len(rows) == 1, "invalid_policy")
-    generation, body, state = rows[0]
-    policy = json.loads(body)
-    _check(generation == policy["generation"] == layout.generation, "generation_changed")
-    _check(list(db.execute("SELECT digest FROM audit WHERE action='install' AND reason='ok'"))
-           == [(_digest(policy),)], "invalid_policy")
-    if action in {"stop", "start", "handoff", "finish", "show", "recover", "reconcile"}:
+    controls = list(db.execute("SELECT generation, state FROM control"))
+    _check(len(controls) == 1, "invalid_policy")
+    generation, state = controls[0]
+    policies = list(db.execute("SELECT generation, body FROM policy ORDER BY rowid"))
+    _check(policies and generation == policies[-1][0], "invalid_policy")
+    expected = []
+    for index, (gen, body) in enumerate(policies):
+        policy = json.loads(body)
+        _check(gen == policy["generation"], "invalid_policy")
+        expected.append(("rotate" if index else "install", "owner", _digest(policy)))
+    _check(list(db.execute("SELECT action, actor, digest FROM audit WHERE action IN "
+                           "('install','rotate') AND reason='ok' ORDER BY rowid"))
+           == expected, "invalid_policy")
+    _check(generation == (args.get("previous") if action == "rotate" else layout.generation),
+           "generation_changed")
+    if action in {"rotate", "stop", "start", "handoff", "finish", "show", "recover", "reconcile"}:
         _history(db)
     if action == "stop":
         db.execute("UPDATE control SET state='stopped'")
         return dict(status="stopped", in_flight=_pending(db))
-    last = db.execute("SELECT action FROM audit WHERE action IN ('install','enable','stop') "
+    last = db.execute("SELECT action FROM audit WHERE action IN ('install','rotate','enable','stop') "
                       "AND reason='ok' ORDER BY rowid DESC LIMIT 1").fetchone()
-    _check(state == {"install": "disabled", "enable": "enabled", "stop": "stopped"}[last[0]],
+    _check(state == {"install": "disabled", "rotate": "disabled", "enable": "enabled", "stop": "stopped"}[last[0]],
            "invalid_control")
+    if action == "rotate":
+        _check(state == "stopped", "stop_required")
+        _check(not _pending(db), "reconciliation_required")
+        _check(layout.generation not in {gen for gen, _ in policies}, "generation_reused")
+        updated = _policy(layout, root)
+        _check(all(updated[k] == policy[k] for k in ("account", "uid", "company")),
+               "installation_changed")
+        db.execute("INSERT INTO policy VALUES (?,?)", (layout.generation, _json(updated)))
+        db.execute("UPDATE control SET generation=?, state='disabled'", (layout.generation,))
+        audit["digest"] = _digest(updated)
+        return dict(status="disabled")
     if action == "enable":
         _check(state == "disabled", "stopped" if state == "stopped" else "already_enabled")
         _current(layout, root, policy)
@@ -265,7 +284,8 @@ def _decide(db, layout, root, fresh, actor, action, args, audit):
                    "review_digest_mismatch", "spent", "not_queued", "invalid_id")
         raise Refusal(reason if reason in allowed else "unsafe_stage")
     if action == "show":
-        status = (spend[0] if spend else "revoked" if revoked else "disabled" if state != "enabled"
+        status = (spend[0] if spend else "revoked" if revoked
+                  else "superseded" if pins["policy"] != policy else "disabled" if state != "enabled"
                   else "queued" if queued else "quorum" if len(votes) == 2 else "awaiting_reviews")
         return dict(status=status, pins=pins, review_digest=audit["digest"], reviewers=sorted(votes))
     _check(args["review_digest"] == audit["digest"], "review_digest_mismatch")
