@@ -152,3 +152,60 @@ class Runner(fixtures.LiveFixture):
             with self.assertRaises(self.runner.Refusal):
                 self.child()
         self.assertFalse(self.target.exists())
+
+    def archive(self, body):
+        import hashlib
+        import zipfile
+        path = self.private / "release.zip"
+        with zipfile.ZipFile(path, "w") as z:
+            z.writestr("synthetics/__init__.py", "")
+            z.writestr("synthetics/steward_service.py",
+                       "import os, sys\ndef child_main(key, digest):\n" +
+                       "".join("    "+line+"\n" for line in body.splitlines()))
+        pins = self.act(None, "show", **self.q)["pins"]
+        pins["policy"]["release"] = hashlib.sha256(path.read_bytes()).hexdigest()
+        return pins
+
+    def test_isolated_channel(self):
+        pins = self.archive("""
+assert sys.flags.isolated and sys.flags.no_site and sys.dont_write_bytecode
+assert os.getcwd() == '/' and not sys.stdin.read()
+assert os.getpid() == os.getpgrp()
+assert not set(os.environ) - {'LC_CTYPE'}
+print('sentinel')
+return digest
+""")
+        launch = self.runner._launch
+        self.assertEqual(launch(pins), self.live._digest(pins))
+        pins["policy"]["release"] = "f"*64
+        self.assertIsNone(launch(pins))
+
+    def test_bad_proof_and_timeout(self):
+        for body in ("return 'f'*65", "raise RuntimeError('sentinel')",
+                     "import time; time.sleep(5)"):
+            pins = self.archive(body)
+            with patch.object(self.runner, "_LIMIT", 0.5):
+                self.assertIsNone(self.runner._launch(pins))
+
+    def test_run_and_replay(self):
+        with patch.object(self.runner, "_launch", side_effect=lambda pins: self.child()) as launch:
+            self.assertEqual(self.runner.run(self.install, **self.q)["status"], "created")
+            self.assertEqual(self.runner.run(self.install, **self.q)["error"], "spent")
+            launch.assert_called_once()
+
+    def test_no_proof_blocks_queue(self):
+        other = self.queue()
+        with patch.object(self.runner, "_launch", return_value=None) as launch:
+            self.assertEqual(self.runner.run(self.install, **self.q)["status"], "uncertain")
+            self.assertEqual(self.runner.run(self.install, **other)["error"], "reconciliation_required")
+            launch.assert_called_once()
+
+    def test_start_ack_lost(self):
+        original = self.live.decide
+        def lost(layout, action, **kw):
+            r = original(layout, action, **kw)
+            return dict(error="lost", audited=False) if action == "start" else r
+        with patch.object(self.live, "decide", side_effect=lost), patch.object(self.runner, "_launch") as launch:
+            self.assertEqual(self.runner.run(self.install, **self.q)["error"], "lost")
+            launch.assert_not_called()
+        self.assertEqual(self.act(None, "show", **self.q)["status"], "started")
