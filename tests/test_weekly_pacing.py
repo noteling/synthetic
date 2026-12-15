@@ -104,3 +104,41 @@ class Consent(unittest.TestCase):
         self.check(74, False)
         self.check(90, False)
         self.check(90, True, confirm=True)
+
+
+from tests import test_idle_skip as idle
+from unittest import mock
+
+
+class Cadence(idle.IdleCase):
+    @mock.patch.object(weekly, "pacing_active", return_value=True)
+    def test_only_unchanged_fourth_skip_is_extra(self, active):
+        wid = self.reviewed()
+        for n in range(1, 8):
+            r = self.assert_skipped(wid)[1]["routine"]
+            self.assertEqual(r.get("paced_reviews", 0), int(n >= 4))
+            self.assertEqual(r["idle_full_every"], 4)
+        self.assert_fired(wid, "full review due (every 8 due times)")
+
+    @mock.patch.object(weekly, "pacing_active", return_value=True)
+    def test_disable_midcycle(self, active):
+        wid = self.reviewed("team-review")
+        for _ in range(4):
+            self.assert_skipped(wid)
+        active.return_value = False
+        self.assert_fired(wid, "full review due (every 4 due times)")
+
+    @mock.patch.object(weekly, "pacing_active", return_value=True)
+    def test_one_is_mandatory(self, active):
+        wid = self.reviewed()
+        self.set_routine(wid, idle_full_every=1)
+        self.assert_fired(wid, "full review due (every 1 due times)")
+        active.assert_not_called()
+
+    @mock.patch.object(weekly, "pacing_active", return_value=True)
+    def test_changed_work_still_runs(self, active):
+        wid = self.reviewed()
+        self.set_routine(wid, idle_skips_since_review=3)
+        self.s.work_put("assigned")
+        r = self.assert_fired(wid, "work in ready status")["routine"]
+        self.assertNotIn("paced_reviews", r)
