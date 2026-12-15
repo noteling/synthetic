@@ -44,6 +44,22 @@ Compare `week.tokens` and `week.last_week.tokens` by counter; missing counters m
 especially when switching executors. No work titles or messages are included. An unreadable home
 stops the report rather than silently dropping that employee.
 
+For a shared login, check `weekly_totals` against the provider's rules.
+Each group adds up known usage for matching windows, executors, units and
+token fields across configured homes. For example, 60 and 50 sessions
+with the same 100-session allowance show 110 against a `reference_cap`
+of 100, not 200. Different allowances give a null reference. This is a
+comparison only: no login detection, shared limit or combined warning.
+
+Each employee's `weekly` is separate from the UTC cost comparison above.
+Check for missing or invalid settings (including lost routes). Configured
+rows show the cap, known usage, remaining amount (negative means over),
+next reset or rolling expiry, and notice consent, not delivery. Amounts
+are decimal strings or null if unknown. A null level means no known
+crossing. Check `partial`: short history or missing measurements can
+understate usage. Groups also flag partial if any home is outside the
+group. No configured homes means an empty list, not zero usage.
+
 ## How much have we used this week?
 
 At the owner terminal run `synthetics --home NAME usage --weekly`. This is a
@@ -110,7 +126,9 @@ the worker reports `weekly_failed` and retries after a minute.
 Each employee warns separately at the warning and high percentages
 (background) and at the allowance (normal). A jump sends only the highest
 new level. Missing measurements alone never trigger a message. Both actions
-only warn. Fixed weeks start fresh at reset. Rolling warnings rearm after
+only warn. To save usage, try fewer unchanged idle checks, batch FYIs
+and defer optional background research. Keep assignments and deadlines.
+Fixed weeks start fresh at reset. Rolling warnings rearm after
 reliable usage falls to five percentage points below the warning level
 (or zero if that would be negative). Changing policy bytes starts a new
 comparison. Reusing identical bytes resumes recent history, which can be
