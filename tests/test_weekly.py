@@ -40,7 +40,7 @@ class Weekly(unittest.TestCase):
 
         self.assertIn("\n99 sessions remaining.", summary([run(1)]))
         self.assertIn("Over by 1 session.", summary([run(1), run(2)], allowance=1))
-        self.assertIn("0.2 USD equivalent remaining.",
+        self.assertIn("\n0.2 USD equivalent remaining.",
                       summary([run(1, cost=0.1)], unit="usd_equivalent", allowance=0.3))
         self.assertIn("0 sessions remaining.", summary([run(1)], allowance=1))
         self.assertIn("Over by 2 sessions.", summary([run(i) for i in range(3)], allowance=1))
@@ -52,7 +52,7 @@ class Weekly(unittest.TestCase):
                       summary([run(1, tokens=dict(input=20)), run(2, status="running")], **tokens))
         self.assertIn("Over by at least 10 tokens.",
                       summary([run(1, tokens=dict(input=110)), run(2)], **tokens))
-        self.assertIn("0.9 USD equivalent remaining.",
+        self.assertIn("\n0.9 USD equivalent remaining.",
                       summary([run(1, cost=0.1)], unit="usd_equivalent", allowance=1))
 
     def test_edges(self):
