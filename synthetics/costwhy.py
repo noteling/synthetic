@@ -249,7 +249,7 @@ def suggestions(by_waker, by_sender, works, this, over_runs, over_known, biggest
         if on:
             continue
         out.append({"id": "idle_routine", "kind": "fix",
-                    "evidence": "%d %s runs this week, $%.2f" % (total.runs, kind, total.cost),
+                    "evidence": "%d %s runs this week, %s" % (total.runs, kind, _cost(total.view())),
                     "says": "Let the %s skip a due time when nothing changed since its last review." % kind,
                     "command": "synthetics --home %s routine idle-skip %s on" % (home, kind)})
     latest = max(this, key=lambda r: str(r.get("started_at") or ""), default=None)
@@ -268,7 +268,7 @@ def suggestions(by_waker, by_sender, works, this, over_runs, over_known, biggest
         if total.runs < REPEATED_WAKE_RUNS:
             continue
         out.append({"id": "repeated_wakes", "kind": "advice",
-                    "evidence": "%d wakes from %s this week, $%.2f" % (total.runs, sender, total.cost),
+                    "evidence": "%d wakes from %s this week, %s" % (total.runs, sender, _cost(total.view())),
                     "says": "Ask %s to send receipts and status notes as background, so they don't start a session."
                             % sender, "command": None})
     if over_known >= OVERSIZED_MIN_RUNS and over_runs / over_known >= OVERSIZED_SHARE:
@@ -280,33 +280,43 @@ def suggestions(by_waker, by_sender, works, this, over_runs, over_known, biggest
     return out
 
 
-def _money(value):
-    return "$%.2f" % value
+def _cost(row):
+    missing = row["unknown_cost_runs"]
+    if missing and missing == row["runs"]:
+        return "cost unknown"
+    amount = "$%.2f" % row["cost_usd"]
+    if missing:
+        return "%s known (%d of %d runs unmeasured)" % (amount, missing, row["runs"])
+    return amount
 
 
 def _text(view):
     week = view["week"]
-    lines = []
-    unknown = " (+%d runs with unknown cost)" % week["unknown_cost_runs"] if week["unknown_cost_runs"] else ""
-    head = "Last 7 days (%s to %s): %s over %d runs%s." % (week["from"], week["to"], _money(week["cost_usd"]),
-                                                           week["runs"], unknown)
+    previous = week["last_week"]
+
+    def share(item):
+        if week["unknown_cost_runs"] or item.get("share") is None:
+            return ""
+        return " (%d%%)" % round(100 * item["share"])
+
+    head = "Last 7 days (%s to %s): %s over %d runs." % (week["from"], week["to"], _cost(week), week["runs"])
     if week["partial_week"]:
         head += " Partial week: under 14 days of runs, so no comparison."
+    elif week["unknown_cost_runs"] or previous["unknown_cost_runs"]:
+        head += " The 7 days before: %s. Incomplete cost data, so no comparison." % _cost(previous)
     elif week["change_pct"] is None:
         head += " The 7 days before cost nothing known."
     else:
-        head += " The 7 days before: %s (%+.1f%%)." % (_money(week["last_week"]["cost_usd"]), week["change_pct"])
-    lines.append(head)
+        head += " The 7 days before: %s (%+.1f%%)." % (_cost(previous), week["change_pct"])
+    lines = [head]
     for item in view["woke_by"][:4]:
-        share = " (%d%%)" % round(100 * item["share"]) if item.get("share") is not None else ""
-        lines.append("Woken by %s: %d runs, %s%s." % (item["label"], item["runs"], _money(item["cost_usd"]), share))
+        lines.append("Woken by %s: %d runs, %s%s." % (item["label"], item["runs"], _cost(item), share(item)))
     for item in view["top_works"]:
         lines.append("Work %s: %d runs, %s." % (item["title"] or item["work_id"], item["runs"],
-                                               _money(item["cost_usd"])))
+                                               _cost(item)))
     untied = view["not_tied_to_one_work"]
     if untied["runs"]:
-        share = " (%d%%)" % round(100 * untied["share"]) if untied.get("share") is not None else ""
-        lines.append("Not tied to one work: %d runs, %s%s." % (untied["runs"], _money(untied["cost_usd"]), share))
+        lines.append("Not tied to one work: %d runs, %s%s." % (untied["runs"], _cost(untied), share(untied)))
     load = view["loading"]
     if load["load_share"] is not None:
         lines.append("Loading (each run's first call, which reads the snapshot): %d%% of tokens over %d measured runs." % (

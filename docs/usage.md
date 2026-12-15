@@ -6,6 +6,11 @@ snapshot's usage does not carry it.
 
 ## The why block
 
+The seven-day summary shows “cost unknown” when all costs are missing
+and labels partial sums as known. It omits the percentage change if either
+week has unmeasured runs and cost shares if this week does. The JSON
+`change_pct` and shares still compare known costs only.
+
 - `week`: the last 7 UTC days (today included) against the 7 days before: runs, cost, runs with unknown cost,
   tokens, and `change_pct`. With under 14 days of runs on the home, `partial_week` is true and there is no % change.
 - `woke_by`: what started each run, with runs, cost and share of the known cost, most expensive first. A run with
