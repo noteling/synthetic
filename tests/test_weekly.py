@@ -32,6 +32,26 @@ class Weekly(unittest.TestCase):
         weekly.validate(rule)
         return weekly.compute(rows, now, rule)
 
+    def test_allowance_difference(self):
+        from synthetics import weekly
+
+        def summary(rows, **kw):
+            return weekly.render("A", self.report(rows, **kw), dict(RULE, **kw))
+
+        self.assertIn("99 sessions remaining.", summary([run(1)]))
+        self.assertIn("0 sessions remaining.", summary([run(1)], allowance=1))
+        self.assertIn("Over by 2 sessions.", summary([run(i) for i in range(3)], allowance=1))
+        self.assertIn("At most 99 sessions remaining.", summary([run(1, NOW)]))
+        self.assertIn("Remaining unknown.", summary([run(1, started_at=None, created_at=MON.isoformat())]))
+        tokens = dict(unit="tokens", executor="codex", token_fields=["input"])
+        self.assertIn("Remaining unknown.", summary([run(1)], **tokens))
+        self.assertIn("At most 80 tokens remaining.",
+                      summary([run(1, tokens=dict(input=20)), run(2, status="running")], **tokens))
+        self.assertIn("Over by at least 10 tokens.",
+                      summary([run(1, tokens=dict(input=110)), run(2)], **tokens))
+        self.assertIn("0.9 USD equivalent remaining.",
+                      summary([run(1, cost=0.1)], unit="usd_equivalent", allowance=1))
+
     def test_edges(self):
         for count, level in [(79, None), (80, "warn"), (89, "warn"), (90, "trim"), (100, "limit"), (101, "limit")]:
             rows = [run(i) for i in range(count)]
