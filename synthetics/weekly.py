@@ -281,10 +281,13 @@ def _save_state(store, state):
     store.db.execute("INSERT OR REPLACE INTO weekly_state VALUES ('local', ?)", (json.dumps(state),))
 
 
-def change(store, source, enable=False):
+def change(store, source, enable=False, pace=False):
     path = store.home / "weekly.json"
     if source is not None:
-        _, raw = load(store, source)
+        policy, raw = load(store, source)
+    if pace:
+        require(source and enable and policy["action"] == "trim_optional",
+                "Pacing requires trim_optional and --enable-notices")
     # Serialize installers across the two commits. A crash at any point
     # after disarming and before the audit commits must leave notices off.
     with open(store.home / ".weekly.lock", "a") as lock:
@@ -292,6 +295,8 @@ def change(store, source, enable=False):
         with store._tx():
             state = _state(store)
             previous = state.pop("enabled", None)
+            state.pop("pace", None)
+            state.pop("trigger", None)
             if previous:
                 if previous in state.get("history", {}):
                     state["history"][previous]["seen"] = now().timestamp()
@@ -315,15 +320,21 @@ def change(store, source, enable=False):
             store._audit("weekly.install", "weekly", {"sha256": digest})
             if enable:
                 state["enabled"] = digest
+                if pace:
+                    state["pace"] = digest
+                    store._audit("weekly.pacing", "weekly", {"sha256": digest})
                 _save_state(store, state)
                 store._audit("weekly.enable", "weekly", {"sha256": digest})
-                return "Weekly estimate installed. Owner warnings on; work keeps going."
+                return "Weekly estimate installed. Owner warnings on; work keeps going." + (
+                    " Optional pacing armed for the next confirmed high warning." if pace else "")
     return "Weekly estimate installed. No notices or work changes."
 
 
 def notice_status(store, digest):
     state = _state(store)
     line = "Owner warnings: %s." % ("on" if state.get("enabled") == digest else "off")
+    if state.get("pace") == digest == state.get("enabled"):
+        line += " Optional pacing armed (reinstall without --enable-pacing to disable)."
     last = state.get("history", {}).get(digest, {}).get("last")
     if last:
         row = store._find("messages", last)
@@ -363,16 +374,20 @@ def compact(number):
     return str(number) if len(str(number)) <= 12 else format(Decimal(number), ".4g")
 
 
-def notice(name, r, p, rank):
+def notice(name, r, p, rank, pace=False):
     rolling = p["window"]["kind"] == "rolling7d"
     when = r["next"].astimezone(r["tz"]).strftime("%b %d %Y %H:%M %Z")
-    return ("%s: about %s of %s %s %s. %s%s.\n%s %s; warning only; work keeps going.\n"
-            "Try fewer unchanged idle checks, batch FYIs and defer optional background research." %
+    advice = ("work keeps going. After delivery while reliably high, batch optional FYIs "
+              "and defer discretionary research. Already skippable unchanged checks may "
+              "run a full review every 8 ticks; mandatory reviews stay unchanged." if pace else
+              "warning only; work keeps going.\n"
+              "Try fewer unchanged idle checks, batch FYIs and defer optional background research.")
+    return ("%s: about %s of %s %s %s. %s%s.\n%s %s; %s" %
             (" ".join(name.split())[:60], compact(r["value"]), compact(p["allowance"]),
              "USD equivalent" if p["unit"] == "usd_equivalent" else p["unit"],
              "in the last 168 hours" if rolling else "this week", _LEVEL_TEXT[rank],
              "; estimate may be low" if incomplete(r, p) or r["earliest"] > r["start"] else "",
-             "Next session expires" if rolling else "Resets", when))
+             "Next session expires" if rolling else "Resets", when, advice))
 
 
 def crossing(record, r, p):
@@ -395,6 +410,44 @@ def crossing(record, r, p):
     return rank
 
 
+def _route(store, target):
+    routes = store.routed_by(target)
+    if not routes or len(routes) != 1:
+        return None
+    channel = store._find("channels", routes[0])
+    return [routes[0], channel["registered_at"]]
+
+
+def pacing_active(store, at, runs=None):
+    """A fresh decision, never a persisted permission to skip a check."""
+    try:
+        state = _state(store)
+        trigger = state.get("trigger")
+        digest = state.get("enabled")
+        if not trigger or not digest or state.get("pace") != digest:
+            return False
+        p, raw = load(store, store.home / "weekly.json")
+        if hashlib.sha256(raw).hexdigest() != digest or p["action"] != "trim_optional":
+            return False
+        record = state["history"][digest]
+        route = _route(store, p["notify"])
+        if (not route or trigger["route"] != route or record["last"] != trigger["id"]
+                or record["measured"] > at.timestamp()):
+            return False
+        row = store._find("messages", trigger["id"])
+        states = row.get("channel_states", {})
+        if (row["to"] != p["notify"] or row.get("cancelled") or set(states) != {route[0]}
+                or states[route[0]]["state"] != "delivered" or not states[route[0]].get("receipt")):
+            return False
+        r = compute(projection(store) if runs is None else runs, at, p)
+        if p["window"]["kind"] == "fixed" and record["week"] != r["start"].isoformat():
+            return False
+        return bool(r["level"] in ("trim", "limit") and not incomplete(r, p)
+                    and r["earliest"] and r["earliest"] <= r["start"])
+    except Exception:  # Missing or unreadable evidence must never prevent work.
+        return False
+
+
 def evaluate(store, at, runs):
     digest = _state(store).get("enabled")
     if not digest:
@@ -414,12 +467,18 @@ def evaluate(store, at, runs):
                 del history[key]
         record = history.setdefault(digest, {})
         record["seen"] = at.timestamp()
+        record["measured"] = max(record.get("measured", at.timestamp()), at.timestamp())
         rank = crossing(record, r, policy)
+        if rank or not record.get("high"):
+            state.pop("trigger", None)
         if rank:
-            body = notice(store.identity()["name"], r, policy, rank)
+            pace = rank >= 2 and state.get("pace") == digest
+            body = notice(store.identity()["name"], r, policy, rank, pace)
             message = store._send(policy["notify"], body, None, "weekly:" + uuid.uuid4().hex, False,
                                   project="", level="normal" if rank == 3 else "background", in_tx=True)
             record["last"] = message["id"]
+            if pace:
+                state["trigger"] = dict(id=message["id"], route=_route(store, policy["notify"]))
         _save_state(store, state)
     return min((t for t in (r["next"], r.get("future")) if t), default=None)
 

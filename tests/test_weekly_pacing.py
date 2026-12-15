@@ -62,7 +62,7 @@ class Consent(unittest.TestCase):
 
     def test_real_ack_rotation_and_ambiguity(self):
         import hashlib
-        key = "test-only"
+        key = "test-only-credential"
         digest = hashlib.sha256(key.encode()).hexdigest()
         with Store(self.home) as s:
             s.channel_register("fake", digest, ["fake:"], "test")
