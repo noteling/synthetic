@@ -141,9 +141,11 @@ and have the owner run:
 
     synthetics --home H usage --install-weekly policy.json --enable-notices --enable-pacing
 
-This arms one home, not a shared login. `usage --weekly` and the per-home
-`pacing` flag in `usage --all-homes` show consent, not whether checks were
-skipped. Reinstall without `--enable-pacing` to stop pacing. Reinstalling
+This arms one home, not a shared login. The per-home `pacing` flag in
+`usage --all-homes` shows consent. For an armed home, `usage --weekly`
+also shows whether pacing is eligible now or why it is inactive. Neither
+reports actual skips. Last warning delivery is historical: it does not
+by itself establish eligibility. Reinstall without `--enable-pacing` to stop pacing. Reinstalling
 even the same file requires a new high or allowance warning; deduplication
 can leave pacing dormant until the next threshold or week.
 

@@ -33,12 +33,12 @@ class Consent(unittest.TestCase):
     def test_owner_status_distinguishes_consent_from_eligibility(self):
         from unittest.mock import patch
 
-        def report(n=90, partial=False, *flags):
+        def report(n=90, partial=False, *flags, at=NOW):
             rows = [fixtures.run(i, NOW) for i in range(n)]
             if not partial:
                 rows.append(fixtures.run("old", NOW - timedelta(days=8)))
             original = Store._all
-            with patch.object(weekly, "now", return_value=NOW), patch.object(
+            with patch.object(weekly, "now", return_value=at), patch.object(
                     Store, "_all", lambda s, table: rows if table == "runs" else original(s, table)):
                 return self.call("--weekly", *flags)
 
@@ -52,6 +52,11 @@ class Consent(unittest.TestCase):
         self.assertIn("eligible now", report())
         self.assertIn("incomplete usage", report(partial=True))
         self.assertIn("below the high threshold", report(89))
+        self.assertIn("needs a warning this week", report(at=NOW + timedelta(days=7)))
+        self.assertIn("warning not current", report(at=NOW - timedelta(seconds=1)))
+        with Store(self.home) as s:
+            s.channel_register("fake", "c" * 64, ["fake:"], "test", ["person"])
+        self.assertIn("warning route changed or unavailable", report())
         self.install("--enable-pacing")
         text = report()
         self.assertIn("Last warning: delivery confirmed", text)
