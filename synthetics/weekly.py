@@ -330,11 +330,13 @@ def change(store, source, enable=False, pace=False):
     return "Weekly estimate installed. No notices or work changes."
 
 
-def notice_status(store, digest):
+def notice_status(store, digest, policy, data):
     state = _state(store)
     line = "Owner warnings: %s." % ("on" if state.get("enabled") == digest else "off")
     if state.get("pace") == digest == state.get("enabled"):
-        line += " Optional pacing armed (reinstall without --enable-pacing to disable)."
+        reason = _pacing_blocker(store, state, policy, data["at"], lambda: data)
+        status = "inactive: " + reason if reason else "eligible now"
+        line += " Optional pacing armed, %s (reinstall without --enable-pacing to disable)." % status
     last = state.get("history", {}).get(digest, {}).get("last")
     if last:
         row = store._find("messages", last)
@@ -360,7 +362,7 @@ def report(store, preview=None, explicit=False):
     if preview is not None:
         return text + "\nPreview only: no notices or work changes."
     if policy:
-        text += "\n" + notice_status(store, hashlib.sha256(raw).hexdigest())
+        text += "\n" + notice_status(store, hashlib.sha256(raw).hexdigest(), policy, data)
     return text
 
 
@@ -430,23 +432,39 @@ def pacing_active(store, at=None, runs=None):
         if hashlib.sha256(raw).hexdigest() != digest or p["action"] != "trim_optional":
             return False
         at = at or now()
-        record = state["history"][digest]
+        return _pacing_blocker(store, state, p, at, lambda: compute(
+            projection(store) if runs is None else runs, at, p)) is None
+    except Exception:  # Missing or unreadable evidence must never prevent work.
+        return False
+
+
+def _pacing_blocker(store, state, p, at, reading):
+    """After consent, return the first unmet requirement. Keep the worker scan lazy."""
+    try:
+        trigger = state.get("trigger")
+        if not trigger:
+            return "needs a new high or allowance warning"
+        record = state["history"][state["enabled"]]
         route = _route(store, p["notify"])
-        if (not route or trigger["route"] != route or record["last"] != trigger["id"]
-                or record["measured"] > at.timestamp()):
-            return False
+        if not route or trigger["route"] != route:
+            return "warning route changed or unavailable"
+        if record["last"] != trigger["id"] or record["measured"] > at.timestamp():
+            return "warning not current"
         row = store._find("messages", trigger["id"])
         states = row.get("channel_states", {})
         if (row["to"] != p["notify"] or row.get("cancelled") or set(states) != {route[0]}
                 or states[route[0]]["state"] != "delivered" or not states[route[0]].get("receipt")):
-            return False
-        r = compute(projection(store) if runs is None else runs, at, p)
+            return "delivery not confirmed for pacing"
+        r = reading()
         if p["window"]["kind"] == "fixed" and record["week"] != r["start"].isoformat():
-            return False
-        return bool(r["level"] in ("trim", "limit") and not incomplete(r, p)
-                    and r["earliest"] and r["earliest"] <= r["start"])
-    except Exception:  # Missing or unreadable evidence must never prevent work.
-        return False
+            return "needs a warning this week"
+        if incomplete(r, p) or not r["earliest"] or r["earliest"] > r["start"]:
+            return "incomplete usage history"
+        if r["level"] not in ("trim", "limit"):
+            return "usage below the high threshold"
+        return None
+    except Exception:
+        return "cannot verify pacing requirements"
 
 
 def evaluate(store, at, runs):
