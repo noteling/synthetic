@@ -66,3 +66,25 @@ class Combined(unittest.TestCase):
         self.path.unlink()
         self.path.write_text("SECRET")
         self.assertEqual(self.read()[0][1], {"status": "invalid"})
+
+    def test_token_basis_and_unknown(self):
+        rule = dict(self.rule, executor="configured:codex-cli", unit="tokens",
+                    token_fields=["input", "output"])
+        for home in (self.home, self.other):
+            with Store(home) as store:
+                row = store._all("runs")[0]
+                row.update(executor="configured", executor_config={"adapter": "codex-cli"})
+                if home == self.home:
+                    row.update(tokens={"input": 8, "output": 2, "cached_input": 3})
+                store._save("runs", row, "test.tokens")
+            (home / "weekly.json").write_text(json.dumps(rule))
+            rule["token_fields"].reverse()
+        rows, (total,) = self.read()
+        self.assertEqual(rows[0]["remaining"], "-9")
+        self.assertIsNone(rows[1]["known"])
+        self.assertEqual(total["known"], "10")
+        self.assertTrue(total["partial"])
+        self.path.write_text(json.dumps(dict(rule, token_fields=["input"])))
+        self.assertEqual(len(self.read()[1]), 2)
+        self.path.write_text(json.dumps(dict(rule, executor="configured:claude-cli")))
+        self.assertEqual(len(self.read()[1]), 2)
