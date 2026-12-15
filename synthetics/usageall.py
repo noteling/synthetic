@@ -20,9 +20,12 @@ class _WeeklyReader:
 
     def consent(self, raw):
         if not self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='weekly_state'").fetchone():
-            return False
+            return False, False
         row = self.db.execute("SELECT data FROM weekly_state WHERE id='local'").fetchone()
-        return bool(row and json.loads(row[0]).get("enabled") == hashlib.sha256(raw).hexdigest())
+        state = json.loads(row[0]) if row else {}
+        digest = hashlib.sha256(raw).hexdigest()
+        enabled = state.get("enabled") == digest
+        return enabled, enabled and state.get("pace") == digest
 
 
 def _weekly(reader, at):
@@ -39,11 +42,12 @@ def _weekly(reader, at):
     with localcontext() as ctx:
         ctx.prec = 800
         remaining = None if value is None else str(p["allowance"] - value)
+    notices, pacing = reader.consent(raw)
     result = dict(status="configured", unit=p["unit"], executor=p["executor"], window=p["window"],
                   fields=sorted(p.get("token_fields", [])), cap=str(p["allowance"]),
                   known=None if value is None else str(value), remaining=remaining, level=r["level"],
                   partial=bool(weekly.incomplete(r, p) or not r["earliest"] or r["earliest"] > r["start"]),
-                  notices=reader.consent(raw), pacing=False)
+                  notices=notices, pacing=pacing)
     result["next_expiry" if rolling else "reset"] = r["next"].isoformat() if r["next"] else None
     return result
 

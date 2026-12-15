@@ -21,7 +21,7 @@ DEFAULT_EVERY = {"hourly-check": 60, "team-review": 60, "dream": 1440, "compact"
 DORMANT_KINDS = ("compact",)
 # Cost visibility S1 (plan r0 ruling r1 (a), h1-h5): only the hourly review kinds may skip a due time when nothing
 # changed since their last review (Store.due_events). Dream, compact and any other kind always run. Owner switch
-# routine.idle_skip (absent = off; seeded on); at least every IDLE_FULL_EVERY-th due time runs a full review.
+# routine.idle_skip (absent = off; seeded on); default interval before optional weekly pacing.
 IDLE_SKIP_KINDS = ("hourly-check", "team-review")
 IDLE_FULL_EVERY = 4
 MIN_EVERY = 5

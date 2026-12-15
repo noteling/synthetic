@@ -125,7 +125,7 @@ the worker reports `weekly_failed` and retries after a minute.
 
 Each employee warns separately at the warning and high percentages
 (background) and at the allowance (normal). A jump sends only the highest
-new level. Missing measurements alone never trigger a message. Both actions
+new level. Missing measurements alone never trigger a message. Without separate pacing consent both actions
 only warn. To save usage, try fewer unchanged idle checks, batch FYIs
 and defer optional background research. Keep assignments and deadlines.
 Fixed weeks start fresh at reset. Rolling warnings rearm after
@@ -133,3 +133,31 @@ reliable usage falls to five percentage points below the warning level
 (or zero if that would be negative). Changing policy bytes starts a new
 comparison. Reusing identical bytes resumes recent history, which can be
 discarded after 15 days inactive.
+
+### Optional weekly pacing
+
+To reduce unchanged check-ins during high usage, set `"action":"trim_optional"`
+and have the owner run:
+
+    synthetics --home H usage --install-weekly policy.json --enable-notices --enable-pacing
+
+This arms one home, not a shared login. `usage --weekly` and the per-home
+`pacing` flag in `usage --all-homes` show consent, not whether checks were
+skipped. Reinstall without `--enable-pacing` to stop pacing. Reinstalling
+even the same file requires a new high or allowance warning; deduplication
+can leave pacing dormant until the next threshold or week.
+
+Pacing requires confirmed delivery with a receipt on the same unique
+channel registration, a current high reading and history reaching the
+start of the window. Incomplete readings, a pending new high or allowance
+warning, or a drop below the high threshold mean normal reviews.
+A normal session starting while paced gets advice to batch optional FYIs
+and defer discretionary research. This does not delay assigned work,
+replies, scheduled jobs or the four-hour background inbox wake.
+
+Only unchanged [idle checks](routines.md) already set to review every
+2–7 ticks can stretch to every eighth tick. Off stays off, every tick
+stays mandatory if set to 1, and change checks still apply. The configured
+interval is not rewritten. In `usage`, `paced_reviews` counts skipped
+ticks that would otherwise have been full reviews, within total
+`idle_skips`. It does not estimate token savings.

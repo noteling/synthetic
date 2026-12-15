@@ -926,6 +926,7 @@ def parser():
     usage.add_argument("--preview", type=Path, help="with --weekly: try a policy file without installing")
     usage.add_argument("--install-weekly", type=Path, help="owner: install a weekly estimate policy")
     usage.add_argument("--enable-notices", action="store_true", help="with --install-weekly: warn the owner")
+    usage.add_argument("--enable-pacing", action="store_true", help="with --enable-notices: pace optional work")
     usage.add_argument("--clear-weekly", action="store_true", help="owner: remove the weekly policy")
     usage.add_argument("--days", type=int, default=7)
     limit = sub.add_parser("limit", help="operator override for the worker's daily soft limit")
@@ -1229,6 +1230,7 @@ def _usage_view(store, days):
     view = store.usage(days=days, by_executor=True)
     skips = [dict(kind=w["routine"]["kind"], idle_skip=w["routine"].get("idle_skip") is True,
                   idle_skips=int(w["routine"].get("idle_skips") or 0),
+                  paced_reviews=int(w["routine"].get("paced_reviews") or 0),
                   last_idle_skip_at=w["routine"].get("last_idle_skip_at"))
              for w in store.work_list("open") if routines.is_routine(w)
              and w["routine"].get("kind") in routines.IDLE_SKIP_KINDS]
@@ -1333,16 +1335,18 @@ def main(argv=None):
             _refuse_in_session("company join")
             from . import companyjoin
             return companyjoin.cli(args, home)
-        if args.command == "usage" and (args.weekly or args.preview or args.install_weekly or args.clear_weekly or args.enable_notices):
+        if args.command == "usage" and (args.weekly or args.preview or args.install_weekly or args.clear_weekly or args.enable_notices or args.enable_pacing):
             from . import authority, weekly
             authority.owner_only("usage --weekly")
+            if args.enable_pacing and not args.enable_notices:
+                raise ValueError("--enable-pacing requires --enable-notices")
             if args.all_homes or sum((args.weekly, bool(args.install_weekly), args.clear_weekly)) != 1 or (
                     args.preview and not args.weekly) or (args.enable_notices and not args.install_weekly):
                 raise ValueError("Choose --weekly [--preview FILE], --install-weekly FILE [--enable-notices] or --clear-weekly alone")
             with Store(home) as store:
                 store.identity()
                 print(weekly.report(store, args.preview, explicit=True) if args.weekly
-                      else weekly.change(store, args.install_weekly, args.enable_notices))
+                      else weekly.change(store, args.install_weekly, args.enable_notices, args.enable_pacing))
             return 0
         if args.command == "usage" and args.all_homes:
             from . import usageall
