@@ -294,6 +294,44 @@ class Text(unittest.TestCase):
                             line.endswith("Run: synthetics --home /h routine idle-skip hourly-check on")
                             for line in text))
 
+    def test_unmeasured_is_not_a_saving(self):
+        view = why([run("2026-11-29", 4.0), run(TODAY, None, [job(TASK)]), run(TODAY, None)])
+        self.assertEqual(view["week"]["change_pct"], -100.0)  # JSON compares known subtotals.
+        lines = view["text"]
+        self.assertIn("cost unknown over 2 runs", lines[0])
+        self.assertIn("The 7 days before: $4.00", lines[0])
+        self.assertIn("no comparison", lines[0])
+        self.assertNotIn("%", lines[0])
+        self.assertNotIn("$0.00", " ".join(lines))
+        self.assertIn("Work Ship the thing: 1 runs, cost unknown.", lines)
+        self.assertIn("Not tied to one work: 1 runs, cost unknown.", lines)
+
+    def test_missing_on_either_side(self):
+        old = run("2026-11-29", 4.0)
+        now = run(TODAY, 1.0)
+        for day, amount in [("2026-11-29", "$4.00"), (TODAY, "$1.00")]:
+            with self.subTest(day=day):
+                lines = why([old, now, run(day, None)])["text"]
+                self.assertIn(amount + " known (1 of 2 runs unmeasured)", lines[0])
+                self.assertNotIn("%", lines[0])
+                if day == TODAY:
+                    self.assertNotIn("%", " ".join(lines))
+                    self.assertIn("$1.00 known", lines[1])
+        head = why([run("2026-11-29", None), now])["text"][0]
+        self.assertIn("The 7 days before: cost unknown", head)
+
+    def test_measured_zero_is_real(self):
+        head = why([run("2026-11-29", 4.0), run(TODAY, 0.0)])["text"][0]
+        self.assertIn("$0.00 over 1 runs", head)
+        self.assertIn("(-100.0%)", head)
+
+    def test_unmeasured_suggestion_evidence(self):
+        runs = [run(TODAY, None, [due(ROUTINE)]) for _ in range(24)]
+        runs += [run(TODAY, None, [msg(COLLEAGUE)]) for _ in range(20)]
+        evidence = {s["id"]: s["evidence"] for s in why(runs)["suggestions"]}
+        for key in ("idle_routine", "repeated_wakes"):
+            self.assertIn("cost unknown", evidence[key])
+
     def test_partial_week_line(self):
         self.assertIn("Partial week: under 14 days of runs, so no comparison.", why([run(TODAY, 1.0)])["text"][0])
 
