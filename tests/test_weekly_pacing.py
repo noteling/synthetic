@@ -142,3 +142,47 @@ class Cadence(idle.IdleCase):
         self.s.work_put("assigned")
         r = self.assert_fired(wid, "work in ready status")["routine"]
         self.assertNotIn("paced_reviews", r)
+
+
+class Admission(unittest.TestCase):
+    setUp = fixtures.Commands.setUp
+    call = fixtures.Commands.call
+
+    def prepare(self):
+        self.file.write_text(json.dumps(dict(fixtures.RULE, unit="tokens", executor="claude",
+                                             token_fields=["input"], window={"kind": "rolling7d"})))
+        self.call("--install-weekly", self.file, "--enable-notices", "--enable-pacing")
+        at = weekly.now()
+        with Store(self.home) as s:
+            seed = s._all("runs")[0]
+            seed["started_at"] = (at - timedelta(days=8)).isoformat()
+            s._save("runs", seed, "test")
+            s.run_finish(s.run_begin(event_ids=[], executor="claude")["id"], "seed", tokens={"input": 101})
+            weekly.evaluate(s, weekly.now(), weekly.projection(s))
+            m = s._all("messages")[-1]
+            m["channel_states"] = {"fake": {"state": "delivered", "receipt": "ok"}}
+            s._save("messages", m, "test")
+            s.feed("test", "hello")
+        self.assertTrue(json.loads(self.call("--all-homes"))["employees"][0]["weekly"]["pacing"])
+
+    def session(self):
+        from synthetics.engine import Engine
+        from tests.test_engine import Brain
+        contexts = []
+        self.assertEqual(len(Engine(self.home, Brain(contexts.append)).run()), 1)
+        return contexts[0]
+
+    def test_before_opening_the_run(self):
+        self.prepare()
+        advice = self.session()["weekly_pacing"]
+        for term in ("optional", "assignments", "deadlines", "replies"):
+            self.assertIn(term, advice)
+        # The first session did not report tokens.
+        with Store(self.home) as s:
+            s.feed("test", "again")
+        self.assertNotIn("weekly_pacing", self.session())
+
+    def test_no_advice_on_missing_evidence(self):
+        self.prepare()
+        with mock.patch.object(weekly, "_route", side_effect=ValueError):
+            self.assertNotIn("weekly_pacing", self.session())
