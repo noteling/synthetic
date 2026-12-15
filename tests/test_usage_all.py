@@ -56,6 +56,7 @@ class UsageAll(unittest.TestCase):
         self.assertEqual((week["runs"], week["cost_usd"], week["unknown_cost_runs"]), (2, 3, 1))
         self.assertEqual(week["change_pct"], 50)
         self.assertEqual(week["tokens"], {"input": 3})
+        self.assertEqual(week.get("token_runs"), {"input": 2})
         self.assertEqual(week["last_week"]["tokens"], {"input": 14})
         self.assertEqual(first["top_waker"]["waker"], "person")
         self.assertEqual(first["suggestion"]["id"], "cost_defaults")

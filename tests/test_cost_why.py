@@ -400,3 +400,25 @@ class Cli(unittest.TestCase):
         with Store(self.home) as store:
             self.assertNotIn("why", store.context()["usage"])
             self.assertNotIn("why", store.usage())
+
+
+class CounterCoverage(unittest.TestCase):
+    def test_partial_and_zero(self):
+        view = why([run(TODAY, None, tokens={"input": 0, "output": 3}),
+                    run(TODAY, None, tokens={"input": 1000}), run(TODAY, None)])
+        self.assertEqual(view["week"].get("token_runs"), {"input": 2, "output": 1})
+        self.assertIn("Tokens this week: input 1,000 (2/3 runs), output 3 (1/3 runs).", view["text"])
+
+    def test_invalid_and_running(self):
+        week = why([run(TODAY, None, tokens={"input": 1, "output": True}),
+                    run(TODAY, None, tokens={"input": 8}, status="running")])["week"]
+        self.assertEqual(week.get("token_runs"), {})
+
+    def test_prior_window(self):
+        view = why([run("2026-11-29", None, tokens={"cached_input": 4}), run(TODAY, None)])
+        self.assertEqual(view["week"]["last_week"].get("token_runs"), {"cached_input": 1})
+        self.assertIn("Tokens previous week: cached_input 4 (1/1 runs).", view["text"])
+        self.assertIn("Tokens this week: not measured.", view["text"])
+
+    def test_no_telemetry(self):
+        self.assertIn("Tokens this week: not measured.", why([run(TODAY, 1)])["text"])
