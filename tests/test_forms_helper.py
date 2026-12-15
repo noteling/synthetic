@@ -54,6 +54,9 @@ class HelperBuild(unittest.TestCase):
     def test_selftest_covers_the_form_rules(self):
         report = self.run_helper("--selftest")
         self.assertEqual(report["exit"], 0, report)
+        timing = report["timing"]
+        self.assertGreaterEqual(timing["native_ms"], 0)
+        self.assertEqual((timing["typing_ms"], timing["sleep_ms"]), (0, 0))
         self.assertEqual(report["selftest"], "ok")
         self.assertGreaterEqual(report["checks"], 29, "the form checks are part of the self-test")
 
