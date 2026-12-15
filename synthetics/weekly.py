@@ -209,12 +209,14 @@ _LEVEL_TEXT = ("", "Usage is getting high", "Usage is high", "Weekly allowance r
 
 
 def remaining(r, p):
+    if r["value"] is None or r["estimated"]:
+        return None
     with localcontext() as ctx:
         ctx.prec = 800
         cap = p["allowance"]
         if isinstance(cap, float):
             cap = Decimal(str(cap))
-        return None if r["value"] is None else cap - r["value"]
+        return cap - r["value"]
 
 
 def partial(r, p):
@@ -223,7 +225,7 @@ def partial(r, p):
 
 def difference(r, p):
     amount = remaining(r, p)
-    if amount is None or r["estimated"]:
+    if amount is None:
         return "Remaining unknown."
     unit = "USD equivalent" if p["unit"] == "usd_equivalent" else p["unit"]
     magnitude = amount.copy_abs() if isinstance(amount, Decimal) else abs(amount)
