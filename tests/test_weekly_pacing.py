@@ -186,3 +186,27 @@ class Admission(unittest.TestCase):
         self.prepare()
         with mock.patch.object(weekly, "_route", side_effect=ValueError):
             self.assertNotIn("weekly_pacing", self.session())
+
+
+class DeliveredCadence(idle.IdleCase):
+    def test_install_to_fourth_tick_and_disable(self):
+        import hashlib
+        key = "test-ack-disposable"
+        self.s.channel_register("fake", hashlib.sha256(key.encode()).hexdigest(), ["fake:"], "test", ["person"])
+        (self.home / "humans.json").write_text('{"default_human":"person"}')
+        source = self.home.parent / "policy"
+        source.write_text(json.dumps(dict(fixtures.RULE, allowance=1, window={"kind": "rolling7d"})))
+        old = self.s.run_begin(event_ids=[])["id"]
+        self.s.run_finish(old, "old")
+        self.raw("runs", old, lambda row: row.update(started_at=(idle.now() - timedelta(days=9)).isoformat()))
+        wid = self.reviewed()
+        weekly.change(self.s, source, enable=True, pace=True)
+        weekly.evaluate(self.s, idle.now(), weekly.projection(self.s))
+        mid = self.s._all("messages")[-1]["id"]
+        self.s.channel_claim(key, mid)
+        self.s.channel_ack(key, mid, "delivered", receipt="ack")
+        for _ in range(4):
+            self.assert_skipped(wid)
+        self.assertEqual(self.work(wid)["routine"]["paced_reviews"], 1)
+        weekly.change(self.s, source, enable=True)
+        self.assert_fired(wid, "full review due (every 4 due times)")

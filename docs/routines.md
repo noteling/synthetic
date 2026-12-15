@@ -338,7 +338,7 @@ settles jobs, then checks, against the earlier of the last `routine_rearm` and t
 - the routine has a previous review, it is not quarantined, nothing failed after the review, and that review was not
   a quarantine recovery;
 - fewer than `idle_full_every - 1` due times were skipped since the review (default 4: three skips, then a full
-  review).
+  review), except during [opt-in weekly pacing](usage.md#optional-weekly-pacing), when intervals of 2–7 become 8.
 
 If all hold, the routine is re-armed at its next anchor target with no `work_due` input and no session; the routine
 records `idle_skips`, `idle_skips_since_review` (reset by `routine_rearm`), `last_idle_skip_at` and `idle_check`

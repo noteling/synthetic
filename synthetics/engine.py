@@ -668,6 +668,9 @@ class Engine:
                 asks.release(store, claimed)
                 return None  # MTG F1: a meeting is about to attach; start nothing new
             pause = self.pause_state(store)
+            # Assess before opening the run: its token/cost reading would be pending.
+            # Omit advice on a daily-limit bypass; only priority inputs can enter there.
+            paced = pause is None and weekly.pacing_active(store)
             if pause is None:
                 if self._last_pause is not None:
                     sharedstatus.write(store, paused=None)  # VIS: the pause ended
@@ -716,6 +719,10 @@ class Engine:
                 context["events"] = events
                 context["pending_events"] = events
                 context["run"] = run
+                if paced:
+                    context["weekly_pacing"] = (
+                        "Weekly usage is high. Batch optional FYIs with substantive updates and defer "
+                        "discretionary background research. Keep assignments, replies and deadlines on track.")
                 context["workspace"] = str(self.home / "workspace")
                 capabilities = getattr(self.brain, "capabilities", None)
                 if isinstance(capabilities, dict):

@@ -418,7 +418,7 @@ def _route(store, target):
     return [routes[0], channel["registered_at"]]
 
 
-def pacing_active(store, at, runs=None):
+def pacing_active(store, at=None, runs=None):
     """A fresh decision, never a persisted permission to skip a check."""
     try:
         state = _state(store)
@@ -429,6 +429,7 @@ def pacing_active(store, at, runs=None):
         p, raw = load(store, store.home / "weekly.json")
         if hashlib.sha256(raw).hexdigest() != digest or p["action"] != "trim_optional":
             return False
+        at = at or now()
         record = state["history"][digest]
         route = _route(store, p["notify"])
         if (not route or trigger["route"] != route or record["last"] != trigger["id"]
