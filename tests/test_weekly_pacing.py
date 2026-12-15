@@ -18,7 +18,7 @@ class Consent(unittest.TestCase):
         return self.call("--install-weekly", self.file, "--enable-notices", *extra)
 
     def check(self, count, active, at=NOW, confirm=False):
-        rows = [fixtures.run(i, at) for i in range(count)]
+        rows = [fixtures.run(i, at) for i in range(count)] + [fixtures.run("old", at - timedelta(days=8))]
         with Store(self.home) as s:
             weekly.evaluate(s, at, rows)
             messages = s._all("messages")
@@ -59,3 +59,48 @@ class Consent(unittest.TestCase):
         self.assertIn("--enable-notices", self.call(*flags, ok=False))
         self.file.write_text(json.dumps(dict(fixtures.RULE, action="notify")))
         self.assertIn("trim_optional", self.call(*flags, "--enable-notices", ok=False))
+
+    def test_real_ack_rotation_and_ambiguity(self):
+        import hashlib
+        key = "test-only"
+        digest = hashlib.sha256(key.encode()).hexdigest()
+        with Store(self.home) as s:
+            s.channel_register("fake", digest, ["fake:"], "test")
+        self.install("--enable-pacing")
+        self.check(100, False)
+        with Store(self.home) as s:
+            m = s._all("messages")[-1]
+            self.assertIn("8", m["body"])
+            s.channel_claim(key, m["id"])
+            s.channel_ack(key, m["id"], "delivered", receipt="ok")
+        self.check(100, True)
+        with Store(self.home) as s:
+            s.channel_register("second", "b" * 64, ["other:"], "test", ["person"])
+        self.check(100, False)
+        with Store(self.home) as s:
+            s.channel_register("second", "b" * 64, ["other:"], "test", [])
+            s.channel_register("fake", "c" * 64, ["fake:"], "test")
+        self.check(100, False)
+
+    def test_partial_and_backward_clock(self):
+        self.install("--enable-pacing")
+        self.check(100, True, confirm=True)
+        with Store(self.home) as s:
+            rows = [fixtures.run(i) for i in range(100)]
+            self.assertFalse(weekly.pacing_active(s, NOW, [fixtures.run(i, NOW) for i in range(100)]))
+            self.assertFalse(weekly.pacing_active(s, NOW, rows + [fixtures.run(101, NOW + timedelta(days=1))]))
+            self.assertFalse(weekly.pacing_active(s, NOW - timedelta(seconds=1), rows))
+            for state in ("pending", "failed", "uncertain", "dropped"):
+                m = s._all("messages")[-1]
+                m["channel_states"]["fake"]["state"] = state
+                s._save("messages", m, "test")
+                self.assertFalse(weekly.pacing_active(s, NOW, rows))
+
+    def test_rolling_rearm(self):
+        self.file.write_text(json.dumps(dict(fixtures.RULE, window={"kind": "rolling7d"})))
+        self.install("--enable-pacing")
+        self.check(100, True, confirm=True)
+        self.check(89, False)
+        self.check(74, False)
+        self.check(90, False)
+        self.check(90, True, confirm=True)
