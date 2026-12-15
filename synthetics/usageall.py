@@ -39,14 +39,13 @@ def _weekly(reader, at):
     r = weekly.compute(runs, at, p)
     value = r["value"]
     rolling = p["window"]["kind"] == "rolling7d"
-    with localcontext() as ctx:
-        ctx.prec = 800
-        remaining = None if value is None else str(p["allowance"] - value)
+    balance = weekly.remaining(r, p)
     notices, pacing = reader.consent(raw)
     result = dict(status="configured", unit=p["unit"], executor=p["executor"], window=p["window"],
                   fields=sorted(p.get("token_fields", [])), cap=str(p["allowance"]),
-                  known=None if value is None else str(value), remaining=remaining, level=r["level"],
-                  partial=bool(weekly.incomplete(r, p) or not r["earliest"] or r["earliest"] > r["start"]),
+                  known=None if value is None else str(value), remaining=None if balance is None else str(balance),
+                  level=r["level"],
+                  partial=weekly.partial(r, p),
                   notices=notices, pacing=pacing)
     result["next_expiry" if rolling else "reset"] = r["next"].isoformat() if r["next"] else None
     return result

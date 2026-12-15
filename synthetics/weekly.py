@@ -208,6 +208,32 @@ def total(metric, pending):
 _LEVEL_TEXT = ("", "Usage is getting high", "Usage is high", "Weekly allowance reached")
 
 
+def remaining(r, p):
+    with localcontext() as ctx:
+        ctx.prec = 800
+        cap = p["allowance"]
+        if isinstance(cap, float):
+            cap = Decimal(str(cap))
+        return None if r["value"] is None else cap - r["value"]
+
+
+def partial(r, p):
+    return bool(incomplete(r, p) or not r["earliest"] or r["earliest"] > r["start"])
+
+
+def difference(r, p):
+    amount = remaining(r, p)
+    if amount is None or r["estimated"]:
+        return "Remaining unknown."
+    unit = "USD equivalent" if p["unit"] == "usd_equivalent" else p["unit"]
+    magnitude = amount.copy_abs() if isinstance(amount, Decimal) else abs(amount)
+    if magnitude == 1 and unit.endswith("s"):
+        unit = unit[:-1]
+    if amount < 0:
+        return "Over by %s%s %s." % ("at least " if partial(r, p) else "", magnitude, unit)
+    return "%s%s %s remaining." % ("At most " if partial(r, p) else "", magnitude, unit)
+
+
 def render(name, r, policy):
     def date(t):
         return t.astimezone(r["tz"]).isoformat(sep=" ") if t else "none"
@@ -233,6 +259,7 @@ def render(name, r, policy):
         executor = policy["executor"].replace("configured:", "configured ").replace("-cli", "")
         lines.append("%s — %s: %s; allowance %s." %
                      (executor, unit, total(r, r["running"] if unit != "sessions" else 0), policy["allowance"]))
+        lines.append(difference(r, policy))
         if r["value"] is None or r["unknown"] or (r["unclassified"] and policy["executor"] != "all"):
             lines.append("Coverage incomplete. Thresholds use measured sessions only.")
         names = {"warn": _LEVEL_TEXT[1], "trim": _LEVEL_TEXT[2], "limit": _LEVEL_TEXT[3]}

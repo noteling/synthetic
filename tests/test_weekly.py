@@ -38,7 +38,10 @@ class Weekly(unittest.TestCase):
         def summary(rows, **kw):
             return weekly.render("A", self.report(rows, **kw), dict(RULE, **kw))
 
-        self.assertIn("99 sessions remaining.", summary([run(1)]))
+        self.assertIn("\n99 sessions remaining.", summary([run(1)]))
+        self.assertIn("Over by 1 session.", summary([run(1), run(2)], allowance=1))
+        self.assertIn("0.2 USD equivalent remaining.",
+                      summary([run(1, cost=0.1)], unit="usd_equivalent", allowance=0.3))
         self.assertIn("0 sessions remaining.", summary([run(1)], allowance=1))
         self.assertIn("Over by 2 sessions.", summary([run(i) for i in range(3)], allowance=1))
         self.assertIn("At most 99 sessions remaining.", summary([run(1, NOW)]))
