@@ -3902,9 +3902,15 @@ class Store:
         for failure in routine.get("failures") or []:
             if not failure.get("at") or timestamp(failure["at"]) > since:
                 return "failed since the last review"
-        full_every = routine.get("idle_full_every", routines.IDLE_FULL_EVERY)
-        if int(routine.get("idle_skips_since_review") or 0) >= int(full_every) - 1:
-            return "full review due (every %d due times)" % int(full_every)
+        full_every = int(routine.get("idle_full_every", routines.IDLE_FULL_EVERY))
+        tick = int(routine.get("idle_skips_since_review") or 0) + 1
+        if tick >= full_every:
+            from . import weekly
+            if (1 < full_every < 8 and self._idle_skip_enabled(work)
+                    and weekly.pacing_active(self, routines.parse(now))):
+                full_every = 8
+            if tick >= full_every:
+                return "full review due (every %d due times)" % full_every
         if self.db.execute("SELECT 1 FROM events WHERE json_extract(data,'$.created_at') > ? LIMIT 1",
                            (since,)).fetchone():
             return "new events"
@@ -3941,6 +3947,11 @@ class Store:
         routine.update(anchor_at=wake, idle_skips=int(routine.get("idle_skips") or 0) + 1,
                        idle_skips_since_review=int(routine.get("idle_skips_since_review") or 0) + 1,
                        last_idle_skip_at=now, idle_check=dict(at=now, result="skipped", reason="nothing changed"))
+        # Count displaced review ticks, not every subsequent ordinary skip.
+        cadence = int(routine.get("idle_full_every", routines.IDLE_FULL_EVERY))
+        if routine["idle_skips_since_review"] % cadence == 0:
+            routine["paced_reviews"] = int(routine.get("paced_reviews", 0)) + 1
+            routine["idle_check"]["reason"] = "nothing changed; weekly pacing"
         self._routine_save(work, routine, now, "routine.idle_skipped", **self._routine_waiting(routine, wake))
 
     # -- #180 slice 3: detached jobs (synthetics/jobs.py, docs/jobs.md) ---------------------------------------

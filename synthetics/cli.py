@@ -1230,6 +1230,7 @@ def _usage_view(store, days):
     view = store.usage(days=days, by_executor=True)
     skips = [dict(kind=w["routine"]["kind"], idle_skip=w["routine"].get("idle_skip") is True,
                   idle_skips=int(w["routine"].get("idle_skips") or 0),
+                  paced_reviews=int(w["routine"].get("paced_reviews") or 0),
                   last_idle_skip_at=w["routine"].get("last_idle_skip_at"))
              for w in store.work_list("open") if routines.is_routine(w)
              and w["routine"].get("kind") in routines.IDLE_SKIP_KINDS]
