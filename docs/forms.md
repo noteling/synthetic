@@ -95,6 +95,8 @@ Code: `synthetics/formhand.py`.
   the press goes through Noteling's guard, its page and hit tokens and the act policy like any click. Without
   clicks, the submit is refused in plain words (`no_click_path`): the fields stay filled and the human presses
   Submit. Filling never needs Noteling (Q3: the corporate Mac may not have it).
+  A fill can reset the system idle timer. If the next automated Submit click or fill requires 60 seconds
+  of idle time, wait at least 60 seconds without input after the fill.
 
 ## Fixture (f1)
 

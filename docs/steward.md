@@ -235,3 +235,6 @@ unresolved. For interrupted publication or drift, arrange reviewed repair
 of the exact pins and inspect audit and target before reconciliation.
 Do not delete locks, reset history, bootstrap or clear the persistent
 launchctl disable override as a shortcut to recovery.
+Reinstalling does not clear that override: bootstrap will fail while it
+remains in effect. If the reviewed repair calls for reinstalling, it must
+explicitly clear the override for the verified GUI service before bootstrap.
