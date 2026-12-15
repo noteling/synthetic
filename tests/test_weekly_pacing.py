@@ -30,6 +30,35 @@ class Consent(unittest.TestCase):
             self.assertEqual(weekly.pacing_active(s, at, rows), active)
             return len(messages)
 
+    def test_owner_status_distinguishes_consent_from_eligibility(self):
+        from unittest.mock import patch
+
+        def report(n=90, partial=False, *flags):
+            rows = [fixtures.run(i, NOW) for i in range(n)]
+            if not partial:
+                rows.append(fixtures.run("old", NOW - timedelta(days=8)))
+            original = Store._all
+            with patch.object(weekly, "now", return_value=NOW), patch.object(
+                    Store, "_all", lambda s, table: rows if table == "runs" else original(s, table)):
+                return self.call("--weekly", *flags)
+
+        self.install()
+        self.assertNotIn("Optional pacing", report())
+        self.install("--enable-pacing")
+        self.assertNotIn("Optional pacing", report(90, False, "--preview", self.file))
+        self.check(90, False)
+        self.assertIn("delivery not confirmed", report())
+        self.check(90, True, confirm=True)
+        self.assertIn("eligible now", report())
+        self.assertIn("incomplete usage", report(partial=True))
+        self.assertIn("below the high threshold", report(89))
+        self.install("--enable-pacing")
+        text = report()
+        self.assertIn("Last warning: delivery confirmed", text)
+        self.assertIn("needs a new high or allowance warning", text)
+        for private in ("person", "fake", "message-"):
+            self.assertNotIn(private, text)
+
     def test_no_implicit_upgrade(self):
         self.install()
         self.check(90, False, confirm=True)
