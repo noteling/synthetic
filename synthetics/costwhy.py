@@ -12,7 +12,7 @@ the action the user can take. Unknown costs (Codex, or a run with no cost) are c
 from datetime import datetime, timedelta, timezone
 
 from . import capture, routines
-from .store import _known_cost, _run_tokens_valid, run_executor_of
+from .store import _known_cost, _run_tokens_valid, event_level, run_executor_of
 
 WEEK_DAYS = 7
 TOP_WORKS = 3
@@ -31,7 +31,7 @@ LABELS = {
     "routine": "routine",
     "scheduled": "scheduled work coming due",
     "source": "a watched document changing",
-    "other": "something else (no message, job or due work)",
+    "other": "something else (no waking message, job or due work)",
 }
 
 
@@ -59,7 +59,8 @@ def _event_waker(event, cfg, works):
 
 def run_waker(run, cfg, works):
     """The one waker a run's cost is credited to, so the shares add up to the whole."""
-    found = [_event_waker(e, cfg, works) for e in (run.get("events") or []) if isinstance(e, dict)]
+    found = [_event_waker(e, cfg, works) for e in (run.get("events") or []) if isinstance(e, dict)
+             and (event_level(e) != "background" or run.get("woke_by") == "background")]
     if not found:
         return "other", None
     return min(found, key=lambda pair: WAKERS.index(pair[0]))
@@ -86,7 +87,10 @@ def run_work(run):
 
 def _sender(run):
     for event in run.get("events") or []:
-        if isinstance(event, dict) and event.get("kind") in ("message", "answer"):
+        # Even when the background deadline started the session, the sender
+        # already followed the advice we would give them.
+        if (isinstance(event, dict) and event.get("kind") in ("message", "answer")
+                and event_level(event) != "background"):
             return event.get("sender")
     return None
 

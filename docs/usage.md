@@ -16,7 +16,8 @@ week has unmeasured runs and cost shares if this week does. The JSON
 - `woke_by`: what started each run, with runs, cost and share of the known cost, most expensive first. A run with
   several inputs counts once, for the first of: a person (a configured human in humans.json, or an operator relay),
   a colleague (another employee, or a board post), a job finishing, a routine (by kind), other due work or a
-  reminder, a watched document changing, anything else.
+  reminder, a watched document changing, anything else. Background messages count only when the worker
+  recorded a background deadline as the wake reason. They never trigger advice to send fewer waking messages.
 - `top_works`: the 3 works whose runs cost most, counting only the work that woke a run (the run's attribution
   "woke"; an older record without attribution uses the waking event's work). `other_works` sums the rest;
   `not_tied_to_one_work` is the runs no work woke.

@@ -102,6 +102,33 @@ class Week(unittest.TestCase):
         self.assertEqual(week["tokens"], {"input": 7, "output": 3})
 
 
+class Background(unittest.TestCase):
+    receipt = msg(COLLEAGUE, level="background")
+
+    def test_scheduled_trial_carried_a_receipt(self):
+        r = run(TODAY, None, [due(TASK), self.receipt], woke_by="normal")
+        self.assertEqual(costwhy.run_waker(r, CFG, WORKS), ("scheduled", None))
+
+    def test_ready_work_with_only_receipts(self):
+        r = run(TODAY, None, [self.receipt], woke_by="work")
+        self.assertEqual(costwhy.run_waker(r, CFG, WORKS), ("other", None))
+
+    def test_expiry_counts_but_advice_cannot_help(self):
+        r = run(TODAY, None, [self.receipt], woke_by="background")
+        self.assertEqual(costwhy.run_waker(r, CFG, WORKS), ("colleague", None))
+        self.assertNotIn("repeated_wakes", ids(why([r] * 20)))
+
+    def test_legacy_mixed_has_no_level_summary(self):
+        r = run(TODAY, None, [self.receipt, job(TASK)])
+        self.assertEqual(costwhy.run_waker(r, CFG, WORKS), ("job", None))
+
+    def test_credit_the_actionable_sender(self):
+        other = "employee-" + "b" * 32
+        r = run(TODAY, None, [self.receipt, msg(other)], woke_by="normal")
+        item, = [s for s in why([r] * 20)["suggestions"] if s["id"] == "repeated_wakes"]
+        self.assertIn(other, item["evidence"])
+
+
 class WokeBy(unittest.TestCase):
     def waker(self, events):
         return costwhy.run_waker({"events": events}, CFG, WORKS)
