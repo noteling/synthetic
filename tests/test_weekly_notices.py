@@ -59,7 +59,8 @@ class Notices(unittest.TestCase):
             self.assertFalse(m.get("project"))
             self.assertLessEqual(len(m["body"].splitlines()), 3)
             for part in ("Nobody", "about %s of 100 sessions this week. %s" % (n, name),
-                         "Dec 14", "warning only; work keeps going"):
+                         "Dec 14", "warning only; work keeps going", "unchanged idle checks",
+                         "batch FYIs", "defer optional background research"):
                 self.assertIn(part, m["body"])
             reading = weekly.compute([fixtures.run(j) for j in range(n)], NOW, fixtures.RULE)
             self.assertIn(name + ".", weekly.render("Nobody", reading, fixtures.RULE))

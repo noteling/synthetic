@@ -366,7 +366,8 @@ def compact(number):
 def notice(name, r, p, rank):
     rolling = p["window"]["kind"] == "rolling7d"
     when = r["next"].astimezone(r["tz"]).strftime("%b %d %Y %H:%M %Z")
-    return ("%s: about %s of %s %s %s. %s%s.\n%s %s; warning only; work keeps going." %
+    return ("%s: about %s of %s %s %s. %s%s.\n%s %s; warning only; work keeps going.\n"
+            "Try fewer unchanged idle checks, batch FYIs and defer optional background research." %
             (" ".join(name.split())[:60], compact(r["value"]), compact(p["allowance"]),
              "USD equivalent" if p["unit"] == "usd_equivalent" else p["unit"],
              "in the last 168 hours" if rolling else "this week", _LEVEL_TEXT[rank],
