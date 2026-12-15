@@ -311,5 +311,42 @@ class FillTests(FormBase):
         self.assertEqual(done["state"], "done", done)
 
 
+class BatchTimingTests(FormBase):
+    def test_planner_sees_grouping_and_limits(self):
+        tool = next(t for t in offered(self.home) if t["name"] == "form_fill_request")
+        for rule in ("one request", "independent", "same form", "60", "20", "policy"):
+            self.assertIn(rule, tool["description"])
+
+    def test_one_group_one_launch_each_and_model_gap(self):
+        request = self.request()
+        done = self.fill(request["request"])
+        before, after = request["timing"], done["timing"]
+        self.assertEqual([s["step"] for s in before["steps"]], ["fields"])
+        self.assertEqual([s["step"] for s in after["steps"]], ["fill", "capture"])
+        self.assertLessEqual(before["end_ms"], after["start_ms"])
+        for trace in (before, after):
+            self.assertLessEqual(sum(s["wall_ms"] for s in trace["steps"]), trace["end_ms"] - trace["start_ms"])
+            for step in trace["steps"]:
+                self.assertEqual(set(step), {"step", "wall_ms"})  # older helper, no invented breakdown
+        self.assertEqual(self.fill(request["request"])["timing"]["steps"], [])
+
+    def test_native_split_is_bounded_and_numeric_only(self):
+        def timed(args):
+            result = self.fake(args)
+            result["timing"] = dict(native_ms=7, typing_ms=4, sleep_ms=3, secret="never")
+            if args[0] == "--capture":
+                result["timing"]["sleep_ms"] = True
+            return result
+
+        request = self.request()
+        with mock.patch.object(deskhand, "launcher", lambda cfg: timed), \
+                mock.patch("synthetics.formhand._ms", side_effect=[0, 10, 30, 40, 60, 70]):
+            done = self.fill(request["request"])
+        self.assertEqual(done["timing"]["steps"], [
+            dict(step="fill", wall_ms=20, launch_overhead_ms=13, native_ms=7, typing_ms=4, sleep_ms=3),
+            dict(step="capture", wall_ms=20)])
+        self.assertEqual(done["state"], "done")
+
+
 if __name__ == "__main__":
     unittest.main()

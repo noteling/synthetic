@@ -19,8 +19,10 @@ in the approval's args digest: the action line, the question and the tool result
 """
 from __future__ import annotations
 
+from contextvars import ContextVar
 import hashlib
 import re
+import time
 import unicodedata
 import uuid
 
@@ -214,11 +216,37 @@ def _launcher(cfg, timeout):
     return deskhand.Launcher(cfg["helper"], timeout=timeout)
 
 
+# One trace per MCP call; never persist it in the act or approval.
+_steps = ContextVar("form_steps", default=None)
+
+
+def _ms():
+    return time.monotonic_ns() // 1_000_000
+
+
+def _launch(cfg, timeout, args):
+    launcher = _launcher(cfg, timeout)
+    start = _ms()
+    report = launcher(args)
+    wall = _ms() - start
+    steps = _steps.get()
+    if steps is not None:
+        step = {"step": args[0][2:], "wall_ms": wall}
+        raw = report.get("timing")
+        if isinstance(raw, dict):
+            native, typing, sleep = (raw.get(k) for k in ("native_ms", "typing_ms", "sleep_ms"))
+            if (all(type(v) is int and v >= 0 for v in (native, typing, sleep))
+                    and typing + sleep <= native <= wall):
+                step.update(native_ms=native, typing_ms=typing, sleep_ms=sleep, launch_overhead_ms=wall - native)
+        steps.append(step)
+    return report
+
+
 def _read_fields(cfg, bundle):
     """One read-only ``--fields`` launch under the screen lock (it types nothing, so no idle rule)."""
     held = deskhand._lock()
     try:
-        return _launcher(cfg, FIELDS_TIMEOUT)(["--fields", bundle])
+        return _launch(cfg, FIELDS_TIMEOUT, ["--fields", bundle])
     finally:
         held.close()
 
@@ -421,7 +449,7 @@ def _run(store, cfg, record):
         seconds = deskhand._idle()
         if seconds is None or seconds < deskhand.MIN_IDLE:
             return _result(_finish(store, record["id"], "failed", "not_idle", {"fields": []}))
-        report = _launcher(cfg, fill_timeout(record))(_fill_args(record))
+        report = _launch(cfg, fill_timeout(record), _fill_args(record))
         if report.get("exit") != 0:
             # f1 GO d1: the helper's refusal names the field index and the fields already filled; passed unchanged.
             reason = deskhand._report_reason(report)
@@ -435,7 +463,7 @@ def _run(store, cfg, record):
             finished = _finish(store, record["id"], "failed", "value_mismatch", {"fields": lines})
             return _result(finished, fields=lines)
         path = deskhand._out_path(store, record["out"])
-        shot = _launcher(cfg, deskhand.TIMEOUT)(["--capture", bundle, "--out", path])
+        shot = _launch(cfg, deskhand.TIMEOUT, ["--capture", bundle, "--out", path])
         capture, capture_reason = None, None
         if shot.get("exit") != 0:
             capture_reason = deskhand._report_reason(shot)
@@ -459,7 +487,10 @@ def _text(description=""):
 TOOLS = [{
     "name": "form_fill_request",
     "description": "Ask to fill text fields on the web page the human already opened and signed into, in Safari or "
-                   "Chrome (front window, front tab), by each field's visible label. Reads the page's fields now "
+                   "Chrome (front window, front tab), by each field's visible label. "
+                   f"Group independent, authorized fields on the same form in one request (up to {MAX_FIELDS}), "
+                   f"then one approved form_fill: separate fills can each reset the {deskhand.MIN_IDLE}s idle gate. "
+                   "Keep dependent edits separate; never split to evade policy. Reads the page's fields now "
                    "(nothing typed) and refuses unless every label names exactly one visible, enabled text field and "
                    "the page shows no password field. Never types into a password field and never signs in. This "
                    "home's act policy decides: by default no question (call form_fill next); a password or sign-in "
@@ -496,6 +527,12 @@ MUTATIONS = set(NAMES)
 
 
 def call(store, name, arguments):
-    if name == "form_fill_request":
-        return form_fill_request(store, **arguments)
-    return form_fill(store, **arguments)
+    trace = {"start_ms": _ms(), "steps": []}
+    token = _steps.set(trace["steps"])
+    try:
+        tool = form_fill_request if name == "form_fill_request" else form_fill
+        result = tool(store, **arguments)
+        trace["end_ms"] = _ms()
+        return dict(result, timing=trace)
+    finally:
+        _steps.reset(token)

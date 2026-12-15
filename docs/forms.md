@@ -66,6 +66,29 @@ Code: `synthetics/formhand.py`.
     form_fill_request {browser: safari|chrome, fields: [{label, value}], why, submit?, out?, work_id?}
     form_fill {request}
 
+Plan one request and one approved fill for up to 20 independent fields on the same form. For example,
+send Caller and Location together if both are authorized and already visible. If Caller changes the available
+locations, wait and inspect the new state instead. Don't combine unrelated tasks, skip approval, split around
+a refusal or replay a partially completed batch. This guidance is in the tool description for the model;
+the engine never combines separate requests or approvals.
+
+### Reading the timing
+
+Each MCP result includes a temporary `timing` trace. Subtract `start_ms` from `end_ms` for tool time.
+The next call's start minus this end on the same Mac is a **round-trip gap**, not inference time.
+It includes transport, planning, intervening tools and any deliberate wait. These monotonic times
+are not dates; compare only within the same session.
+
+Each entry in `steps` measures one helper call (fields, fill or capture). With older helpers only
+`wall_ms` is available. With the timed helper, `native_ms` runs from Swift startup to the report,
+and `launch_overhead_ms` is the remainder of wall time (including process checks, startup, serialization,
+exit and cleanup, not pure startup). Within native time, `typing_ms` counts selection and key posting
+including focus checks but excluding sleeps; `sleep_ms` counts measured waits for page readiness,
+focus, key spacing and read-back. The rest includes AX queries or capture. Allow for millisecond rounding.
+Missing or inconsistent helper timings are omitted, not zeros. No timing is used for authorization.
+
+### Request and execution
+
 - **Request.** The plan rules above are checked first (1-20 fields, each label once after the label rule, values
   up to 2000 characters, a line break allowed only for a text area). Then ONE read-only `--fields` launch, under
   the host-wide screen lock (nothing is typed, so no idle rule). The request is refused, nothing asked, when a
