@@ -55,9 +55,10 @@ Each employee's `weekly` is separate from the UTC cost comparison above.
 Check for missing or invalid settings (including lost routes). Configured
 rows show the cap, known usage, remaining amount (negative means over),
 next reset or rolling expiry, and notice consent, not delivery. Amounts
-are decimal strings or null if unknown. A null level means no known
-crossing. Check `partial`: short history or missing measurements can
-understate usage. Groups also flag partial if any home is outside the
+are decimal strings or null if unknown. An estimated start time makes
+`remaining` null even when `known` has a value: the session may belong
+outside the window. A null level means no known crossing. Check
+`partial`: short history or missing measurements can understate usage. Groups also flag partial if any home is outside the
 group. No configured homes means an empty list, not zero usage.
 
 ## How much have we used this week?
