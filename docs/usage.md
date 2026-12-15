@@ -109,6 +109,12 @@ increase strictly between 0 and 100. Use positive numbers; counts must be whole 
   and reasoning_output part of output: select at most one of each pair.
   Claude reports input, cached_input, cache_write and output separately.
 
+The weekly report and preview compare measured usage with the allowance.
+With partial coverage, the most that could remain (or the least overage)
+assumes missing usage is zero. If no selected session can be measured
+or a start time is estimated, the report shows remaining as unknown.
+These are local estimates, not provider balances.
+
 ### Optional owner warnings
 
 To receive warnings, run `usage --install-weekly policy.json --enable-notices`.
