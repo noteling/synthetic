@@ -45,6 +45,17 @@ class Combined(unittest.TestCase):
         (self.home / "weekly.json").write_bytes(self.file.read_bytes() + b" ")
         self.assertFalse(self.read()[0][0]["notices"])
 
+    def test_estimated_start_has_no_remaining_bound(self):
+        with Store(self.home) as store:
+            row = store._all("runs")[0]
+            row.update(created_at=row["started_at"], started_at=None)
+            store._save("runs", row, "test.estimated")
+        (estimate, _), (total,) = self.read()
+        self.assertEqual(estimate["known"], "1")
+        self.assertTrue(estimate["partial"])
+        self.assertTrue(total["partial"])
+        self.assertIsNone(estimate["remaining"])
+
     def test_mixed(self):
         self.path.write_text(json.dumps(dict(self.rule, allowance=10)))
         self.assertIsNone(self.read()[1][0]["reference_cap"])
