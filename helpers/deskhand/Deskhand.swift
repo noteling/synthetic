@@ -11,6 +11,23 @@ import CoreGraphics
 import CryptoKit
 import Foundation
 
+// Monotonic durations only. One command per process. Include interrupted
+// typing spans in refusals, without logging keys, labels or field contents.
+func ticks() -> UInt64 { DispatchTime.now().uptimeNanoseconds }
+let nativeStart = ticks()
+var sleepNS: UInt64 = 0
+var keySleepNS: UInt64 = 0
+var typingNS: UInt64 = 0
+var typingStart: UInt64?
+
+func timedSleep(_ micros: useconds_t) {
+    let start = ticks()
+    usleep(micros)
+    let elapsed = ticks() - start
+    sleepNS += elapsed
+    if typingStart != nil { keySleepNS += elapsed }
+}
+
 // MARK: policy (mirrors synthetics/deskhand.py APPS)
 
 struct Policy {
@@ -44,6 +61,10 @@ enum Exit: Int32 { case ok = 0, usage = 2, notFound = 3, noPermission = 4, refus
 
 func emit(_ code: Exit, _ fields: [String: Any] = [:]) -> Never {
     var out = fields
+    let end = ticks()
+    let typing = typingNS + (typingStart.map { end - $0 } ?? 0)
+    out["timing"] = ["native_ms": (end - nativeStart) / 1_000_000,
+                     "typing_ms": (typing - keySleepNS) / 1_000_000, "sleep_ms": sleepNS / 1_000_000]
     out["exit"] = Int(code.rawValue)
     let data = (try? JSONSerialization.data(withJSONObject: out, options: [.sortedKeys])) ?? Data("{\"exit\":6}".utf8)
     FileHandle.standardOutput.write(data)
@@ -485,7 +506,7 @@ func readPage(_ bundle: String, _ app: NSRunningApplication) -> Page {
         web = topWebArea(frontWindow(bundle, app))
         if let w = web { elements = webElements(w) }
         if !elements.isEmpty { break }
-        usleep(500_000)
+        timedSleep(500_000)
     }
     guard let area = web else { refuse(.notFound, "no_page") }
     guard let host = pageHost(area), hostOK(host) else { refuse(.refused, "no_host") }
@@ -535,9 +556,9 @@ func post(_ source: CGEventSource?, key: UInt16, flags: CGEventFlags = [], text:
         }
     }
     down.post(tap: .cghidEventTap)
-    usleep(8_000)
+    timedSleep(8_000)
     up.post(tap: .cghidEventTap)
-    usleep(8_000)
+    timedSleep(8_000)
     return true
 }
 
@@ -572,8 +593,9 @@ func fill(_ bundle: String, _ host: String, _ plan: [FillField]) -> Never {
         guard str(target, kAXRoleAttribute) == field.role else { stop(.refused, "role_changed") }
         let prior = str(target, kAXValueAttribute) ?? ""
         AXUIElementSetAttributeValue(target, kAXFocusedAttribute as CFString, kCFBooleanTrue)
-        usleep(150_000)
+        timedSleep(150_000)
         if let why = fillTargetOK(bundle, app, target) { stop(.refused, why == "focus_moved" ? "focus_failed" : why) }
+        typingStart = ticks()
         // Select the field's text (Cmd-A inside a focused field), then type over it; an empty value deletes it.
         guard post(source, key: 0, flags: .maskCommand) else { stop(.failed, "event_failed") }
         var typed = 0
@@ -590,7 +612,9 @@ func fill(_ bundle: String, _ host: String, _ plan: [FillField]) -> Never {
                 typed += 1
             }
         }
-        usleep(150_000)
+        if let start = typingStart { typingNS += ticks() - start }
+        typingStart = nil
+        timedSleep(150_000)
         let after = normalizeReadBack(str(target, kAXValueAttribute) ?? "")
         if after != normalizeReadBack(field.text) {
             stop(.failed, "value_mismatch", ["typed": typed, "read_len": after.count])

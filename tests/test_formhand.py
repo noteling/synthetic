@@ -333,7 +333,7 @@ class BatchTimingTests(FormBase):
     def test_native_split_is_bounded_and_numeric_only(self):
         def timed(args):
             result = self.fake(args)
-            result["timing"] = dict(native_ms=7, typing_ms=5, sleep_ms=3, secret="never")
+            result["timing"] = dict(native_ms=7, typing_ms=4, sleep_ms=3, secret="never")
             if args[0] == "--capture":
                 result["timing"]["sleep_ms"] = True
             return result
@@ -343,7 +343,7 @@ class BatchTimingTests(FormBase):
                 mock.patch("synthetics.formhand._ms", side_effect=[0, 10, 30, 40, 60, 70]):
             done = self.fill(request["request"])
         self.assertEqual(done["timing"]["steps"], [
-            dict(step="fill", wall_ms=20, launch_overhead_ms=13, native_ms=7, typing_ms=5, sleep_ms=3),
+            dict(step="fill", wall_ms=20, launch_overhead_ms=13, native_ms=7, typing_ms=4, sleep_ms=3),
             dict(step="capture", wall_ms=20)])
         self.assertEqual(done["state"], "done")
 
