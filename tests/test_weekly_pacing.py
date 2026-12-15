@@ -38,6 +38,8 @@ class Consent(unittest.TestCase):
         self.check(100, True, confirm=True)
         self.install()
         self.check(100, False)
+        self.assertFalse(json.loads(self.call("--all-homes"))["employees"][0]["weekly"]["pacing"])
+        self.check(100, False, NOW + timedelta(days=7), confirm=True)
 
     def test_reinstall_and_new_week(self):
         self.install("--enable-pacing")
@@ -90,6 +92,12 @@ class Consent(unittest.TestCase):
             self.assertFalse(weekly.pacing_active(s, NOW, [fixtures.run(i, NOW) for i in range(100)]))
             self.assertFalse(weekly.pacing_active(s, NOW, rows + [fixtures.run(101, NOW + timedelta(days=1))]))
             self.assertFalse(weekly.pacing_active(s, NOW - timedelta(seconds=1), rows))
+            m = s._all("messages")[-1]
+            m["channel_states"]["fake"].pop("receipt")
+            s._save("messages", m, "test")
+            self.assertFalse(weekly.pacing_active(s, NOW, rows))
+            m["channel_states"]["fake"]["receipt"] = "ok"
+            s._save("messages", m, "test")
             for state in ("pending", "failed", "uncertain", "dropped"):
                 m = s._all("messages")[-1]
                 m["channel_states"]["fake"]["state"] = state
