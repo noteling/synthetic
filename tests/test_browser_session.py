@@ -471,6 +471,48 @@ class Transport(unittest.TestCase):
             finally:
                 host.close()
 
+    @patch("synthetics.browser_host.browser_available", return_value=True)
+    def test_revoke_failure_keeps_completed_turn(self, _):
+        import threading
+        from synthetics.engine import Engine
+        from tests.test_engine import Brain
+
+        self.store.run_finish(self.run_id, "done")
+        self.store.feed("david", "check cart")
+        stop = threading.Event()
+        brain = Brain(lambda context: stop.set())
+        with patch("synthetics.browser_host.BrowserHost") as host:
+            host.return_value.control.side_effect = [None, TimeoutError("private")]
+            Engine(self.home, brain).serve(.01, .01, stop)
+            host.return_value.close.assert_called_once_with()
+        run = self.store.run_list()[0]
+        self.assertEqual(run["summary"], "Work session ended.")
+        self.assertEqual(run["status"], "finished")
+        self.assertFalse(self.store.event_pending())
+        note, = [r for r in self.store.audit_list() if r["action"] == "browser.revoke_failed"]
+        self.assertEqual(note["record_id"], run["id"])
+        self.assertEqual(note["data"], {"closed": True})
+
+    @patch("synthetics.browser_host.browser_available", return_value=True)
+    def test_failed_close_stops_before_next_turn(self, _):
+        import threading
+        from synthetics.engine import Engine
+        from tests.test_engine import Brain
+
+        self.store.run_finish(self.run_id, "done")
+        self.store.work_put("check cart")
+        stop = threading.Event()
+        brain = Brain(lambda context: stop.set() if brain.calls > 1 else None)
+        with patch("synthetics.browser_host.BrowserHost") as host:
+            host.return_value.control.side_effect = [None, TimeoutError()]
+            host.return_value.close.side_effect = RuntimeError("teardown not confirmed")
+            with self.assertRaisesRegex(RuntimeError, "teardown not confirmed"):
+                Engine(self.home, brain).serve(.01, .01, stop)
+        self.assertEqual(brain.calls, 1)
+        self.assertEqual(self.store.run_list()[0]["status"], "finished")
+        note, = [r for r in self.store.audit_list() if r["action"] == "browser.revoke_failed"]
+        self.assertEqual(note["data"], {"closed": False})
+
     def test_worker_rotation_and_shutdown(self):
         from synthetics.browser_host import BrowserWorker
         from synthetics.browser_ipc import Client
