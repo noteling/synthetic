@@ -467,6 +467,8 @@ class HomesAdapter:
         self._pin_homes()
         self._baselines()
         self._recover_inflight()
+        if self.state.paired and self.chooser and self._queue_keyboard():
+            self.state.save()
 
     def _verify_bindings(self) -> bool:
         """Schema 3 bindings move into the primary entry and keep their refusals (§4). Raises before any write;
@@ -582,6 +584,25 @@ class HomesAdapter:
         home = self.selected()
         return keyboard(self.homes, home["key"] if home else None)
 
+    def _queue_keyboard(self) -> bool:
+        """Save with the selection. A changed layout or pin also invalidates publication on restart."""
+        target = [self.markup(), [[h["key"], h["employee_id"]] for h in self.homes]]
+        if self.d.get("keyboard", {}).get("target") == target:
+            return False
+        self.d["keyboard"] = dict(target=target, pending=True)
+        return True
+
+    def _published(self, markup: Optional[Dict[str, Any]]) -> None:
+        # Only the persistent keyboard counts, never an inline chooser or an earlier multipart chunk.
+        if markup and "keyboard" in markup:
+            self.d["keyboard"] = dict(target=self.d["keyboard"]["target"], pending=False)
+
+    def _refresh_keyboard(self) -> None:
+        refresh = self.d.get("keyboard", {})
+        if self.chooser and refresh.get("pending") and time.time() >= refresh.get("retry_at", 0):
+            current = self.selected()
+            self.notice(TALKING_TO % current["button"] if current else "Choose who to talk to below.")
+
     def _send(self, text: str, markup: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         if markup is None:
             return self.client.send_message(self.state.bound_chat_id, text)
@@ -596,11 +617,21 @@ class HomesAdapter:
         row, and is mapped ``kind: notice`` so a Reply to it uses the current selection. It carries the persistent
         keyboard unless ``markup`` (the held-message inline chooser) is given."""
         from .telegram import TelegramAPIError, TelegramNetworkError
+        if markup is None:
+            markup = self.markup()
         try:
-            tg_mid = self._send(ROUTER + "\n" + text, markup if markup is not None else self.markup())["message_id"]
+            tg_mid = self._send(ROUTER + "\n" + text, markup)["message_id"]
         except (TelegramAPIError, TelegramNetworkError) as exc:
+            refresh = self.d.get("keyboard", {})
+            if markup and "keyboard" in markup and refresh.get("pending"):
+                from .telegram import TRANSIENT_BACKOFF_INITIAL, TRANSIENT_BACKOFF_MAX
+                delay = refresh.get("next_delay", TRANSIENT_BACKOFF_INITIAL)
+                wait = max(delay, getattr(exc, "retry_after", None) or 0)
+                refresh.update(next_delay=min(delay * 2, TRANSIENT_BACKOFF_MAX), retry_at=time.time() + wait)
+                self.state.save()
             logger.warning("Router notice not sent: %s", type(exc).__name__)
             return None
+        self._published(markup)
         self.route_map[str(tg_mid)] = dict(kind="notice", at=_now())
         self.state.save()
         return tg_mid
@@ -715,6 +746,7 @@ class HomesAdapter:
                     record.update(status="uncertain", error=str(exc), telegram_message_ids=list(sent))
                     self.state.set_delivery(message_id, record)
                     return record
+                self._published(markup)
                 sent.append(tg_mid)
                 record["telegram_message_ids"] = list(sent)
                 # Route entry and receipt in one save (crash-safe, as question_map today).
@@ -811,6 +843,8 @@ class HomesAdapter:
                 home = self.selected()
                 if home is None:
                     return self._hold(update_id, message, reply_to, reason="no_selection")
+                if self.d["keyboard"]["pending"]:
+                    return self._hold(update_id, message, reply_to, reason="stale_keyboard")
         elif verdict == HOLD:
             if not self.chooser:
                 home = self.primary                  # nothing to choose between (today's behaviour)
@@ -839,6 +873,9 @@ class HomesAdapter:
         self.state.bound_chat_id = message.get("chat", {}).get("id")
         self.state.paired = True
         self.state.pairing_nonce = None
+        if self.chooser:
+            self.d.pop("keyboard", None)
+            self._queue_keyboard()
         baselines = self.d.setdefault("baselines", {})
         for home in self.homes:
             baselines.setdefault(home["key"], _now())
@@ -962,6 +999,8 @@ class HomesAdapter:
             self.state.save()
         elif self.chooser:
             text = HELD_DOWN_CHOOSE % home["label"] if down else CHOOSE_NOTICE
+            if reason == "stale_keyboard":
+                text = "Held: not sent. Tap who this is for."
             record["notice"] = self.notice(text, markup=inline_chooser(self.homes, self._gen()))
             self.state.save()
         else:
@@ -984,6 +1023,8 @@ class HomesAdapter:
         current = self.selected()
         self.d["selection"] = dict(key=home["key"], employee_id=home["employee_id"], at=_now(), by_update=update_id,
                                    via=via)
+        if self.chooser:
+            self._queue_keyboard()
         self.state.save()
         return current is None or current["key"] != home["key"]
 
@@ -1214,6 +1255,8 @@ class HomesAdapter:
                 self.process_outbox()
             except Exception as exc:
                 logger.warning("Outbox processing error: %s", exc)
+            # Process queued input before retrying: it may have been typed under the old keyboard.
+            self._refresh_keyboard()
             self.service_activity()
         return ok
 
