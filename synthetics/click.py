@@ -641,6 +641,13 @@ def approval(store, record, now):
 
 
 def screen_click(store, request):
+    result = _screen_click(store, request)
+    if result.get("reason") == "waiting":
+        glance.release_session()  # after the transaction, before returning to the caller
+    return result
+
+
+def _screen_click(store, request):
     if not enabled(store.home):
         raise ValueError("Unknown tool: screen_click")
     if not isinstance(request, str) or not re.fullmatch(r"click-[0-9a-f]{32}", request):

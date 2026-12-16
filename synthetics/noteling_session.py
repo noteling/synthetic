@@ -28,6 +28,8 @@ def _report(line, fire):
     if not isinstance(report, dict) or type(report.get("exit")) is not int:
         raise ValueError("invalid receipt")
     if fire:
+        if report.get("changed") is not None and type(report["changed"]) is not bool:
+            raise ValueError("invalid change indicator")
         success = report["exit"] == 0
         if report.get("ok") is not success or report.get("pressed") is not success:
             raise ValueError("inconsistent press receipt")
@@ -160,6 +162,8 @@ class _Reader:
 @contextmanager
 def session(launcher):
     """Single caller only. Leave the scope before waiting for approval or another turn."""
+    if glance.session_reader.get() is not None:
+        raise glance.GlanceError("busy", "Cannot nest Noteling sessions.")
     with ExitStack() as stack:
         read = _Reader(launcher, stack)
         token = glance.session_reader.set(read)

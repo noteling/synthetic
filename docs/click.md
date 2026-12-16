@@ -153,3 +153,22 @@ Every later `screen_click` on a used request answers `already_used`.
 The approval gate is the engine's and doesn't depend on who presses. `click.reader` is the actor (today a second,
 background Noteling instance launched like Glance). If the employee later gets its own OS-level identity (its own
 account or machine, David's longer direction), that replaces the actor; the gate stays in front of it.
+
+## Sharing a Noteling launch (internal)
+
+Inside one synchronous operation, use `with click.LaunchReader().session():` around adjacent
+`glance.screen_glance`, `click.screen_click_request` and, only when approved, `click.screen_click`
+calls. These are still separate tool decisions. The scope does not approve a request or verify
+the effect of a press. Standalone calls do not start a session.
+
+Never nest scopes, hand a reader to another thread, yield to an event loop, or keep the scope
+open for a human, another model turn or a delayed retry. The host lock runs from the first
+session command through cleanup. Asking for approval, returning a pending approval or waiting
+for Glance's spaced retry closes the stream early. Subsequent calls use single launches.
+
+The caller tries the session protocol from Noteling 0.10.45 onward. It uses private FIFOs and
+expects one flushed JSON line per command in order. On a known bound, it switches to single
+launches. A lost read or prepare can use a single launch too. Once any fire bytes were sent,
+a missing or ambiguous receipt means unknown, never a second launch for that fire. Closing
+the input signals EOF; on timeout the caller can reap the open wrapper, not independently
+confirm that the native app exited.

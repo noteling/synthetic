@@ -296,3 +296,23 @@ class Session(ClickBase):
                 self.assertEqual("done", self.fire(request)["state"])
             self.assertEqual(["session", "eof", "single"], [e for e in self.events() if isinstance(e, str)])
             click.reader = self.fake
+
+    def test_nested_scope_cannot_hide_outer_lock(self):
+        with self.reader.session() as read:
+            read(glance.arguments("Mute"))
+            with self.assertRaises(glance.GlanceError):
+                with self.reader.session():
+                    pass
+            self.assertIs(glance.session_reader.get(), read)
+        self.unlocked()
+
+    def test_waiting_on_existing_question_releases(self):
+        request = self.ask()["request"]
+        with self.reader.session() as read:
+            read(glance.arguments("Mute"))
+            self.assertEqual("waiting", self.fire(request)["reason"])
+            self.unlocked()
+
+    def test_invalid_changed_type(self):
+        (self.root / "fire").write_text(json.dumps(dict(FIRED, changed="false")))
+        self.interrupted("normal")
