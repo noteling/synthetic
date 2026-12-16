@@ -152,24 +152,55 @@ class BrowserSessions:
             raise ValueError("Browser announcement failed.") from None
         if s.stopped(self.db, self.cfg):
             return await s.close()
-        await s.window.goto(url)
+        try:
+            await s.window.goto(url)
+        except Exception:
+            raise ValueError("Initial browser navigation failed.") from None
         if s.closed or s.window.closed.is_set() or s.stopped(self.db, self.cfg):
             return await s.close()
         s.receipt = dict(session=s.id, message_id=msg["id"], routed_by=msg["routed_by"], status="waiting")
         return dict(s.receipt)
 
-    async def action(self, session, action):
+    async def action(self, session, action, *, url=None, name=None, role=None, value=None):
         s = self.sessions.get(session)
         if not s:
             raise ValueError("Unknown browser session.")
+        write = action in ("click", "fill", "submit", "goto")
+        if not write and action not in ("status", "read", "close"):
+            raise ValueError("Unknown browser action.")
+        if action == "goto":
+            origin(url)
+        if write and action != "goto":
+            if not isinstance(name, str) or not name.strip() or len(name) > 512:
+                raise ValueError("Expected exact accessible name.")
+            if role is not None and (not isinstance(role, str) or not role.isalpha()):
+                raise ValueError("Expected a role.")
+        elif name is not None or role is not None:
+            raise ValueError("Unexpected target.")
+        if action != "goto" and url is not None:
+            raise ValueError("Unexpected URL.")
+        if action == "fill":
+            if not isinstance(value, str) or len(value) > 16384:
+                raise ValueError("Expected text.")
+        elif value is not None:
+            raise ValueError("Unexpected value.")
         if action == "close":
             return await s.close()
         async with s.lock:
             if s.closed or s.stopped(self.db, self.cfg) or s.window.closed.is_set():
                 return await s.close()
-            return await s.run(self._dispatch(s, action))
+            try:
+                result = await s.run(self._dispatch(s, action, url, name, role, value))
+            except Exception:
+                # Never return Playwright errors (URLs, selectors, input values).
+                result = {"status": "failed"}
+            if s.closed or s.window.closed.is_set() or s.stopped(self.db, self.cfg):
+                result = await s.close()
+            if write and result.get("status") in ("closed", "failed"):
+                result["effect"] = "unknown"
+            return result
 
-    async def _dispatch(self, s, action):
+    async def _dispatch(self, s, action, url, name, role, value):
         if not await s.window.ready(*s.args[-2:]):
             return {"status": "waiting"}
         if s.stopped(self.db, self.cfg):
@@ -178,4 +209,4 @@ class BrowserSessions:
             return {"status": "ready"}
         if action == "read":
             return await s.window.read()
-        raise ValueError("Unknown browser action.")
+        return await s.window.perform(action, url, name, role, value)

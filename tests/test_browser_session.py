@@ -148,3 +148,51 @@ class Sessions(unittest.IsolatedAsyncioTestCase):
         again = await self.controller.request(**self.args)
         self.assertEqual(again["status"], "closed")
         self.assertEqual((await self.controller.action(result["session"], "read"))["status"], "closed")
+
+    async def test_stop_during_write_never_replays(self):
+        self.window.release.set()
+        self.window.origin = self.args["return_origin"]
+        self.window.visible.add("Inventory")
+        session = (await self.controller.request(**self.args))["session"]
+        entered = asyncio.Event()
+        calls = []
+
+        async def perform(*args, **kwargs):
+            calls.append((args, kwargs))
+            entered.set()
+            await asyncio.Event().wait()
+
+        self.window.perform = perform
+        task = asyncio.create_task(self.controller.action(session, "click", name="Add"))
+        await asyncio.wait_for(entered.wait(), 2)
+        self.feed("stop")
+        result = await asyncio.wait_for(task, 2)
+        self.assertEqual(result["effect"], "unknown")
+        self.assertEqual(result["status"], "closed")
+        self.assertEqual((await self.controller.action(session, "click", name="Add"))["status"], "closed")
+        self.assertEqual(len(calls), 1)
+
+    async def test_driver_failure_private(self):
+        async def broken(url):
+            raise RuntimeError(url)
+
+        self.window.goto = broken
+        with self.assertRaisesRegex(ValueError, "navigation"):
+            await self.controller.request(**self.args)
+        self.assertTrue(self.window.closed.is_set())
+
+    async def test_action_validation_and_failed_dispatch(self):
+        from unittest.mock import AsyncMock
+        self.window.release.set()
+        self.window.origin = self.args["return_origin"]
+        self.window.visible.add("Inventory")
+        session = (await self.controller.request(**self.args))["session"]
+        self.window.perform = AsyncMock(side_effect=RuntimeError("sentinel"))
+        for action, kwargs in [("goto", dict(url="file:///tmp")), ("click", dict(name="")),
+                               ("submit", dict(name="Next", value="x")), ("fill", dict(name="Email"))]:
+            with self.assertRaises(ValueError):
+                await self.controller.action(session, action, **kwargs)
+        self.window.perform.assert_not_called()
+        result = await self.controller.action(session, "fill", name="Email", value="sentinel")
+        self.assertEqual(result["effect"], "unknown")
+        self.assertNotIn("sentinel", str(result))
