@@ -136,6 +136,8 @@ A `begin` line with `goal` (the human's brief for this meeting) runs the meeting
   control throughout and a continuous process/window identity. Prefer a verified meeting number.
   Token-only binding requires an explicitly unreadable number, never a mismatch. Recheck the binding
   before each action and on readback; no silent downgrade. These are fixture checks, not live AX proof.
+  The private `floor.say` audit records binding strength (`verified number` or `token-only`),
+  not the meeting number or session token. Stand and the model do not receive the binding.
   Attach requires verified unmute before writing a `say` line (meeting, id, text;
   maximum 8192 encoded bytes including newline). Stand replies with `say_done` and that id. `played`
   means local playback, not that anyone heard it. Never retry on missing or uncertain acknowledgement.

@@ -17,23 +17,15 @@ class BoundZoom:
     budget = 2.
     targets = {"unmute": "Mute", "mute": "Unmute", "leave": "left"}
 
-    def __init__(self, number, session, ensure):
-        if (not isinstance(number, str) or not number.isascii() or not number.isdigit()
-                or not isinstance(session, str) or not session.strip()):
-            raise ValueError("invalid Zoom binding")
-        self._number = number
-        self._session = session
-        self._ensure = ensure
-        self._ended = False
-        self._mode = "verified number"
-        self._requires_evidence = False
-
     @property
     def mode(self):
         return self._mode
 
     @classmethod
     def from_launch(cls, number, evidence, ensure):
+        return cls(number, evidence, ensure)
+
+    def __init__(self, number, evidence, ensure):
         """Normalized private evidence from the trusted launch observer only.
 
         session pins pid, window and generation. None explicitly denotes an
@@ -47,13 +39,17 @@ class BoundZoom:
                 or not all(evidence.get(k) is True for k in
                            ("own_launch", "prompt", "exclusive", "continuous", "unique_new"))):
             raise ValueError("unverified Zoom launch")
-        zoom = cls(number, evidence.get("session"), ensure)
-        if evidence.get("mode") == "token-only":
-            zoom._mode = "token-only"
-        if not zoom._identity_matches(evidence):
+        session = evidence.get("session")
+        if (not isinstance(number, str) or not number.isascii() or not number.isdigit()
+                or not isinstance(session, str) or not session.strip()):
+            raise ValueError("invalid Zoom binding")
+        self._number = number
+        self._session = session
+        self._ensure = ensure
+        self._ended = False
+        self._mode = "token-only" if evidence.get("mode") == "token-only" else "verified number"
+        if not self._identity_matches(evidence):
             raise ValueError("unverified Zoom identity")
-        zoom._requires_evidence = True
-        return zoom
 
     def _identity_matches(self, result):
         expected = None if self.mode == "token-only" else self._number
@@ -61,8 +57,6 @@ class BoundZoom:
                 and result["number"] == expected)
 
     def _matches(self, result):
-        if not self._requires_evidence:
-            return result.get("number") == self._number
         return (self._identity_matches(result)
                 and all(result.get(k) is True for k in ("exclusive", "continuous", "unique")))
 

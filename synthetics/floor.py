@@ -319,6 +319,9 @@ def _meeting(home, channel, credential, meeting, hold, goal, text_mode, started_
     lost = []
 
     def report(result):
+        from .floorzoom import BoundZoom
+        if isinstance(speech_mic, BoundZoom) and speech_mic.mode in ("verified number", "token-only"):
+            result = dict(result, binding=speech_mic.mode)
         with Store(home) as store:
             store.audit_note("floor.say", run["id"], result)
 
