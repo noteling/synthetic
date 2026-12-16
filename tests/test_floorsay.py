@@ -1,5 +1,6 @@
 import threading
 import unittest
+from unittest import mock
 
 from synthetics.floorsay import Speech, advertised, timeout
 
@@ -90,4 +91,18 @@ class SpeechTest(unittest.TestCase):
         self.lane.close()
         worker.join(1)
         self.assertEqual(result, [dict(outcome="cancelled", mic="muted")])
+        self.assertEqual(self.mic.calls, ["unmute", "mute"])
+
+    def test_timeout_includes_send(self):
+        with mock.patch("synthetics.floorsay.time.monotonic", side_effect=[0, 11, 11]):
+            self.assertEqual(self.lane.say("hello"), dict(outcome="timeout", mic="muted"))
+        self.assertEqual(self.lane.say("again")["outcome"], "closed")
+
+    def test_cancel_during_unmute(self):
+        def mic(action):
+            self.lane.close()
+            return self.mic.act(action)
+        self.lane.mic = mic
+        self.assertEqual(self.lane.say("hello"), dict(outcome="cancelled", mic="muted"))
+        self.assertFalse(self.sent)
         self.assertEqual(self.mic.calls, ["unmute", "mute"])

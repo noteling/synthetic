@@ -63,8 +63,12 @@ def enabled(home):
     return opt_in_state(home) == "enabled"
 
 
+def wire_line(obj):
+    return json.dumps(dict(v=VERSION, **obj), sort_keys=True) + "\n"
+
+
 def _emit(stdout, obj):
-    stdout.write(json.dumps(dict(v=VERSION, **obj), sort_keys=True) + "\n")
+    stdout.write(wire_line(obj))
     stdout.flush()
 
 
