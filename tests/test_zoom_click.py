@@ -9,7 +9,10 @@ APP = "us.zoom.xos"
 
 
 def native(name="Mute"):
-    report = prepared(host=None, page={"bundle": APP, "sheetOpen": False})
+    # Native window metadata from the 0.10.40 Calculator example; Zoom hit shape provisional.
+    report = prepared(page={"bundle": APP, "sheetOpen": False, "surface": "window", "site": "none",
+                            "window": [405, 518, 230, 408], "scale": 2})
+    del report["host"]
     report["find"]["hits"][0]["label"] = name
     return report
 
@@ -36,7 +39,7 @@ class ZoomClick(ClickBase):
 
     @mock.patch.object(click, "_open_request", return_value=None)  # isolate malformed receipts
     def test_wrong_target_never_asked(self, _open):
-        for bad in ("browser", "implicit", "other", "label", "role", "ok", "count", "extra"):
+        for bad in ("browser", "implicit", "other", "label", "role", "ok", "count", "surface", "site", "host", "extra"):
             report = native()
             app = APP
             if bad == "browser":
@@ -45,6 +48,12 @@ class ZoomClick(ClickBase):
                 app = None
             elif bad == "other":
                 report["page"]["bundle"] = "com.apple.Safari"
+            elif bad == "surface":
+                report["page"]["surface"] = "browser"
+            elif bad == "site":
+                report["page"]["site"] = "example.org"
+            elif bad == "host":
+                report["host"] = "example.org"
             elif bad == "label":
                 report["find"]["hits"][0]["label"] = "Unmute"
             elif bad == "role":
@@ -84,6 +93,23 @@ class ZoomClick(ClickBase):
         self.assertEqual(PAGE_TOKEN + "," + HIT_TOKEN, fire[fire.index("--expect") + 1])
         self.assertEqual("Mute", fire[fire.index("--named-approval") + 1])
         self.assertIn("--require-front", fire)
+        self.assertIn("--require-front", prepare)
+
+    def test_no_window(self):
+        self.fake.prepare = dict(ok=False, exit=3, reason="no_app_window")
+        self.assertEqual("no_app_window", self.ask("Mute", app=APP)["reason"])
+        self.assertEqual([], self.questions())
+
+    def test_not_front_terminal(self):
+        self.auto()
+        r = self.request("Mute")
+        self.fake.fire = dict(ok=False, exit=9, reason="not_front", pressed=False)
+        with mock.patch.object(click, "idle", return_value=600):
+            result = self.fire(r["request"])
+            self.assertEqual(("refused", "not_front", False),
+                             (result["state"], result["reason"], result["pressed"]))
+            self.fire(r["request"])
+        self.assertEqual(1, len(self.fake.fires()))
 
     def test_leave_yield_then_guard_is_terminal(self):
         self.auto()
