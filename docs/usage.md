@@ -13,6 +13,9 @@ week has unmeasured runs and cost shares if this week does. The JSON
 
 - `week`: the last 7 UTC days (today included) against the 7 days before: runs, cost, runs with unknown cost,
   tokens, and `change_pct`. With under 14 days of runs on the home, `partial_week` is true and there is no % change.
+  Both periods include `token_runs`: how many runs reported each counter, including explicit zeros.
+  For example, input 1,000 (2/3 runs) means one run did not report input. Missing counters are unknown.
+  Compare coverage before comparing subtotals. Do not add counters together: some overlap.
 - `woke_by`: what started each run, with runs, cost and share of the known cost, most expensive first. A run with
   several inputs counts once, for the first of: a person (a configured human in humans.json, or an operator relay),
   a colleague (another employee, or a board post), a job finishing, a routine (by kind), other due work or a

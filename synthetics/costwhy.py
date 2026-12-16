@@ -176,12 +176,15 @@ def why(runs, works, cfg, *, home, today=None):
 
     total_now, total_before = _Sum(), _Sum()
     tokens, previous = {}, {}
-    for records, total, counts in ((this, total_now, tokens), (last, total_before, previous)):
+    measured, prior_measured = {}, {}
+    for records, total, counts, coverage in ((this, total_now, tokens, measured),
+                                             (last, total_before, previous, prior_measured)):
         for run in records:
             total.add(run)
             if _run_tokens_valid(run.get("tokens")):
                 for name, count in run["tokens"].items():
                     counts[name] = counts.get(name, 0) + count
+                    coverage[name] = coverage.get(name, 0) + 1
     known = total_now.cost
 
     by_waker, by_work, untied, by_sender = {}, {}, _Sum(), {}
@@ -232,7 +235,8 @@ def why(runs, works, cfg, *, home, today=None):
         rest.unknown += total.unknown
 
     week = {"from": week_start, "to": today, "partial_week": partial, **total_now.view(), "tokens": tokens,
-            "last_week": dict(total_before.view(), tokens=previous, **{"from": last_start}),
+            "token_runs": measured,
+            "last_week": dict(total_before.view(), tokens=previous, token_runs=prior_measured, **{"from": last_start}),
             "change_pct": None if partial else _pct(total_now.cost, total_before.cost)}
     view = {"week": week, "woke_by": wakers, "top_works": top, "other_works": rest.view(known),
             "not_tied_to_one_work": untied.view(known), "loading": load}
@@ -321,6 +325,14 @@ def _text(view):
     untied = view["not_tied_to_one_work"]
     if untied["runs"]:
         lines.append("Not tied to one work: %d runs, %s%s." % (untied["runs"], _cost(untied), share(untied)))
+    for label, period in (("this week", week), ("previous week", previous)):
+        if not period["runs"]:
+            continue
+        counters = [
+            f"{name} {count:,} ({period['token_runs'][name]}/{period['runs']} runs)"
+            for name, count in sorted(period["tokens"].items())
+        ]
+        lines.append("Tokens %s: %s." % (label, ", ".join(counters) or "not measured"))
     load = view["loading"]
     if load["load_share"] is not None:
         lines.append("Loading (each run's first call, which reads the snapshot): %d%% of tokens over %d measured runs." % (
