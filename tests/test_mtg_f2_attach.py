@@ -169,3 +169,86 @@ class AttachMeetingTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SpeechAttachTest(unittest.TestCase):
+    setUp = AttachMeetingTest.setUp
+    attach = AttachMeetingTest.attach
+
+    def test_no_peer_support(self):
+        self.attach([], speech_mic=self.fail)
+        self.assertIsNone(getattr(FakeSession.instances[0], "speech", None))
+
+    def exchange(self, end, verified=True):
+        import queue
+        from synthetics.saybridge import request
+
+        calls, receipts = [], []
+        inbox = queue.Queue()
+        inbox.put(dict(type="begin", meeting="room", goal="status", accepts=["say"]))
+        inbox.put(dict(type="ask", id="a", rev=1, question="status?"))
+
+        class Reader:
+            def readline(self):
+                obj = inbox.get(timeout=4)
+                return json.dumps(dict(v=1, **obj)) + "\n" if obj else ""
+
+        class Session(FakeSession):
+            def submit(self, ask):
+                def speak():
+                    receipts.append(request(self.speech.path, self.speech.issue(), "private reply"))
+                    inbox.put(dict(type="end"))
+                self.client = threading.Thread(target=speak, daemon=True)
+                self.client.start()
+
+            def stop(self):
+                calls.append("stop")
+                self.client.join(2)
+
+        def mic(action):
+            calls.append(action)
+            return action == "unmute" or verified
+
+        r, w = os.pipe()
+        output = []
+
+        def stand():
+            with os.fdopen(r) as reader:
+                for line in reader:
+                    obj = json.loads(line)
+                    output.append(obj)
+                    if obj["type"] == "say":
+                        inbox.put(dict(type="say_done", id="stale", outcome="played", played_s=1))
+                        inbox.put(dict(type="say_done", id=obj["id"], outcome="played", played_s=1)
+                                  if end == "ack" else None)
+
+        peer = threading.Thread(target=stand, daemon=True)
+        peer.start()
+        with os.fdopen(w, "w") as writer:
+            rc = floor.attach(self.home, self.key_file, Reader(), writer, session_factory=Session,
+                              speech_mic=mic, cap_seconds=5)
+        peer.join(2)
+        self.assertFalse(peer.is_alive())
+        self.assertEqual([o["type"] for o in output[:2]], ["ready", "say"])
+        with Store(self.home) as store:
+            self.assertIsNone(store.worker_hold())
+            audit = json.dumps(store.audit_list())
+        self.assertIn("floor.say", audit)
+        self.assertNotIn("private reply", audit)
+        return calls, receipts, output[-1], rc
+
+    def test_ack(self):
+        calls, receipts, ended, rc = self.exchange("ack")
+        self.assertEqual((calls, receipts, ended["reason"], rc),
+                         (["unmute", "mute", "stop"], [dict(outcome="played", mic="muted")], "end", 0))
+
+    def test_eof_cleanup(self):
+        calls, receipts, ended, rc = self.exchange("eof")
+        self.assertEqual((calls, receipts, ended["reason"], rc),
+                         (["unmute", "mute", "stop"], [dict(outcome="cancelled", mic="muted")], "eof", 0))
+
+    def test_eof_failed_cleanup(self):
+        calls, receipts, ended, rc = self.exchange("eof", False)
+        self.assertEqual(calls, ["unmute", "mute", "leave", "stop"])
+        self.assertEqual(receipts[0]["outcome"], "cleanup_failed")
+        self.assertEqual((ended["reason"], rc), ("speech_cleanup_failed", 2))
