@@ -174,3 +174,25 @@ class MeetingMCP(unittest.TestCase):
                 server.call("say", dict(text=self.text))
         self.assertNotIn(self.text, self.log.read_text())
         self.lane.say.assert_not_called()
+
+
+class CleanupTest(unittest.TestCase):
+    def test_played_but_leave_unknown_is_not_success(self):
+        calls, reports = [], []
+        def mic(action):
+            calls.append(action)
+            return action == "unmute"
+        def send(obj):
+            lane.done(dict(type="say_done", v=1, id=obj["id"], outcome="played", played_s=1))
+        lane = Speech("m", mic, send)
+        lane.settle = 0
+        bridge = Bridge(lane, reports.append)
+        try:
+            result = request(bridge.path, bridge.issue(), "hi")
+        finally:
+            with self.assertRaises(RuntimeError):
+                bridge.close()
+        self.assertEqual(result, dict(outcome="cleanup_failed", playback="played", mic="unknown"))
+        self.assertEqual(reports, [result])
+        self.assertEqual(calls, ["unmute", "mute", "leave"])
+        self.assertIsNone(bridge.issue())
