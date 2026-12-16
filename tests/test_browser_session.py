@@ -301,3 +301,32 @@ class Transport(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "active run"):
                 mcp.Server(self.store, self.run_id).call("browser_session_request", self.args)
             launch.assert_not_called()
+
+    def test_run_ends_with_transport_still_open(self):
+        import threading
+        from synthetics.browser_host import BrowserHost
+        closed = threading.Event()
+
+        async def launch():
+            window = Window()
+            window.release.set()
+            original = window.close
+
+            async def close():
+                await original()
+                closed.set()
+
+            window.close = close
+            return window
+
+        with patch("synthetics.browser_driver.launch", launch):
+            host = BrowserHost(self.home, self.run_id)
+            try:
+                result = host.call("browser_session_request", self.args)
+                self.assertEqual(result["status"], "waiting")
+                self.store.run_finish(self.run_id, "done")
+                self.assertTrue(closed.wait(2), "idle window outlived its run")
+                check = dict(session=result["session"], action="read")
+                self.assertEqual(host.call("browser_session", check)["status"], "closed")
+            finally:
+                host.close()
