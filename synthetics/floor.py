@@ -272,9 +272,21 @@ def _meeting(home, channel, credential, meeting, hold, goal, text_mode, started_
     # can never be overtaken by that turn's answer. Order is always emit_lock, then Meeting.lock.
     emit_lock = threading.RLock()
 
+    speech = None
+    broken = threading.Event()
+
     def emit(obj):
         with emit_lock:
-            _emit(stdout, obj)
+            if speech is None:
+                _emit(stdout, obj)
+            elif not broken.is_set():
+                try:
+                    pipe_write(obj)
+                except (OSError, ValueError):
+                    # Never wait for Stand to read a control frame while
+                    # Zoom could be unmuted. No writes after a torn line.
+                    broken.set()
+                    lane.close()
 
     try:
         with Store(home) as store:
@@ -306,31 +318,36 @@ def _meeting(home, channel, credential, meeting, hold, goal, text_mode, started_
     stop = threading.Event()
     lost = []
 
-    speech = None
-
     def report(result):
         with Store(home) as store:
             store.audit_note("floor.say", run["id"], result)
 
-    def send_speech(obj):
-        # Never queue a delayed write after cancellation. Other writers
-        # flush under this same lock. Only an actual Stand pipe is allowed.
+    def pipe_write(obj, pending=False):
+        # All writers hold emit_lock; earlier pre-session lines were flushed.
         import stat
+        fd = stdout.fileno()
+        if not stat.S_ISFIFO(os.fstat(fd).st_mode):
+            raise OSError("speech requires a pipe")
+        data = wire_line(obj).encode("ascii")
+        blocking = os.get_blocking(fd)
+        os.set_blocking(fd, False)
+        try:
+            def write():
+                return os.write(fd, data)
+            count = lane.write_pending(obj["id"], write) if pending else write()
+            if count != len(data):
+                broken.set()
+                raise OSError("short write")
+        finally:
+            os.set_blocking(fd, blocking)
+
+    def send_speech(obj):
         if not emit_lock.acquire(timeout=.25):
             raise TimeoutError
         try:
-            fd = stdout.fileno()
-            if not stat.S_ISFIFO(os.fstat(fd).st_mode):
-                raise OSError("speech requires a pipe")
-            data = wire_line(obj).encode("ascii")
-            blocking = os.get_blocking(fd)
-            os.set_blocking(fd, False)
-            try:
-                if lane.write_pending(obj["id"], lambda: os.write(fd, data)) != len(data):
-                    failed.append("incomplete speech frame")
-                    raise OSError("short write")
-            finally:
-                os.set_blocking(fd, blocking)
+            if broken.is_set():
+                raise OSError("output closed")
+            pipe_write(obj, pending=True)
         finally:
             emit_lock.release()
 
@@ -387,6 +404,9 @@ def _meeting(home, channel, credential, meeting, hold, goal, text_mode, started_
         while True:
             if speech and speech.failed:
                 reason = "speech_cleanup_failed"
+                break
+            if broken.is_set():
+                reason = "output_failed"
                 break
             if lost:
                 reason = "hold_lost"
@@ -456,7 +476,7 @@ def _meeting(home, channel, credential, meeting, hold, goal, text_mode, started_
             store.meeting_end(meeting, token=hold["token"], reason=reason)
         emit(dict(type="ended", meeting=meeting, reason=reason, head=summary.get("head"),
                   wrap_event=(wrap or {}).get("event_id")))
-    return 2 if reason == "speech_cleanup_failed" else 0
+    return 2 if broken.is_set() or reason == "speech_cleanup_failed" else 0
 
 
 def add_parsers(sub):
