@@ -28,6 +28,10 @@ def origin(url):
     return parts.scheme + "://" + host + suffix
 
 
+class _Inactive(ValueError):
+    pass
+
+
 class _Session:
     def __init__(self, event, args, run_id):
         self.run_id = run_id
@@ -43,6 +47,13 @@ class _Session:
         self.cleanup = self.window = self.pending = self.watcher = None
         self.lock = asyncio.Lock()
         self.receipt = None
+        self.uncertain = False
+
+    def report(self, result):
+        # Sticky: a disconnected client cannot acknowledge a warning.
+        if self.uncertain:
+            return dict(result, previous_effect="unknown")
+        return result
 
     def stopped(self, db, cfg):
         # A recovered executor may leave the transport open. Check the run
@@ -130,67 +141,104 @@ class BrowserSessions:
                 # The cleanup task retains the error for status and shutdown.
                 pass
 
-    async def request(self, *, key, event_id, url, why, return_origin, ready_name):
+    async def worker_call(self, store, valid, name, args):
+        # Per-client Store, never swapped on the shared controller. The worker
+        # also revokes the lease before the run settlement reaches SQLite.
+        def check():
+            if store.home == self.store.home and store.run_id and valid():
+                row = self.db.execute("SELECT data FROM runs WHERE id=?", (store.run_id,)).fetchone()
+                if row and json.loads(row[0])["status"] == "running":
+                    return
+            raise _Inactive("Browser caller inactive.")
+
+        check()
+        if name == "browser_session_request":
+            result = await self._request(store, check, **args)
+        elif name == "browser_session":
+            result = await self._action(check, **args)
+        else:
+            raise ValueError("Unknown browser operation.")
+        check()
+        return result
+
+    async def request(self, **args):
+        return await self._request(self.store, None, **args)
+
+    async def _request(self, store, check, /, *, key, event_id, url, why, return_origin, ready_name):
         for value in (key, why, ready_name):
             if not isinstance(value, str) or not value.strip():
                 raise ValueError("Expected request key, task description and signed-in landmark.")
         site = origin(url)
         if origin(return_origin) != return_origin:
             raise ValueError("Expected canonical return origin only.")
-        event = self.store.event_get(event_id)
+        event = store.event_get(event_id)
         channel = (event.get("auth") or {}).get("channel")
         if (not channel or not event.get("thread") or capture.role_of(event, "in", self.cfg) != "human"
-                or channel not in (self.store.routed_by(event["sender"]) or [])):
+                or channel not in (store.routed_by(event["sender"]) or [])):
             raise ValueError("Expected an authenticated human thread with a return route.")
         args = (event["id"], url, why, return_origin, ready_name)
+        if check:
+            check()
         s = self.requests.get(key)
         if s is None:
-            s = self.requests[key] = _Session(event, args, self.store.run_id)
+            s = self.requests[key] = _Session(event, args, None if check else store.run_id)
             self.sessions[s.id] = s
         if s.args != args:
             raise ValueError("Request key already used for different arguments.")
         async with s.lock:
+            if check:
+                check()
             if s.closed or (s.window and s.window.closed.is_set()) or s.stopped(self.db, self.cfg):
                 return await s.close()
             if s.receipt:
-                return dict(s.receipt)
+                return s.report(dict(s.receipt))
             s.watcher = asyncio.create_task(self._watch(s))
             try:
-                return await s.run(self._open(s, site))
+                return await s.run(self._open(s, site, store, check))
             except BaseException:
                 await s.close()
                 raise
 
-    async def _open(self, s, site):
+    async def _open(self, s, site, store, check):
         event_id, url, why, _, _ = s.args
+        if check:
+            check()
         s.launching = asyncio.create_task(asyncio.wait_for(self.launch(), 25))
         s.window = await asyncio.shield(s.launching)
         s.launching = None
         if s.closed or s.stopped(self.db, self.cfg):
             return await s.close()
+        if check:
+            check()
         body = (f"Browser {s.id}: please sign in yourself in the new window for {site}. "
                 f"Task and intended changes: {why}. I can use sites accessible through this sign-in. "
                 "Reply stop to this message to close my browsers in this thread.")
         try:
-            msg = self.store.message_send(s.sender, body, key="browser:" + s.id,
-                                          thread=s.thread, in_reply_to=event_id)
+            msg = store.message_send(s.sender, body, key="browser:" + s.id,
+                                     thread=s.thread, in_reply_to=event_id)
             if s.channel not in msg["routed_by"]:
                 raise ValueError
         except Exception:
             raise ValueError("Browser announcement failed.") from None
         if s.stopped(self.db, self.cfg):
             return await s.close()
+        if check:
+            check()
         try:
             await s.window.goto(url)
         except Exception:
             raise ValueError("Initial browser navigation failed.") from None
         if s.closed or s.window.closed.is_set() or s.stopped(self.db, self.cfg):
             return await s.close()
-        s.receipt = dict(session=s.id, message_id=msg["id"], routed_by=msg["routed_by"], status="waiting")
-        return dict(s.receipt)
+        s.receipt = dict(session=s.id, message_id=msg["id"], routed_by=msg["routed_by"], status="waiting",
+                         lifetime="worker" if check else "run")
+        return s.report(dict(s.receipt))
 
-    async def action(self, session, action, *, url=None, name=None, role=None, value=None,
-                     next_origin=None, next_name=None):
+    async def action(self, *args, **kwargs):
+        return await self._action(None, *args, **kwargs)
+
+    async def _action(self, check, /, session, action, *, url=None, name=None, role=None, value=None,
+                      next_origin=None, next_name=None):
         s = self.sessions.get(session)
         if not s:
             raise ValueError("Unknown browser session.")
@@ -220,12 +268,20 @@ class BrowserSessions:
         if action == "close":
             return await s.close()
         async with s.lock:
+            if check:
+                check()
             if s.closed or s.stopped(self.db, self.cfg) or s.window.closed.is_set():
                 return await s.close()
             try:
-                result = await s.run(self._dispatch(s, action, url, name, role, value))
+                result = await s.run(self._dispatch(s, action, url, name, role, value, check))
+            except _Inactive:
+                raise
             except asyncio.CancelledError:
-                await s.close()
+                if check:
+                    if write:
+                        s.uncertain = True
+                else:
+                    await s.close()
                 raise
             except Exception:
                 # Never return Playwright errors (URLs, selectors, input values).
@@ -236,13 +292,24 @@ class BrowserSessions:
                 s.expected = (next_origin, next_name)
             if write and result.get("status") in ("closed", "failed"):
                 result["effect"] = "unknown"
-            return result
+                if check:
+                    s.uncertain = True
+            if check:
+                try:
+                    check()
+                except _Inactive:
+                    if write and result.get("status") == "dispatched":
+                        s.uncertain = True
+                    raise
+            return s.report(result)
 
-    async def _dispatch(self, s, action, url, name, role, value):
+    async def _dispatch(self, s, action, url, name, role, value, check):
         if not await s.window.ready(*s.expected):
             return {"status": "waiting"}
         if s.stopped(self.db, self.cfg):
             return await s.close()
+        if check:
+            check()
         if action == "status":
             return {"status": "ready"}
         if action == "read":
