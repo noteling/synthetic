@@ -15,7 +15,8 @@ password change, new event or worker restart cannot lift a claim. Another
 occurrence start is independent, including a rescheduled meeting.
 
 A claim commits before dispatch. Every outcome blocks another attempt,
-even refusal. Dispatched means only OS acceptance. An uncertain result or
+even refusal. Managed dispatches require muted readback (below); older
+dispatch records attest only OS acceptance. An uncertain result or
 an outstanding claim found at worker recovery queues one urgent notice to
 the human configured at claim time, even if the crash preceded dispatch.
 Queueing does not guarantee delivery. No configured human means no claim.
@@ -30,3 +31,25 @@ Satchel keeps attempt records but never exports the home HMAC key. Without
 that key, the restored home refuses **all** joins while any attempt remains
 uncleared. Check each one before using zoom-clear; worker recovery settles
 interrupted claims. Only after all are cleared can a new claim create a key.
+
+## Managed audio (offline only)
+
+Live launch remains disabled. The worker has no audio provider; it refuses
+before claiming. There is no request flag to bypass this. The following
+order is exercised with injected providers, not verified against Zoom:
+
+1. Capture a private baseline. Never read or change Zoom preferences.
+2. Claim, then dispatch once. Bind only to a new meeting matching the
+   target number. Read `--ensure audio`: proceed only on `not_joined`.
+   Already joined or unknown means leave, not another attempt.
+3. `--ensure audio_joined` must press Join Audio once and report mic
+   state. Accept `muted`; on `unmuted` immediately require verified
+   `--ensure muted`. Missing readback (including exit 13) is not success.
+4. On possible dispatch without complete confirmation, attempt one bound
+   leave and settle uncertain, including if leave itself fails. Do not
+   retry or touch an unrelated window. A worker crash can prevent cleanup;
+   recovery alerts are not proof of leaving.
+
+There may be a short **unmuted interval** on connection. This sequence
+cannot guarantee silent entry. Live use remains blocked pending native
+support and a consented check of controls and actual entry state (#298).

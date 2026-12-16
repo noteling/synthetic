@@ -106,7 +106,7 @@ This build cannot be used for a live join. `launch_zoom` consumes a valid
 single-use `meeting_ref` in the same Calendar session but refuses before
 claiming or opening Zoom. Even OS dispatch could auto-join with the mic
 on. The [dispatch guard](zoom-guard.md) prevents duplicate handoffs; it
-does not manage mute. There is no setting to bypass this refusal.
+has no live audio provider. There is no setting to bypass this refusal.
 
 Do not open an invite link manually as a fallback. The saved target is
 not a fresh check for event changes or authorization to attend.
