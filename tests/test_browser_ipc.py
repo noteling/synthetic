@@ -26,6 +26,15 @@ class Bridge(unittest.IsolatedAsyncioTestCase):
         self.window.origin = self.args["return_origin"]
         self.window.visible.add("Inventory")
 
+    async def test_rendezvous_not_in_satchel_run_stream(self):
+        from synthetics import ledgerline
+        await self.start()
+        data = json.loads(self.file.read_text())
+        stream = json.dumps(list(ledgerline.export_runs(self.store.home, audit=False)))
+        self.assertIn(self.first.run_id, stream)
+        self.assertNotIn(data["token"], stream)
+        self.assertNotIn(data["address"], stream)
+
     async def test_rotation(self):
         await self.start()
         self.assertEqual(self.file.stat().st_mode & 0o777, 0o600)

@@ -190,6 +190,10 @@ class Lifecycle(unittest.TestCase):
             self.self_request({"timeout": 300}, key="other")
             with self.assertRaisesRegex(RuntimeError, "unconfirmed close"):
                 first.idle(store, before_restart=refuse)
+        failed = self.requests()[0]
+        self.assertEqual(failed["status"], "failed")
+        self.assertIn("teardown", failed["outcome"])
+        self.assertNotIn("unconfirmed close", failed["outcome"])
         self.assertEqual(path.read_bytes(), old)
         self.assertFalse(self.restarts)
 
