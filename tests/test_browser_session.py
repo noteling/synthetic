@@ -1,0 +1,119 @@
+"""BrowserSessions #301: real Store, no network, browser, or human credentials."""
+import asyncio
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from synthetics.browser_session import BrowserSessions
+from synthetics.store import Store
+from tests.humans_fixture import write_host_humans
+
+
+class Window:
+    def __init__(self):
+        self.closed = asyncio.Event()
+        self.navigating = asyncio.Event()
+        self.release = asyncio.Event()
+        self.origin = "https://login.example"
+        self.visible = set()
+        self.reads = 0
+
+    async def goto(self, url):
+        self.navigating.set()
+        await self.release.wait()
+
+    async def ready(self, origin, name):
+        return self.origin == origin and name in self.visible
+
+    async def read(self):
+        self.reads += 1
+        return {"text": "private inventory"}
+
+    async def close(self):
+        self.closed.set()
+
+
+class Sessions(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        home = Path(tmp.name) / "employee"
+        self.store = Store(home)
+        self.addCleanup(self.store.close)
+        self.store.initialize("Test", "engineer")
+        write_host_humans(home)
+        self.key = b"x" * 64
+        self.store.channel_register("telegram", Store.credential_hash(self.key),
+                                    ["telegram:"], "fixture", routes=["david"])
+        self.feed("stop")
+        event = self.feed("Check inventory")
+        self.args = dict(key="inventory", event_id=event["id"],
+                         url="https://app.example/?secret=sentinel",
+                         why="Check inventory", return_origin="https://app.example",
+                         ready_name="Inventory")
+        self.window = Window()
+        self.launches = 0
+
+        async def launch():
+            self.launches += 1
+            return self.window
+
+        self.controller = BrowserSessions(self.store, launch, interval=.01)
+        self.addAsyncCleanup(self.controller.shutdown)
+
+    def feed(self, body, thread="chat", sender="david", auth=True):
+        return self.store.feed(sender, body, source="telegram:test", thread=thread,
+                               credential=self.key if auth else None)
+
+    async def test_duplicate_and_login_hold(self):
+        self.window.release.set()
+        result = await self.controller.request(**self.args)
+        self.assertEqual(result, await self.controller.request(**self.args))
+        self.assertEqual(self.launches, 1)
+        message, = self.store.outbox_list()
+        self.assertEqual((message["to"], message["thread"]), ("david", "chat"))
+        self.assertEqual(result["message_id"], message["id"])
+        self.assertNotIn("sentinel", str((message, result)))
+        self.assertIn("stop", message["body"])
+        read = lambda: self.controller.action(result["session"], "read")
+        self.window.visible.add("Inventory")
+        self.assertEqual(await read(), {"status": "waiting"})
+        self.window.origin = self.args["return_origin"]
+        self.window.visible.clear()
+        self.assertEqual(await read(), {"status": "waiting"})
+        self.assertEqual(self.window.reads, 0)
+        self.window.visible.add("Inventory")
+        self.assertEqual((await read())["text"], "private inventory")
+
+    async def test_processed_stop_interrupts_navigation(self):
+        task = asyncio.create_task(self.controller.request(**self.args))
+        await asyncio.wait_for(self.window.navigating.wait(), 2)
+        self.feed("stop", auth=False)
+        self.feed("stop", thread="elsewhere")
+        self.feed("stop", sender="another")
+        self.feed("do not stop")
+        await asyncio.sleep(.08)
+        self.assertFalse(self.window.closed.is_set())
+        stop = self.feed("  STOP ")
+        run = self.store.run_begin([stop["id"]])
+        self.store.run_finish(run["id"], "processed")
+        await asyncio.wait_for(self.window.closed.wait(), 2)
+        self.assertEqual((await asyncio.wait_for(task, 2))["status"], "closed")
+        self.assertEqual((await self.controller.request(**self.args))["status"], "closed")
+        self.assertEqual(self.launches, 1)
+
+    async def test_outbox_error_closes(self):
+        self.window.release.set()
+        with patch.object(self.store, "message_send", side_effect=ValueError("sentinel")):
+            with self.assertRaisesRegex(ValueError, "announcement"):
+                await self.controller.request(**self.args)
+        self.assertTrue(self.window.closed.is_set())
+
+    async def test_untrusted_event_and_prior_stop(self):
+        for event in (self.feed("request", auth=False), self.feed("request", sender="other")):
+            with self.assertRaises(ValueError):
+                await self.controller.request(**dict(self.args, event_id=event["id"]))
+        self.feed("stop")
+        self.assertEqual((await asyncio.wait_for(self.controller.request(**self.args), 2))["status"], "closed")
+        self.assertEqual(self.launches, 0)
