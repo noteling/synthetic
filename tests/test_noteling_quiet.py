@@ -32,8 +32,18 @@ class Launch(unittest.TestCase):
         (self.app / "Contents/Info.plist").write_bytes(
             plistlib.dumps({"CFBundleShortVersionString": version}))
 
+    def test_no_legacy_launch(self):
+        for version in ("0.10.37", "0.10.6", "invalid"):
+            self.version(version)
+            for mode in ("--prepare", "--fire"):
+                with self.subTest(version=version, mode=mode):
+                    with self.assertRaises(glance.GlanceError) as error:
+                        self.launch(["--click", "Next", mode, "--json"])
+                    self.assertEqual(error.exception.reason, "noteling_too_old")
+        self.assertEqual(self.calls, [])
+
     def test_release_boundary_fire_only(self):
-        for version, extra in [("0.10.37", []), ("0.10.38", ["--quiet-for", "0.125"]),
+        for version, extra in [("0.10.38", ["--quiet-for", "0.125"]),
                                ("0.11.0", ["--quiet-for", "0.125"])]:
             with self.subTest(version=version), patch.object(deskhand, "MIN_IDLE", .125):
                 self.version(version)
