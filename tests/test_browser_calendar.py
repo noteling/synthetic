@@ -54,6 +54,9 @@ class Details(unittest.TestCase):
             ("https://zoom.us.example.org/j/123456789", []),
             ("https://fake@zoom.us/j/123456789", []),
             (self.url + "&pwd=other", []), (self.url + "#other", []),
+            (self.url + " Backup:" + self.other, []),
+            (self.url + " https://zoom.us/my/room", []),
+            (self.url, [("Backup", "https://zoom.us/wc/join/987654321")]),
             (self.url + "%0a", []), (self.url + " https://zoom.us/j/123", []),
         ]:
             with self.subTest(body=body):
