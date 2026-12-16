@@ -89,13 +89,23 @@ def project_context(context):
     return visit(context, ()), references
 
 
-def render_context(context, preamble):
-    """Complete model message; reference instructions must not outweigh saved data."""
+def snapshot_json(value):
+    return json.dumps(value, ensure_ascii=False, indent=0)
+
+
+def presentation(context):
+    """Share the reference break-even decision with field accounting."""
     view, references = project_context(context)
-    original = json.dumps(context, ensure_ascii=False, indent=2)
+    original = snapshot_json(context)
     if references:
-        presented = json.dumps(view, ensure_ascii=False, indent=2)
+        presented = snapshot_json(view)
         header = " " + REFERENCE_GUIDANCE + "\n" + REFERENCE_HEADER + _encoded(references)
         if len((header + presented).encode("utf-8")) < len(original.encode("utf-8")):
-            return preamble + header + "\n\n" + presented
-    return preamble + "\n\n" + original
+            return view, header, presented
+    return context, "", original
+
+
+def render_context(context, preamble):
+    """Complete model message; reference instructions must not outweigh saved data."""
+    _, header, body = presentation(context)
+    return preamble + header + "\n\n" + body
