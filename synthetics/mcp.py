@@ -339,6 +339,10 @@ STATUS_TOOLS = frozenset({"work_put", "floor_accept", "routine_rearm", "question
                           "screen_click_request", "screen_click"})  # stage 2: Lookout's Recent clicks
 
 
+SAY = tool("say", "Speak one lookup answer in this meeting. Never retry. Played is not listener confirmation.",
+           {"text": text_property("Short printable answer for the room.")}, ["text"])
+
+
 class Server:
     def __init__(self, store, run_id=None, supervised=False):
         self.supervised = supervised
@@ -359,12 +363,27 @@ class Server:
                 self.meeting = run.get("meeting")
                 self.text_mode = run.get("text_mode") or "full"  # C8: the meeting's heard-text mode
 
+        self.say_grant = os.environ.get("SYNTHETICS_SAY_GRANT") if self.meeting else None
+
     def tools(self):
         if self.meeting:
-            return floortools.filter_tools(TOOLS + floortools.TOOLS)
+            tools = floortools.filter_tools(TOOLS + floortools.TOOLS)
+            return tools + [SAY] if self.say_grant else tools
         return offered(self.store.home)
 
     def call(self, name, arguments):
+        if name == "say":
+            try:
+                if not self.say_grant:
+                    raise ValueError("Unknown tool: say")
+                validate_arguments(SAY, arguments)
+                from .saybridge import lookup
+                value = lookup(self.say_grant, self.store, self.run_id, self.meeting, arguments["text"])
+            except Exception:
+                self.receipt(name, {}, success=False, error="Speech call failed.")
+                raise
+            self.receipt(name, {}, success=True, value=value)
+            return value
         # #64 S1e: a board_read result counts the notice in its byte bound, so it gets the one read here and no later one.
         early = self._yield_notice() if name == "board_read" else self._NO_VALUE
         try:

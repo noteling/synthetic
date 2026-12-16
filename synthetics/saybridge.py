@@ -156,3 +156,22 @@ class Bridge:
         finally:
             with self.lock:
                 self.active = False
+
+
+def lookup(grant, store, run_id, meeting, text):
+    """The path lasts one MCP generation; only a live lookup has a ticket."""
+    unavailable = dict(outcome="unavailable")
+    try:
+        with Path(grant).open(encoding="ascii") as f:
+            value = json.loads(f.read(2048))
+        if (not isinstance(value, list) or len(value) != 4
+                or not all(isinstance(x, str) and x for x in value)
+                or value[2:] != [run_id, meeting]):
+            return unavailable
+        run = store.run_get(run_id)
+        if (not run or run.get("status") != "running" or run.get("kind") != "meeting"
+                or run.get("meeting") != meeting):
+            return unavailable
+    except (ValueError, OSError, RecursionError):
+        return unavailable
+    return request(value[0], value[1], text)

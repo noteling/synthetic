@@ -256,7 +256,8 @@ class MeetingSession:
                 ticket = self.speech.issue()
                 if ticket:
                     try:
-                        self.grant.write_text(json.dumps([self.speech.path, ticket]), encoding="ascii")
+                        grant = [self.speech.path, ticket, self.run_id, self.meeting_id]
+                        self.grant.write_text(json.dumps(grant), encoding="ascii")
                     except OSError:
                         self._fail("speech grant unavailable")
                         return
