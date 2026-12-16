@@ -37,7 +37,7 @@ class Guard(unittest.TestCase):
     def check_private(self):
         dump = "\n".join(self.db.db.iterdump())
         for secret in TARGET + (REF, NEW, START):
-            self.assertNotIn(secret, dump)
+            self.assertFalse(secret in dump, "private Zoom data persisted")
 
     def check_alert(self):
         notice, = self.db.outbox_list()
@@ -78,6 +78,15 @@ class Guard(unittest.TestCase):
         self.launch.side_effect = helper
         self.assertEqual(self.join(), "dispatched")
         self.launch.assert_called_once_with(*TARGET)
+
+    def test_turn_ends_during_helper(self):
+        def helper(*args):
+            self.db.run_finish(self.run, "done")
+            return "uncertain"
+
+        self.launch.side_effect = helper
+        self.assertEqual(self.join(), "uncertain")
+        self.check_alert()
 
     def test_timeout_alerts_before_restart(self):
         self.launch.return_value = "uncertain"
