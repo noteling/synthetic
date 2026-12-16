@@ -206,8 +206,10 @@ def _zoom_receipt(report, page, found, name):
     return (report.get("ok") is True and type(report["exit"]) is int
             and page.get("bundle") == ZOOM and page.get("surface") == "window"
             and page.get("site") == "none" and report.get("host") is None
-            and type(found["count"]) is int
-            and len(hits) == 1 and hits[0].get("role") == "AXButton" and hits[0].get("label") == name)
+            and found.get("name") == name and type(found["count"]) is int
+            and type(found.get("visible")) is int and found["visible"] == 1
+            and len(hits) == 1 and hits[0].get("kind") == "button"
+            and hits[0].get("role") == "AXButton" and hits[0].get("label") == name)
 
 
 def _base(name, role, app):

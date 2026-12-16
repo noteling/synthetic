@@ -8,12 +8,20 @@ from tests.test_click import ClickBase, prepared, PAGE_TOKEN, HIT_TOKEN
 APP = "us.zoom.xos"
 
 
-def native(name="Mute"):
-    # Native window metadata from the 0.10.40 Calculator example; Zoom hit shape provisional.
-    report = prepared(page={"bundle": APP, "sheetOpen": False, "surface": "window", "site": "none",
-                            "window": [405, 518, 230, 408], "scale": 2})
-    del report["host"]
-    report["find"]["hits"][0]["label"] = name
+def native(name="Mute", *, fired=False):
+    # Rowan's Calculator 7 receipts (Noteling 2c0f51c, 01-a/02-b/03-c).
+    # Substitute app, bundle, name, label and test tokens; not live Zoom evidence.
+    hit = dict(enabled=True, frame=[415, 705, 48, 48], kind="button", label=name,
+               role="AXButton", visible=True)
+    found = dict(count=1, hits=[hit], match="exact", name=name, unique=True, visible=1)
+    page = dict(app="Zoom", bundle=APP, documents=0, elements=26, kinds=dict(button=25, text=1),
+                loading=False, ms=45 if fired else 42, onScreen=26, scale=2, sheetOpen=False,
+                site="none", surface="window", tabs=0, truncated=False, window=[405, 518, 230, 408],
+                withPageID=0)
+    report = dict(exit=0, find=found, guard="safe", hit_token=HIT_TOKEN, ok=True,
+                  page=page, page_token=PAGE_TOKEN)
+    if fired:
+        report.update(pressed=True, changed=False)
     return report
 
 
@@ -23,6 +31,7 @@ class ZoomClick(ClickBase):
 
     def request(self, name):
         self.fake.prepare = native(name)
+        self.fake.fire = native(name, fired=True)
         return self.ask(name, app=APP, why="Explicit test task")
 
     def test_allowlist_before_launch(self):
@@ -94,6 +103,28 @@ class ZoomClick(ClickBase):
         self.assertEqual("Mute", fire[fire.index("--named-approval") + 1])
         self.assertIn("--require-front", fire)
         self.assertIn("--require-front", prepare)
+
+    def test_press_without_observable_change_is_spent(self):
+        r = self.request("Mute")
+        self.answer(r["question_id"], "yes Mute")
+        result = self.fire(r["request"])
+        self.assertEqual("done", result["state"])
+        self.assertIs(result["pressed"], True)
+        self.assertIs(result["changed"], False)
+        self.assertEqual("already_used", self.fire(r["request"])["reason"])
+        self.assertEqual(1, len(self.fake.fires()))
+
+    @mock.patch.object(click, "_open_request", return_value=None)
+    def test_inconsistent_native_find(self, _open):
+        for field, value in (("name", "Unmute"), ("kind", "link"), ("visible", 0)):
+            report = native()
+            found = report["find"]
+            target = found["hits"][0] if field == "kind" else found
+            target[field] = value
+            self.fake.prepare = report
+            with self.subTest(field=field):
+                self.assertEqual("refused", self.ask("Mute", app=APP)["state"])
+        self.assertEqual([], self.questions())
 
     def test_no_window(self):
         self.fake.prepare = dict(ok=False, exit=3, reason="no_app_window")
