@@ -104,5 +104,40 @@ class PromptContextTests(unittest.TestCase):
         self.assertIn('Historical decision.', rendered)
 
 
+class SnapshotLines(unittest.TestCase):
+    def check_snapshot(self, context, referenced):
+        from synthetics import contextbudget
+
+        message = render_context(context, 'Continue.')
+        view, refs = read_prompt(message)
+        self.assertEqual(bool(refs), referenced)
+        self.assertEqual(expand(view, refs), context)
+        expected = json.dumps(view, ensure_ascii=False, indent=0)
+        self.assertEqual(message.split('\n\n', 1)[1], expected)
+        self.assertEqual(list(view), list(context))
+
+        total = len(message.encode())
+        acc = contextbudget.account(context, contextbudget.parse(None), total)
+        fields = {k: len(json.dumps(v, ensure_ascii=False, indent=0).encode()) for k, v in view.items()}
+        self.assertEqual(acc['fields'], fields)
+        self.assertEqual(acc['overhead_bytes'], total - sum(fields.values()))
+        self.assertEqual(acc['total']['est_tokens'], (total + 2) // 3)
+        self.assertEqual(acc['layers']['work']['est_tokens'], (fields['work'] + 2) // 3)
+        # Selection stays conservative; don't spend saved whitespace on more rows.
+        self.assertEqual(contextbudget._size(view['work']),
+                         len(json.dumps(view['work'], ensure_ascii=False, indent=2).encode()))
+
+    def test_plain(self):
+        self.check_snapshot({'work': [{'note': '  café\n 🌱', 'id': '1'}]}, False)
+
+    def test_references(self):
+        events = [{'id': 'event-x', 'body': '🌱' * 500}]
+        self.check_snapshot({'work': [], 'events': events, 'pending_events': events}, True)
+
+    def test_header_too_large_counts_material_copy(self):
+        events = [{'id': 'event-x', 'body': 'a' * 120}]
+        self.check_snapshot({'work': [], 'events': events, 'pending_events': events}, False)
+
+
 if __name__ == '__main__':
     unittest.main()
