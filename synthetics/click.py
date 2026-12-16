@@ -38,6 +38,7 @@ default). See docs/click.md.
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import secrets
@@ -51,6 +52,7 @@ OPT_IN = "click.json"
 ASK_WINDOW = countersign.CLICK_ANSWER_WINDOW  # ask -> answer (#181 b: 4 h; was 30 min)
 FIRE_WINDOW = countersign.CLICK_USE_WINDOW    # answer -> fire (10 min)
 FIRE_STALE = timedelta(minutes=2)    # a `firing` record older than this is a crash: becomes `unknown`, never retried
+QUIET_VERSION = (0, 10, 38)
 MIN_VERSION = (0, 10, 6)             # the Noteling release that brings --click (P2)
 WHY_MAX = 200
 RECENT = 5
@@ -71,7 +73,7 @@ TOKEN = re.compile(r"[0-9a-f]{64}\Z")
 EXITS = {0: "ok", 1: "not_found", 2: "usage", 3: "no_browser", 4: "no_permission", 5: "partial",
          6: "page_changed", 7: "guard_refused", 8: "not_unique_or_not_exact", 9: "not_front"}
 # Reader failures that happen before anything is launched: nothing can have been pressed.
-NOT_LAUNCHED = ("noteling_missing", "noteling_too_old", "busy", "lock_failed")
+NOT_LAUNCHED = ("invalid_idle", "noteling_missing", "noteling_too_old", "busy", "lock_failed")
 
 SENTENCES = {
     "disabled": "Clicking isn't enabled for this home.",
@@ -210,6 +212,12 @@ class LaunchReader(glance.LaunchReader):
         if version is None or version < MIN_VERSION:
             # 0.10.5 has no --click: an unknown flag would start the full app, so never launch it.
             raise glance.GlanceError("noteling_too_old", "Noteling too old for clicks (need ≥ 0.10.6).")
+        if "--fire" in args and version >= QUIET_VERSION:
+            from . import deskhand
+            seconds = deskhand.MIN_IDLE
+            if type(seconds) not in (int, float) or seconds < 0 or not math.isfinite(seconds):
+                raise glance.GlanceError("invalid_idle", "Invalid idle threshold; nothing was pressed.")
+            args = args + ["--quiet-for", str(seconds)]
         held = self._hold()
         try:
             return self._launch(args)
