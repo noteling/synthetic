@@ -229,7 +229,7 @@ class Transport(unittest.TestCase):
             return self.window
 
         def request(name, **args):
-            return json.dumps(dict(id=1, method="tools/call", params=dict(name=name, arguments=args)))
+            return json.dumps(dict(jsonrpc="2.0", id=1, method="tools/call", params=dict(name=name, arguments=args)))
 
         def result():
             reply = json.loads(output.getvalue().splitlines()[-1])
