@@ -1,0 +1,105 @@
+"""Real private socket, temporary home, no external browser."""
+import asyncio
+import json
+import unittest
+from unittest.mock import AsyncMock
+
+from synthetics.browser_ipc import Broker, Client
+from tests import test_browser_session as fixture
+
+
+class Bridge(unittest.IsolatedAsyncioTestCase):
+    asyncSetUp = fixture.Sessions.asyncSetUp
+    feed = fixture.Sessions.feed
+    caller = fixture.Sessions.caller
+
+    async def start(self):
+        self.window.release.set()
+        self.broker = Broker(self.controller)
+        await self.broker.start()
+        self.addAsyncCleanup(self.broker.close)
+        self.first = self.caller()
+        self.file = await self.broker.bind(self.first.run_id)
+        self.client = Client(self.store.home, self.first.run_id)
+        receipt = await asyncio.to_thread(self.client.call, "browser_session_request", self.args)
+        self.args2 = dict(session=receipt["session"], action="status")
+        self.window.origin = self.args["return_origin"]
+        self.window.visible.add("Inventory")
+
+    async def test_rotation(self):
+        await self.start()
+        self.assertEqual(self.file.stat().st_mode & 0o777, 0o600)
+        self.client.close()
+        await self.broker.revoke()
+        self.assertFalse(self.file.exists())
+        self.store.run_finish(self.first.run_id, "waiting")
+        second = self.caller()
+        path = await self.broker.bind(second.run_id)
+        with self.assertRaises(ValueError):
+            await asyncio.to_thread(self.client.call, "browser_session", self.args2)
+        self.assertFalse(self.window.closed.is_set())
+        client = Client(self.store.home, second.run_id)
+        result = await asyncio.to_thread(client.call, "browser_session", dict(self.args2, action="read"))
+        self.assertEqual(result["text"], "private inventory")
+        self.assertEqual(self.launches, 1)
+        path.chmod(0o644)
+        with self.assertRaises(ValueError):
+            Client(self.store.home, second.run_id)
+
+    async def raw(self, **changes):
+        data = json.loads(self.file.read_text())
+        address = data.pop("address")
+        reader, writer = await asyncio.open_unix_connection(address)
+        self.addCleanup(writer.close)
+        data.update(name="browser_session", args=dict(self.args2, action="click", name="Add"))
+        data.update(changes)
+        writer.write(json.dumps(data).encode() + b"\n")
+        return reader, writer
+
+    async def test_wrong_home_and_token(self):
+        await self.start()
+        self.window.perform = AsyncMock(return_value={"status": "dispatched"})
+        for change in [dict(home="/wrong"), dict(token="bad"), dict(run="wrong")]:
+            reader, writer = await self.raw(**change)
+            self.assertEqual(await asyncio.wait_for(reader.read(), 2), b"")
+            writer.close()
+        self.window.perform.assert_not_called()
+
+    async def test_lost_reply(self):
+        await self.start()
+        self.window.perform = AsyncMock(return_value={"status": "dispatched"})
+        reader, writer = await self.raw()
+        self.assertIn(b"dispatched", await asyncio.wait_for(reader.readline(), 2))
+        writer.close()
+        await asyncio.wait_for(self.broker.revoke(), 2)
+        self.assertTrue(self.controller.sessions[self.args2["session"]].uncertain)
+        self.window.perform.assert_awaited_once()
+
+    async def interrupted(self, revoke):
+        await self.start()
+        entered, cancelled = asyncio.Event(), asyncio.Event()
+
+        async def perform(*args, **kwargs):
+            entered.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cancelled.set()
+
+        self.window.perform = perform
+        reader, writer = await self.raw()
+        await asyncio.wait_for(entered.wait(), 2)
+        if revoke:
+            await asyncio.wait_for(self.broker.revoke(), 2)
+        else:
+            writer.close()
+        await asyncio.wait_for(cancelled.wait(), 2)
+        await asyncio.wait_for(self.broker.revoke(), 2)
+        self.assertTrue(self.controller.sessions[self.args2["session"]].uncertain)
+        self.assertFalse(self.window.closed.is_set())
+
+    async def test_eof(self):
+        await self.interrupted(False)
+
+    async def test_revocation(self):
+        await self.interrupted(True)
