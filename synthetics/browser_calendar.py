@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from datetime import timezone, datetime
+from zoneinfo import ZoneInfo
 
 
 @dataclass(frozen=True)
@@ -85,3 +86,47 @@ def zoom_target(text, anchors):
     if len(targets) != 1:
         return "ambiguous", None
     return "found", targets.pop()
+
+
+# English Google Calendar Schedule candidate grammar. Use the configured
+# display zone (not the host default) and never infer missing years or AM/PM.
+_MONTHS = ("January February March April May June July August September "
+           "October November December").split()
+_DAYS = "Monday Tuesday Wednesday Thursday Friday Saturday Sunday".split()
+_DATE = re.compile(r"\b(?:(" + "|".join(_DAYS) + r"),? )?(" + "|".join(_MONTHS)
+                   + r") ([0-9]{1,2}), ([0-9]{4})\b")
+_CLOCK = r"([0-9]{1,2})(?::([0-9]{2}))? *(am|pm)?"
+_RANGE = re.compile(r"^(cancell?ed: )?" + _CLOCK +
+                    r" *(?:to|[-–]) *" + _CLOCK + r" *,", re.I | re.ASCII)
+
+
+def _clock(hour, minute, period):
+    h, m = int(hour), int(minute or 0)
+    if period and 1 <= h <= 12 and m < 60:
+        return h % 12 + (12 if period.lower() == "pm" else 0), m
+    if not period and minute and h < 24 and m < 60:
+        return h, m
+    raise ValueError("Unsupported calendar clock.")
+
+
+def schedule(labels, zone_name):
+    """Parse every visible chip or refuse the batch. Never return event text."""
+    zone = ZoneInfo(zone_name)
+    rows = []
+    for index, raw in enumerate(labels):
+        label = " ".join(raw.split())
+        if label.lower().startswith("all day,"):
+            continue
+        times = _RANGE.match(label)
+        dates = _DATE.findall(label)
+        if (not times or len(dates) != 1 or bool(times[4]) != bool(times[7])
+                or re.search(r"\bcancell?ed\b", label[times.end():], re.I)):
+            raise ValueError("Unsupported schedule label.")
+        weekday, month, day, year = dates[0]
+        h, m = _clock(*times.groups()[1:4])
+        _clock(*times.groups()[4:])
+        local = datetime(int(year), _MONTHS.index(month) + 1, int(day), h, m)
+        if weekday and _DAYS[local.weekday()] != weekday:
+            raise ValueError("Inconsistent calendar date.")
+        rows.append(Appointment(wall_time(local, zone), index, bool(times[1])))
+    return rows
