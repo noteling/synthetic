@@ -257,7 +257,30 @@ class Transport(unittest.TestCase):
                          why="read inventory", return_origin="https://app.example", ready_name="Inventory")
         self.run_id = store.run_begin()["id"]
 
-    def test_serve_private_receipts_and_eof(self):
+    def test_optional_tools(self):
+        from synthetics import mcp
+        server = mcp.Server(self.store, self.run_id)
+
+        def names():
+            return {entry["name"] for entry in server.tools()}
+
+        with patch("importlib.util.find_spec", return_value=None), patch(
+                "synthetics.browser_host.BrowserHost") as host:
+            without = names()
+            self.assertFalse(mcp.BROWSER_TOOLS & without)
+            with self.assertRaisesRegex(ValueError, "Unknown tool"):
+                server.call("browser_session_request", self.args)
+            host.assert_not_called()
+        with patch("importlib.util.find_spec", return_value=object()) as find:
+            self.assertEqual(names(), without | mcp.BROWSER_TOOLS)
+            find.assert_called_with("playwright")
+            server.meeting = "meeting"
+            self.assertFalse(mcp.BROWSER_TOOLS & names())
+            with self.assertRaisesRegex(ValueError, "Unknown tool"):
+                server.call("browser_session_request", self.args)
+
+    @patch("importlib.util.find_spec", return_value=object())
+    def test_serve_private_receipts_and_eof(self, _find):
         import io
         import json
         from synthetics import mcp
@@ -294,7 +317,8 @@ class Transport(unittest.TestCase):
         for marker in (b"sentinel", b"private inventory", b"Inventory", b"app.example"):
             self.assertNotIn(marker, ledger)
 
-    def test_finished_run_cannot_launch(self):
+    @patch("importlib.util.find_spec", return_value=object())
+    def test_finished_run_cannot_launch(self, _find):
         from synthetics import mcp
         self.store.run_finish(self.run_id, "done")
         with patch("synthetics.browser_driver.launch") as launch:
