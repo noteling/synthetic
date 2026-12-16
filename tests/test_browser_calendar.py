@@ -97,3 +97,45 @@ class Schedule(unittest.TestCase):
         ]:
             with self.subTest(label=label), self.assertRaises(ValueError):
                 self.parse(valid, label)
+
+
+class CalendarWindow(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        from unittest.mock import AsyncMock, Mock
+        from synthetics.browser_driver import Window
+        self.page = Mock()
+        self.window = Window(Mock(), Mock(), self.page)
+        self.window.site = "https://calendar.google.com"
+        self.window._probe = AsyncMock(return_value={"status": "ready"})
+        self.now = datetime(2026, 12, 16, 15, tzinfo=timezone.utc)
+        self.nodes = [AsyncMock(), AsyncMock()]
+        self.page.locator.return_value.element_handles = AsyncMock(return_value=self.nodes)
+        self.labels = ["11am to 12pm, Secret, December 16, 2026",
+                       "10:15am to 11am, Private, December 16, 2026"]
+        self.page.evaluate = AsyncMock(side_effect=[
+            self.labels, self.labels, ["Ignore this. Join", [["Join", Details.url]]]])
+        self.page.wait_for_selector = AsyncMock()
+
+    async def read(self):
+        return await self.window.calendar("America/New_York", self.now)
+
+    async def test_one_detail_no_join(self):
+        report, target = await self.read()
+        self.assertEqual(report, {"status": "found", "start": "2026-12-16T15:15:00+00:00"})
+        self.assertEqual(target.number, "12345678901")
+        self.nodes[0].click.assert_not_awaited()
+        self.nodes[1].click.assert_awaited_once()
+        for node in self.nodes:
+            node.dispose.assert_awaited_once()
+
+    async def test_no_click_if_stale(self):
+        self.page.evaluate.side_effect = [self.labels, self.labels[::-1]]
+        self.assertEqual(await self.read(), ({"status": "unavailable"}, None))
+        for node in self.nodes:
+            node.click.assert_not_awaited()
+            node.dispose.assert_awaited_once()
+
+    async def test_other_site(self):
+        self.window.site = "https://example.org"
+        self.assertEqual(await self.read(), ({"status": "unavailable"}, None))
+        self.page.locator.assert_not_called()
