@@ -25,3 +25,8 @@ can release a **settled** guard by exact ID from the alert or join audit:
 `synthetics --home HOME zoom-clear join-…`. This does not dispatch anything.
 Clear only when it is safe for another request (including pending redelivery)
 to dispatch. Unknown, unresolved and already cleared IDs are refused.
+
+Satchel keeps attempt records but never exports the home HMAC key. Without
+that key, the restored home refuses **all** joins while any attempt remains
+uncleared. Check each one before using zoom-clear; worker recovery settles
+interrupted claims. Only after all are cleared can a new claim create a key.

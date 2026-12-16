@@ -186,3 +186,26 @@ class Guard(unittest.TestCase):
         self.assertEqual(self.join(NEW), "uncertain")
         self.assertEqual(len(self.db.outbox_list()), 2)
         self.check_private()
+
+    def test_satchel_leaves_key_local_and_blocks_until_clear(self):
+        import tarfile
+        from pathlib import Path
+        from synthetics import satchel
+
+        self.assertEqual(self.join(), "dispatched")
+        key, = self.db.db.execute("SELECT secret FROM join_key").fetchone()
+        attempt, = self.db._all("join_attempts")
+        with tempfile.TemporaryDirectory() as out:
+            archive = satchel.extract(self.db.home, out)["archive"]
+            self.assertFalse(key in Path(archive).read_bytes())
+            with tarfile.open(archive) as tar:
+                (Path(out) / "state.sqlite3").write_bytes(tar.extractfile("state.sqlite3").read())
+            write_host_humans(Path(out))
+            copy = Store(out)
+            try:
+                self.assertIsNone(copy.claim_join(self.run, NEW, START, TARGET[0]))
+                copy.clear_join(attempt["id"])
+                self.assertTrue(copy.claim_join(self.run, NEW, START, TARGET[0]))
+            finally:
+                copy.close()
+        self.assertEqual(self.join(NEW), "refused")

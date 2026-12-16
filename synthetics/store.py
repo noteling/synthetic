@@ -5415,10 +5415,10 @@ class Store:
             if (self._find("runs", run_id) or {}).get("status") != "running":
                 return None
             # Never put the random home key into _save (audit), or generate a replacement
-            # over existing attempts: losing that key would silently disable deduplication.
+            # over uncleared attempts: losing that key would silently disable deduplication.
             row = self.db.execute("SELECT secret FROM join_key WHERE id=1").fetchone()
             if not row:
-                if self.db.execute("SELECT 1 FROM join_attempts LIMIT 1").fetchone():
+                if any(not a.get("cleared_at") for a in self._all("join_attempts")):
                     return None
                 self.db.execute("INSERT INTO join_key VALUES(1,?)", (os.urandom(32),))
                 row = self.db.execute("SELECT secret FROM join_key WHERE id=1").fetchone()

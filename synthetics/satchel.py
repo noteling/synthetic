@@ -39,7 +39,7 @@ DEFAULT_TIMEOUT = 600.0
 # only once someone has decided it belongs in an archive.
 DATA_TABLES = ("identity", "entities", "memories", "works", "questions", "messages", "reminders", "runs",
                "access_grants", "thread_records", "runtime_requests", "channels", "launch_ops", "glances", "clicks",
-               "jobs", "approvals",  # #180 s3: a restored running job has no live wrapper there, so it settles as lost
+               "join_attempts", "jobs", "approvals",  # #180 s3: a restored running job has no live wrapper there, so it settles as lost
                "app_acts")  # slice B: Deskhand plans (app, steps, capture path and sha256); masked like the rest
 OTHER_TABLES = ("events", "idempotency", "audit", "roster_log", "project_bindings", "capture_outbox",
                 "coverage_marks", "capture_meta", "sqlite_sequence", "run_works")  # #177: IDs only; restore folds them
@@ -655,6 +655,7 @@ def extract(home, out, timeout=DEFAULT_TIMEOUT, temp_base=None, now=None, kind="
             conn.execute("PRAGMA secure_delete=ON")
             conn.execute("BEGIN")
             conn.execute("DROP TABLE IF EXISTS weekly_state")  # local consent never moves
+            conn.execute("DROP TABLE IF EXISTS join_key")  # retain blocks, never export the home HMAC key
             conn.execute("DELETE FROM channels")
             counts = mask_database(conn, masker)
             counts["channels"] = 0
