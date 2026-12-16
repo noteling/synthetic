@@ -83,6 +83,8 @@ class ZoomClick(ClickBase):
         r = self.request("Unmute")
         self.assertTrue(r["question_id"])
         self.assertIn(APP, self.questions()[0]["body"])
+        self.assertIn("It asks because unmuting can share your microphone audio with other participants.",
+                      self.questions()[0]["body"])
         self.assertEqual("waiting", self.fire(r["request"])["reason"])
         self.answer(r["question_id"], "yes Unmute")
         self.assertEqual("done", self.fire(r["request"])["state"])
