@@ -23,7 +23,7 @@ OVERSIZED_MIN_RUNS = 10       # enough runs to call a share
 OVERSIZED_SHARE = 0.5         # most wakes over the snapshot cap
 
 # What woke a run, in the order a run with several inputs is credited (the first that matches wins).
-WAKERS = ("person", "colleague", "job", "routine", "scheduled", "source", "other")
+WAKERS = ("person", "colleague", "job", "routine", "scheduled", "source", "work", "other")
 LABELS = {
     "person": "a person (a message from a human, or relayed for one)",
     "colleague": "a colleague (a message from another employee)",
@@ -31,6 +31,7 @@ LABELS = {
     "routine": "routine",
     "scheduled": "scheduled work coming due",
     "source": "a watched document changing",
+    "work": "work (recorded when no message or scheduled event started the run)",
     "other": "something else (no waking message, job or due work)",
 }
 
@@ -62,7 +63,7 @@ def run_waker(run, cfg, works):
     found = [_event_waker(e, cfg, works) for e in (run.get("events") or []) if isinstance(e, dict)
              and (event_level(e) != "background" or run.get("woke_by") == "background")]
     if not found:
-        return "other", None
+        return ("work" if run.get("woke_by") == "work" else "other"), None
     return min(found, key=lambda pair: WAKERS.index(pair[0]))
 
 
