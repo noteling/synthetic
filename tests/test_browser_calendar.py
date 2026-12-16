@@ -48,6 +48,7 @@ class Details(unittest.TestCase):
         for body, anchors in [
             (self.url, [("Join", self.other)]), (self.url + " " + self.other, []),
             (self.url, [(self.url, "https://example.org")]),
+            ("", [(self.url, self.other)]),
             ("Join", [("Join", "https://example.org?q=" + self.url)]),
             ("", [("Details", self.url)]), ("", []),
             ("https://example.org/" + self.url, []),
