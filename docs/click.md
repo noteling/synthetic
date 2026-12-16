@@ -1,17 +1,15 @@
-# Click (stage 2): one approved, named click
+# Click: one named browser control
 
-An employee asks to press **one named control** on the human's front browser page. It is pressed only after the
-home's default human explicitly approves **that exact control**, and at most once. Code: `synthetics/click.py`.
-Design: Rowan's P0 (realworld/click-P0, SHA256SUMS ab76386f), approved with conditions by Codex
-(management/realworld/click-P0/review.md, owner-decisions.md). David's go: event-bcf48896.
+An employee requests **one named control** on the front browser page. Synthetics
+checks the home's act policy and records the decision. Noteling presses at most
+once. Receipts identify the backend (`noteling`) and route (`browser_control`).
+There is no fallback to Deskhand or a coordinate click.
 
-**Slice status.** P1 (this code) is the engine only. Noteling's `--click` mode doesn't exist yet: it is P2, a
-Noteling release ≥ 0.10.6. Until then the real launcher refuses to start Noteling (`noteling_too_old`, nothing
-launched; 0.10.5 doesn't know `--click`, and an unknown flag would start the full app), so only the test reader
-can answer. The live click (P3) waits on David's next sitting.
+**Requires Noteling ≥ 0.10.38** for both prepare and fire. An older or unreadable
+version returns `noteling_too_old` without launching. Browser reads are unchanged.
 
 **Act policy.** By default a home's act policy (docs/act-policy.md, `act-policy.json`) decides each click with no
-question: most go ahead at once, pay words are refused, and sign-in/password (and other confirm-class) controls ask as
+question: most (including send and submit) can go ahead after idle, pay words are refused, and sign-in/password (and other confirm-class) controls ask as
 described below. The question flow on this page is what mode `ask` (the owner's revoke) and the asking stops use.
 
 ## Opt-in (off by default)
@@ -21,7 +19,7 @@ The tools are offered only in a home whose `<home>/click.json` is `{"enabled": t
 are left out of `tools/list`, and a call is refused as an unknown tool.
 
 Honest limit: every home runs as the same OS user, so a process of that user could write the file. The file is an
-off switch, not a security boundary. The boundary is the approval rule below, which needs an authenticated reply
+off switch, not a security boundary. When a question is required, it needs an authenticated reply
 from the human through a registered channel key the session doesn't hold.
 
 ## The two tools
@@ -30,7 +28,7 @@ from the human through a registered channel key the session doesn't hold.
 
 1. Values are checked as Glance checks them (nothing may start with `-` or contain control characters, `role` is
    an accepted kind word or AX role, sent to Noteling as the AX role; see docs/glance.md, `app` is a bundle ID), plus `why`: one line, at most 200 characters.
-2. **Irreversible-looking names are refused outright, whatever any answer would say** (v1, Codex's call, not
+2. In explicit ask mode, **irreversible-looking names are refused outright, whatever any answer would say** (v1, Codex's call, not
    David's limit). Whole words, any case: Noteling's `IrreversibleGuard.confirmWords` (send, submit, pay, purchase,
    buy, checkout, confirm, delete, remove, discard, sign, approve, reject, publish, post, transfer, unsubscribe,
    reply all) plus order, book, donate, subscribe, place, reserve, agree, accept, check out. Noteling isn't launched
@@ -38,22 +36,21 @@ from the human through a registered channel key the session doesn't hold.
 3. One live request per home (`request_open`).
 4. Noteling `--click NAME [--role R] --prepare --json --token T [--app B]` checks the control. Refused, with no
    question, unless: match `exact`, count 1, unique, visible, enabled, no sheet open, Noteling's guard class `safe`
-   (a `confirm` or `forbidden` class is refused too), and both opaque tokens present. `T` is a fresh random
+   (auto mode also accepts `confirm` for policy evaluation, never `forbidden`), and both opaque tokens present. `T` is a fresh random
    per-request key; Noteling returns `page_token` and `hit_token` as HMACs under it, so the URL path and DOM ids
    never leave Noteling.
-5. The **engine** asks the home's `default_human` (humans.json) one tracked question in a fixed form, naming the
+5. Auto mode applies the policy above. If a question is needed, the **engine** asks the home's `default_human` (humans.json) one tracked question in a fixed form, naming the
    employee, the kind of control (always the kind word, e.g. "button", even when the employee asked with
    `AXButton`) and name asked, the site's host, the why, the reply that allows it ("tap Reply on this message and send: yes <name>"), and the
    windows. The question is marked `click_id` and `approval_id`: since #181 the request is a Countersign
    approval (docs/countersign.md), decided once when the answer arrives. An employee's own `question_ask` never
    creates one.
-   On a loopback page (`127.0.0.1`, `localhost`, `[::1]`) or on `the-internet.herokuapp.com` (the public test
+   In explicit ask mode, on a loopback page (`127.0.0.1`, `localhost`, `[::1]`) or on `the-internet.herokuapp.com` (the public test
    site), an owner-written standing grant can approve the request at this step instead, with no question
    (docs/countersign.md "Standing grants"; the result says `granted`).
 
 `screen_click {request}` reads the decided approval and fires only when **all** of these hold (Countersign
-applies the first three when the correlated answer is recorded, from records only, and never changes the decision
-afterwards):
+applies the answer checks only for approvals requiring a question; grants and automatic decisions need no reply):
 
 - The request's own question has status `answered` through a **correlated** reply: the answer event's `reply_to`
   is that question (Telegram reply or the answer desk). `question_resolve` and `question_close` with an `event_id`
@@ -81,12 +78,25 @@ afterwards):
   asked before the mapping) is never sent raw: the request ends `failed` with reason `bad_role` before the
   compare-and-set, and nothing is launched.
 
+## When someone is using the Mac
+
+For automatic policy approvals the engine first checks for a minute of idle time
+(`not_idle` means wait). For **all** approvals the launcher adds `--quiet-for 60`
+on fire, not prepare. This runtime idle check is separate from the approved target
+arguments. Noteling 0.10.38 checks again after reading the page, before spending
+the token. Input during the later element lookup can still race the press.
+
+Only a clear pre-spend yield (exit 10, `ok=false`, `user_active`, `pressed=false`)
+can release a fire claim. If still `asked`, retry **the same request** after idle.
+The token, approval and deadline do not change. Do not retry a guard refusal
+(exit 7), spent token, timeout or ambiguous result.
+
 ## States
 
 | state | meaning |
 |---|---|
 | `refused` | checked and refused before any question (reason says why; `no_human` when the home has no default human or it isn't configured as a human sender), or at the fire when the arguments changed (`args_changed`) |
-| `asked` | the question is out; `screen_click` says `waiting` until it is answered |
+| `asked` | awaiting approval or ready to fire; `waiting` means an answer is outstanding |
 | `declined` | answered with anything but `yes <name>` (`declined`), or the answer doesn't count (`not_approved`). The approval record (and its `countersign` event) says which: a clear `no`/`decline`/`deny` is `declined`, any other reply `not_an_answer`, and a withdrawn question `withdrawn` |
 | `expired` | outside the 4-hour/10-minute windows. The clock tick settles it (Countersign `expired` or `lapsed`): an open question is withdrawn in the same transaction, so it leaves the human's Docket and its undelivered message is cancelled (#182), and a `countersign` event wakes the linked work at once, even while it waits on other questions (`woken_by_countersign` keeps the prior wait). An abandoned request is also settled before the next request and at the start of every session. A request whose approval is already decided (its question is gone or withdrawn) is settled at once. Requests asked before #181 (no `approval_id`) keep the older rules. A clicks row that can't be read is skipped and counted (audit `click.expire_skipped`); if settling fails at session start, the session still runs and the engine writes `click.expire_failed` {error class} |
 | `firing` | the one fire is in progress |

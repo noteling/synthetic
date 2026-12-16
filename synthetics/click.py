@@ -1,17 +1,17 @@
 """Stage 2 "one approved, named click" (P1: the engine slice).
 
-An employee asks to press ONE named control on the human's front browser page. It happens only after the home's
-default human explicitly approves that exact control, and at most once.
+An employee asks to press ONE named control on the human's front browser page. The act policy, a standing
+grant or an authenticated human answer can approve that exact control, at most once.
 
     screen_click_request {name, role?, app?, why, work_id?}
         Noteling checks the control (``--click NAME --prepare``): exact name, exactly one, visible, enabled, no
-        sheet, guard class safe. If so the ENGINE asks the default human one tracked question in a fixed form
+        sheet, guard safe or (auto mode) confirm. If needed the ENGINE asks one tracked question
         ("... Reply "yes NAME" to allow it ..."). Nothing is pressed.
     screen_click {request}
         Reads the answer from records only. Fires (``--click NAME --fire``) only when every approval rule holds, and
         only after a compare-and-set asked -> firing, so only one caller can fire. Only an explicit unspent yield can retry.
 
-Approval rules (P0 §2; Codex review C1/C2, owner-decisions.md):
+Human answer rules (P0 §2; Codex review C1/C2, owner-decisions.md):
 - The request's own question (created by the engine, marked ``click_id``; never one from question_ask) has status
   ``answered`` through a CORRELATED reply: the answer event's reply_to is that question. question_resolve and
   question_close(event_id) refuse click questions outright, so an unrelated message never binds as approval.
@@ -21,7 +21,7 @@ Approval rules (P0 §2; Codex review C1/C2, owner-decisions.md):
   finally.
 - The answer came within ASK_WINDOW of the ask, and the fire starts within FIRE_WINDOW of the answer.
 
-Refused outright in v1, whatever any answer says: irreversible-class names (DENY_WORDS: Noteling's confirm words
+Refused outright in explicit ask mode, whatever any answer says: irreversible-class names (DENY_WORDS: Noteling's confirm words
 plus order, book, donate, subscribe, place, reserve, agree, accept, ...) and any control Noteling's
 IrreversibleGuard classes as confirm or forbidden.
 
