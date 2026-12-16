@@ -117,3 +117,34 @@ class Sessions(unittest.IsolatedAsyncioTestCase):
         self.feed("stop")
         self.assertEqual((await asyncio.wait_for(self.controller.request(**self.args), 2))["status"], "closed")
         self.assertEqual(self.launches, 0)
+
+    async def test_shutdown_joins_close_already_started_by_stop(self):
+        entered = asyncio.Event()
+        release = asyncio.Event()
+
+        async def slow_close():
+            entered.set()
+            await release.wait()
+            self.window.closed.set()
+
+        self.window.close = slow_close
+        self.window.release.set()
+        await self.controller.request(**self.args)
+        self.feed("stop")
+        await asyncio.wait_for(entered.wait(), 2)
+        shutdown = asyncio.create_task(self.controller.shutdown())
+        try:
+            await asyncio.sleep(.05)
+            self.assertFalse(shutdown.done())
+        finally:
+            release.set()
+        await asyncio.wait_for(shutdown, 2)
+        self.assertTrue(self.window.closed.is_set())
+
+    async def test_manual_close_is_terminal(self):
+        self.window.release.set()
+        result = await self.controller.request(**self.args)
+        self.window.closed.set()
+        again = await self.controller.request(**self.args)
+        self.assertEqual(again["status"], "closed")
+        self.assertEqual((await self.controller.action(result["session"], "read"))["status"], "closed")
