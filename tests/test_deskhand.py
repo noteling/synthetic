@@ -214,6 +214,13 @@ class PolicyTests(DeskBase):
         self.refused(plan(), "app must be one of", app="terminal")
         self.refused(plan(), "app must be one of", app="Calculator")
 
+    def test_floor_speech_does_not_allow_generic_unmute_in_auto(self):
+        (self.home / "act-policy.json").unlink()
+        steps = [{"action": "open"}, {"action": "press", "label": "Unmute"}]
+        for app in ("zoom", "us.zoom.xos"):
+            self.refused(steps, "app must be one of", app=app)
+        self.refused(steps, "pressable labels")
+
     def test_p2_open_first_and_only_first(self):
         self.refused([{"action": "press", "label": "7"}], "first step")
         self.refused([{"action": "open"}, {"action": "open"}], "first step")

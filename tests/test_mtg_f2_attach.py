@@ -167,5 +167,149 @@ class AttachMeetingTest(unittest.TestCase):
             self.assertEqual((rc, out[0]["code"]), (2, "bad_line"))
 
 
+class SpeechAttachTest(unittest.TestCase):
+    setUp = AttachMeetingTest.setUp
+    attach = AttachMeetingTest.attach
+
+    def test_no_peer_support(self):
+        self.attach([], speech_mic=self.fail)
+        self.assertIsNone(getattr(FakeSession.instances[0], "speech", None))
+
+    def exchange(self, end, verified=True):
+        import queue
+        from synthetics.saybridge import request
+
+        calls, receipts = [], []
+        inbox = queue.Queue()
+        inbox.put(dict(type="begin", meeting="room", goal="status", accepts=["say"]))
+        inbox.put(dict(type="ask", id="a", rev=1, question="status?"))
+
+        class Reader:
+            def readline(self):
+                obj = inbox.get(timeout=4)
+                return json.dumps(dict(v=1, **obj)) + "\n" if obj else ""
+
+        class Session(FakeSession):
+            def submit(self, ask):
+                def speak():
+                    receipts.append(request(self.speech.path, self.speech.issue(), "private reply"))
+                    inbox.put(dict(type="end"))
+                self.client = threading.Thread(target=speak, daemon=True)
+                self.client.start()
+
+            def stop(self):
+                calls.append("stop")
+                self.client.join(2)
+
+        from synthetics.floorzoom import BoundZoom
+        mode = "verified number" if end == "ack" else "token-only"
+        binding = dict(session="private-binding", mode=mode, exclusive=True, continuous=True,
+                       number="91234567891" if mode == "verified number" else None)
+
+        def ensure(number, token, action, deadline):
+            calls.append(action)
+            return dict(binding, state=BoundZoom.targets[action], unique=True,
+                        verified=action == "unmute" or verified)
+
+        launch = dict(binding, before=0, after=1, own_launch=True, prompt=True, unique_new=True)
+        mic = BoundZoom.from_launch("91234567891", launch, ensure)
+
+        r, w = os.pipe()
+        output = []
+        playing = threading.Event()
+        write = os.write
+
+        def pressure(fd, data):
+            if fd == w and end == "blocked" and playing.is_set():
+                self.assertFalse(os.get_blocking(fd))
+                raise BlockingIOError
+            return write(fd, data)
+
+        def stand():
+            with os.fdopen(r) as reader:
+                for line in reader:
+                    obj = json.loads(line)
+                    output.append(obj)
+                    if obj["type"] == "say":
+                        playing.set()
+                        if end in ("cap", "lost", "blocked"):
+                            if end == "blocked":
+                                inbox.put(dict(type="bogus"))
+                            continue
+                        inbox.put(dict(type="say_done", id="stale", outcome="played", played_s=1))
+                        inbox.put(dict(type="say_done", id=obj["id"], outcome="played", played_s=1)
+                                  if end == "ack" else None)
+
+        peer = threading.Thread(target=stand, daemon=True)
+        peer.start()
+        def renew(*args):
+            return None if end == "lost" and playing.is_set() else True
+
+        with os.fdopen(w, "w") as writer, mock.patch("os.write", pressure), mock.patch.object(Store, "meeting_renew", renew):
+            rc = floor.attach(self.home, self.key_file, Reader(), writer, session_factory=Session,
+                              speech_mic=mic, renew_seconds=.1, cap_seconds=.7 if end == "cap" else 5)
+        peer.join(2)
+        self.assertFalse(peer.is_alive())
+        self.assertEqual([o["type"] for o in output[:2]], ["ready", "say"])
+        with Store(self.home) as store:
+            self.assertIsNone(store.worker_hold())
+            if not verified:
+                wrap, = store.event_pending()
+                self.assertEqual(wrap["level"], "urgent")
+                self.assertEqual(json.loads(wrap["body"])["reason"], "speech_cleanup_failed")
+                if end != "blocked":
+                    alert, = [o for o in output if o["type"] == "error"]
+                    self.assertEqual(alert["code"], "speech_cleanup_failed")
+                    self.assertIn("check Zoom microphone now", alert["message"])
+            audit = json.dumps(store.audit_list())
+        self.assertIn("floor.say", audit)
+        self.assertNotIn("private reply", audit)
+        public = json.dumps([output, receipts])
+        for secret in ("private-binding", "91234567891"):
+            self.assertNotIn(secret, audit + public)
+        self.assertNotIn(mode, public)
+        self.assertIn(mode, audit)
+        return calls, receipts, output[-1], rc
+
+    def test_cap_cleanup(self):
+        self.interrupted("cap", "cap")
+
+    def test_lost_hold_cleanup(self):
+        self.interrupted("lost", "hold_lost")
+
+    def interrupted(self, trigger, reason):
+        calls, receipts, ended, rc = self.exchange(trigger)
+        self.assertEqual((calls, receipts, ended["reason"], rc),
+                         (["unmute", "mute", "stop"], [dict(outcome="cancelled", mic="muted")], reason, 0))
+
+    def test_normal_output_blocked_during_playback(self):
+        calls, receipts, last, rc = self.exchange("blocked")
+        self.assertEqual(calls, ["unmute", "mute", "stop"])
+        self.assertEqual(receipts, [dict(outcome="cancelled", mic="muted")])
+        self.assertEqual((last["type"], rc), ("say", 2))
+
+    def test_ack(self):
+        calls, receipts, ended, rc = self.exchange("ack")
+        self.assertEqual((calls, receipts, ended["reason"], rc),
+                         (["unmute", "mute", "stop"], [dict(outcome="played", mic="muted")], "end", 0))
+
+    def test_eof_cleanup(self):
+        calls, receipts, ended, rc = self.exchange("eof")
+        self.assertEqual((calls, receipts, ended["reason"], rc),
+                         (["unmute", "mute", "stop"], [dict(outcome="cancelled", mic="muted")], "eof", 0))
+
+    def test_no_output_failed_cleanup(self):
+        with mock.patch("sys.stderr", new=mock.Mock(write=mock.Mock(side_effect=BrokenPipeError))):
+            calls, receipts, last, rc = self.exchange("blocked", False)
+        self.assertEqual(calls[-2:], ["leave", "stop"])
+        self.assertEqual((last["type"], rc), ("say", 2))
+
+    def test_eof_failed_cleanup(self):
+        calls, receipts, ended, rc = self.exchange("eof", False)
+        self.assertEqual(calls, ["unmute", "mute", "leave", "stop"])
+        self.assertEqual(receipts[0]["outcome"], "cleanup_failed")
+        self.assertEqual((ended["reason"], rc), ("speech_cleanup_failed", 2))
+
+
 if __name__ == "__main__":
     unittest.main()

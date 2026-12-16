@@ -45,7 +45,8 @@ python3 -m synthetics --home HOME floor attach --key-file ~/.config/synthetics-c
 | out | `{"type": "error", "code", "message"}` | `auth_failed`, `in_session`, `bad_line`, `refused`, `busy`, `unsupported` |
 
 F1 accepts only `begin` and `end`; other lines get `unsupported`. F2 adds `heard`, `spoken`, `note`, `ask`,
-`cancel` and `confirm`.
+`cancel` and `confirm`. In speech-enabled integration tests only, F2 also accepts
+`say_done` from Stand (see below).
 
 ### What happens
 
@@ -122,11 +123,30 @@ A `begin` line with `goal` (the human's brief for this meeting) runs the meeting
   `text_mode`. A worker restart doesn't recover it while its hold is live; it never counts toward failure_streak.
 - **Session.** One persistent `claude --input-format stream-json --output-format stream-json` process
   (`floorsession.MeetingSession`) with `--tools ""` (no built-in tools) and `--allowedTools` limited to
-  `floortools.MEETING_TOOLS`; its MCP server offers only those tools for a meeting run, in code (C5). Asks are
+  `floortools.MEETING_TOOLS` by default; its MCP server enforces that meeting subset (C5). Asks are
   answered one at a time, in order. Cancelling the ask in flight restarts the process with the journal tail.
   Each ask's turn first quotes the `heard` lines and panel `note`s journaled since the previous ask (newest 40,
   400 characters each, as unverified room speech; never the employee's own `spoken` lines; hash mode says the room
   text wasn't kept), so a correction said in the room reaches the answer (#130).
+- **Speech (integration tests only).** No CLI switch enables this. Attach needs both a trusted injected
+  microphone controller and `"say"` in the peer's `begin.accepts` array. Only then does the meeting MCP
+  also offer `say(text)`. Each ordinary lookup gets one use; sheet and restart turns get none. No free
+  microphone controls. The offline Zoom adapter accepts launch evidence only from a trusted observer:
+  zero meeting windows immediately before our launch, exactly one new window promptly after, exclusive
+  control throughout and a continuous process/window identity. Prefer a verified meeting number.
+  Token-only binding requires an explicitly unreadable number, never a mismatch. Recheck the binding
+  before each action and on readback; no silent downgrade. These are fixture checks, not live AX proof.
+  The private `floor.say` audit records binding strength (`verified number` or `token-only`),
+  not the meeting number or session token. Stand and the model do not receive the binding.
+  Attach requires verified unmute before writing a `say` line (meeting, id, text;
+  maximum 8192 encoded bytes including newline). Stand replies with `say_done` and that id. `played`
+  means local playback, not that anyone heard it. Never retry on missing or uncertain acknowledgement.
+  Attach waits up to 10 seconds plus 0.2 seconds per word, then 600 ms after confirmed playback.
+  On cancellation, timeout or output failure as well as success, attach attempts verified mute, then
+  leave if mute cannot be confirmed. It records a `floor.say` receipt without the phrase. If cleanup
+  cannot be confirmed, check Zoom immediately (public error if connected, urgent meeting wrap
+  with reason `speech_cleanup_failed`, exit 2). Neither signal proves a human saw it. A blocked or torn control
+  frame ends the speech-enabled session with exit 2; the peer may not receive an `ended` line.
 - **Sheet withdrawal (#132, stand#9).** An ask's `purpose` is journaled on its ask line (kept in hash mode). Once
   this meeting's `purpose: "sheet"` ask was answered, each turn says the sheet is in force, and the meeting tool
   `floor_sheet_withdraw(reason)` may withdraw it, only if the meeting shows something on it is wrong or out of
