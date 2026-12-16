@@ -44,3 +44,7 @@ model transcripts, human messages or site-side records.
 * Dispatched isn't success. Read back the result. On interruption the effect
   may be unknown; never automatically repeat a write. Report progress and
   results in the original thread without sensitive detail. Use close when done.
+
+If teardown is not confirmed, check the window manually and alert the human.
+Shutdown errors propagate to the MCP process; check its exit rather than
+assuming a broken transport proves closure.

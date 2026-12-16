@@ -59,10 +59,15 @@ class Window:
     async def close(self):
         self.closed.set()
         try:
-            with suppress(Exception):
-                await asyncio.wait_for(self.browser.close(), 5)
-        finally:
-            await asyncio.wait_for(self.driver.stop(), 5)
+            try:
+                with suppress(Exception):
+                    await asyncio.wait_for(self.browser.close(), 5)
+                if self.browser.is_connected():
+                    raise RuntimeError
+            finally:
+                await asyncio.wait_for(self.driver.stop(), 5)
+        except Exception:
+            raise ValueError("Browser teardown not confirmed. Check window manually.") from None
 
     async def goto(self, url):
         await self.page.goto(url, wait_until="domcontentloaded", timeout=30000)

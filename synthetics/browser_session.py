@@ -109,7 +109,11 @@ class BrowserSessions:
 
     async def shutdown(self):
         try:
-            await asyncio.gather(*(s.close() for s in self.sessions.values()))
+            # One failed close must not abandon other signed-in windows.
+            results = await asyncio.gather(*(s.close() for s in self.sessions.values()),
+                                           return_exceptions=True)
+            if any(isinstance(result, BaseException) for result in results):
+                raise RuntimeError("Browser teardown not confirmed.")
         finally:
             self.db.close()
 
@@ -120,7 +124,11 @@ class BrowserSessions:
                 if s.stopped(self.db, self.cfg) or (s.window and s.window.closed.is_set()):
                     break
         finally:
-            await s.close()
+            try:
+                await s.close()
+            except Exception:
+                # The cleanup task retains the error for status and shutdown.
+                pass
 
     async def request(self, *, key, event_id, url, why, return_origin, ready_name):
         for value in (key, why, ready_name):
