@@ -47,6 +47,7 @@ DESTRUCTIVE_WORDS = ("delete", "remove", "discard", "unsubscribe", "reject")
 SECURE_ROLES = ("AXSecureTextField",)
 
 REASONS = {
+    "unmute": "unmuting can share your microphone audio with other participants",
     "pay": "payments are a hard stop",
     "pay_ask": "it looks like booking or reserving something",
     "credentials": "it looks like signing in or a password",
