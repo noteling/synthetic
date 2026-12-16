@@ -594,7 +594,7 @@ class HomesAdapter:
 
     def _published(self, markup: Optional[Dict[str, Any]]) -> None:
         # Only the persistent keyboard counts, never an inline chooser or an earlier multipart chunk.
-        if markup and "keyboard" in markup:
+        if self.chooser and markup and "keyboard" in markup:
             self.d["keyboard"] = dict(target=self.d["keyboard"]["target"], pending=False)
 
     def _refresh_keyboard(self) -> None:
