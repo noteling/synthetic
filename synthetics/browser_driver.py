@@ -43,6 +43,42 @@ ROLES = ("button", "link", "textbox", "searchbox", "checkbox", "radio",
          "combobox", "option", "tab", "menuitem", "switch", "spinbutton")
 
 
+# Initial provider adapter: English Google Schedule, one rendered batch.
+CHIPS = '[role=main] [data-eventid]'
+_CALENDAR = r"""
+    const visible = el => el.isConnected && el.getClientRects().length &&
+        getComputedStyle(el).visibility === 'visible';
+    const dialogs = [...document.querySelectorAll('[role=dialog]')].filter(visible);
+    if (location.origin !== 'https://calendar.google.com' ||
+        !/^\/calendar\/(?:u\/\d+\/)?r\/agenda(?:\/|$)/.test(location.pathname) ||
+        document.querySelector('input[type=password]')) return null;
+"""
+AGENDA = "([nodes, selector]) => {" + _CALENDAR + """
+    const current = document.querySelectorAll(selector);
+    if (dialogs.length || current.length !== nodes.length ||
+        nodes.some((el,i) => el !== current[i] || !visible(el) ||
+            el.closest('a,form') || el.querySelector('a,button,input') ||
+            el.getAttribute('role') !== 'button')) return null;
+    const rows = nodes.map(el => [el.getAttribute('aria-label'), el.getAttribute('data-eventid')]);
+    return rows.every(([label,id]) => label && label.length <= 1024 && id && id.length <= 512)
+        && new Set(rows.map(row => row[1])).size === rows.length ? rows : null;
+}"""
+DETAILS = "id => {" + _CALENDAR + """
+    if (dialogs.length !== 1) return null;
+    const box = dialogs[0];
+    const ids = [box, ...box.querySelectorAll('[data-eventid]')]
+        .map(el => el.getAttribute('data-eventid')).filter(Boolean);
+    if (!ids.length || ids.some(key => key !== id) ||
+        box.getAttribute('aria-busy') === 'true') return null;
+    const text = box.innerText;
+    const links = [...box.querySelectorAll('a[href]')].filter(visible)
+        .map(a => [a.innerText || a.getAttribute('aria-label') || '', a.href]);
+    if (!text || text.length > 32768 || links.length > 64 ||
+        links.some(([name,url]) => name.length > 1024 || url.length > 4096)) return null;
+    return [text, links];
+}"""
+
+
 class Window:
     def __init__(self, driver, browser, page):
         self.driver = driver
@@ -81,7 +117,45 @@ class Window:
         return await labels.evaluate_all(PROBE, [self.site, self.landmark, read])
 
     async def read(self):
+        if self.site == "https://calendar.google.com":
+            return {"status": "private_calendar"}
         return await self._probe(True)
+
+    async def calendar(self, zone, now):
+        """Open a single Schedule chip; never click a detail or export its text."""
+        from .browser_calendar import next_event, schedule, zoom_target
+        refused = {"status": "unavailable"}, None
+        if self.site != "https://calendar.google.com":
+            return refused
+        nodes = await self.page.locator(CHIPS).element_handles()
+        try:
+            if not 0 < len(nodes) <= 256:
+                return refused
+            labels = await self.page.evaluate(AGENDA, [nodes, CHIPS])
+            if not labels:
+                return refused
+            status, row = next_event(schedule([label for label, _ in labels], zone), now)
+            if not row:
+                return {"status": status}, None
+            if ((await self._probe(False))["status"] != "ready"
+                    or await self.page.evaluate(AGENDA, [nodes, CHIPS]) != labels):
+                return refused
+            await nodes[row.index].click()
+            await self.page.wait_for_selector('[role=dialog]:visible', state="visible")
+            event_id = labels[row.index][1]
+            details = await self.page.evaluate(DETAILS, event_id)
+            if not details:
+                return refused
+            # Reject a dialog still changing after the initial render.
+            await asyncio.sleep(0.25)
+            if await self.page.evaluate(DETAILS, event_id) != details:
+                return refused
+            status, target = zoom_target(*details)
+            return {"status": status, "start": row.start.isoformat()}, target
+        finally:
+            for node in nodes:
+                with suppress(Exception):
+                    await node.dispose()
 
     async def perform(self, action, url, name, role, value):
         if action == "goto":

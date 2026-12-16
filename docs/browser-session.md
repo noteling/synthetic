@@ -58,3 +58,37 @@ model transcripts, human messages or site-side records.
 If teardown is not confirmed, check the window manually and alert the human.
 Check the owning worker (one-shot: MCP process) for shutdown failures rather than
 assuming a broken transport proves closure.
+
+## Next visible meeting (worker only, Google Calendar candidate)
+
+The provider markup has not yet been verified on a signed-in account.
+Use the English Schedule view at calendar.google.com, starting today,
+with the relevant calendars visible and no open event. Confirm the display
+timezone with the human. A later run of the same worker can use the original
+session after sign-in. For example, pass browser_session:
+
+    {"session":"<session>", "action":"next_meeting", "zone":"America/New_York"}
+
+This opens event details, **not** the meeting. It considers only the rendered
+batch (up to 256 chips), not hidden calendars, unloaded rows or other dates.
+It skips all-day entries, recognized cancellations and starts before now.
+A found result gives a UTC start and a temporary meeting_ref. The worker
+keeps the Zoom target in memory, not in the result. A new lookup, another
+write or closure invalidates the reference. No join action is provided.
+Generic read on this origin returns private_calendar instead of page text.
+
+Do not substitute a later meeting for one missing a link. Stop on a tie,
+missing or unsupported link, unreadable schedule, uncertain effect or
+none_visible. Confirm the view with the human rather than guessing from
+a different zone or clicking a Join link. An empty or partial view cannot
+establish that the calendar is free. A reference does not verify the sender
+or grant permission to attend.
+
+Acceptance on a designated test account: arrange one known future appointment
+with a test Zoom URL and no competing earlier event. Have the human sign in
+once, verify Schedule and end the run. In the next run confirm the same
+session is ready, perform one lookup and compare the UTC start and opened
+event with the expected appointment. The human checks the visible link;
+record only match/no match and whether a reference was issued, not the
+invite, screenshot, URL or reference. Close without joining. If incompatible,
+report which view or step failed; use synthetic labels to reproduce.
