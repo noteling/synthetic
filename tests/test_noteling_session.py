@@ -301,14 +301,14 @@ class Session(ClickBase):
             (self.root / "events").write_text("")
             request = self.approve()
             clock = mock.Mock()
-            now = time.monotonic()
-            clock.monotonic.return_value = now
+            # A fractional real origin can round elapsed time just below 30 or 120.
+            clock.monotonic.return_value = 0.0
             clock.sleep = time.sleep
             with self.reader.session() as read, mock.patch.object(noteling_session, "time", clock):
                 click.reader = read
                 for seconds in elapsed:
                     read(glance.arguments("Mute"))
-                    clock.monotonic.return_value = now + seconds
+                    clock.monotonic.return_value = seconds
                 self.assertEqual("done", self.fire(request)["state"])
             self.assertEqual(["session", "eof", "single"], [e for e in self.events() if isinstance(e, str)])
             click.reader = self.fake
