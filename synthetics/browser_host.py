@@ -1,7 +1,8 @@
-"""One lazy browser loop for a serial MCP server; polling continues between calls."""
+"""Browser loop for a worker or one-shot MCP server; polling continues between calls."""
 import asyncio
 import concurrent.futures
 import threading
+from contextlib import contextmanager
 
 from . import browser_driver
 from .browser_session import BrowserSessions
@@ -30,13 +31,32 @@ class BrowserHost:
         try:
             sessions = BrowserSessions(store, browser_driver.launch)
             self.stop = asyncio.Event()
-            self.ready.set_result((asyncio.get_running_loop(), sessions))
             try:
-                await self.stop.wait()
+                if self.run_id is None:
+                    from .browser_ipc import Broker
+                    broker = Broker(sessions)
+                    try:
+                        await broker.start()
+                        await self._listen(broker)
+                    finally:
+                        await broker.close()
+                else:
+                    await self._listen(sessions)
             finally:
                 await sessions.shutdown()
         finally:
             store.close()
+
+    async def _listen(self, endpoint):
+        self.ready.set_result((asyncio.get_running_loop(), endpoint))
+        await self.stop.wait()
+
+    def control(self, method, *args):
+        loop, broker = self.ready.result(timeout=10)
+        if loop.is_closed() or self.stop.is_set():
+            raise RuntimeError("Browser controller stopped.")
+        pending = asyncio.run_coroutine_threadsafe(getattr(broker, method)(*args), loop)
+        return pending.result(timeout=45)
 
     def call(self, name, args):
         try:
@@ -61,5 +81,51 @@ class BrowserHost:
                     loop.call_soon_threadsafe(self.stop.set)
         self.ready.add_done_callback(signal)
         self.thread.join(timeout=45)
-        if self.thread.is_alive() or self.failed:
+        if self.thread.is_alive() or (self.failed and not self.ready.exception()):
             raise RuntimeError("Browser teardown not confirmed.")
+
+
+class BrowserWorker:
+    """Own one broker under WorkerLock. Never fall back to a per-run window."""
+    def __init__(self, home):
+        self.home = home
+        self.host = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.close()
+
+    def close(self):
+        if self.host:
+            self.host.close()
+            self.host = None
+
+    @contextmanager
+    def run(self, run_id):
+        from .mcp import browser_available
+        if self.host is None and not browser_available():
+            yield
+            return
+        bound = False
+        try:
+            try:
+                if self.host is None:
+                    self.host = BrowserHost(self.home, None)
+                self.host.control("bind", run_id)
+                bound = True
+            except Exception:
+                # The brain still runs. Without a rendezvous supervised
+                # browser tools report unavailable; never replay a call.
+                self.close()
+            yield
+        finally:
+            if bound:
+                try:
+                    self.host.control("revoke")
+                except Exception:
+                    self.close()
+                    raise RuntimeError("Browser revocation not confirmed.") from None
+            elif self.host:
+                self.close()

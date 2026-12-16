@@ -35,6 +35,7 @@ def _packet(value):
 class Client:
     def __init__(self, home, run):
         try:
+            home = Path(home).resolve()
             fd = os.open(_file(home, run), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
             with os.fdopen(fd, "rb") as f:
                 info = os.fstat(fd)
