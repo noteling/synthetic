@@ -73,3 +73,40 @@ class BridgeTest(unittest.TestCase):
         self.pending()
         self.bridge.revoke()
         self.cancelled()
+
+
+class GrantsTest(unittest.TestCase):
+    def test_grant_only_for_lookup_fenced_by_process_generation(self):
+        import io
+        from unittest.mock import Mock
+        from synthetics.floorsession import MeetingSession
+        bridge = Bridge(Mock(), Mock())
+        self.addCleanup(bridge.close)
+        session = MeetingSession(bridge.directory.name, "run-x", "m", "", Mock(), speech=bridge)
+        session.process = Mock(stdin=io.StringIO())
+        session.generation = 1
+        command = session.command()
+        self.assertIn("mcp__synthetics__say", command[command.index("--allowedTools") + 1])
+        config = json.loads(command[command.index("--mcp-config") + 1])
+        path = Path(config["mcpServers"]["synthetics"]["env"]["SYNTHETICS_SAY_GRANT"])
+        for purpose in ("sheet", "unknown", None):
+            ask = dict(id="a", rev=0, question="what?")
+            if purpose:
+                ask["purpose"] = purpose
+            session.submit(ask)
+            if purpose:
+                self.assertFalse(path.exists())
+            else:
+                self.assertEqual(json.loads(path.read_text()), [bridge.path, bridge.ticket])
+                self.assertNotIn(bridge.ticket, str(command))
+            process = Mock(stdout=['{"type":"result","result":"ok"}'])
+            session._read_results(process, 1)
+            self.assertIsNone(bridge.ticket)
+            self.assertFalse(path.exists())
+        session.submit(ask)
+        with unittest.mock.patch("synthetics.floorsession.ClaudeBrain._stop_group") as stop:
+            stop.side_effect = lambda _: self.assertIsNone(bridge.ticket)
+            session._end_process()
+            stop.assert_called_once()
+        self.assertFalse(path.exists())
+        self.assertNotIn(str(path), str(session.command()))
