@@ -6,6 +6,7 @@ stdout; both the operator and the CLI adapter may launch this process.
 
 import argparse
 import fcntl
+import importlib.util
 from datetime import datetime, timezone
 import json
 import os
@@ -322,12 +323,19 @@ def validate_value(name, field, value):
             validate_value("%s.%s" % (name, key), properties[key], item)
 
 
+def browser_available():
+    """Advertise the optional extra without importing the driver or starting Chromium."""
+    return importlib.util.find_spec("playwright") is not None
+
+
 def offered(home):
     """The tools this home is offered: screen_glance only when the home opts in (RW-1 C1, glance.json), the click
     tools only when it opts in to clicks (click.json)."""
     hidden = (set() if glance.enabled(home) else glance.NAMES) | (set() if click.enabled(home) else click.NAMES) \
         | (set() if spyglass.enabled(home) else spyglass.NAMES) \
         | (set() if deskhand.enabled(home) else deskhand.NAMES | formhand.NAMES)
+    if not browser_available():
+        hidden = hidden | BROWSER_TOOLS
     return [entry for entry in TOOLS if entry["name"] not in hidden]
 
 
@@ -365,7 +373,8 @@ class Server:
         # #64 S1e: a board_read result counts the notice in its byte bound, so it gets the one read here and no later one.
         early = self._yield_notice() if name == "board_read" else self._NO_VALUE
         try:
-            if (name not in METHODS or (name in glance.NAMES and not glance.enabled(self.store.home))
+            if (name not in METHODS or (name in BROWSER_TOOLS and not browser_available())
+                    or (name in glance.NAMES and not glance.enabled(self.store.home))
                     or (name in click.NAMES and not click.enabled(self.store.home))
                     or (name in spyglass.NAMES and not spyglass.enabled(self.store.home))
                     or (name in (deskhand.NAMES | formhand.NAMES) and not deskhand.enabled(self.store.home))):
