@@ -17,7 +17,17 @@ PROBE = r"""(labels, [site, landmark, read]) => {
         norm(el.innerText || '') === norm(landmark))) return wait;
     if (!read) return {status:'ready'};
     const text = document.body.innerText;
-    return {status:'ready', text:text.slice(0,12000), truncated:text.length>12000};
+    const controls = [];
+    for (const el of document.querySelectorAll('button,a[href],input,textarea,select,[role]')) {
+        if (!el.getClientRects().length || getComputedStyle(el).visibility !== 'visible') continue;
+        const name = norm(el.getAttribute('aria-label') ||
+            Array.from(el.labels || [], label => label.innerText).join(' ') ||
+            (['textarea','input','select'].includes(el.localName) ? '' : el.innerText) || '');
+        if (name) controls.push({kind:(el.getAttribute('role') || el.localName).slice(0,32),
+                                 name:name.slice(0,256)});
+        if (controls.length === 80) break;
+    }
+    return {status:'ready', controls, text:text.slice(0,12000), truncated:text.length>12000};
 }"""
 
 TARGET = """(el, [site, action]) => {
@@ -108,7 +118,7 @@ async def launch():
     driver = browser = None
     try:
         driver = await async_playwright().start()
-        browser = await driver.chromium.launch(headless=False)
+        browser = await driver.chromium.launch(headless=False, timeout=15000)
         context = await browser.new_context(accept_downloads=False)
         return Window(driver, browser, await context.new_page())
     except BaseException as exc:

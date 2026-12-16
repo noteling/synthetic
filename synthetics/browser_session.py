@@ -32,6 +32,8 @@ class _Session:
     def __init__(self, event, args):
         self.id = secrets.token_hex(16)
         self.args = args
+        self.expected = args[-2:]
+        self.launching = None
         self.sender = event["sender"]
         self.thread = event["thread"]
         self.channel = event["auth"]["channel"]
@@ -54,14 +56,24 @@ class _Session:
                 return True
         return False
 
+    async def _dispose(self):
+        # A cancelled launch can lose the only handle to a new browser.
+        # Join the bounded launch even when stop wins before assignment.
+        if self.launching:
+            try:
+                self.window = await self.launching
+            except (Exception, asyncio.CancelledError):
+                return
+        if self.window:
+            await self.window.close()
+
     async def close(self):
         if not self.closed:
             self.closed = True
             for task in (self.pending, self.watcher):
                 if task and task is not asyncio.current_task():
                     task.cancel()
-            if self.window:
-                self.cleanup = asyncio.create_task(self.window.close())
+            self.cleanup = asyncio.create_task(self._dispose())
         if self.cleanup:
             await asyncio.shield(self.cleanup)
         return {"session": self.id, "status": "closed"}
@@ -136,13 +148,14 @@ class BrowserSessions:
 
     async def _open(self, s, site):
         event_id, url, why, _, _ = s.args
-        s.window = await self.launch()
+        s.launching = asyncio.create_task(asyncio.wait_for(self.launch(), 25))
+        s.window = await asyncio.shield(s.launching)
+        s.launching = None
         if s.closed or s.stopped(self.db, self.cfg):
-            await s.window.close()
             return await s.close()
         body = (f"Browser {s.id}: please sign in yourself in the new window for {site}. "
                 f"Task and intended changes: {why}. I can use sites accessible through this sign-in. "
-                "Send stop here to close my browsers in this thread.")
+                "Reply stop to this message to close my browsers in this thread.")
         try:
             msg = self.store.message_send(s.sender, body, key="browser:" + s.id,
                                           thread=s.thread, in_reply_to=event_id)
@@ -161,13 +174,18 @@ class BrowserSessions:
         s.receipt = dict(session=s.id, message_id=msg["id"], routed_by=msg["routed_by"], status="waiting")
         return dict(s.receipt)
 
-    async def action(self, session, action, *, url=None, name=None, role=None, value=None):
+    async def action(self, session, action, *, url=None, name=None, role=None, value=None,
+                     next_origin=None, next_name=None):
         s = self.sessions.get(session)
         if not s:
             raise ValueError("Unknown browser session.")
         write = action in ("click", "fill", "submit", "goto")
         if not write and action not in ("status", "read", "close"):
             raise ValueError("Unknown browser action.")
+        if next_origin is not None or next_name is not None:
+            if (action not in ("goto", "click", "submit") or origin(next_origin) != next_origin
+                    or not isinstance(next_name, str) or not next_name.strip()):
+                raise ValueError("Specify both next origin and visible landmark for navigation.")
         if action == "goto":
             origin(url)
         if write and action != "goto":
@@ -191,17 +209,22 @@ class BrowserSessions:
                 return await s.close()
             try:
                 result = await s.run(self._dispatch(s, action, url, name, role, value))
+            except asyncio.CancelledError:
+                await s.close()
+                raise
             except Exception:
                 # Never return Playwright errors (URLs, selectors, input values).
                 result = {"status": "failed"}
             if s.closed or s.window.closed.is_set() or s.stopped(self.db, self.cfg):
                 result = await s.close()
+            if next_origin and result.get("status") == "dispatched":
+                s.expected = (next_origin, next_name)
             if write and result.get("status") in ("closed", "failed"):
                 result["effect"] = "unknown"
             return result
 
     async def _dispatch(self, s, action, url, name, role, value):
-        if not await s.window.ready(*s.args[-2:]):
+        if not await s.window.ready(*s.expected):
             return {"status": "waiting"}
         if s.stopped(self.db, self.cfg):
             return await s.close()

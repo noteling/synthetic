@@ -262,6 +262,8 @@ TOOLS.extend([
              "session": text_property(),
              "action": {"type": "string", "enum": ["status", "read", "goto", "click", "fill", "submit", "close"]},
              "url": text_property("goto only"),
+             "next_origin": text_property("After goto/click/submit: expected origin, paired with next_name"),
+             "next_name": text_property("Exact visible destination landmark; omit both to keep current pair"),
              "name": text_property("Exact accessible name for click, fill or submit"),
              "role": text_property("Optional target role"),
              "value": text_property("Non-secret fill text only"),

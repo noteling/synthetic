@@ -58,6 +58,6 @@ class BrowserHost:
                 if not loop.is_closed():
                     loop.call_soon_threadsafe(self.stop.set)
         self.ready.add_done_callback(signal)
-        self.thread.join(timeout=15)
+        self.thread.join(timeout=45)
         if self.thread.is_alive():
             raise RuntimeError("Browser teardown not confirmed.")
