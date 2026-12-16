@@ -235,7 +235,14 @@ def fire_arguments(record):
 class LaunchReader(glance.LaunchReader):
     """Glance's launcher (open -n -g -W, the host-wide lock, timeout kill) with the --click minimum version."""
 
+    def session(self):
+        from .noteling_session import session
+        return session(self)
+
     def __call__(self, args):
+        return self._single(self.checked(args))
+
+    def checked(self, args):
         if not os.path.isdir(self.app):
             raise glance.GlanceError("noteling_missing", "Noteling isn't installed at %s." % self.app)
         version = glance.app_version(self.app)
@@ -251,6 +258,9 @@ class LaunchReader(glance.LaunchReader):
                 raise glance.GlanceError("invalid_idle", "Invalid idle threshold; nothing was pressed.")
             if seconds > 0:  # Noteling 0.10.38 accepts positive intervals only
                 args = args + ["--quiet-for", str(seconds)]
+        return args
+
+    def _single(self, args):
         held = self._hold()
         try:
             return self._launch(args)
@@ -271,7 +281,7 @@ def _idle_ok():
 
 
 def _read(args):
-    return (reader or LaunchReader())(args)
+    return (reader or glance.session_reader.get() or LaunchReader())(args)
 
 
 def _now():

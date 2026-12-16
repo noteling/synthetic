@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import fcntl
 import json
+from contextvars import ContextVar
 import os
 import plistlib
 import re
@@ -339,6 +340,7 @@ def parse(text):
     raise GlanceError("noteling_too_old", TOO_OLD)
 
 
+session_reader = ContextVar("noteling_reader", default=None)
 reader = None  # None: LaunchReader(DEFAULT_APP). Tests set a fake.
 
 
@@ -482,7 +484,7 @@ def screen_glance(store, find=None, role=None, app=None):
     if not enabled(store.home):
         raise ValueError("Unknown tool: screen_glance")
     check(find=find, role=role, app=app)
-    read = reader or LaunchReader()
+    read = reader or session_reader.get() or LaunchReader()
     args = arguments(find=find, role=role, app=app)
     report, result = _read(read, args)
     retried = None
