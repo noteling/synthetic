@@ -302,6 +302,27 @@ class Transport(unittest.TestCase):
                 mcp.Server(self.store, self.run_id).call("browser_session_request", self.args)
             launch.assert_not_called()
 
+    def test_eof_reports_unconfirmed_cleanup(self):
+        from synthetics.browser_host import BrowserHost
+
+        async def launch():
+            window = Window()
+            window.release.set()
+
+            async def close():
+                raise RuntimeError("private URL")
+
+            window.close = close
+            return window
+
+        with patch("synthetics.browser_driver.launch", launch):
+            host = BrowserHost(self.home, self.run_id)
+            try:
+                host.call("browser_session_request", self.args)
+            finally:
+                with self.assertRaisesRegex(RuntimeError, "^Browser teardown not confirmed"):
+                    host.close()
+
     def test_run_ends_with_transport_still_open(self):
         import threading
         from synthetics.browser_host import BrowserHost

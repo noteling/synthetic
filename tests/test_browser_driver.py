@@ -44,10 +44,18 @@ class Driver(unittest.IsolatedAsyncioTestCase):
         self.page.get_by_role.assert_called_with("textbox", name="Name", exact=True)
 
     async def test_cleanup_on_disconnect_error(self):
+        self.browser.is_connected.return_value = False
         self.browser.close.side_effect = RuntimeError("gone")
         await asyncio.wait_for(self.window.close(), 2)
         self.driver.stop.assert_awaited_once()
         self.assertTrue(self.window.closed.is_set())
+
+    async def test_never_claim_closed_if_still_connected(self):
+        self.browser.is_connected.return_value = True
+        self.browser.close.side_effect = RuntimeError("private URL")
+        with self.assertRaisesRegex(ValueError, "^Browser teardown not confirmed"):
+            await asyncio.wait_for(self.window.close(), 2)
+        self.driver.stop.assert_awaited_once()
 
     @unittest.skipUnless(shutil.which("node"), "optional JS test")
     def test_atomic_probe(self):
