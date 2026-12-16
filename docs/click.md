@@ -20,13 +20,14 @@ then pass its request ID to `screen_click` after approval. Name only a button th
 task explicitly requests. The provisional English labels (not yet live-verified) are **Mute**, **Unmute** and
 **Leave Meeting**. Never substitute End Meeting for All or press a nearby control.
 If the button is missing or different, stop. A press receipt is not proof of
-audio state or departure. Even with `changed=false`, a successful
-`pressed=true` consumes the request. Never press again to check. Before reporting
+audio state or departure. When Noteling reports `pressed=true`, the request
+is spent. Neither that report nor `changed=false` tells you whether Zoom
+reacted. Never press again to check. Before reporting
 a mute state, independently verify it (for example, check for the opposite
-button in the same Zoom window); otherwise report only the press.
+button in the same Zoom window); otherwise report only what Noteling returned.
 
 Internal callers can use `click.zoom_press_receipt(store, request)` to read
-a completed Zoom press (name, pressed, changed, exit, hit_token), otherwise
+a recorded Zoom press report (name, pressed, changed, exit, hit_token), otherwise
 `None`. The opaque prepared hit token is scoped to this request. Keep it
 internal: it cannot identify a meeting or match a subsequent request.
 A historical receipt does not establish current state or authorize a retry.
