@@ -60,3 +60,21 @@ def launch_zoom(number: str, password: str | None) -> str:
         # Dispatch may already have happened; don't expose exception details.
         return "uncertain"
     return "dispatched" if result.returncode == 0 else "uncertain"
+
+
+def guarded_join(home, run_id: str, meeting_ref: str, start: str, number: str,
+                 password: str | None) -> str:
+    """Worker-thread boundary. Only a fresh durable claim permits a handoff."""
+    from .store import Store
+
+    if not run_id:
+        return "refused"
+    with Store(home, run_id=run_id) as store:
+        attempt = store.claim_join(meeting_ref, start, number)
+        if not attempt:
+            return "refused"
+        try:
+            status = launch_zoom(number, password)
+        except Exception:
+            status = "uncertain"
+        return store.settle_join(attempt, status)

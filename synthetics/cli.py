@@ -140,6 +140,8 @@ def _m28_gate(args, home):
     cmd = args.command
     if cmd == "init":
         authority.owner_only("init")
+    elif cmd == "zoom-clear":
+        authority.owner_only("zoom-clear")
     elif cmd == "handoff-codex":
         authority.owner_only("history import")
     elif cmd == "question-routed":
@@ -945,6 +947,8 @@ def parser():
     sub.add_parser("backfill-cost", help="recover cost of failed runs from retained Claude output (idempotent)")
     runs = sub.add_parser("runs", help="read recent work-session outcomes")
     runs.add_argument("--limit", type=int, default=10)
+    clear = sub.add_parser("zoom-clear", help="operator only: release a settled Zoom dispatch guard")
+    clear.add_argument("attempt")
     audit = sub.add_parser("audit", help="inspect recorded changes")
     audit.add_argument("--limit", type=int, default=30)
 
@@ -1645,7 +1649,7 @@ def main(argv=None):
             return channeltest.run_cli(args)
         if args.command == "channel" and args.channel_command in CONTRACT_COMMANDS:
             return channel_contract.run(args, home)
-        if args.command in ("init", "handoff-codex", "question-routed", "access", "limit", "work", "runtime", "routine"):
+        if args.command in ("zoom-clear", "init", "handoff-codex", "question-routed", "access", "limit", "work", "runtime", "routine"):
             _m28_gate(args, home)
         if args.command == "byline":
             # #15 Byline: never opens a Store (identity is read with sqlro).
@@ -1818,6 +1822,8 @@ def main(argv=None):
                     output(_delegated_limit(store, home, args))
                 elif args.command == "runs":
                     output(store.run_list(limit=args.limit))
+                elif args.command == "zoom-clear":
+                    output(store.clear_join(args.attempt))
                 elif args.command == "audit":
                     output(store.audit_list(limit=args.limit))
                 elif args.command == "entity":

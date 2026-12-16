@@ -84,6 +84,7 @@ OWNER_ONLY = {
     "project mirror-drain": "it removes other employees' mirror reader markers on this host (storage P4a)",
     "access grant": "not yet implemented under delegation (owned: Vesper backlog, scoped read-only access.grant)",
     "access revoke": "not yet implemented under delegation (owned: Vesper backlog, with access.grant)",
+    "zoom-clear": "only the operator may release a Zoom dispatch guard",
     "work --override": "evidence integrity: it closes work without citable evidence",
     "history import": "fabricated provenance: it writes events with chosen senders into a home's record",
     "init": "defines who is human in a new home (humans.json)",
