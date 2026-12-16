@@ -52,8 +52,7 @@ OPT_IN = "click.json"
 ASK_WINDOW = countersign.CLICK_ANSWER_WINDOW  # ask -> answer (#181 b: 4 h; was 30 min)
 FIRE_WINDOW = countersign.CLICK_USE_WINDOW    # answer -> fire (10 min)
 FIRE_STALE = timedelta(minutes=2)    # a `firing` record older than this is a crash: becomes `unknown`, never retried
-QUIET_VERSION = (0, 10, 38)
-MIN_VERSION = (0, 10, 6)             # the Noteling release that brings --click (P2)
+MIN_VERSION = (0, 10, 38)
 WHY_MAX = 200
 RECENT = 5
 
@@ -212,8 +211,8 @@ class LaunchReader(glance.LaunchReader):
         version = glance.app_version(self.app)
         if version is None or version < MIN_VERSION:
             # 0.10.5 has no --click: an unknown flag would start the full app, so never launch it.
-            raise glance.GlanceError("noteling_too_old", "Noteling too old for clicks (need ≥ 0.10.6).")
-        if "--fire" in args and version >= QUIET_VERSION:
+            raise glance.GlanceError("noteling_too_old", "Noteling too old for clicks (need ≥ 0.10.38).")
+        if "--fire" in args:
             from . import deskhand
             seconds = deskhand.MIN_IDLE
             if type(seconds) not in (int, float) or seconds < 0 or not math.isfinite(seconds):
