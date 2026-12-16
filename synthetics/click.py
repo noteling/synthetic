@@ -1,17 +1,17 @@
 """Stage 2 "one approved, named click" (P1: the engine slice).
 
-An employee asks to press ONE named control on the human's front browser page. It happens only after the home's
-default human explicitly approves that exact control, and at most once.
+An employee asks to press ONE named control on the human's front browser page. The act policy, a standing
+grant or an authenticated human answer can approve that exact control, at most once.
 
     screen_click_request {name, role?, app?, why, work_id?}
         Noteling checks the control (``--click NAME --prepare``): exact name, exactly one, visible, enabled, no
-        sheet, guard class safe. If so the ENGINE asks the default human one tracked question in a fixed form
+        sheet, guard safe or (auto mode) confirm. If needed the ENGINE asks one tracked question
         ("... Reply "yes NAME" to allow it ..."). Nothing is pressed.
     screen_click {request}
         Reads the answer from records only. Fires (``--click NAME --fire``) only when every approval rule holds, and
-        only after a compare-and-set asked -> firing, so a request fires at most once, ever.
+        only after a compare-and-set asked -> firing, so only one caller can fire. Only an explicit unspent yield can retry.
 
-Approval rules (P0 §2; Codex review C1/C2, owner-decisions.md):
+Human answer rules (P0 §2; Codex review C1/C2, owner-decisions.md):
 - The request's own question (created by the engine, marked ``click_id``; never one from question_ask) has status
   ``answered`` through a CORRELATED reply: the answer event's reply_to is that question. question_resolve and
   question_close(event_id) refuse click questions outright, so an unrelated message never binds as approval.
@@ -21,7 +21,7 @@ Approval rules (P0 §2; Codex review C1/C2, owner-decisions.md):
   finally.
 - The answer came within ASK_WINDOW of the ask, and the fire starts within FIRE_WINDOW of the answer.
 
-Refused outright in v1, whatever any answer says: irreversible-class names (DENY_WORDS: Noteling's confirm words
+Refused outright in explicit ask mode, whatever any answer says: irreversible-class names (DENY_WORDS: Noteling's confirm words
 plus order, book, donate, subscribe, place, reserve, agree, accept, ...) and any control Noteling's
 IrreversibleGuard classes as confirm or forbidden.
 
@@ -38,6 +38,7 @@ default). See docs/click.md.
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import secrets
@@ -51,7 +52,7 @@ OPT_IN = "click.json"
 ASK_WINDOW = countersign.CLICK_ANSWER_WINDOW  # ask -> answer (#181 b: 4 h; was 30 min)
 FIRE_WINDOW = countersign.CLICK_USE_WINDOW    # answer -> fire (10 min)
 FIRE_STALE = timedelta(minutes=2)    # a `firing` record older than this is a crash: becomes `unknown`, never retried
-MIN_VERSION = (0, 10, 6)             # the Noteling release that brings --click (P2)
+MIN_VERSION = (0, 10, 38)
 WHY_MAX = 200
 RECENT = 5
 
@@ -71,7 +72,7 @@ TOKEN = re.compile(r"[0-9a-f]{64}\Z")
 EXITS = {0: "ok", 1: "not_found", 2: "usage", 3: "no_browser", 4: "no_permission", 5: "partial",
          6: "page_changed", 7: "guard_refused", 8: "not_unique_or_not_exact", 9: "not_front"}
 # Reader failures that happen before anything is launched: nothing can have been pressed.
-NOT_LAUNCHED = ("noteling_missing", "noteling_too_old", "busy", "lock_failed")
+NOT_LAUNCHED = ("invalid_idle", "noteling_missing", "noteling_too_old", "busy", "lock_failed")
 
 SENTENCES = {
     "disabled": "Clicking isn't enabled for this home.",
@@ -110,6 +111,8 @@ SENTENCES = {
     "stop_destructive": "This home refuses controls that delete or remove something. Nothing was pressed, and the "
                         "human was told.",
     "stop_excluded_host": "The owner excluded this site from clicks. Nothing was pressed, and the human was told.",
+    "user_active_after_spend": "Input detected after token use. Nothing pressed. Read again and prepare a new request.",
+    "user_active": "Input detected. Nothing was pressed. Retry this same request after idle, before expiry.",
     "not_idle": "Someone used this Mac's keyboard or mouse in the last minute, so nothing was pressed. Try again "
                 "later (the request stays good for 10 minutes).",
 }
@@ -209,7 +212,14 @@ class LaunchReader(glance.LaunchReader):
         version = glance.app_version(self.app)
         if version is None or version < MIN_VERSION:
             # 0.10.5 has no --click: an unknown flag would start the full app, so never launch it.
-            raise glance.GlanceError("noteling_too_old", "Noteling too old for clicks (need ≥ 0.10.6).")
+            raise glance.GlanceError("noteling_too_old", "Noteling too old for clicks (need ≥ 0.10.38).")
+        if "--fire" in args:
+            from . import deskhand
+            seconds = deskhand.MIN_IDLE
+            if type(seconds) not in (int, float) or seconds < 0 or not math.isfinite(seconds):
+                raise glance.GlanceError("invalid_idle", "Invalid idle threshold; nothing was pressed.")
+            if seconds > 0:  # Noteling 0.10.38 accepts positive intervals only
+                args = args + ["--quiet-for", str(seconds)]
         held = self._hold()
         try:
             return self._launch(args)
@@ -356,7 +366,8 @@ def expire_stale(store, now=None):
 
 def _result(record, reason=None, **extra):
     out = dict(request=record["id"], state=record["state"], reason=reason or record.get("reason"),
-               question_id=record.get("question_id"))
+               question_id=record.get("question_id"), backend=record.get("backend", "noteling"),
+               route=record.get("route", "browser_control"))
     out.update(extra)
     sentence = SENTENCES.get(out["reason"])
     if sentence:
@@ -391,6 +402,7 @@ def screen_click_request(store, name, why, role=None, app=None, work_id=None):
     check(name, role=role, app=app, why=why)
     from .store import timestamp
     record = dict(id="click-" + uuid.uuid4().hex, run_id=store.run_id, name=name, role=role, browser=app,
+                  backend="noteling", route="browser_control",
                   why=why, state="refused", reason=None, created_at=timestamp())
     try:
         human = countersign.approver(store)   # #181 F1: default_human, configured as a human sender
@@ -619,7 +631,8 @@ def screen_click(store, request):
             return _result(record)
         if record.get("approval_id"):
             # #181: the approval moves to used (args digest re-checked) in this same transaction as the CAS below.
-            ok, why = countersign.use(store, countersign.get(store, record["approval_id"]), fire_arguments(record), now)
+            approved = countersign.get(store, record["approval_id"])
+            ok, why = countersign.use(store, dict(approved), fire_arguments(record), now)
             if not ok:
                 _finish(store, record, *(("expired", "expired") if why == "expired" else ("refused", why)))
                 return _result(record)
@@ -631,15 +644,29 @@ def screen_click(store, request):
         if changed != 1:
             return _result(record, reason="already_used")
         store._audit("click.firing", record["id"], record)
+    started = record["firing_at"]
+    unspent = False
     try:
         report = _read(fire_arguments(record))
         code = report.get("exit")
         reason = EXITS.get(code, "bad_report") if code != 0 else None
-        pressed = report.get("pressed") is True and code == 0
-        final = ("done", None) if pressed else (("failed", reason or "bad_report") if code in EXITS else
-                                                ("unknown", "unknown"))
-        result = dict(pressed=pressed, changed=report.get("changed") if isinstance(report.get("changed"), bool)
-                      else None, exit=code)
+        if (type(code) is int and code == 6 and report.get("ok") is False
+                and report.get("reason") == "user_active_after_spend" and report.get("pressed") is False):
+            reason = "user_active_after_spend"
+        # HeadlessClick.run returns this before spending the token. Never infer it
+        # from exit alone, a post-spend refusal, or a malformed/ambiguous report.
+        unspent = (type(code) is int and code == 10 and report.get("ok") is False
+                   and report.get("reason") == "user_active" and report.get("pressed") is False
+                   and report.get("changed") is None and report.get("error") is None)
+        if (type(code) is int and code == 0 and report.get("pressed") is True
+                and report.get("ok") is True and report.get("reason") is None and report.get("error") is None):
+            final, pressed = ("done", None), True
+        elif type(code) is int and code in EXITS and code != 0 and report.get("pressed") is not True:
+            final, pressed = ("failed", reason), False
+        else:
+            final, pressed = ("unknown", "unknown"), None
+        result = dict(pressed=False if unspent else pressed,
+                      changed=report.get("changed") if isinstance(report.get("changed"), bool) else None, exit=code)
     except glance.GlanceError as exc:
         final = ("failed", exc.reason) if exc.reason in NOT_LAUNCHED else ("unknown", "unknown")
         result = dict(pressed=False if exc.reason in NOT_LAUNCHED else None, changed=None, exit=None,
@@ -649,13 +676,27 @@ def screen_click(store, request):
         result = dict(pressed=None, changed=None, exit=None, error=type(exc).__name__)
     with store._tx():
         record = store._get("clicks", request)
+        if (unspent and record["state"] == "firing" and record["firing_at"] == started
+                and _now() - _parse(started) <= FIRE_STALE):
+            # Undo only this claim, atomically, retaining the original decision,
+            # arguments digest and use_by. A crash before this commit stays spent.
+            if record.get("approval_id"):
+                countersign.save(store, approved, "approval.unspent")
+            record.update(state="asked", reason="user_active")
+            record.pop("firing_at")
+            record.pop("firing_run")
+            _save(store, record, "click.yielded")
+            expire, detail = approval(store, record, _now())
+            if expire == "final":
+                _finish(store, record, *detail)
+            return _result(record, **result)
         record.update(state=final[0], reason=final[1], result=result, finished_at=timestamp())
         _save(store, record, "click." + final[0])
     return _result(record, **result)
 
 
 STATUS_KEYS = ("id", "run_id", "created_at", "updated_at", "name", "role", "browser", "host", "state", "reason",
-               "question_id", "guard", "find", "result", "granted", "policy")
+               "question_id", "guard", "find", "result", "granted", "policy", "backend", "route")
 
 
 def recent(store, limit=RECENT):
@@ -691,7 +732,8 @@ TOOLS = [{
                    "approval. Approved means the act policy allowed it, the human answered that request's own "
                    "question with \"yes <name>\", or an owner grant approved it. A press the policy allowed waits "
                    "until nobody has used this Mac's keyboard or mouse for a minute (otherwise not_idle; try again). "
-                   "Otherwise it says waiting, declined, expired or not_approved. Never retried after a fire started.",
+                   "Otherwise it says waiting, declined, expired or not_approved. Only user_active means Noteling yielded before spending the token; "
+                   "retry the same request after idle within the original deadline. Never repeat an uncertain press.",
     "inputSchema": {"type": "object", "additionalProperties": False, "required": ["request"], "properties": {
         "request": _text("The click request ID from screen_click_request."),
     }},
