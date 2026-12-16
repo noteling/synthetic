@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from synthetics.mcp import Server, TOOLS, serve
 from synthetics.store import Store
@@ -34,7 +35,8 @@ class MCPTests(unittest.TestCase):
         result = self.request("initialize", {"protocolVersion": "2025-03-26"})["result"]
         self.assertEqual(result["serverInfo"], {"name": "synthetics", "version": __version__})
 
-    def test_initialize_list_and_notifications(self):
+    @patch("synthetics.browser_host.browser_available", return_value=False)
+    def test_initialize_list_and_notifications(self, _available):
         result = self.request("initialize", {"protocolVersion": "2025-03-26"})["result"]
         self.assertEqual(result["protocolVersion"], "2025-03-26")
         self.assertIn("tools", result["capabilities"])
@@ -45,7 +47,8 @@ class MCPTests(unittest.TestCase):
         self.assertEqual(tools, [entry for entry in TOOLS
                                  if entry["name"] not in ("screen_glance", "screen_click_request", "screen_click",
                                                           "page_read", "app_act_request", "app_act",
-                                                          "form_fill_request", "form_fill")])
+                                                          "form_fill_request", "form_fill",
+                                                          "browser_session_request", "browser_session")])
         self.assertIn("memory_search", {entry["name"] for entry in tools})
         self.assertIsNone(self.server.respond({"jsonrpc": "2.0", "method": "notifications/initialized"}))
 

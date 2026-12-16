@@ -376,6 +376,9 @@ class ClaudeBrain:
         }
         if run_id:
             server["mcpServers"]["synthetics"]["args"].extend(["--run-id", str(run_id)])
+            from .browser_host import supervised
+            if supervised(self.home):
+                server["mcpServers"]["synthetics"]["args"].append("--browser-worker")
         system = system_prompt(self.home, profile)
         output_format = ["stream-json", "--verbose"] if self.stream_output else ["json"]
         command = [

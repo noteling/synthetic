@@ -66,6 +66,101 @@ class Sessions(unittest.IsolatedAsyncioTestCase):
         return self.store.feed(sender, body, source="telegram:test", thread=thread,
                                credential=self.key if auth else None)
 
+    def caller(self):
+        run = self.store.run_begin()["id"]
+        bound = Store(self.store.home, run_id=run)
+        self.addCleanup(bound.close)
+        return bound
+
+    async def test_worker_reattach_and_processed_idle_stop(self):
+        first = self.caller()
+        self.window.release.set()
+        call = self.controller.worker_call
+        with patch.object(first, "message_send", wraps=first.message_send) as send:
+            receipt = await call(first, lambda: True, "browser_session_request", self.args)
+            send.assert_called_once()
+        self.assertEqual(receipt["lifetime"], "worker")
+        self.store.run_finish(first.run_id, "waiting")
+        await asyncio.sleep(.06)
+        self.assertFalse(self.window.closed.is_set())
+        args = dict(session=receipt["session"], action="read")
+        with self.assertRaisesRegex(ValueError, "inactive"):
+            await call(first, lambda: True, "browser_session", dict(args, action="close"))
+        second = self.caller()
+        with self.assertRaisesRegex(ValueError, "inactive"):
+            await call(second, lambda: False, "browser_session", args)
+        with self.assertRaisesRegex(ValueError, "inactive"):
+            await call(self.store, lambda: True, "browser_session", args)
+        self.assertEqual(await call(second, lambda: True, "browser_session_request", self.args), receipt)
+        self.assertEqual(self.launches, 1)
+        self.window.origin = self.args["return_origin"]
+        self.window.visible.add("Inventory")
+        self.assertIn("text", await call(second, lambda: True, "browser_session", args))
+        self.store.run_finish(second.run_id, "done")
+        stop = self.feed("stop")
+        run = self.store.run_begin([stop["id"]])
+        self.store.run_finish(run["id"], "processed")
+        await asyncio.wait_for(self.window.closed.wait(), 2)
+
+    async def test_revoke_during_ready_and_queued_call(self):
+        from unittest.mock import AsyncMock
+        caller = self.caller()
+        valid = True
+
+        async def call(name, args):
+            return await self.controller.worker_call(caller, lambda: valid, name, args)
+
+        self.window.release.set()
+        receipt = await call("browser_session_request", self.args)
+        entered = asyncio.Event()
+        release = asyncio.Event()
+
+        async def ready(*args):
+            entered.set()
+            await release.wait()
+            return True
+
+        self.window.ready = ready
+        self.window.perform = AsyncMock(return_value={"status": "dispatched"})
+        args = dict(session=receipt["session"], action="click", name="Add")
+        tasks = [asyncio.create_task(call("browser_session", args)) for _ in range(2)]
+        try:
+            await asyncio.wait_for(entered.wait(), 2)
+            valid = False
+        finally:
+            release.set()
+        for task in tasks:
+            with self.assertRaisesRegex(ValueError, "inactive"):
+                await asyncio.wait_for(task, 2)
+        self.window.perform.assert_not_called()
+        self.assertFalse(self.window.closed.is_set())
+
+    async def test_interrupted_worker_write_warns_next_run(self):
+        caller = self.caller()
+        call = self.controller.worker_call
+        self.window.release.set()
+        receipt = await call(caller, lambda: True, "browser_session_request", self.args)
+        self.window.origin = self.args["return_origin"]
+        self.window.visible.add("Inventory")
+        entered = asyncio.Event()
+
+        async def perform(*args):
+            entered.set()
+            await asyncio.Event().wait()
+
+        self.window.perform = perform
+        args = dict(session=receipt["session"], action="click", name="Add")
+        task = asyncio.create_task(call(caller, lambda: True, "browser_session", args))
+        await asyncio.wait_for(entered.wait(), 2)
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 2)
+        self.store.run_finish(caller.run_id, "interrupted")
+        second = self.caller()
+        result = await call(second, lambda: True, "browser_session", dict(session=args["session"], action="status"))
+        self.assertEqual(result["status"], "ready")
+        self.assertEqual(result["previous_effect"], "unknown")
+
     async def test_duplicate_and_login_hold(self):
         self.window.release.set()
         result = await self.controller.request(**self.args)
@@ -257,7 +352,30 @@ class Transport(unittest.TestCase):
                          why="read inventory", return_origin="https://app.example", ready_name="Inventory")
         self.run_id = store.run_begin()["id"]
 
-    def test_serve_private_receipts_and_eof(self):
+    def test_optional_tools(self):
+        from synthetics import mcp
+        server = mcp.Server(self.store, self.run_id)
+
+        def names():
+            return {entry["name"] for entry in server.tools()}
+
+        with patch("importlib.util.find_spec", return_value=None), patch(
+                "synthetics.browser_host.BrowserHost") as host:
+            without = names()
+            self.assertFalse(mcp.BROWSER_TOOLS & without)
+            with self.assertRaisesRegex(ValueError, "Unknown tool"):
+                server.call("browser_session_request", self.args)
+            host.assert_not_called()
+        with patch("importlib.util.find_spec", return_value=object()) as find:
+            self.assertEqual(names(), without | mcp.BROWSER_TOOLS)
+            find.assert_called_with("playwright")
+            server.meeting = "meeting"
+            self.assertFalse(mcp.BROWSER_TOOLS & names())
+            with self.assertRaisesRegex(ValueError, "Unknown tool"):
+                server.call("browser_session_request", self.args)
+
+    @patch("importlib.util.find_spec", return_value=object())
+    def test_serve_private_receipts_and_eof(self, _find):
         import io
         import json
         from synthetics import mcp
@@ -294,7 +412,8 @@ class Transport(unittest.TestCase):
         for marker in (b"sentinel", b"private inventory", b"Inventory", b"app.example"):
             self.assertNotIn(marker, ledger)
 
-    def test_finished_run_cannot_launch(self):
+    @patch("importlib.util.find_spec", return_value=object())
+    def test_finished_run_cannot_launch(self, _find):
         from synthetics import mcp
         self.store.run_finish(self.run_id, "done")
         with patch("synthetics.browser_driver.launch") as launch:
@@ -351,3 +470,122 @@ class Transport(unittest.TestCase):
                 self.assertEqual(host.call("browser_session", check)["status"], "closed")
             finally:
                 host.close()
+
+    def test_worker_rotation_and_shutdown(self):
+        from synthetics.browser_host import BrowserWorker
+        from synthetics.browser_ipc import Client
+
+        async def launch():
+            self.window = Window()
+            self.window.release.set()
+            self.window.origin = self.args["return_origin"]
+            self.window.visible.add("Inventory")
+            return self.window
+
+        with patch("synthetics.browser_driver.launch", launch), patch(
+                "synthetics.browser_host.browser_available", return_value=True), BrowserWorker(self.home) as worker:
+            with self.assertRaisesRegex(RuntimeError, "brain failed"):
+                with worker.run(self.run_id):
+                    old = Client(self.home, self.run_id)
+                    result = old.call("browser_session_request", self.args)
+                    raise RuntimeError("brain failed")
+            with self.assertRaises(ValueError):
+                Client(self.home, self.run_id)
+            self.store.run_finish(self.run_id, "done")
+            second = self.store.run_begin()["id"]
+            check = dict(session=result["session"], action="read")
+            with worker.run(second):
+                with self.assertRaises(ValueError):
+                    old.call("browser_session", check)
+                self.assertEqual(Client(self.home, second).call("browser_session", check)["text"],
+                                 "private inventory")
+            self.assertFalse(self.window.closed.is_set())
+            worker.close()
+            self.assertTrue(self.window.closed.is_set())
+            self.store.run_finish(second, "done")
+            third = self.store.run_begin()["id"]
+            with worker.run(third), self.assertRaises(ValueError):
+                Client(self.home, third).call("browser_session", check)
+
+    def test_unavailable_worker_keeps_brain_usable(self):
+        from synthetics.browser_host import BrowserWorker
+        from synthetics.browser_ipc import Client
+        with BrowserWorker(self.home) as worker:
+            with patch("synthetics.browser_host.browser_available", return_value=False), patch(
+                    "synthetics.browser_host.BrowserHost") as host, worker.run(self.run_id):
+                host.assert_not_called()
+            with patch("synthetics.browser_host.browser_available", return_value=True), patch(
+                    "synthetics.browser_ipc.Broker.start", side_effect=OSError), worker.run(self.run_id):
+                with self.assertRaises(ValueError):
+                    Client(self.home, self.run_id)
+
+    @patch("synthetics.browser_host.browser_available", return_value=True)
+    def test_missing_supervisor_never_falls_back(self, _):
+        from synthetics import mcp
+        with patch("synthetics.browser_host.BrowserHost") as host:
+            with self.assertRaisesRegex(ValueError, "worker unavailable"):
+                mcp.Server(self.store, self.run_id, supervised=True).call("browser_session_request", self.args)
+            host.assert_not_called()
+
+    @patch("synthetics.browser_host.browser_available", return_value=True)
+    def test_serve_two_runs(self, _):
+        import io
+        import json
+        import threading
+        from synthetics import mcp
+        from synthetics.brain import ClaudeBrain
+        from synthetics.codexbrain import CodexBrain
+        from synthetics.engine import Engine
+        from tests.test_engine import Brain
+
+        async def launch():
+            self.window = Window()
+            self.window.release.set()
+            self.window.origin = self.args["return_origin"]
+            self.window.visible.add("Inventory")
+            return self.window
+
+        stop = threading.Event()
+        results = []
+        self.store.run_finish(self.run_id, "done")
+        self.store.work_put("check cart")
+        brains = [ClaudeBrain(self.home), CodexBrain(self.home)]
+
+        def build(brain, run):
+            if isinstance(brain, CodexBrain):
+                return brain.command(run, instructions_file=self.home / "instructions")
+            return brain.command(run)
+
+        def step(context):
+            run = context["run"]["id"]
+            if results:
+                stop.set()
+            path = self.home / "runs" / (".browser-" + run)
+            secret = json.loads(path.read_text())
+            for brain in brains:
+                command = str(build(brain, run))
+                self.assertIn("--browser-worker", command)
+                for key in ("address", "token"):
+                    self.assertNotIn(secret[key], command)
+            name, args = ("browser_session", dict(session=results[0]["session"], action="read")) if results else (
+                "browser_session_request", self.args)
+            output = io.StringIO()
+            request = dict(jsonrpc="2.0", id=1, method="tools/call", params=dict(name=name, arguments=args))
+            mcp.serve(self.home, run, [json.dumps(request)], output, supervised=True)
+            results.append(json.loads(json.loads(output.getvalue())["result"]["content"][0]["text"]))
+            self.assertFalse(self.window.closed.is_set())
+
+        timer = threading.Timer(6, stop.set)
+        timer.start()
+        try:
+            with patch("synthetics.browser_driver.launch", launch):
+                Engine(self.home, Brain(step)).serve(.01, .01, stop)
+        finally:
+            timer.cancel()
+        self.assertEqual(len(results), 2)
+        self.assertEqual(results[0]["lifetime"], "worker")
+        self.assertEqual(results[1]["text"], "private inventory")
+        self.assertTrue(self.window.closed.is_set())
+        self.assertFalse(list((self.home / "runs").glob(".browser-*")))
+        for brain in brains:
+            self.assertNotIn("--browser-worker", str(build(brain, self.run_id)))

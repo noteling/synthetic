@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from . import authmark
+from .browser_host import BrowserWorker, browser_run
 from . import asks
 from . import board
 from . import capture
@@ -827,7 +828,8 @@ class Engine:
         lease = runlease.begin(self.home, run_id)
         before = self._clock_reading()
         try:
-            return self.brain.run(context)
+            with browser_run(self.home, run_id):
+                return self.brain.run(context)
         finally:
             lease.end()
             if measured is not None:
@@ -939,7 +941,7 @@ class Engine:
         if poll_seconds <= 0 or retry_seconds <= 0:
             raise ValueError("poll and retry intervals must be positive")
         stop = stop or threading.Event()
-        with WorkerLock(self.home):
+        with WorkerLock(self.home), BrowserWorker(self.home) as browser:
             with Store(self.home) as store:
                 store.identity()
                 recovered = store.recover_runs()
@@ -963,7 +965,8 @@ class Engine:
                     # Idle point: no session is running and the last one's inputs are settled.
                     with Store(self.home) as store:
                         self.pause_state(store)  # clears failure_pause once an operator resumed
-                        restarting = self.runtime.idle(store, failure_paused=bool(self.failure_pause))
+                        restarting = self.runtime.idle(store, failure_paused=bool(self.failure_pause),
+                                                       before_restart=browser.close)
                     if restarting:
                         stop.wait(min(poll_seconds, 1.0))
                         continue

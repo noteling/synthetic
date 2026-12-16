@@ -1,11 +1,21 @@
-# A browser for the current run
+# A browser for an employee
 
 Install the optional extra in the engine environment (`pip install '.[browser]'`
 from a checkout), then run `playwright install chromium` as the desktop user.
 Requires a graphical session. This opens a **new**, headed Chromium window,
 not your regular browser. No shared profile or saved login is requested.
-Closing the window ends the session. This first version lives only as long as
-the run's MCP connection. Don't end the run expecting to resume later.
+Closing the window ends the session. Check lifetime in the opening receipt:
+
+* worker (serve): save the session ID in the work note, not the page or login.
+  A later run on this employee can use the same ID with action status, then
+  read. The original thread can still stop the window between runs. A worker
+  restart ends access; don't automatically reopen if the session is unknown.
+* run (one-shot): the window closes with the MCP connection. Finish before
+  ending the run.
+
+The worker uses a private local socket and temporary run file. These are
+not isolation against other processes running under the same OS account.
+Without the optional extra the browser tools are hidden.
 
 ## Handoff
 
@@ -46,5 +56,5 @@ model transcripts, human messages or site-side records.
   results in the original thread without sensitive detail. Use close when done.
 
 If teardown is not confirmed, check the window manually and alert the human.
-Shutdown errors propagate to the MCP process; check its exit rather than
+Check the owning worker (one-shot: MCP process) for shutdown failures rather than
 assuming a broken transport proves closure.
