@@ -445,7 +445,10 @@ def _meeting(home, channel, credential, meeting, hold, goal, text_mode, started_
                 speech.close()
             except Exception:
                 reason = "speech_cleanup_failed"
-                print("Floor: speech cleanup not confirmed; check Zoom microphone now", file=sys.stderr)
+                # Stand discards child stderr. Use its public error channel,
+                # and flag the wrap independently even if the pipe is gone.
+                emit(dict(type="error", code=reason,
+                          message="Speech cleanup not confirmed; check Zoom microphone now"))
         room.end()                       # answers from now on are journaled late, never emitted
         try:
             cost = session.stop()
@@ -469,6 +472,7 @@ def _meeting(home, channel, credential, meeting, hold, goal, text_mode, started_
                 prefix = (channel.get("source_prefixes") or [CHANNEL + ":"])[0]
                 wrap = channel_mod._inbound_one(store, channel, credential, dict(
                     external_id="floor:%s:wrap" % meeting, sender=channel["id"], body=body,
+                    level="urgent" if reason == "speech_cleanup_failed" else None,
                     source=prefix + "meeting"))
         except Exception as exc:  # noqa: BLE001 - reported; the hold is released below regardless
             emit(dict(type="error", code="wrap_failed", message=str(exc)[:200]))

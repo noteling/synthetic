@@ -137,7 +137,8 @@ A `begin` line with `goal` (the human's brief for this meeting) runs the meeting
   Attach waits up to 10 seconds plus 0.2 seconds per word, then 600 ms after confirmed playback.
   On cancellation, timeout or output failure as well as success, attach attempts verified mute, then
   leave if mute cannot be confirmed. It records a `floor.say` receipt without the phrase. If cleanup
-  cannot be confirmed, check Zoom immediately (stderr warning, exit 2). A blocked or torn control
+  cannot be confirmed, check Zoom immediately (public error if connected, urgent meeting wrap
+  with reason `speech_cleanup_failed`, exit 2). Neither signal proves a human saw it. A blocked or torn control
   frame ends the speech-enabled session with exit 2; the peer may not receive an `ended` line.
 - **Sheet withdrawal (#132, stand#9).** An ask's `purpose` is journaled on its ask line (kept in hash mode). Once
   this meeting's `purpose: "sheet"` ask was answered, each turn says the sheet is in force, and the meeting tool
