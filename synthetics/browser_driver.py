@@ -43,6 +43,37 @@ ROLES = ("button", "link", "textbox", "searchbox", "checkbox", "radio",
          "combobox", "option", "tab", "menuitem", "switch", "spinbutton")
 
 
+# Initial provider adapter: English Google Schedule, one rendered batch.
+CHIPS = '[role=main] [data-eventid]'
+_CALENDAR = r"""
+    const visible = el => el.isConnected && el.getClientRects().length &&
+        getComputedStyle(el).visibility === 'visible';
+    const dialogs = [...document.querySelectorAll('[role=dialog]')].filter(visible);
+    if (location.origin !== 'https://calendar.google.com' ||
+        !/^\/calendar\/(?:u\/\d+\/)?r\/agenda(?:\/|$)/.test(location.pathname) ||
+        document.querySelector('input[type=password]')) return null;
+"""
+AGENDA = "([nodes, selector]) => {" + _CALENDAR + """
+    const current = document.querySelectorAll(selector);
+    if (dialogs.length || current.length !== nodes.length ||
+        nodes.some((el,i) => el !== current[i] || !visible(el) ||
+            el.closest('a,form') || el.querySelector('a,button,input') ||
+            el.getAttribute('role') !== 'button')) return null;
+    const labels = nodes.map(el => el.getAttribute('aria-label'));
+    return labels.every(s => s && s.length <= 1024) ? labels : null;
+}"""
+DETAILS = "() => {" + _CALENDAR + """
+    if (dialogs.length !== 1) return null;
+    const box = dialogs[0];
+    const text = box.innerText;
+    const links = [...box.querySelectorAll('a[href]')].filter(visible)
+        .map(a => [a.innerText || a.getAttribute('aria-label') || '', a.href]);
+    if (!text || text.length > 32768 || links.length > 64 ||
+        links.some(([name,url]) => name.length > 1024 || url.length > 4096)) return null;
+    return [text, links];
+}"""
+
+
 class Window:
     def __init__(self, driver, browser, page):
         self.driver = driver
@@ -82,6 +113,37 @@ class Window:
 
     async def read(self):
         return await self._probe(True)
+
+    async def calendar(self, zone, now):
+        """Open a single Schedule chip; never click a detail or export its text."""
+        from .browser_calendar import next_event, schedule, zoom_target
+        refused = {"status": "unavailable"}, None
+        if self.site != "https://calendar.google.com":
+            return refused
+        nodes = await self.page.locator(CHIPS).element_handles()
+        try:
+            if not 0 < len(nodes) <= 256:
+                return refused
+            labels = await self.page.evaluate(AGENDA, [nodes, CHIPS])
+            if not labels:
+                return refused
+            status, row = next_event(schedule(labels, zone), now)
+            if not row:
+                return {"status": status}, None
+            if ((await self._probe(False))["status"] != "ready"
+                    or await self.page.evaluate(AGENDA, [nodes, CHIPS]) != labels):
+                return refused
+            await nodes[row.index].click()
+            await self.page.wait_for_selector('[role=dialog]:visible', state="visible")
+            details = await self.page.evaluate(DETAILS)
+            if not details:
+                return refused
+            status, target = zoom_target(*details)
+            return {"status": status, "start": row.start.isoformat()}, target
+        finally:
+            for node in nodes:
+                with suppress(Exception):
+                    await node.dispose()
 
     async def perform(self, action, url, name, role, value):
         if action == "goto":
