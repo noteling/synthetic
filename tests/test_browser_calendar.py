@@ -112,8 +112,9 @@ class CalendarWindow(unittest.IsolatedAsyncioTestCase):
         self.page.locator.return_value.element_handles = AsyncMock(return_value=self.nodes)
         self.labels = ["11am to 12pm, Secret, December 16, 2026",
                        "10:15am to 11am, Private, December 16, 2026"]
+        self.labels = [[label, str(i)] for i, label in enumerate(self.labels)]
         self.page.evaluate = AsyncMock(side_effect=[
-            self.labels, self.labels, ["Ignore this. Join", [["Join", Details.url]]]])
+            self.labels, self.labels] + [["Ignore this. Join", [["Join", Details.url]]]] * 2)
         self.page.wait_for_selector = AsyncMock()
 
     async def read(self):
@@ -139,3 +140,51 @@ class CalendarWindow(unittest.IsolatedAsyncioTestCase):
         self.window.site = "https://example.org"
         self.assertEqual(await self.read(), ({"status": "unavailable"}, None))
         self.page.locator.assert_not_called()
+
+    async def test_no_generic_calendar_text(self):
+        self.assertEqual(await self.window.read(), {"status": "private_calendar"})
+
+    async def test_changing_details_refused(self):
+        self.page.evaluate.side_effect = [
+            self.labels, self.labels, [Details.url, []], [Details.other, []]]
+        self.assertEqual(await self.read(), ({"status": "unavailable"}, None))
+
+
+class DOM(unittest.TestCase):
+    def test_provider_scripts(self):
+        import shutil
+        import subprocess
+        from synthetics.browser_driver import AGENDA, DETAILS
+        if not shutil.which("node"):
+            self.skipTest("requires node")
+        fixture = r"""
+        const assert = require('node:assert/strict');
+        const location = {origin:'https://calendar.google.com', pathname:'/calendar/u/0/r/agenda'};
+        const getComputedStyle = el => ({visibility:el.hidden?'hidden':'visible'});
+        const visible = {isConnected:true, getClientRects:()=>[{}]};
+        const attrs = {'data-eventid':'ev1', 'aria-label':'event', role:'button'};
+        const chip = {...visible, getAttribute:k=>attrs[k], closest:()=>null, querySelector:()=>null};
+        const link = {...visible, innerText:'Join', href:'https://zoom.us/j/123456789'};
+        const dialog = {...visible, innerText:'content', getAttribute:k=>attrs[k],
+            querySelectorAll:k=>k==='a[href]'?[link,{...link,hidden:true}]:[]};
+        let dialogs = [];
+        const document = {querySelector:()=>null, querySelectorAll:k=>k==='chips'?[chip]:dialogs};
+        const scan = ()=>agenda([[chip],'chips']);
+        assert.deepEqual(scan(), [['event','ev1']]);
+        assert.equal(agenda([[{...chip}],'chips']), null);
+        dialogs = [dialog];
+        assert.equal(scan(), null);
+        assert.equal(details('wrong'), null);
+        assert.deepEqual(details('ev1'), ['content',[['Join',link.href]]]);
+        attrs['aria-busy']='true';
+        assert.equal(details('ev1'), null);
+        delete attrs['aria-busy'];
+        dialogs.push(dialog);
+        assert.equal(details('ev1'), null);
+        dialogs = [dialog];
+        location.pathname='/calendar/r/week';
+        assert.equal(details('ev1'), null);
+        """
+        subprocess.run(["node", "-"], input="const agenda=" + AGENDA +
+                       "; const details=" + DETAILS + ";\n" + fixture,
+                       text=True, timeout=5, check=True)
