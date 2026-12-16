@@ -149,3 +149,85 @@ class Session(ClickBase):
         self.assertIn("--require-front", fire)
         self.assertIn("--quiet-for", fire)
         self.assertEqual(prepare[prepare.index("--token")+1], fire[fire.index("--token")+1])
+
+    def unlocked(self, *unused):
+        import fcntl
+        with open(self.reader.lock, "a") as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def test_exception_cleanup(self):
+        with self.assertRaisesRegex(RuntimeError, "abort"):
+            with self.reader.session() as read:
+                read(glance.arguments("Mute"))
+                raise RuntimeError("abort")
+        self.unlocked()
+        self.assertIsNone(glance.session_reader.get())
+        self.assertEqual("eof", self.events()[-1])
+
+    def test_stale_reader(self):
+        with self.reader.session() as read:
+            pass
+        with self.assertRaises(glance.GlanceError):
+            read(glance.arguments("Mute"))
+
+    def test_glance_wait_releases(self):
+        from tests.test_glance_reason import LIVE
+        (self.home / glance.OPT_IN).write_text('{"enabled":true}')
+        (self.root / "read").write_text(LIVE)
+        with self.reader.session(), mock.patch.object(glance, "sleep", self.unlocked):
+            glance.screen_glance(self.bound, find="Mute")
+        self.assertEqual(["session", "eof", "single"], [e for e in self.events() if isinstance(e, str)])
+
+    def test_question_releases_even_if_ask_raises(self):
+        click.reader = None
+        def abort(*args, **kwargs):
+            self.unlocked()
+            raise RuntimeError("abort")
+        with self.reader.session(), mock.patch.object(click.countersign, "ask", abort):
+            with self.assertRaisesRegex(RuntimeError, "abort"):
+                self.ask()
+        self.unlocked()
+
+    def test_prepare_then_single_fire(self):
+        click.reader = None
+        with self.reader.session():
+            result = self.ask()
+            self.unlocked()
+        self.answer(result["question_id"])
+        click.reader = self.reader
+        self.assertEqual("done", self.fire(result["request"])["state"])
+        start, prepare, end, single, fire = self.events()
+        self.assertEqual(("session", "eof", "single"), (start, end, single))
+        self.assertEqual(prepare[prepare.index("--token")+1], fire[fire.index("--token")+1])
+
+    def test_copied_context_after_exit(self):
+        from contextvars import copy_context
+        with self.reader.session() as read:
+            inherited = copy_context()
+        with self.assertRaises(glance.GlanceError):
+            inherited.run(read, glance.arguments("Mute"))
+
+    def test_bound_before_fire(self):
+        (self.root / "mode").write_text("bound")
+        click.reader = self.reader
+        request = self.approve()
+        with self.reader.session() as read:
+            click.reader = read
+            import subprocess
+            launch = subprocess.Popen
+            def start(*args, **kwargs):
+                self.child = launch(*args, **kwargs)
+                return self.child
+            with mock.patch.object(subprocess, "Popen", start):
+                read(glance.arguments("Mute"))
+            self.child.wait(timeout=2)  # force the between-command exit
+            self.assertEqual("done", self.fire(request)["state"])
+        single, prepare, start, find, again, fire = self.events()
+        self.assertEqual(("single", "session", "single"), (single, start, again))
+        self.assertEqual(prepare[prepare.index("--token")+1], fire[fire.index("--token")+1])
+
+    def test_glance_only_old_installation(self):
+        self.version.return_value = (0, 10, 15)
+        with self.reader.session() as read:
+            read(glance.arguments("Mute"))
+        self.assertEqual("single", self.events()[0])

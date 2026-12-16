@@ -340,6 +340,13 @@ def parse(text):
     raise GlanceError("noteling_too_old", TOO_OLD)
 
 
+def release_session():
+    """End the command stream before any spaced retry or human question."""
+    scoped = session_reader.get()
+    if scoped is not None:
+        scoped.release()
+
+
 session_reader = ContextVar("noteling_reader", default=None)
 reader = None  # None: LaunchReader(DEFAULT_APP). Tests set a fake.
 
@@ -491,6 +498,7 @@ def screen_glance(store, find=None, role=None, app=None):
     if result.get("reason") == "page_not_read":
         # One spaced retry, never a loop. The reader holds the glance lock per launch, so it is free while we wait.
         retried = dict(waited_s=RETRY_WAIT, first=dict(reason="page_not_read", heldNow=result.get("heldNow")))
+        release_session()
         sleep(RETRY_WAIT)
         report, result = _read(read, args)
         result["retried"] = retried

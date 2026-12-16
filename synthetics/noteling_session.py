@@ -5,6 +5,7 @@ import os
 import select
 import subprocess
 import tempfile
+import threading
 import time
 from contextlib import ExitStack, contextmanager
 
@@ -108,37 +109,53 @@ class _Stream:
         raise ValueError("oversize receipt")
 
 
+class _Reader:
+    def __init__(self, launcher, stack):
+        self.launcher = launcher
+        self.stack = stack
+        self.stream = None
+        self.owner = threading.current_thread()
+        self.single = False
+
+    def check_owner(self):
+        if self.owner is not threading.current_thread() or glance.session_reader.get() is not self:
+            raise glance.GlanceError("busy", "Noteling session outside its synchronous scope.")
+
+    def release(self):
+        self.check_owner()
+        self.single = True
+        self.stack.close()
+
+    def __call__(self, args):
+        self.check_owner()
+        if self.single or (glance.app_version(self.launcher.app) or ()) < (0, 10, 45):
+            self.release()
+            if args[0] in ("--read-page", "--find"):
+                return glance.LaunchReader.__call__(self.launcher, args)
+            return self.launcher(args)
+        args = self.launcher.checked(args)
+        if self.stream is None:
+            self.stack.enter_context(self.launcher._hold())
+            self.stream = _Stream(self.launcher, self.stack)
+        try:
+            return self.stream.exchange(args)
+        except (EOFError, OSError, ValueError, RecursionError):
+            self.release()
+            # open masks Noteling's exit code. Even on a clean-looking
+            # bound, a fire with any bytes sent is spent, not retryable.
+            if self.stream.sent and "--fire" in args:
+                raise glance.GlanceError("no_answer", glance.NO_ANSWER) from None
+            return self.launcher._single(args)
+
+
 @contextmanager
 def session(launcher):
     """Single caller only. Leave the scope before waiting for approval or another turn."""
     with ExitStack() as stack:
-        stream = _Stream(launcher, stack)
-        single = False
-        held = False
-
-        def read(args):
-            nonlocal single, held
-            if single or (glance.app_version(launcher.app) or ()) < (0, 10, 45):
-                stack.close()
-                single = True
-                return launcher(args)
-            args = launcher.checked(args)
-            if not held:
-                stack.enter_context(launcher._hold())
-                held = True
-            try:
-                return stream.exchange(args)
-            except (EOFError, OSError, ValueError, RecursionError):
-                single = True
-                stack.close()
-                # open masks Noteling's exit code. Even on a clean-looking
-                # bound, a fire with any bytes sent is spent, not retryable.
-                if stream.sent and "--fire" in args:
-                    raise glance.GlanceError("no_answer", glance.NO_ANSWER) from None
-                return launcher._single(args)
-
+        read = _Reader(launcher, stack)
         token = glance.session_reader.set(read)
         try:
             yield read
         finally:
+            read.owner = None
             glance.session_reader.reset(token)

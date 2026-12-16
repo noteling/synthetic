@@ -558,6 +558,7 @@ def screen_click_request(store, name, why, role=None, app=None, work_id=None):
                           granted=grant["id"])
             _save(store, record, "click.asked")
             return _result(record, host=record["host"], guard=record["guard"], granted=grant["id"])
+    glance.release_session()
     body = question_body(store.identity(), record)
     if stop is not None:
         body += "\nIt asks because %s." % actpolicy.REASONS.get(stop, stop)
