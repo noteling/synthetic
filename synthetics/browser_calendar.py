@@ -59,27 +59,32 @@ _JOIN = re.compile(
     r"(?i:https://(?:[a-z0-9][a-z0-9-]{0,62}\.)*zoom\.us)/j/"
     r"([0-9]{9,11})(?:\?pwd=([a-zA-Z0-9_-]{1,128}))?", re.ASCII)
 _TOKEN = re.compile(r"""(?:^|[\s(<"'])((?i:https?://)[^\s<>"']+)""")
+_ROUTE = re.compile(r"zoom\.us/(?:j|my|wc|s|w|webinar)/", re.I | re.ASCII)
 _NAMES = {"join", "join meeting", "join zoom meeting", "join with zoom", "join zoom"}
 
 
 def zoom_target(text, anchors):
     """Only worker-internal. Caller supplies visible detail text and (name, href)."""
     targets = set()
+    # A second route may lack a token boundary (e.g. "Backup:https:...")
+    # or use a personal room. Never silently prefer the supported URL.
+    routes = len(_ROUTE.findall(text))
     for token in _TOKEN.findall(text):
         url = token.rstrip(".,;)")
         match = _JOIN.fullmatch(url)
         if match:
             targets.add(ZoomTarget(*match.groups()))
-        elif "zoom.us/j/" in url.lower():
-            return "unsupported", None
+            routes -= 1
+    if routes:
+        return "unsupported", None
     for name, href in anchors:
         label = " ".join(name.split())
         match = _JOIN.fullmatch(href)
-        if label.casefold() in _NAMES or "zoom.us/j/" in label.lower():
+        if label.casefold() in _NAMES or _ROUTE.search(label):
             if not match or (label.casefold() not in _NAMES and label != href):
                 return "unsupported", None
             targets.add(ZoomTarget(*match.groups()))
-        elif "zoom.us/j/" in href.lower():
+        elif _ROUTE.search(href):
             return "unsupported", None
     if not targets:
         return "missing", None
