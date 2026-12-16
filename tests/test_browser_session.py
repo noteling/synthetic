@@ -172,6 +172,48 @@ class Sessions(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.controller.action(session, "click", name="Add"))["status"], "closed")
         self.assertEqual(len(calls), 1)
 
+    async def test_change_landmark_only_after_dispatch(self):
+        from unittest.mock import AsyncMock
+        self.window.release.set()
+        self.window.origin = self.args["return_origin"]
+        self.window.visible.add("Inventory")
+        session = (await self.controller.request(**self.args))["session"]
+        self.window.perform = AsyncMock(side_effect=[{"status": "missing"}, {"status": "dispatched"}])
+        call = lambda **kw: self.controller.action(session, "click", name="Cart", **kw)
+        with self.assertRaises(ValueError):
+            await call(next_origin="https://cart.example")
+        destination = dict(next_origin="https://cart.example", next_name="Items")
+        self.assertEqual((await call(**destination))["status"], "missing")
+        self.assertEqual((await call(**destination))["status"], "dispatched")
+        self.window.visible.add("Items")
+        read = lambda: self.controller.action(session, "read")
+        self.assertEqual(await read(), {"status": "waiting"})
+        self.window.origin = destination["next_origin"]
+        self.assertIn("text", await read())
+        self.assertEqual((await self.controller.request(**self.args))["session"], session)
+
+    async def test_stop_during_launch_waits_for_cleanup(self):
+        entered = asyncio.Event()
+        release = asyncio.Event()
+
+        async def slow_launch():
+            entered.set()
+            await release.wait()
+            return self.window
+
+        self.controller.launch = slow_launch
+        task = asyncio.create_task(self.controller.request(**self.args))
+        await asyncio.wait_for(entered.wait(), 2)
+        self.feed("stop")
+        try:
+            await asyncio.sleep(.06)
+            self.assertFalse(task.done())
+        finally:
+            release.set()
+        self.assertEqual((await asyncio.wait_for(task, 2))["status"], "closed")
+        self.assertTrue(self.window.closed.is_set())
+        self.assertFalse(self.store.outbox_list())
+
     async def test_driver_failure_private(self):
         async def broken(url):
             raise RuntimeError(url)

@@ -57,6 +57,8 @@ class Driver(unittest.IsolatedAsyncioTestCase):
         let password = false;
         const document = {querySelector:()=>password, body:{innerText:'inventory '.repeat(3000)}};
         const label = {isConnected:true, getClientRects:()=>[1], innerText:'Cart'};
+        const button = {...label, localName:'button', getAttribute:()=>null, value:'sentinel'};
+        document.querySelectorAll = () => [button];
         const getComputedStyle = ()=>({visibility:'visible'});
         const run = () => probe([label], ['https://a.example','Cart',true]);
         const wrong = run();
@@ -70,5 +72,7 @@ class Driver(unittest.IsolatedAsyncioTestCase):
         """
         wrong, ok, blocked, changed = json.loads(subprocess.check_output(["node", "-e", script], timeout=5))
         self.assertEqual([wrong, blocked, changed], [{"status": "waiting"}] * 3)
+        self.assertEqual(ok["controls"], [{"kind": "button", "name": "Cart"}])
+        self.assertNotIn("sentinel", str(ok))
         self.assertTrue(ok["truncated"])
         self.assertLessEqual(len(ok["text"]), 12000)
