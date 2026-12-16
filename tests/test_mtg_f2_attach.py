@@ -207,6 +207,14 @@ class SpeechAttachTest(unittest.TestCase):
 
         r, w = os.pipe()
         output = []
+        playing = threading.Event()
+        write = os.write
+
+        def pressure(fd, data):
+            if fd == w and end == "blocked" and playing.is_set():
+                self.assertFalse(os.get_blocking(fd))
+                raise BlockingIOError
+            return write(fd, data)
 
         def stand():
             with os.fdopen(r) as reader:
@@ -214,15 +222,23 @@ class SpeechAttachTest(unittest.TestCase):
                     obj = json.loads(line)
                     output.append(obj)
                     if obj["type"] == "say":
+                        playing.set()
+                        if end in ("cap", "lost", "blocked"):
+                            if end == "blocked":
+                                inbox.put(dict(type="bogus"))
+                            continue
                         inbox.put(dict(type="say_done", id="stale", outcome="played", played_s=1))
                         inbox.put(dict(type="say_done", id=obj["id"], outcome="played", played_s=1)
                                   if end == "ack" else None)
 
         peer = threading.Thread(target=stand, daemon=True)
         peer.start()
-        with os.fdopen(w, "w") as writer:
+        def renew(*args):
+            return None if end == "lost" and playing.is_set() else True
+
+        with os.fdopen(w, "w") as writer, mock.patch("os.write", pressure), mock.patch.object(Store, "meeting_renew", renew):
             rc = floor.attach(self.home, self.key_file, Reader(), writer, session_factory=Session,
-                              speech_mic=mic, cap_seconds=5)
+                              speech_mic=mic, renew_seconds=.1, cap_seconds=.7 if end == "cap" else 5)
         peer.join(2)
         self.assertFalse(peer.is_alive())
         self.assertEqual([o["type"] for o in output[:2]], ["ready", "say"])
@@ -232,6 +248,23 @@ class SpeechAttachTest(unittest.TestCase):
         self.assertIn("floor.say", audit)
         self.assertNotIn("private reply", audit)
         return calls, receipts, output[-1], rc
+
+    def test_cap_cleanup(self):
+        self.interrupted("cap", "cap")
+
+    def test_lost_hold_cleanup(self):
+        self.interrupted("lost", "hold_lost")
+
+    def interrupted(self, trigger, reason):
+        calls, receipts, ended, rc = self.exchange(trigger)
+        self.assertEqual((calls, receipts, ended["reason"], rc),
+                         (["unmute", "mute", "stop"], [dict(outcome="cancelled", mic="muted")], reason, 0))
+
+    def test_normal_output_blocked_during_playback(self):
+        calls, receipts, last, rc = self.exchange("blocked")
+        self.assertEqual(calls, ["unmute", "mute", "stop"])
+        self.assertEqual(receipts, [dict(outcome="cancelled", mic="muted")])
+        self.assertEqual((last["type"], rc), ("say", 2))
 
     def test_ack(self):
         calls, receipts, ended, rc = self.exchange("ack")
