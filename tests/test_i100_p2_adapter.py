@@ -228,7 +228,8 @@ class HomesAdapterTest(unittest.TestCase):
         self.assertEqual((self.events("synthetics"), self.events("noteling")), ([], []))
 
     def test_t9_refeed_is_duplicate(self):
-        a = self.adapter()
+        a = self.adapter(select=None)
+        a.process_update(msg(0, a.primary["button"]))  # publish before plain text
         a.process_update(msg(1, "once"))
         a.process_update(msg(1, "once"))
         self.assertEqual(len(self.events("synthetics")), 1)
@@ -276,7 +277,8 @@ class HomesAdapterTest(unittest.TestCase):
         self.assertEqual(self.events("synthetics")[0]["in_reply_to"], "tg:12345")
 
     def test_c3_provider_only_with_feature(self):
-        a = self.adapter()
+        a = self.adapter(select=None)
+        a.process_update(msg(0, a.primary["button"]))  # publish before plain text
         a.process_update(msg(1, "with provider", reply_to=None, message_id=77))
         self.assertEqual(self.events("synthetics")[0].get("provider"), {"message_id": 77, "chat_id": CHAT})
         a.features = [f for f in a.features if f != "inbound.provider"]
@@ -311,7 +313,8 @@ class HomesAdapterTest(unittest.TestCase):
         self.assertEqual(a.process_update(msg(9, "ok", reply_to=notice_id))["home"], "synthetics")
 
     def test_typing_from_status_json(self):
-        a = self.adapter()
+        a = self.adapter(select=None)
+        a.process_update(msg(0, a.primary["button"]))  # publish before plain text
         a.process_update(msg(1, "hi quill?"))   # fed to primary
         shared = Path(self.stores["synthetics"].home) / "shared"
         shared.mkdir(exist_ok=True)

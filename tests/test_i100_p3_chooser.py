@@ -6,6 +6,7 @@ T10 T12/C1 T17 T18 T19 T20 T21 T22 + C2 + the P0 r1 carry items (T19 "For q, not
 carries the keyboard with ✓ = saved selection, button/directive clash is a config error)."""
 import json
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 from synthetics import telegram_homes as th
@@ -80,6 +81,83 @@ class ChooserTest(unittest.TestCase):
 
     def selection(self, a):
         return (a.d.get("selection") or {}).get("key")
+
+    def failed_switch(self, a):
+        from synthetics.telegram import TelegramNetworkError
+        a.process_update(p2.msg(1, CODEX))
+        with patch.object(self.client, "send_message", side_effect=TelegramNetworkError("offline")):
+            self.client.updates = [p2.msg(2, QUILL)]
+            with patch.object(th.time, "time", return_value=th.time.time()):
+                self.assertTrue(a.poll_once())
+        self.assertEqual(self.selection(a), "noteling")
+        self.assertEqual(self.client.markups[-1]["input_field_placeholder"], "To: " + CODEX)
+
+    def test_refresh_holds_until_explicit_pick_but_reply_overrides(self):
+        a = self.adapter()
+        self.stores["synthetics"].message_send("david", "tracked", key="tracked")
+        a.process_outbox()
+        self.failed_switch(a)
+        self.client.updates = [p2.msg(3, "ordinary"), p2.msg(4, "reply", reply_to=1001)]
+        self.assertTrue(a.poll_once())
+        self.assertEqual(self.bodies("noteling"), [])
+        self.assertEqual(self.bodies("synthetics"), ["reply"])
+        self.assertIn("Tap who this is for", self.texts()[2])
+        self.assertIn("inline_keyboard", self.client.markups[2])
+        a.process_update(p2.msg(5, CODEX))
+        self.assertEqual(self.bodies("synthetics"), ["reply", "ordinary"])
+
+    def test_refresh_restart_backs_off_then_recovers_without_releasing_held(self):
+        from synthetics.telegram import TelegramNetworkError
+        with patch.object(th.time, "time", return_value=2000000000) as clock:
+            self.failed_switch(self.adapter())
+            a = self.adapter()
+            self.assertEqual(a.process_update(p2.msg(3, "held"))["reason"], "held")
+            with patch.object(self.client, "send_message", side_effect=TelegramNetworkError("offline")) as send:
+                a.poll_once()
+                send.assert_not_called()
+                clock.return_value += 61
+                a.poll_once()
+                send.assert_called_once()
+                clock.return_value += 1
+                a.poll_once()
+                send.assert_called_once()
+            clock.return_value += 61
+            a.poll_once()
+            self.assertEqual(self.client.markups[-1]["input_field_placeholder"], "To: " + QUILL)
+            a.poll_once()
+            self.assertEqual(len(self.texts()), 2)
+            a.process_update(p2.msg(4, "after"))
+            self.assertEqual(self.bodies("noteling"), ["after"])
+
+    def test_refresh_outbox_also_publishes_current_keyboard(self):
+        a = self.adapter()
+        self.failed_switch(a)
+        self.assertEqual(a.process_update(p2.msg(3, "before"))["reason"], "held")
+        self.stores["synthetics"].message_send("david", "tracked", key="tracked")
+        a.process_outbox()
+        self.assertEqual(self.client.markups[-1]["input_field_placeholder"], "To: " + QUILL)
+        a.process_update(p2.msg(4, "after"))
+        self.assertEqual(self.bodies("noteling"), ["after"])
+
+    def test_refresh_fresh_pair_once(self):
+        a = self.adapter(paired=False)
+        a.verify_bot()
+        a.state.pairing_nonce = "test"
+        self.client.updates = [p2.msg(1, "/start test")]
+        self.assertTrue(a.poll_once())
+        self.assertTrue(a.state.paired)
+        self.assertEqual(self.client.markups, [a.markup()])
+        a = self.adapter()
+        a.poll_once()
+        self.assertEqual(self.client.markups, [])
+
+    def test_refresh_idle_start_including_migration(self):
+        for schema in (3, 4):
+            with self.subTest(schema=schema):
+                a = self.adapter(state=dict(schema=schema, paired=True, bound_chat_id=CHAT, bound_user_id=42,
+                                            bot_id=p2.BOT, bot_username="testbot"))
+                self.assertTrue(a.poll_once())
+                self.assertEqual(self.client.markups, [a.markup()])
 
     # ---- T17: the keyboard ----
 
