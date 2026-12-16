@@ -20,7 +20,10 @@ then pass its request ID to `screen_click` after approval. Name only a button th
 task explicitly requests. The provisional English labels (not yet live-verified) are **Mute**, **Unmute** and
 **Leave Meeting**. Never substitute End Meeting for All or press a nearby control.
 If the button is missing or different, stop. A press receipt is not proof of
-audio state or departure.
+audio state or departure. Even with `changed=false`, a successful
+`pressed=true` consumes the request. Never press again to check. Before reporting
+a mute state, independently verify it (for example, check for the opposite
+button in the same Zoom window); otherwise report only the press.
 
 Both phases require Noteling ≥ 0.10.40. Prepare must identify the Zoom bundle
 and one exact visible enabled AXButton with the requested label. Approval binds
