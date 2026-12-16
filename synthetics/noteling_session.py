@@ -55,6 +55,8 @@ class _Stream:
         self.launcher = launcher
         self.stack = stack
         self.process = None
+        self.commands = 0
+        self.started = self.last = time.monotonic()
         self.sent = False
 
     def start(self, deadline):
@@ -87,6 +89,13 @@ class _Stream:
         elif self.process.poll() is not None or select.select([self.out], [], [], 0)[0]:
             # EOF or an unsolicited line. Neither can answer a new command.
             raise EOFError
+        # Do not race a known bound with a fire. Count idle conservatively
+        # from dispatch, not receipt. Unexpected early exits are still possible.
+        now = time.monotonic()
+        if self.commands >= 50 or now - self.started >= 120 or now - self.last >= 30:
+            raise EOFError
+        self.last = now
+        self.commands += 1
         data = memoryview((json.dumps(args) + "\n").encode("ascii"))
         while data:
             if not select.select([], [self.writer], [], _remaining(deadline))[1]:

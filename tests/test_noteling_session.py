@@ -30,6 +30,16 @@ with open(args[args.index("--stdin")+1]) as source, open(args[args.index("--stdo
         command = json.loads(line)
         report = answer(command)
         mode = (root / "mode").read_text()
+        if mode == "hang":
+            import time
+            time.sleep(30)
+        if mode == "duplicate":
+            text = json.dumps(report)
+            print(text + "\n" + text, file=out, flush=True)
+            continue
+        if mode == "keys":
+            print('{"exit":6,"exit":0,"pressed":true,"ok":true}', file=out, flush=True)
+            continue
         if mode == "cut" and "--fire" in command:
             sys.exit(77)
         if mode == "partial" and "--fire" in command:
@@ -231,3 +241,58 @@ class Session(ClickBase):
         with self.reader.session() as read:
             read(glance.arguments("Mute"))
         self.assertEqual("single", self.events()[0])
+
+    def test_duplicate_lines(self):
+        self.interrupted("duplicate")
+
+    def test_duplicate_keys(self):
+        self.interrupted("keys")
+
+    def test_hung_fire(self):
+        import subprocess
+        launch = subprocess.Popen
+
+        def start(*args, **kwargs):
+            self.child = launch(*args, **kwargs)
+            return self.child
+
+        request = self.approve()
+        with self.reader.session() as read, mock.patch.object(subprocess, "Popen", start):
+            click.reader = read
+            read(glance.arguments("Mute"))
+            (self.root / "mode").write_text("hang")
+            self.reader.timeout = 0.5
+            self.assertEqual("unknown", self.fire(request)["state"])
+            self.assertIsNotNone(self.child.poll())
+            folder = Path(self.child.args[self.child.args.index("--stdin")+1]).parent
+            self.assertFalse(folder.exists())
+            self.unlocked()
+        self.assertEqual(1, sum("--fire" in e for e in self.events()))
+
+    def test_command_budget_before_fire(self):
+        request = self.approve()
+        with self.reader.session() as read:
+            click.reader = read
+            for _ in range(50):
+                read(glance.arguments("Mute"))
+            self.assertEqual("done", self.fire(request)["state"])
+        self.assertEqual(["session", "eof", "single"], [e for e in self.events() if isinstance(e, str)])
+
+    def test_clock_budget_before_fire(self):
+        from synthetics import noteling_session
+        import time
+        for elapsed in ((30,), (24, 48, 72, 96, 120)):
+            (self.root / "events").write_text("")
+            request = self.approve()
+            clock = mock.Mock()
+            now = time.monotonic()
+            clock.monotonic.return_value = now
+            clock.sleep = time.sleep
+            with self.reader.session() as read, mock.patch.object(noteling_session, "time", clock):
+                click.reader = read
+                for seconds in elapsed:
+                    read(glance.arguments("Mute"))
+                    clock.monotonic.return_value = now + seconds
+                self.assertEqual("done", self.fire(request)["state"])
+            self.assertEqual(["session", "eof", "single"], [e for e in self.events() if isinstance(e, str)])
+            click.reader = self.fake
