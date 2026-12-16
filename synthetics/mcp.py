@@ -261,7 +261,10 @@ TOOLS.extend([
          "Verify effects by reading; never replay uncertain writes.", {
              "session": text_property(),
              "action": {"type": "string", "enum": ["status", "read", "goto", "click", "fill", "submit", "close",
-                                                    "next_meeting"]},
+                                                    "next_meeting", "launch_zoom"]},
+             "meeting_ref": text_property("launch_zoom only: single-use next_meeting reference for an "
+                                          "authorized native Zoom launch (disabled pending managed mute). "
+                                          "Never retry after interruption or unknown effect."),
              "zone": text_property("Required only for next_meeting: IANA display zone of English Google "
                                    "Calendar Schedule. Worker opens next visible event; returns UTC "
                                    "start and private Zoom reference if found. Does not join."),

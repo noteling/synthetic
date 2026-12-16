@@ -81,7 +81,7 @@ batch (up to 256 chips), not hidden calendars, unloaded rows or other dates.
 It skips all-day entries, recognized cancellations and starts before now.
 A found result gives a UTC start and a temporary meeting_ref. The worker
 keeps the Zoom target in memory, not in the result. A new lookup, another
-write or closure invalidates the reference. No join action is provided.
+write or closure invalidates the reference.
 Generic read on this origin returns private_calendar instead of page text.
 
 Do not substitute a later meeting for one missing a link. Stop on a tie,
@@ -99,3 +99,14 @@ event with the expected appointment. The human checks the visible link;
 record only match/no match and whether a reference was issued, not the
 invite, screenshot, URL or reference. Close without joining. If incompatible,
 report which view or step failed; use synthetic labels to reproduce.
+
+### Native Zoom handoff (disabled)
+
+This build cannot be used for a live join. `launch_zoom` consumes a valid
+single-use `meeting_ref` in the same Calendar session but refuses before
+claiming or opening Zoom. Even OS dispatch could auto-join with the mic
+on. The [dispatch guard](zoom-guard.md) prevents duplicate handoffs; it
+does not manage mute. There is no setting to bypass this refusal.
+
+Do not open an invite link manually as a fallback. The saved target is
+not a fresh check for event changes or authorization to attend.
