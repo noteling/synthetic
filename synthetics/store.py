@@ -1,6 +1,7 @@
 """Durable employee state. Model sessions are consumers of this state, never its owners."""
 
 import hashlib
+import hmac
 import itertools
 import json
 import math
@@ -224,7 +225,8 @@ class Store:
     TABLES = ("identity", "entities", "memories", "works", "questions", "messages", "reminders", "runs", "access_grants",
               "thread_records", "runtime_requests", "channels", "launch_ops", "glances", "clicks", "jobs",
               "approvals",  # #181 Countersign
-              "app_acts")  # slice B Deskhand plans
+              "app_acts",  # slice B Deskhand plans
+              "join_attempts")
 
     def __init__(self, employee_home, run_id=None):
         self.home = Path(employee_home).expanduser().resolve()
@@ -242,6 +244,7 @@ class Store:
         for table in self.TABLES:
             self.db.execute("CREATE TABLE IF NOT EXISTS %s (id TEXT PRIMARY KEY, data TEXT NOT NULL)" % table)
         self.db.executescript("""
+            CREATE TABLE IF NOT EXISTS join_key (id INTEGER PRIMARY KEY, secret BLOB NOT NULL);
             CREATE TABLE IF NOT EXISTS events (
                 seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL,
                 data TEXT NOT NULL, processed_run TEXT
@@ -5394,9 +5397,77 @@ class Store:
                 self._audit("runs.pruned", "runs", result)
         return result
 
+    def claim_join(self, run_id, meeting_ref, start, number):
+        """Commit separately from run_finish. A new calendar lookup must not bypass a claim."""
+        from . import countersign
+        if (not run_id or type(meeting_ref) is not str or not re.fullmatch("[a-f0-9]{32}", meeting_ref)
+                or type(number) is not str or not re.fullmatch("[0-9]{9,11}", number) or type(start) is not str):
+            return None
+        try:
+            when = datetime.fromisoformat(start[:-1] + "+00:00" if start.endswith("Z") else start)
+            if when.utcoffset() is None:
+                return None
+            utc = when.astimezone(timezone.utc).isoformat()
+            human = countersign.approver(self)
+        except (OverflowError, ValueError):
+            return None
+        with self._tx():
+            if (self._find("runs", run_id) or {}).get("status") != "running":
+                return None
+            # Never put the random home key into _save (audit), or generate a replacement
+            # over uncleared attempts: losing that key would silently disable deduplication.
+            row = self.db.execute("SELECT secret FROM join_key WHERE id=1").fetchone()
+            if not row:
+                if any(not a.get("cleared_at") for a in self._all("join_attempts")):
+                    return None
+                self.db.execute("INSERT INTO join_key VALUES(1,?)", (os.urandom(32),))
+                row = self.db.execute("SELECT secret FROM join_key WHERE id=1").fetchone()
+            digest = hmac.digest(row[0], (utc + "/" + number).encode("ascii"), "sha256").hex()
+            if any(a["digest"] == digest and not a.get("cleared_at") for a in self._all("join_attempts")):
+                return None
+            attempt = "join-" + uuid.uuid4().hex
+            self._save("join_attempts", dict(id=attempt, digest=digest, human=human,
+                       ref_hash=hashlib.sha256(meeting_ref.encode("ascii")).hexdigest(),
+                       status="claimed", created_at=timestamp()), "join.claimed")
+            return attempt
+
+    def settle_join(self, attempt, status):
+        with self._tx():
+            record = self._get("join_attempts", attempt)
+            if record["status"] != "claimed":
+                return record["status"]
+            return self._settle_join(record, status)
+
+    def _settle_join(self, record, status):
+        # The one transition out of claimed and the outbox insert share a transaction.
+        if type(status) is not str or status not in ("dispatched", "refused"):
+            status = "uncertain"
+        record.update(status=status, settled_at=timestamp())
+        self._save("join_attempts", record, "join." + status)
+        if status == "uncertain":
+            body = ("Zoom: uncertain join %s. Do not retry. Check Zoom meeting and microphone state "
+                    "before clearing the attempt." % record["id"])
+            message = dict(id="message-" + uuid.uuid4().hex, sender=self.identity()["id"],
+                           to=record["human"], body=body, kind="message", level="urgent",
+                           question_id=None, work_id=None, created_at=timestamp())
+            self._save("messages", message, "outbox.queued")
+        return status
+
+    def clear_join(self, attempt):
+        with self._tx():
+            record = self._find("join_attempts", attempt)
+            if not record or record.get("cleared_at") or record["status"] == "claimed":
+                raise ValueError("Expected an uncleared, settled Zoom attempt ID.")
+            record["cleared_at"] = timestamp()
+            self._save("join_attempts", record, "join.cleared")
+            return dict(cleared=attempt, previous_status=record["status"])
+
     def recover_runs(self):
         count = 0
         with self._tx():
+            for attempt in self._all("join_attempts"):
+                if attempt["status"] == "claimed":
+                    self._settle_join(attempt, "uncertain")
             hold = self._hold_row()
             for run in self._all("runs"):
                 if run["status"] == "running":
