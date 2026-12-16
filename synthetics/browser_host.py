@@ -2,6 +2,7 @@
 import asyncio
 import importlib.util
 import concurrent.futures
+import sys
 import threading
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -116,6 +117,7 @@ class BrowserWorker:
     def __init__(self, home):
         self.home = home
         self.host = None
+        self.teardown_failed = False
 
     def __enter__(self):
         self.token = _worker.set(self)
@@ -152,7 +154,20 @@ class BrowserWorker:
                 try:
                     self.host.control("revoke")
                 except Exception:
-                    self.close()
-                    raise RuntimeError("Browser revocation not confirmed.") from None
+                    # Do not replace the brain result (or exception): failing
+                    # a finished turn would replay its already acted-on inputs.
+                    try:
+                        self.close()
+                    except Exception:
+                        self.teardown_failed = True
+                    try:
+                        with Store(self.home) as store:
+                            store.audit_note("browser.revoke_failed", run_id,
+                                             {"closed": not self.teardown_failed})
+                    except Exception:
+                        try:
+                            print("synthetics: browser revoke failed; audit unavailable", file=sys.stderr)
+                        except Exception:
+                            pass
             elif self.host:
                 self.close()

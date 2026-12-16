@@ -960,6 +960,8 @@ class Engine:
             self.on_update({"type": "listening", "home": str(self.home), "recovered": recovered})
             failures = 0
             while not stop.is_set():
+                if browser.teardown_failed:
+                    raise RuntimeError("Browser teardown not confirmed.")
                 self.prune_runs_if_due()
                 if self.runtime is not None:
                     # Idle point: no session is running and the last one's inputs are settled.

@@ -59,6 +59,13 @@ If teardown is not confirmed, check the window manually and alert the human.
 Check the owning worker (one-shot: MCP process) for shutdown failures rather than
 assuming a broken transport proves closure.
 
+If the worker cannot confirm revocation at turn end, it closes the whole
+browser host and records `browser.revoke_failed` against the run in the
+home audit (stderr fallback if the audit fails). With `closed: false` it
+stops before another turn. Check for remaining windows before restarting.
+The brain result stands: cleanup failure alone does not replay completed
+inputs. Check the page state before attempting any further actions.
+
 ## Next visible meeting (worker only, Google Calendar candidate)
 
 The provider markup has not yet been verified on a signed-in account.
