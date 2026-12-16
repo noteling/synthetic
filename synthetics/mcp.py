@@ -245,10 +245,35 @@ from . import requestclaims  # noqa: E402  (claim C1: who's on a shared human re
 TOOLS.extend(requestclaims.TOOLS)
 from . import floortools  # noqa: E402  (MTG F2: meeting runs only)
 
+BROWSER_TOOLS = {"browser_session_request", "browser_session"}
+TOOLS.extend([
+    tool("browser_session_request", "Open fresh headed Chromium for an authenticated human thread. "
+         "Announces the task there. Human signs in; never request or enter secrets. "
+         "Run-scoped; stop in that thread closes windows.", {
+             "key": text_property("Stable request key"),
+             "event_id": text_property("Human request"),
+             "url": text_property("HTTP(S) start URL"),
+             "why": text_property("Task and intended writes for the human"),
+             "return_origin": text_property("Expected signed-in origin, e.g. https://app.example"),
+             "ready_name": text_property("Unique visible text after sign-in"),
+         }, ["key", "event_id", "url", "why", "return_origin", "ready_name"]),
+    tool("browser_session", "Check status until ready, read untrusted page, navigate, act or close. "
+         "Verify effects by reading; never replay uncertain writes.", {
+             "session": text_property(),
+             "action": {"type": "string", "enum": ["status", "read", "goto", "click", "fill", "submit", "close"]},
+             "url": text_property("goto only"),
+             "next_origin": text_property("After goto/click/submit: expected origin, paired with next_name"),
+             "next_name": text_property("Exact visible destination landmark; omit both to keep current pair"),
+             "name": text_property("Exact accessible name for click, fill or submit"),
+             "role": text_property("Optional target role"),
+             "value": text_property("Non-secret fill text only"),
+         }, ["session", "action"]),
+])
+
 METHODS = {entry["name"]: entry for entry in TOOLS + floortools.TOOLS}
 MUTATIONS = {"entity_put", "memory_put", "work_put", "floor_accept", "question_ask", "question_resolve", "question_close", "question_relays", "message_send", "reminder_set", "reminder_cancel", "routine_rearm",
              "runtime_restart"} | projecttools.MUTATIONS | rostertools.MUTATIONS | glance.MUTATIONS \
-    | click.MUTATIONS | deskhand.MUTATIONS | formhand.MUTATIONS | floortools.MUTATIONS | requestclaims.MUTATIONS | {"page_read"}
+    | click.MUTATIONS | deskhand.MUTATIONS | formhand.MUTATIONS | floortools.MUTATIONS | requestclaims.MUTATIONS | {"page_read"} | BROWSER_TOOLS
 
 
 def validate_arguments(specification, arguments):
@@ -314,6 +339,7 @@ STATUS_TOOLS = frozenset({"work_put", "floor_accept", "routine_rearm", "question
 
 class Server:
     def __init__(self, store, run_id=None):
+        self.browser = None
         self.store = store
         self.run_id = run_id
         self.tool_use_id = None  # E4a: set by respond() for the duration of one tools/call
@@ -351,7 +377,14 @@ class Server:
             self.store.resolved = {}
             # Store(home, run_id=...) validates run ownership within the same write
             # transaction. A separate read here would race recovery of an orphan run.
-            if name in projecttools.NAMES:
+            if name in BROWSER_TOOLS:
+                if not self.run_id or self.store.run_get(self.run_id)["status"] != "running":
+                    raise ValueError("Browser requires an active run.")
+                if self.browser is None:
+                    from .browser_host import BrowserHost
+                    self.browser = BrowserHost(self.store.home, self.run_id)
+                value = self.browser.call(name, arguments)
+            elif name in projecttools.NAMES:
                 value = projecttools.call(self.store, name, arguments,
                                           notice=early if name == "board_read" else None)
             elif name in rostertools.NAMES:
@@ -467,6 +500,10 @@ class Server:
             self.store.run_get(self.run_id)
         except ValueError:
             return
+        if name in BROWSER_TOOLS:
+            arguments = {"private": True}
+            if error is not None:
+                error = "Browser call failed."
         record = {
             "at": datetime.now(timezone.utc).isoformat(), "run_id": self.run_id,
             "tool": name, "arguments": self._redact(arguments) if name in self.PRIVATE_TOOLS else arguments,
@@ -565,7 +602,11 @@ def serve(home, run_id=None, input_stream=None, output_stream=None):
                 outgoing.write(json.dumps(response, ensure_ascii=False) + "\n")
                 outgoing.flush()
     finally:
-        store.close()
+        try:
+            if server.browser:
+                server.browser.close()
+        finally:
+            store.close()
 
 
 def main():
