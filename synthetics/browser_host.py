@@ -1,5 +1,6 @@
 """Browser loop for a worker or one-shot MCP server; polling continues between calls."""
 import asyncio
+import importlib.util
 import concurrent.futures
 import threading
 from contextlib import contextmanager
@@ -8,6 +9,11 @@ from contextvars import ContextVar
 from . import browser_driver
 from .browser_session import BrowserSessions
 from .store import Store
+
+
+def browser_available():
+    """Advertise the optional extra without importing the driver or starting Chromium."""
+    return importlib.util.find_spec("playwright") is not None
 
 
 class BrowserHost:
@@ -126,7 +132,6 @@ class BrowserWorker:
 
     @contextmanager
     def run(self, run_id):
-        from .mcp import browser_available
         if self.host is None and not browser_available():
             yield
             return

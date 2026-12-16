@@ -483,7 +483,7 @@ class Transport(unittest.TestCase):
             return self.window
 
         with patch("synthetics.browser_driver.launch", launch), patch(
-                "synthetics.mcp.browser_available", return_value=True), BrowserWorker(self.home) as worker:
+                "synthetics.browser_host.browser_available", return_value=True), BrowserWorker(self.home) as worker:
             with self.assertRaisesRegex(RuntimeError, "brain failed"):
                 with worker.run(self.run_id):
                     old = Client(self.home, self.run_id)
@@ -511,15 +511,15 @@ class Transport(unittest.TestCase):
         from synthetics.browser_host import BrowserWorker
         from synthetics.browser_ipc import Client
         with BrowserWorker(self.home) as worker:
-            with patch("synthetics.mcp.browser_available", return_value=False), patch(
+            with patch("synthetics.browser_host.browser_available", return_value=False), patch(
                     "synthetics.browser_host.BrowserHost") as host, worker.run(self.run_id):
                 host.assert_not_called()
-            with patch("synthetics.mcp.browser_available", return_value=True), patch(
+            with patch("synthetics.browser_host.browser_available", return_value=True), patch(
                     "synthetics.browser_ipc.Broker.start", side_effect=OSError), worker.run(self.run_id):
                 with self.assertRaises(ValueError):
                     Client(self.home, self.run_id)
 
-    @patch("synthetics.mcp.browser_available", return_value=True)
+    @patch("synthetics.browser_host.browser_available", return_value=True)
     def test_missing_supervisor_never_falls_back(self, _):
         from synthetics import mcp
         with patch("synthetics.browser_host.BrowserHost") as host:
@@ -527,7 +527,7 @@ class Transport(unittest.TestCase):
                 mcp.Server(self.store, self.run_id, supervised=True).call("browser_session_request", self.args)
             host.assert_not_called()
 
-    @patch("synthetics.mcp.browser_available", return_value=True)
+    @patch("synthetics.browser_host.browser_available", return_value=True)
     def test_serve_two_runs(self, _):
         import io
         import json

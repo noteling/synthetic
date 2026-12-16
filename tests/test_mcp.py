@@ -35,7 +35,7 @@ class MCPTests(unittest.TestCase):
         result = self.request("initialize", {"protocolVersion": "2025-03-26"})["result"]
         self.assertEqual(result["serverInfo"], {"name": "synthetics", "version": __version__})
 
-    @patch("synthetics.mcp.browser_available", return_value=False)
+    @patch("synthetics.browser_host.browser_available", return_value=False)
     def test_initialize_list_and_notifications(self, _available):
         result = self.request("initialize", {"protocolVersion": "2025-03-26"})["result"]
         self.assertEqual(result["protocolVersion"], "2025-03-26")
