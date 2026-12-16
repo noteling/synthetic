@@ -9,7 +9,7 @@ default human explicitly approves that exact control, and at most once.
         ("... Reply "yes NAME" to allow it ..."). Nothing is pressed.
     screen_click {request}
         Reads the answer from records only. Fires (``--click NAME --fire``) only when every approval rule holds, and
-        only after a compare-and-set asked -> firing, so a request fires at most once, ever.
+        only after a compare-and-set asked -> firing, so only one caller can fire. Only an explicit unspent yield can retry.
 
 Approval rules (P0 §2; Codex review C1/C2, owner-decisions.md):
 - The request's own question (created by the engine, marked ``click_id``; never one from question_ask) has status
@@ -112,6 +112,7 @@ SENTENCES = {
     "stop_destructive": "This home refuses controls that delete or remove something. Nothing was pressed, and the "
                         "human was told.",
     "stop_excluded_host": "The owner excluded this site from clicks. Nothing was pressed, and the human was told.",
+    "user_active": "Input detected. Nothing was pressed. Retry this same request after idle, before expiry.",
     "not_idle": "Someone used this Mac's keyboard or mouse in the last minute, so nothing was pressed. Try again "
                 "later (the request stays good for 10 minutes).",
 }
@@ -217,7 +218,8 @@ class LaunchReader(glance.LaunchReader):
             seconds = deskhand.MIN_IDLE
             if type(seconds) not in (int, float) or seconds < 0 or not math.isfinite(seconds):
                 raise glance.GlanceError("invalid_idle", "Invalid idle threshold; nothing was pressed.")
-            args = args + ["--quiet-for", str(seconds)]
+            if seconds > 0:  # Noteling 0.10.38 accepts positive intervals only
+                args = args + ["--quiet-for", str(seconds)]
         held = self._hold()
         try:
             return self._launch(args)
@@ -627,7 +629,8 @@ def screen_click(store, request):
             return _result(record)
         if record.get("approval_id"):
             # #181: the approval moves to used (args digest re-checked) in this same transaction as the CAS below.
-            ok, why = countersign.use(store, countersign.get(store, record["approval_id"]), fire_arguments(record), now)
+            approved = countersign.get(store, record["approval_id"])
+            ok, why = countersign.use(store, dict(approved), fire_arguments(record), now)
             if not ok:
                 _finish(store, record, *(("expired", "expired") if why == "expired" else ("refused", why)))
                 return _result(record)
@@ -639,10 +642,17 @@ def screen_click(store, request):
         if changed != 1:
             return _result(record, reason="already_used")
         store._audit("click.firing", record["id"], record)
+    started = record["firing_at"]
+    unspent = False
     try:
         report = _read(fire_arguments(record))
         code = report.get("exit")
         reason = EXITS.get(code, "bad_report") if code != 0 else None
+        # HeadlessClick.run returns this before spending the token. Never infer it
+        # from exit alone, a post-spend refusal, or a malformed/ambiguous report.
+        unspent = (type(code) is int and code == 10 and report.get("ok") is False
+                   and report.get("reason") == "user_active" and report.get("pressed") is False
+                   and report.get("changed") is None and report.get("error") is None)
         pressed = report.get("pressed") is True and code == 0
         final = ("done", None) if pressed else (("failed", reason or "bad_report") if code in EXITS else
                                                 ("unknown", "unknown"))
@@ -657,6 +667,20 @@ def screen_click(store, request):
         result = dict(pressed=None, changed=None, exit=None, error=type(exc).__name__)
     with store._tx():
         record = store._get("clicks", request)
+        if (unspent and record["state"] == "firing" and record["firing_at"] == started
+                and _now() - _parse(started) <= FIRE_STALE):
+            # Undo only this claim, atomically, retaining the original decision,
+            # arguments digest and use_by. A crash before this commit stays spent.
+            if record.get("approval_id"):
+                countersign.save(store, approved, "approval.unspent")
+            record.update(state="asked", reason="user_active")
+            record.pop("firing_at")
+            record.pop("firing_run")
+            _save(store, record, "click.yielded")
+            expire, detail = approval(store, record, _now())
+            if expire == "final":
+                _finish(store, record, *detail)
+            return _result(record, **result)
         record.update(state=final[0], reason=final[1], result=result, finished_at=timestamp())
         _save(store, record, "click." + final[0])
     return _result(record, **result)

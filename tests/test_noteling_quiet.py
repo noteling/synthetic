@@ -1,4 +1,5 @@
 """Exercise real plist, argv, lock and JSON parsing without invoking open."""
+from datetime import timedelta
 import plistlib
 import tempfile
 import unittest
@@ -6,6 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from synthetics import click, deskhand, glance
+from tests.test_click import ClickBase, FIRED
 
 
 class Launch(unittest.TestCase):
@@ -51,7 +53,6 @@ class Launch(unittest.TestCase):
         self.assertEqual(self.calls, [])
 
 
-from tests.test_click import ClickBase, FIRED
 
 ACTIVE = dict(exit=10, ok=False, reason="user_active", pressed=False)
 
@@ -66,7 +67,10 @@ class Yield(ClickBase):
         with patch.object(click, "idle", side_effect=[120, 0, 120]):
             got = self.fire(req)
             self.assertEqual((got["state"], got["reason"]), ("asked", "user_active"))
-            self.assertEqual(before, self.store._get("approvals", aid))
+            after = self.store._get("approvals", aid)
+            after.pop("updated_at")
+            before.pop("updated_at")
+            self.assertEqual(before, after)
             self.fake.fire = FIRED
             self.assertEqual(self.fire(req)["reason"], "not_idle")
             self.assertEqual(len(self.fake.fires()), 1)
@@ -74,6 +78,15 @@ class Yield(ClickBase):
             self.assertEqual(self.fire(req)["reason"], "already_used")
         self.assertEqual(len(self.fake.fires()), 2)
         self.assertEqual(*self.fake.fires())
+
+    def test_answer_expires_even_after_yield(self):
+        ask = self.ask()
+        self.answer(ask["question_id"])
+        self.fake.fire = ACTIVE
+        self.assertEqual(self.fire(ask["request"])["reason"], "user_active")
+        with patch.object(click, "_now", return_value=click._now() + timedelta(minutes=11)):
+            self.assertEqual(self.fire(ask["request"])["state"], "expired")
+        self.assertEqual(len(self.fake.fires()), 1)
 
     def test_only_explicit_unspent_is_retryable(self):
         for change in (dict(exit=7), dict(exit=10.0), dict(reason="other"), dict(pressed=0),
