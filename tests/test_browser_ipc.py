@@ -70,6 +70,197 @@ class Bridge(unittest.IsolatedAsyncioTestCase):
         nodes[1].click.assert_awaited_once()
         self.assertEqual(self.launches, 1)
 
+    def allow_fake_handoff(self):
+        from unittest.mock import patch
+        gate = patch("synthetics.browser_session._managed_mute_available", return_value=True)
+        gate.start()
+        self.addCleanup(gate.stop)
+
+    async def test_no_launch_without_managed_mute(self):
+        from unittest.mock import patch
+        from synthetics.browser_calendar import ZoomTarget
+        self.args.update(return_origin="https://calendar.google.com")
+        await self.start()
+        session = self.controller.sessions[self.args2["session"]]
+        ref = "c" * 32
+        session.meeting = (ref, "2099-12-17T15:00:00+00:00", ZoomTarget("123456789", None))
+        with patch("synthetics.zoom_launch.launch_zoom", return_value="dispatched") as launch:
+            result = await asyncio.to_thread(self.client.call, "browser_session",
+                                             dict(self.args2, action="launch_zoom", meeting_ref=ref))
+            launch.assert_not_called()
+            self.assertEqual(result, {"status": "refused"})
+            self.assertIsNone(session.meeting)
+
+    async def test_stop_at_launch_landmark(self):
+        from unittest.mock import patch
+        from synthetics.browser_calendar import ZoomTarget
+        self.args.update(return_origin="https://calendar.google.com")
+        await self.start()
+        session = self.controller.sessions[self.args2["session"]]
+        ref = "c" * 32
+        session.meeting = (ref, "2099-12-17T15:00:00+00:00", ZoomTarget("123456789", None))
+
+        async def stop(*args):
+            self.feed("stop")
+            return True
+
+        self.window.ready = stop
+        with patch("synthetics.zoom_launch.launch_zoom") as launch:
+            result = await asyncio.to_thread(self.client.call, "browser_session",
+                                             dict(self.args2, action="launch_zoom", meeting_ref=ref))
+            launch.assert_not_called()
+            self.assertEqual(result["status"], "closed")
+            self.assertIsNone(session.meeting)
+
+    async def test_one_shot_zoom_from_schedule(self):
+        self.allow_fake_handoff()
+        from unittest.mock import patch
+        self.args.update(return_origin="https://calendar.google.com")
+        await self.start()
+        from synthetics.browser_calendar import ZoomTarget
+        target = ZoomTarget("123456789", "private")
+        self.window.calendar = AsyncMock(return_value=(
+            {"status": "found", "start": "2099-12-17T15:00:00+00:00"}, target))
+
+        async def call(action, **kw):
+            return await asyncio.to_thread(self.client.call, "browser_session",
+                                           dict(self.args2, action=action, **kw))
+
+        with patch("synthetics.zoom_launch.launch_zoom", return_value="dispatched") as launch:
+            result = await call("next_meeting", zone="UTC")
+            args = {"meeting_ref": result["meeting_ref"]}
+            receipts = await asyncio.gather(call("launch_zoom", **args),
+                                            call("launch_zoom", **args),
+                                            return_exceptions=True)
+            launch.assert_called_once_with(target.number, target.password)
+            self.assertIn({"status": "dispatched"}, receipts)
+            self.assertEqual(sum(isinstance(r, ValueError) for r in receipts), 1)
+            self.assertIsNone(self.controller.sessions[self.args2["session"]].meeting)
+
+    async def test_guard_uses_current_caller_not_session_origin(self):
+        self.allow_fake_handoff()
+        from unittest.mock import patch
+        from synthetics.browser_calendar import ZoomTarget
+        self.args.update(return_origin="https://calendar.google.com")
+        await self.start()
+        self.client.close()
+        await self.broker.revoke()
+        self.store.run_finish(self.first.run_id, "waiting")
+        second = self.caller()
+        await self.broker.bind(second.run_id)
+        self.client = Client(self.store.home, second.run_id)
+        session = self.controller.sessions[self.args2["session"]]
+        ref = "a" * 32
+        session.meeting = (ref, "2099-12-17T15:00:00+00:00", ZoomTarget("123456789", "private"))
+        with patch("synthetics.zoom_launch.launch_zoom") as launch, \
+                patch("synthetics.zoom_launch.guarded_join", return_value="refused") as guard:
+            result = await asyncio.to_thread(self.client.call, "browser_session",
+                                             dict(self.args2, action="launch_zoom", meeting_ref=ref))
+            self.assertEqual(result, {"status": "refused"})
+            guard.assert_called_once_with(self.store.home, second.run_id, ref,
+                                          "2099-12-17T15:00:00+00:00", "123456789", "private")
+            launch.assert_not_called()
+
+    async def test_lease_ends_at_launch_landmark(self):
+        self.allow_fake_handoff()
+        from unittest.mock import patch
+        from synthetics.browser_calendar import ZoomTarget
+        self.args.update(return_origin="https://calendar.google.com")
+        await self.start()
+        session = self.controller.sessions[self.args2["session"]]
+        ref = "a" * 32
+        session.meeting = (ref, "2099-12-17T15:00:00+00:00", ZoomTarget("123456789", None))
+
+        async def finish(*args):
+            self.store.run_finish(self.first.run_id, "waiting")
+            return True
+
+        self.window.ready = finish
+        with patch("synthetics.zoom_launch.launch_zoom") as launch, \
+                patch("synthetics.zoom_launch.guarded_join") as guard:
+            with self.assertRaises(ValueError):
+                await asyncio.to_thread(self.client.call, "browser_session",
+                                        dict(self.args2, action="launch_zoom", meeting_ref=ref))
+            guard.assert_not_called()
+            launch.assert_not_called()
+
+    async def test_fresh_reference_after_run_change_cannot_repeat_handoff(self):
+        await self.check_relookup("dispatched")
+
+    async def test_refused_handoff_also_blocks_relookup(self):
+        await self.check_relookup("refused")
+
+    async def check_relookup(self, outcome):
+        self.allow_fake_handoff()
+        from unittest.mock import patch
+        from synthetics.browser_calendar import ZoomTarget
+        self.args.update(return_origin="https://calendar.google.com")
+        await self.start()
+
+        async def lookup(password):
+            self.window.calendar = AsyncMock(return_value=(
+                {"status": "found", "start": "2099-12-17T15:00:00+00:00"},
+                ZoomTarget("123456789", password)))
+            receipt = await asyncio.to_thread(self.client.call, "browser_session",
+                                              dict(self.args2, action="next_meeting", zone="UTC"))
+            return receipt["meeting_ref"]
+
+        async def dispatch(ref):
+            return await asyncio.to_thread(self.client.call, "browser_session",
+                                           dict(self.args2, action="launch_zoom", meeting_ref=ref))
+
+        with patch("synthetics.zoom_launch.launch_zoom", return_value=outcome) as launch:
+            first = await lookup("original")
+            self.assertEqual(await dispatch(first), {"status": outcome})
+            launch.assert_called_once_with("123456789", "original")
+            self.client.close()
+            await self.broker.revoke()
+            self.store.run_finish(self.first.run_id, "waiting")
+            second = self.caller()
+            await self.broker.bind(second.run_id)
+            self.client = Client(self.store.home, second.run_id)
+            fresh = await lookup("rotated")
+            self.assertNotEqual(fresh, first)
+            result = await dispatch(fresh)
+            self.assertEqual(launch.call_count, 1)
+            self.assertEqual(result, {"status": "refused"})
+
+    async def test_launch_guards_and_uncertainty(self):
+        self.allow_fake_handoff()
+        from unittest.mock import patch
+        from synthetics.browser_calendar import ZoomTarget
+        self.args.update(return_origin="https://calendar.google.com")
+        await self.start()
+        session = self.controller.sessions[self.args2["session"]]
+        ref = "a" * 32
+        target = ZoomTarget("123456789", "private")
+        meeting = (ref, "2099-12-17T15:00:00+00:00", target)
+        args = dict(self.args2, action="launch_zoom", meeting_ref=ref)
+
+        async def call(**kw):
+            return await asyncio.to_thread(self.client.call, "browser_session", dict(args, **kw))
+
+        with patch("synthetics.zoom_launch.launch_zoom", return_value="uncertain") as launch:
+            session.meeting = meeting
+            for bad in [{"meeting_ref": "b" * 32}, {"action": "read"},
+                        {"zone": "UTC"}, {"url": "https://zoom.us"}]:
+                with self.assertRaises(ValueError):
+                    await call(**bad)
+            with self.assertRaises(ValueError):
+                await self.controller.action(**args)
+            self.assertEqual(session.meeting, meeting)
+            session.meeting = (ref, "2000-01-01T00:00:00+00:00", target)
+            self.assertEqual(await call(), {"status": "refused"})
+            self.assertIsNone(session.meeting)
+            launch.assert_not_called()
+            session.meeting = meeting
+            reply = await call()
+            self.assertEqual(reply["effect"], "unknown")
+            self.assertTrue(session.uncertain)
+            session.meeting = meeting
+            self.assertEqual((await call())["status"], "refused")
+            launch.assert_called_once_with(target.number, target.password)
+
     async def test_calendar_private_reference(self):
         from synthetics.browser_calendar import ZoomTarget
         self.args.update(return_origin="https://calendar.google.com")

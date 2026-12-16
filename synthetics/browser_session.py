@@ -8,7 +8,13 @@ import re
 import secrets
 from urllib.parse import urlsplit
 
-from . import capture, sqlro
+from . import capture, sqlro, zoom_launch
+
+
+def _managed_mute_available():
+    # Even OS dispatch alone can auto-join. No configuration or request
+    # may enable this until the worker manages and verifies mute on arrival.
+    return False
 
 
 def origin(url):
@@ -159,7 +165,7 @@ class BrowserSessions:
         if name == "browser_session_request":
             result = await self._request(store, check, **args)
         elif name == "browser_session":
-            result = await self._action(check, **args)
+            result = await self._action(check, store, **args)
         else:
             raise ValueError("Unknown browser operation.")
         check()
@@ -239,10 +245,10 @@ class BrowserSessions:
         return s.report(dict(s.receipt))
 
     async def action(self, *args, **kwargs):
-        return await self._action(None, *args, **kwargs)
+        return await self._action(None, None, *args, **kwargs)
 
-    async def _action(self, check, /, session, action, *, url=None, name=None, role=None, value=None,
-                      next_origin=None, next_name=None, zone=None):
+    async def _action(self, check, store, /, session, action, *, url=None, name=None, role=None, value=None,
+                      next_origin=None, next_name=None, zone=None, meeting_ref=None):
         s = self.sessions.get(session)
         if not s:
             raise ValueError("Unknown browser session.")
@@ -252,7 +258,12 @@ class BrowserSessions:
                 raise ValueError("Expected worker session and Calendar display zone.")
         elif zone is not None:
             raise ValueError("Unexpected calendar zone.")
-        write = action in ("click", "fill", "submit", "goto", "next_meeting")
+        if action == "launch_zoom":
+            if not check or not isinstance(meeting_ref, str):
+                raise ValueError("Expected worker session and meeting reference.")
+        elif meeting_ref is not None:
+            raise ValueError("Unexpected meeting reference.")
+        write = action in ("click", "fill", "submit", "goto", "next_meeting", "launch_zoom")
         if not write and action not in ("status", "read", "close"):
             raise ValueError("Unknown browser action.")
         if next_origin is not None or next_name is not None:
@@ -261,7 +272,7 @@ class BrowserSessions:
                 raise ValueError("Specify both next origin and visible landmark for navigation.")
         if action == "goto":
             origin(url)
-        if write and action not in ("goto", "next_meeting"):
+        if write and action not in ("goto", "next_meeting", "launch_zoom"):
             if not isinstance(name, str) or not name.strip() or len(name) > 512:
                 raise ValueError("Expected exact accessible name.")
             if role is not None and (not isinstance(role, str) or not role.isalpha()):
@@ -282,10 +293,16 @@ class BrowserSessions:
                 check()
             if s.closed or s.stopped(self.db, self.cfg) or s.window.closed.is_set():
                 return await s.close()
+            meeting = None
+            if action == "launch_zoom":
+                meeting = s.meeting
+                if not meeting or meeting[0] != meeting_ref:
+                    raise ValueError("Invalid or consumed meeting reference.")
             if write:
+                # Consume before yielding, including on refusal or cancellation.
                 s.meeting = None
             try:
-                result = await s.run(self._dispatch(s, action, url, name, role, value, check, zone))
+                result = await s.run(self._dispatch(s, action, url, name, role, value, check, zone, meeting, store))
             except _Inactive:
                 raise
             except asyncio.CancelledError:
@@ -302,7 +319,7 @@ class BrowserSessions:
                 result = await s.close()
             if next_origin and result.get("status") == "dispatched":
                 s.expected = (next_origin, next_name)
-            if write and result.get("status") in ("closed", "failed"):
+            if write and result.get("status") in ("closed", "failed", "uncertain"):
                 result["effect"] = "unknown"
                 if check:
                     s.uncertain = True
@@ -315,13 +332,26 @@ class BrowserSessions:
                     raise
             return s.report(result)
 
-    async def _dispatch(self, s, action, url, name, role, value, check, zone):
+    async def _dispatch(self, s, action, url, name, role, value, check, zone, meeting, store):
         if not await s.window.ready(*s.expected):
             return {"status": "waiting"}
         if s.stopped(self.db, self.cfg):
             return await s.close()
         if check:
             check()
+        if action == "launch_zoom":
+            ref, start, target = meeting
+            if s.uncertain or datetime.fromisoformat(start) < datetime.now(timezone.utc):
+                return {"status": "refused"}
+            if s.closed or s.window.closed.is_set():
+                return await s.close()
+            if not _managed_mute_available():
+                return {"status": "refused"}
+            # Lease checked after readiness above. Once submitted, stop
+            # cannot recall the handoff. The guard owns its DB connection.
+            status = await asyncio.to_thread(zoom_launch.guarded_join, store.home, store.run_id,
+                                             ref, start, target.number, target.password)
+            return {"status": status}
         if action == "next_meeting":
             result, target = await s.window.calendar(zone, datetime.now(timezone.utc))
             check()
