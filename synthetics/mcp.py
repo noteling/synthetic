@@ -250,7 +250,7 @@ BROWSER_TOOLS = {"browser_session_request", "browser_session"}
 TOOLS.extend([
     tool("browser_session_request", "Open fresh headed Chromium for an authenticated human thread. "
          "Announces the task there. Human signs in; never request or enter secrets. "
-         "Run-scoped; stop in that thread closes windows.", {
+         "Lifetime in receipt (worker survives runs); stop in that thread closes windows.", {
              "key": text_property("Stable request key"),
              "event_id": text_property("Human request"),
              "url": text_property("HTTP(S) start URL"),
@@ -346,7 +346,8 @@ STATUS_TOOLS = frozenset({"work_put", "floor_accept", "routine_rearm", "question
 
 
 class Server:
-    def __init__(self, store, run_id=None):
+    def __init__(self, store, run_id=None, supervised=False):
+        self.supervised = supervised
         self.browser = None
         self.store = store
         self.run_id = run_id
@@ -390,8 +391,12 @@ class Server:
                 if not self.run_id or self.store.run_get(self.run_id)["status"] != "running":
                     raise ValueError("Browser requires an active run.")
                 if self.browser is None:
-                    from .browser_host import BrowserHost
-                    self.browser = BrowserHost(self.store.home, self.run_id)
+                    if self.supervised:
+                        from .browser_ipc import Client
+                        self.browser = Client(self.store.home, self.run_id)
+                    else:
+                        from .browser_host import BrowserHost
+                        self.browser = BrowserHost(self.store.home, self.run_id)
                 value = self.browser.call(name, arguments)
             elif name in projecttools.NAMES:
                 value = projecttools.call(self.store, name, arguments,
@@ -588,11 +593,11 @@ class Server:
         return {"jsonrpc": "2.0", "id": identifier, "result": result}
 
 
-def serve(home, run_id=None, input_stream=None, output_stream=None):
+def serve(home, run_id=None, input_stream=None, output_stream=None, supervised=False):
     incoming = input_stream or sys.stdin
     outgoing = output_stream or sys.stdout
     store = Store(home, run_id=run_id)
-    server = Server(store, run_id=run_id)
+    server = Server(store, run_id=run_id, supervised=supervised)
     try:
         for line in incoming:
             try:
@@ -622,8 +627,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--home", required=True)
     parser.add_argument("--run-id")
+    parser.add_argument("--browser-worker", action="store_true")
     args = parser.parse_args()
-    serve(args.home, args.run_id)
+    serve(args.home, args.run_id, supervised=args.browser_worker)
 
 
 if __name__ == "__main__":

@@ -551,6 +551,11 @@ class Transport(unittest.TestCase):
         self.store.work_put("check cart")
         brains = [ClaudeBrain(self.home), CodexBrain(self.home)]
 
+        def build(brain, run):
+            if isinstance(brain, CodexBrain):
+                return brain.command(run, instructions_file=self.home / "instructions")
+            return brain.command(run)
+
         def step(context):
             run = context["run"]["id"]
             if results:
@@ -558,7 +563,7 @@ class Transport(unittest.TestCase):
             path = self.home / "runs" / (".browser-" + run)
             secret = json.loads(path.read_text())
             for brain in brains:
-                command = str(brain.command(run))
+                command = str(build(brain, run))
                 self.assertIn("--browser-worker", command)
                 for key in ("address", "token"):
                     self.assertNotIn(secret[key], command)
@@ -583,4 +588,4 @@ class Transport(unittest.TestCase):
         self.assertTrue(self.window.closed.is_set())
         self.assertFalse(list((self.home / "runs").glob(".browser-*")))
         for brain in brains:
-            self.assertNotIn("--browser-worker", str(brain.command(self.run_id)))
+            self.assertNotIn("--browser-worker", str(build(brain, self.run_id)))

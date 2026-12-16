@@ -576,7 +576,7 @@ class Controller:
             pass  # Context and requests then report "not started with --runtime-config"; audit still has it.
 
     # -- idle ----------------------------------------------------------------
-    def idle(self, store, failure_paused=False):
+    def idle(self, store, failure_paused=False, before_restart=None):
         """Carry out a pending request. True means: do not start sessions (a restart is under way)."""
         if self.issued is not None:
             started, record, previous = self.issued
@@ -610,6 +610,8 @@ class Controller:
             store.runtime_record(record, "failed")
             self._notify(store, record, "failed", "Runtime request %s was refused: %s." % (record["id"], error))
             return False
+        if before_restart is not None:
+            before_restart()
         path = self.home / CONFIG_FILE
         try:
             previous = path.read_bytes()

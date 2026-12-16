@@ -99,6 +99,9 @@ class CodexBrain(ClaudeBrain):
         mcp_args = ["-m", "synthetics.mcp", "--home", str(self.home)]
         if run_id:
             mcp_args += ["--run-id", str(run_id)]
+            from .browser_host import supervised
+            if supervised(self.home):
+                mcp_args.append("--browser-worker")
         fence = {"SYNTHETICS_HOME": str(self.home)}
         if run_id:
             fence["SYNTHETICS_SESSION_RUN"] = str(run_id)

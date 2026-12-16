@@ -3,6 +3,7 @@ import asyncio
 import concurrent.futures
 import threading
 from contextlib import contextmanager
+from contextvars import ContextVar
 
 from . import browser_driver
 from .browser_session import BrowserSessions
@@ -85,6 +86,25 @@ class BrowserHost:
             raise RuntimeError("Browser teardown not confirmed.")
 
 
+# Local to the synchronous serve thread. Never publish a capability in
+# brain arguments, environment, context or prompt.
+_worker = ContextVar("browser_worker", default=None)
+
+
+def supervised(home):
+    worker = _worker.get()
+    return worker is not None and worker.home == home
+
+
+@contextmanager
+def browser_run(home, run_id):
+    if supervised(home):
+        with _worker.get().run(run_id):
+            yield
+    else:
+        yield
+
+
 class BrowserWorker:
     """Own one broker under WorkerLock. Never fall back to a per-run window."""
     def __init__(self, home):
@@ -92,9 +112,11 @@ class BrowserWorker:
         self.host = None
 
     def __enter__(self):
+        self.token = _worker.set(self)
         return self
 
     def __exit__(self, *_):
+        _worker.reset(self.token)
         self.close()
 
     def close(self):
