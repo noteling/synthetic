@@ -146,6 +146,12 @@ class Bridge:
             finally:
                 finished.set()
                 watcher.join(1)
+            if result.get("mic") == "unknown":
+                # Playback may have happened; never invite a retry. Fail drain
+                # even if the requesting MCP disappeared before the receipt.
+                self.failed = True
+                self.stop.set()
+                result = dict(outcome="cleanup_failed", playback=result["outcome"], mic="unknown")
             self.report(result)
             return result
         except Exception:
