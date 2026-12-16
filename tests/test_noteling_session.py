@@ -23,13 +23,28 @@ if command != ["--session"]:
     log("single")
     Path(args[args.index("-o")+1]).write_text(json.dumps(answer(command)))
     sys.exit()
-assert args[:3] == ["-n", "-g", "-W"]
+assert args == ["-n", "-g", "-W", "-a", str(root), "--stdin", args[6],
+                "--stdout", args[8], "--stderr", os.devnull, "--args", "--session"]
+
+def stop(reason):
+    # Only the test observer sees the marker. No terminal object on stdout.
+    with open(args[args.index("--stderr")+1], "w") as err:
+        print(reason, file=err)
+    log(reason)
+    sys.exit(15)
+
+
 log("session")
 with open(args[args.index("--stdin")+1]) as source, open(args[args.index("--stdout")+1], "w") as out:
-    for line in source:
+    for number, line in enumerate(source, 1):
         command = json.loads(line)
         report = answer(command)
         mode = (root / "mode").read_text()
+        if any(a in ("--ensure", "--session") or a.endswith("-stdin") for a in command):
+            print('{"exit":2}', file=out, flush=True)
+            continue
+        if mode == "signal":
+            stop("signal")
         if mode == "hang":
             import time
             time.sleep(30)
@@ -48,8 +63,8 @@ with open(args[args.index("--stdin")+1]) as source, open(args[args.index("--stdo
         if mode == "read_cut":
             sys.exit(77)
         print(json.dumps(report), file=out, flush=True)
-        if mode == "bound":
-            sys.exit(77)
+        if mode == "bound" or (mode == "cap" and number == 50):
+            stop(mode)
 log("eof")
 """
 
@@ -232,7 +247,8 @@ class Session(ClickBase):
                 read(glance.arguments("Mute"))
             self.child.wait(timeout=2)  # force the between-command exit
             self.assertEqual("done", self.fire(request)["state"])
-        single, prepare, start, find, again, fire = self.events()
+        single, prepare, start, find, reason, again, fire = self.events()
+        self.assertEqual(("bound", 15), (reason, self.child.returncode))
         self.assertEqual(("single", "session", "single"), (single, start, again))
         self.assertEqual(prepare[prepare.index("--token")+1], fire[fire.index("--token")+1])
 
@@ -316,3 +332,36 @@ class Session(ClickBase):
     def test_invalid_changed_type(self):
         (self.root / "fire").write_text(json.dumps(dict(FIRED, changed="false")))
         self.interrupted("normal")
+
+    def track_exit(self):
+        import subprocess
+        launch = subprocess.Popen
+
+        def start(*args, **kwargs):
+            self.child = launch(*args, **kwargs)
+            return self.child
+
+        return mock.patch.object(subprocess, "Popen", start)
+
+    def test_refusal_only_ends_one_line(self):
+        with self.track_exit(), self.reader.session() as read:
+            for flag in ("--ensure", "--session", "--text-stdin"):
+                self.assertEqual(2, read([flag])["exit"])
+            self.assertEqual(prepared(), read(glance.arguments()))
+        self.assertEqual(0, self.child.returncode)
+        self.assertEqual(["session", ["--ensure"], ["--session"], ["--text-stdin"],
+                          ["--read-page", "--json"], "eof"], self.events())
+
+    def test_signal_during_fire(self):
+        with self.track_exit():
+            self.interrupted("signal")
+        self.assertEqual(15, self.child.returncode)
+        self.assertEqual(["session", "signal"], [e for e in self.events() if isinstance(e, str)])
+
+    def test_last_receipt_before_cap(self):
+        (self.root / "mode").write_text("cap")
+        with self.track_exit(), self.reader.session() as read:
+            for _ in range(50):
+                self.assertEqual(prepared(), read(glance.arguments()))
+        self.assertEqual(15, self.child.returncode)
+        self.assertEqual(["session"] + [glance.arguments()] * 50 + ["cap"], self.events())

@@ -172,3 +172,8 @@ launches. A lost read or prepare can use a single launch too. Once any fire byte
 a missing or ambiguous receipt means unknown, never a second launch for that fire. Closing
 the input signals EOF; on timeout the caller can reap the open wrapper, not independently
 confirm that the native app exited.
+
+Noteling rejects `--ensure`, nested `--session` and `*-stdin` options with exit 2 for
+that line only. The native session exits 0 at EOF or 15 on a signal or a limit
+(30 seconds idle, 120 seconds total, 50 commands). The reason goes to stderr,
+which we discard. Neither the reason nor the wrapper's exit status is a command receipt.
