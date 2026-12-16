@@ -66,6 +66,101 @@ class Sessions(unittest.IsolatedAsyncioTestCase):
         return self.store.feed(sender, body, source="telegram:test", thread=thread,
                                credential=self.key if auth else None)
 
+    def caller(self):
+        run = self.store.run_begin()["id"]
+        bound = Store(self.store.home, run_id=run)
+        self.addCleanup(bound.close)
+        return bound
+
+    async def test_worker_reattach_and_processed_idle_stop(self):
+        first = self.caller()
+        self.window.release.set()
+        call = self.controller.worker_call
+        with patch.object(first, "message_send", wraps=first.message_send) as send:
+            receipt = await call(first, lambda: True, "browser_session_request", self.args)
+            send.assert_called_once()
+        self.assertEqual(receipt["lifetime"], "worker")
+        self.store.run_finish(first.run_id, "waiting")
+        await asyncio.sleep(.06)
+        self.assertFalse(self.window.closed.is_set())
+        args = dict(session=receipt["session"], action="read")
+        with self.assertRaisesRegex(ValueError, "inactive"):
+            await call(first, lambda: True, "browser_session", dict(args, action="close"))
+        second = self.caller()
+        with self.assertRaisesRegex(ValueError, "inactive"):
+            await call(second, lambda: False, "browser_session", args)
+        with self.assertRaisesRegex(ValueError, "inactive"):
+            await call(self.store, lambda: True, "browser_session", args)
+        self.assertEqual(await call(second, lambda: True, "browser_session_request", self.args), receipt)
+        self.assertEqual(self.launches, 1)
+        self.window.origin = self.args["return_origin"]
+        self.window.visible.add("Inventory")
+        self.assertIn("text", await call(second, lambda: True, "browser_session", args))
+        self.store.run_finish(second.run_id, "done")
+        stop = self.feed("stop")
+        run = self.store.run_begin([stop["id"]])
+        self.store.run_finish(run["id"], "processed")
+        await asyncio.wait_for(self.window.closed.wait(), 2)
+
+    async def test_revoke_during_ready_and_queued_call(self):
+        from unittest.mock import AsyncMock
+        caller = self.caller()
+        valid = True
+
+        async def call(name, args):
+            return await self.controller.worker_call(caller, lambda: valid, name, args)
+
+        self.window.release.set()
+        receipt = await call("browser_session_request", self.args)
+        entered = asyncio.Event()
+        release = asyncio.Event()
+
+        async def ready(*args):
+            entered.set()
+            await release.wait()
+            return True
+
+        self.window.ready = ready
+        self.window.perform = AsyncMock(return_value={"status": "dispatched"})
+        args = dict(session=receipt["session"], action="click", name="Add")
+        tasks = [asyncio.create_task(call("browser_session", args)) for _ in range(2)]
+        try:
+            await asyncio.wait_for(entered.wait(), 2)
+            valid = False
+        finally:
+            release.set()
+        for task in tasks:
+            with self.assertRaisesRegex(ValueError, "inactive"):
+                await asyncio.wait_for(task, 2)
+        self.window.perform.assert_not_called()
+        self.assertFalse(self.window.closed.is_set())
+
+    async def test_interrupted_worker_write_warns_next_run(self):
+        caller = self.caller()
+        call = self.controller.worker_call
+        self.window.release.set()
+        receipt = await call(caller, lambda: True, "browser_session_request", self.args)
+        self.window.origin = self.args["return_origin"]
+        self.window.visible.add("Inventory")
+        entered = asyncio.Event()
+
+        async def perform(*args):
+            entered.set()
+            await asyncio.Event().wait()
+
+        self.window.perform = perform
+        args = dict(session=receipt["session"], action="click", name="Add")
+        task = asyncio.create_task(call(caller, lambda: True, "browser_session", args))
+        await asyncio.wait_for(entered.wait(), 2)
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 2)
+        self.store.run_finish(caller.run_id, "interrupted")
+        second = self.caller()
+        result = await call(second, lambda: True, "browser_session", dict(session=args["session"], action="status"))
+        self.assertEqual(result["status"], "ready")
+        self.assertEqual(result["previous_effect"], "unknown")
+
     async def test_duplicate_and_login_hold(self):
         self.window.release.set()
         result = await self.controller.request(**self.args)
