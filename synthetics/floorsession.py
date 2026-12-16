@@ -300,7 +300,13 @@ class MeetingSession:
                 ok = not item.get("is_error") and text.strip()
                 rejected = bool(item.get("is_error"))
             if rejected:
-                self._fail(provider_error_message(text))
+                reason = provider_error_message(text)
+                with self.lock:
+                    # Formatting can race a restart. Never revoke a fresh grant
+                    # or fail the replacement session for the old rejection.
+                    if generation != self.generation:
+                        return
+                    self._fail(reason)
             if ask is not None and ask.get("id") is not None:
                 self.on_answer(ask["id"], text.strip() if ok else None)
             if rejected:
