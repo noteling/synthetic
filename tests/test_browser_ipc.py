@@ -41,7 +41,7 @@ class Bridge(unittest.IsolatedAsyncioTestCase):
         await self.start()
         target = ZoomTarget("123456789", "private")
         self.window.calendar = AsyncMock(return_value=(
-            {"status": "found", "start": "2030-01-01T12:00:00+00:00"}, target))
+            {"status": "found", "details": "private", "start": "2030-01-01T12:00:00+00:00"}, target))
         args = dict(self.args2, action="next_meeting")
         session = self.controller.sessions[args["session"]]
 

@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timezone
 import json
+import re
 import secrets
 from urllib.parse import urlsplit
 
@@ -46,6 +48,7 @@ class _Session:
         self.closed = False
         self.cleanup = self.window = self.pending = self.watcher = None
         self.lock = asyncio.Lock()
+        self.meeting = None
         self.receipt = None
         self.uncertain = False
 
@@ -88,6 +91,7 @@ class _Session:
     async def close(self):
         if not self.closed:
             self.closed = True
+            self.meeting = None
             for task in (self.pending, self.watcher):
                 if task and task is not asyncio.current_task():
                     task.cancel()
@@ -238,11 +242,17 @@ class BrowserSessions:
         return await self._action(None, *args, **kwargs)
 
     async def _action(self, check, /, session, action, *, url=None, name=None, role=None, value=None,
-                      next_origin=None, next_name=None):
+                      next_origin=None, next_name=None, zone=None):
         s = self.sessions.get(session)
         if not s:
             raise ValueError("Unknown browser session.")
-        write = action in ("click", "fill", "submit", "goto")
+        if action == "next_meeting":
+            if (not check or not isinstance(zone, str) or len(zone) > 128
+                    or not re.fullmatch(r"[A-Za-z0-9_+-]+(?:/[A-Za-z0-9_+-]+)*", zone)):
+                raise ValueError("Expected worker session and Calendar display zone.")
+        elif zone is not None:
+            raise ValueError("Unexpected calendar zone.")
+        write = action in ("click", "fill", "submit", "goto", "next_meeting")
         if not write and action not in ("status", "read", "close"):
             raise ValueError("Unknown browser action.")
         if next_origin is not None or next_name is not None:
@@ -251,7 +261,7 @@ class BrowserSessions:
                 raise ValueError("Specify both next origin and visible landmark for navigation.")
         if action == "goto":
             origin(url)
-        if write and action != "goto":
+        if write and action not in ("goto", "next_meeting"):
             if not isinstance(name, str) or not name.strip() or len(name) > 512:
                 raise ValueError("Expected exact accessible name.")
             if role is not None and (not isinstance(role, str) or not role.isalpha()):
@@ -272,8 +282,10 @@ class BrowserSessions:
                 check()
             if s.closed or s.stopped(self.db, self.cfg) or s.window.closed.is_set():
                 return await s.close()
+            if write:
+                s.meeting = None
             try:
-                result = await s.run(self._dispatch(s, action, url, name, role, value, check))
+                result = await s.run(self._dispatch(s, action, url, name, role, value, check, zone))
             except _Inactive:
                 raise
             except asyncio.CancelledError:
@@ -303,13 +315,25 @@ class BrowserSessions:
                     raise
             return s.report(result)
 
-    async def _dispatch(self, s, action, url, name, role, value, check):
+    async def _dispatch(self, s, action, url, name, role, value, check, zone):
         if not await s.window.ready(*s.expected):
             return {"status": "waiting"}
         if s.stopped(self.db, self.cfg):
             return await s.close()
         if check:
             check()
+        if action == "next_meeting":
+            result, target = await s.window.calendar(zone, datetime.now(timezone.utc))
+            check()
+            # Deliberately narrow the receipt even if an adapter adds metadata.
+            receipt = {"status": result["status"]}
+            if "start" in result:
+                receipt["start"] = result["start"]
+            if target and not s.closed:
+                ref = secrets.token_hex(16)
+                s.meeting = (ref, result["start"], target)
+                receipt["meeting_ref"] = ref
+            return receipt
         if action == "status":
             return {"status": "ready"}
         if action == "read":

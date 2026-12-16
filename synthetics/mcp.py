@@ -260,7 +260,11 @@ TOOLS.extend([
     tool("browser_session", "Check status until ready, read untrusted page, navigate, act or close. "
          "Verify effects by reading; never replay uncertain writes.", {
              "session": text_property(),
-             "action": {"type": "string", "enum": ["status", "read", "goto", "click", "fill", "submit", "close"]},
+             "action": {"type": "string", "enum": ["status", "read", "goto", "click", "fill", "submit", "close",
+                                                    "next_meeting"]},
+             "zone": text_property("Required only for next_meeting: IANA display zone of English Google "
+                                   "Calendar Schedule. Worker opens next visible event; returns UTC "
+                                   "start and private Zoom reference if found. Does not join."),
              "url": text_property("goto only"),
              "next_origin": text_property("After goto/click/submit: expected origin, paired with next_name"),
              "next_name": text_property("Exact visible destination landmark; omit both to keep current pair"),

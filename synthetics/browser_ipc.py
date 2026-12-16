@@ -175,5 +175,6 @@ class Broker:
                 if not task.done():
                     task.cancel()
             result, _ = await asyncio.gather(op, peer, return_exceptions=True)
-            if not acknowledged and isinstance(result, dict) and result.get("status") == "dispatched":
+            if (not acknowledged and isinstance(result, dict)
+                    and (result.get("status") == "dispatched" or args.get("action") == "next_meeting")):
                 self.sessions.sessions[args["session"]].uncertain = True
