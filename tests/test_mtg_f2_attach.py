@@ -244,6 +244,14 @@ class SpeechAttachTest(unittest.TestCase):
         self.assertEqual([o["type"] for o in output[:2]], ["ready", "say"])
         with Store(self.home) as store:
             self.assertIsNone(store.worker_hold())
+            if not verified:
+                wrap, = store.event_pending()
+                self.assertEqual(wrap["level"], "urgent")
+                self.assertEqual(json.loads(wrap["body"])["reason"], "speech_cleanup_failed")
+                if end != "blocked":
+                    alert, = [o for o in output if o["type"] == "error"]
+                    self.assertEqual(alert["code"], "speech_cleanup_failed")
+                    self.assertIn("check Zoom microphone now", alert["message"])
             audit = json.dumps(store.audit_list())
         self.assertIn("floor.say", audit)
         self.assertNotIn("private reply", audit)
@@ -275,6 +283,12 @@ class SpeechAttachTest(unittest.TestCase):
         calls, receipts, ended, rc = self.exchange("eof")
         self.assertEqual((calls, receipts, ended["reason"], rc),
                          (["unmute", "mute", "stop"], [dict(outcome="cancelled", mic="muted")], "eof", 0))
+
+    def test_no_output_failed_cleanup(self):
+        with mock.patch("sys.stderr", new=mock.Mock(write=mock.Mock(side_effect=BrokenPipeError))):
+            calls, receipts, last, rc = self.exchange("blocked", False)
+        self.assertEqual(calls[-2:], ["leave", "stop"])
+        self.assertEqual((last["type"], rc), ("say", 2))
 
     def test_eof_failed_cleanup(self):
         calls, receipts, ended, rc = self.exchange("eof", False)
