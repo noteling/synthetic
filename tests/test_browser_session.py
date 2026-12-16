@@ -196,3 +196,66 @@ class Sessions(unittest.IsolatedAsyncioTestCase):
         result = await self.controller.action(session, "fill", name="Email", value="sentinel")
         self.assertEqual(result["effect"], "unknown")
         self.assertNotIn("sentinel", str(result))
+
+
+class Transport(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name) / "employee"
+        store = self.store = Store(self.home)
+        self.addCleanup(store.close)
+        store.initialize("Test", "engineer")
+        write_host_humans(self.home)
+        key = b"x" * 64
+        store.channel_register("telegram", Store.credential_hash(key),
+                               ["telegram:"], "fixture", routes=["david"])
+        event = store.feed("david", "check", source="telegram:test", thread="chat", credential=key)
+        self.args = dict(key="check", event_id=event["id"], url="https://app.example/?sentinel",
+                         why="read inventory", return_origin="https://app.example", ready_name="Inventory")
+        self.run_id = store.run_begin()["id"]
+
+    def test_serve_private_receipts_and_eof(self):
+        import io
+        import json
+        from synthetics import mcp
+        output = io.StringIO()
+
+        async def launch():
+            self.window = Window()
+            self.window.release.set()
+            self.window.origin = "https://app.example"
+            self.window.visible.add("Inventory")
+            return self.window
+
+        def request(name, **args):
+            return json.dumps(dict(id=1, method="tools/call", params=dict(name=name, arguments=args)))
+
+        def result():
+            reply = json.loads(output.getvalue().splitlines()[-1])
+            self.assertFalse(reply["result"].get("isError"), reply)
+            return json.loads(reply["result"]["content"][0]["text"])
+
+        def incoming():
+            yield request("browser_session_request", **self.args)
+            session = result()["session"]
+            yield request("browser_session", session=session, action="read")
+            self.assertEqual(result()["text"], "private inventory")
+            yield request("browser_session", session=session, action="fill", name="cart", value="sentinel")
+            yield request("browser_session", sentinel="invalid")
+
+        with patch("synthetics.browser_driver.launch", launch):
+            mcp.serve(self.home, self.run_id, incoming(), output)
+        self.assertTrue(self.window.closed.is_set())
+        ledger = (self.home / "runs" / (self.run_id + ".mcp.jsonl")).read_bytes()
+        self.assertEqual(len(ledger.splitlines()), 4)
+        for marker in (b"sentinel", b"private inventory", b"Inventory", b"app.example"):
+            self.assertNotIn(marker, ledger)
+
+    def test_finished_run_cannot_launch(self):
+        from synthetics import mcp
+        self.store.run_finish(self.run_id, "done")
+        with patch("synthetics.browser_driver.launch") as launch:
+            with self.assertRaisesRegex(ValueError, "active run"):
+                mcp.Server(self.store, self.run_id).call("browser_session_request", self.args)
+            launch.assert_not_called()
