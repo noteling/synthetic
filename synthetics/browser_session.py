@@ -29,7 +29,8 @@ def origin(url):
 
 
 class _Session:
-    def __init__(self, event, args):
+    def __init__(self, event, args, run_id):
+        self.run_id = run_id
         self.id = secrets.token_hex(16)
         self.args = args
         self.expected = args[-2:]
@@ -44,6 +45,12 @@ class _Session:
         self.receipt = None
 
     def stopped(self, db, cfg):
+        # A recovered executor may leave the transport open. Check the run
+        # independently of new calls and before returning data or dispatching.
+        if self.run_id:
+            row = db.execute("SELECT data FROM runs WHERE id=?", (self.run_id,)).fetchone()
+            if not row or json.loads(row[0])["status"] != "running":
+                return True
         # Include processed events. Start at the human request, not browser launch:
         # a stop may arrive before the model even asks to open the window.
         for seq, raw in db.execute("SELECT seq,data FROM events WHERE seq>? ORDER BY seq", (self.cursor,)):
@@ -130,7 +137,7 @@ class BrowserSessions:
         args = (event["id"], url, why, return_origin, ready_name)
         s = self.requests.get(key)
         if s is None:
-            s = self.requests[key] = _Session(event, args)
+            s = self.requests[key] = _Session(event, args, self.store.run_id)
             self.sessions[s.id] = s
         if s.args != args:
             raise ValueError("Request key already used for different arguments.")
