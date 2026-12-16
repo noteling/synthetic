@@ -60,3 +60,40 @@ class Details(unittest.TestCase):
                 self.assertIsNone(zoom_target(body, anchors)[1])
         self.assertEqual(zoom_target("", []), ("missing", None))
         self.assertEqual(zoom_target(self.other + " " + self.url, []), ("ambiguous", None))
+
+
+class Schedule(unittest.TestCase):
+    def parse(self, *labels):
+        from synthetics.browser_calendar import schedule
+        return schedule(labels, "America/New_York")
+
+    def test_english_labels(self):
+        rows = self.parse(
+            "All day, Holiday, December 17, 2026",
+            "Cancelled: 11:58 PM to 11:59 PM, Secret, Wednesday, December 16, 2026",
+            "12:05\u202fam to 1am, Morning, Thursday, December 17, 2026",
+            "12pm – 12:30pm, Lunch, December 17, 2026",
+            "17:00 - 18:00, Evening, December 17, 2026",
+        )
+        self.assertEqual([r.index for r in rows], [1, 2, 3, 4])
+        self.assertEqual([r.cancelled for r in rows], [True, False, False, False])
+        self.assertEqual([r.start.isoformat() for r in rows], [
+            "2026-12-17T04:58:00+00:00", "2026-12-17T05:05:00+00:00",
+            "2026-12-17T17:00:00+00:00", "2026-12-17T22:00:00+00:00"])
+        self.assertNotIn("Secret", repr(rows))
+
+    def test_partial_or_uncertain_schedule_refused(self):
+        valid = "2pm to 3pm, Call, December 17, 2026"
+        for label in [
+            "10 to 11am, Call, December 17, 2026",
+            "1:00 to 2:00 PM, Call, December 17, 2026",
+            "13PM to 2pm, Call, December 17, 2026",
+            "9am to 10am, Call, December 17",
+            "9am to 10am, Call, December 17, 2026, December 18, 2026",
+            "1:30am to 2am, Call, November 1, 2026",
+            "8am to 9am, Call, Monday, December 17, 2026",
+            "9am to 10am, Canceled meeting, December 17, 2026",
+            "Unknown",
+        ]:
+            with self.subTest(label=label), self.assertRaises(ValueError):
+                self.parse(valid, label)
