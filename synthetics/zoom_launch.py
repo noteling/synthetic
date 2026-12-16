@@ -43,7 +43,7 @@ def launch_zoom(number: str, password: str | None) -> str:
         return "refused"
     uri = "zoommtg://zoom.us/join?confno=" + number
     if password is not None:
-        if type(password) is not str or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", password):
+        if type(password) is not str or not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", password):
             return "refused"
         uri += "&pwd=" + password
 

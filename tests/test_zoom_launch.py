@@ -22,6 +22,7 @@ class ZoomLaunchTests(unittest.TestCase):
     def test_private_stdin_only(self):
         command = None
         for number, password in (("0" * 9, None), ("1" * 10, "b"),
+                                 ("3" * 10, "AbCd1234EfGh.1"),
                                  ("2" * 11, "Az0_" + "-" * 124)):
             self.run_helper.reset_mock()
             self.assertEqual(zoom.launch_zoom(number, password), "dispatched")
@@ -50,7 +51,8 @@ class ZoomLaunchTests(unittest.TestCase):
         for bad in (None, Tricky(number), "1" * 8, "1" * 12, "２" * 10,
                     number + "\n", number + "&pwd=x", "a" + number, number + ";"):
             self.assertEqual(zoom.launch_zoom(bad, None), "refused")
-        for bad in (Tricky("a"), "a" * 129, "a&x=y", "a\n", "a?b", "a+b", "a/b", "a.b"):
+        for bad in (Tricky("a"), "a" * 129, "a&x=y", "a\n", "a?b", "a+b", "a/b",
+                    "a=b", "a&b", "a b"):
             self.assertEqual(zoom.launch_zoom(number, bad), "refused")
         for platform in ("linux", "win32", "darwin2"):
             with patch.object(zoom.sys, "platform", platform):
