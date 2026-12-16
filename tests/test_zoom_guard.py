@@ -4,7 +4,8 @@ import os
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
-from unittest.mock import patch
+from unittest.mock import call, patch
+from tests.zoom_fixture import fake_audio
 
 from synthetics import cli, zoom_launch as zoom
 from synthetics.store import Store, SESSION_ENV
@@ -30,6 +31,123 @@ class Guard(unittest.TestCase):
         fake = patch.object(zoom, "launch_zoom", return_value="dispatched")
         self.launch = fake.start()
         self.addCleanup(fake.stop)
+
+        factory = patch.object(zoom, "audio_session", side_effect=lambda number: fake_audio(),
+                               create=True)
+        self.factory = factory.start()
+        self.addCleanup(factory.stop)
+
+    def session(self):
+        audio = fake_audio()
+        self.factory.side_effect = None
+        self.factory.return_value = audio
+        audio.attach_mock(self.launch, "dispatch")
+        return audio
+
+    def test_gate_missing_or_unknown_before_claim(self):
+        self.factory.side_effect = None
+        self.factory.return_value = None
+        self.assertEqual(self.join(), "refused")
+        self.factory.side_effect = TimeoutError()
+        self.assertEqual(self.join(), "refused")
+        self.launch.assert_not_called()
+        self.assertFalse(self.db._all("join_attempts"))
+
+    def test_audio_order(self):
+        audio = self.session()
+        self.assertEqual(self.join(), "dispatched")
+        self.factory.assert_called_once_with(TARGET[0])
+        self.assertEqual(audio.mock_calls, [
+            call.dispatch(*TARGET), call.audio_state(), call.ensure_audio_joined()])
+
+    def test_already_connected_leaves_immediately(self):
+        audio = self.session()
+        audio.audio_state.side_effect = ["joined"]
+        self.assertEqual(self.join(), "uncertain")
+        self.assertEqual(audio.mock_calls[-2:], [call.audio_state(), call.leave()])
+        audio.ensure_muted.assert_not_called()
+        audio.ensure_audio_joined.assert_not_called()
+        self.check_alert()
+
+    def test_unknown_entry_and_failed_leave_no_retry(self):
+        audio = self.session()
+        audio.audio_state.side_effect = ["unknown"]
+        audio.leave.side_effect = TimeoutError(str(TARGET))
+        self.assertEqual(self.join(), "uncertain")
+        self.assertEqual(self.join(NEW), "refused")
+        audio.leave.assert_called_once_with()
+        audio.ensure_audio_joined.assert_not_called()
+        self.launch.assert_called_once()
+        self.check_alert()
+
+    def test_failed_mute_leaves(self):
+        audio = self.session()
+        audio.ensure_audio_joined.return_value = "unmuted"
+        audio.ensure_muted.return_value = None
+        self.assertEqual(self.join(), "uncertain")
+        audio.ensure_muted.assert_called_once_with()
+        audio.leave.assert_called_once_with()
+        self.check_alert()
+
+    def test_audio_press_timeout(self):
+        audio = self.session()
+        audio.ensure_audio_joined.side_effect = TimeoutError()
+        self.assertEqual(self.join(), "uncertain")
+        audio.ensure_audio_joined.assert_called_once_with()
+        audio.leave.assert_called_once_with()
+        self.check_alert()
+
+    def test_unmuted_after_join(self):
+        audio = self.session()
+        audio.ensure_audio_joined.return_value = "unmuted"
+        self.assertEqual(self.join(), "dispatched")
+        self.assertEqual(audio.mock_calls, [
+            call.dispatch(*TARGET), call.audio_state(), call.ensure_audio_joined(),
+            call.ensure_muted()])
+
+    def test_turn_ends_during_unmuted_connection(self):
+        audio = self.session()
+
+        def stop():
+            self.db.run_finish(self.run, "done")
+            return "unmuted"
+
+        audio.ensure_audio_joined.side_effect = stop
+        self.assertEqual(self.join(), "uncertain")
+        self.assertEqual(audio.mock_calls, [
+            call.dispatch(*TARGET), call.audio_state(), call.ensure_audio_joined(),
+            call.ensure_muted(), call.leave()])
+        self.check_alert()
+
+    def test_turn_ends_before_connect(self):
+        audio = self.session()
+
+        def stop():
+            self.db.run_finish(self.run, "done")
+            return "not_joined"
+
+        audio.audio_state.side_effect = stop
+        self.assertEqual(self.join(), "uncertain")
+        audio.ensure_audio_joined.assert_not_called()
+        audio.leave.assert_called_once_with()
+        self.check_alert()
+
+    def test_uncertain_dispatch_attempts_bound_leave(self):
+        audio = self.session()
+        self.launch.side_effect = TimeoutError()
+        self.assertEqual(self.join(), "uncertain")
+        audio.audio_state.assert_not_called()
+        audio.leave.assert_called_once_with()
+        self.check_alert()
+
+    def test_unknown_after_press(self):
+        audio = self.session()
+        audio.ensure_audio_joined.return_value = None  # exit 13, no readback
+        self.assertEqual(self.join(), "uncertain")
+        audio.ensure_audio_joined.assert_called_once_with()
+        audio.ensure_muted.assert_not_called()
+        audio.leave.assert_called_once_with()
+        self.check_alert()
 
     def join(self, ref=REF, start=START, number=TARGET[0], password=TARGET[1]):
         return zoom.guarded_join(self.db.home, self.run, ref, start, number, password)

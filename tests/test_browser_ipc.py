@@ -72,7 +72,8 @@ class Bridge(unittest.IsolatedAsyncioTestCase):
 
     def allow_fake_handoff(self):
         from unittest.mock import patch
-        gate = patch("synthetics.browser_session._managed_mute_available", return_value=True)
+        from tests.zoom_fixture import fake_audio
+        gate = patch("synthetics.zoom_launch.audio_session", side_effect=lambda number: fake_audio())
         gate.start()
         self.addCleanup(gate.stop)
 

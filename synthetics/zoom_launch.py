@@ -62,6 +62,42 @@ def launch_zoom(number: str, password: str | None) -> str:
     return "dispatched" if result.returncode == 0 else "uncertain"
 
 
+def audio_session(number: str):
+    """Unavailable until Noteling can bind and verify every operation.
+
+    A provider must take a pre-dispatch baseline, target only a new meeting
+    matching number, bound all waits and never retry a possible press.
+    Even leave must refuse an ambiguous or lost binding.
+    """
+    return None
+
+
+def _enter(audio, number, password, active):
+    try:
+        outcome = launch_zoom(number, password)
+        if outcome == "refused":
+            return "refused"
+        if (outcome == "dispatched" and active()
+                and audio.audio_state() == "not_joined"
+                and active()):
+            # One bound Join Audio press with mic readback. If exposed,
+            # mute immediately, even if the turn ended during the press.
+            state = audio.ensure_audio_joined()
+            if state == "unmuted" and audio.ensure_muted() is True:
+                state = "muted"
+            if state == "muted" and active():
+                return "dispatched"
+    except Exception:
+        pass
+    # A timeout can mean the OS accepted dispatch. Attempt bound cleanup
+    # even after turn end; the ledger alerts regardless of cleanup success.
+    try:
+        audio.leave()
+    except Exception:
+        pass
+    return "uncertain"
+
+
 def guarded_join(home, run_id: str, meeting_ref: str, start: str, number: str,
                  password: str | None) -> str:
     """Worker-thread boundary. Only a fresh durable claim permits a handoff."""
@@ -72,11 +108,15 @@ def guarded_join(home, run_id: str, meeting_ref: str, start: str, number: str,
     # Worker owns settlement even if the requesting turn ends inside the helper.
     # Only the claim needs an active run, checked under its write lock.
     with Store(home) as store:
+        try:
+            audio = audio_session(number)
+            if audio is None:
+                return "refused"
+        except Exception:
+            return "refused"
         attempt = store.claim_join(run_id, meeting_ref, start, number)
         if not attempt:
             return "refused"
-        try:
-            status = launch_zoom(number, password)
-        except Exception:
-            status = "uncertain"
+        status = _enter(audio, number, password,
+                        lambda: store.run_get(run_id)["status"] == "running")
         return store.settle_join(attempt, status)

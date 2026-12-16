@@ -11,12 +11,6 @@ from urllib.parse import urlsplit
 from . import capture, sqlro, zoom_launch
 
 
-def _managed_mute_available():
-    # Even OS dispatch alone can auto-join. No configuration or request
-    # may enable this until the worker manages and verifies mute on arrival.
-    return False
-
-
 def origin(url):
     if not isinstance(url, str) or any(c.isspace() or ord(c) < 32 or c == "\\" for c in url):
         raise ValueError("Expected HTTP(S) URL.")
@@ -345,8 +339,6 @@ class BrowserSessions:
                 return {"status": "refused"}
             if s.closed or s.window.closed.is_set():
                 return await s.close()
-            if not _managed_mute_available():
-                return {"status": "refused"}
             # Lease checked after readiness above. Once submitted, stop
             # cannot recall the handoff. The guard owns its DB connection.
             status = await asyncio.to_thread(zoom_launch.guarded_join, store.home, store.run_id,
