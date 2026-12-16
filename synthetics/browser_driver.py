@@ -59,12 +59,17 @@ AGENDA = "([nodes, selector]) => {" + _CALENDAR + """
         nodes.some((el,i) => el !== current[i] || !visible(el) ||
             el.closest('a,form') || el.querySelector('a,button,input') ||
             el.getAttribute('role') !== 'button')) return null;
-    const labels = nodes.map(el => el.getAttribute('aria-label'));
-    return labels.every(s => s && s.length <= 1024) ? labels : null;
+    const rows = nodes.map(el => [el.getAttribute('aria-label'), el.getAttribute('data-eventid')]);
+    return rows.every(([label,id]) => label && label.length <= 1024 && id && id.length <= 512)
+        && new Set(rows.map(row => row[1])).size === rows.length ? rows : null;
 }"""
-DETAILS = "() => {" + _CALENDAR + """
+DETAILS = "id => {" + _CALENDAR + """
     if (dialogs.length !== 1) return null;
     const box = dialogs[0];
+    const ids = [box, ...box.querySelectorAll('[data-eventid]')]
+        .map(el => el.getAttribute('data-eventid')).filter(Boolean);
+    if (!ids.length || ids.some(key => key !== id) ||
+        box.getAttribute('aria-busy') === 'true') return null;
     const text = box.innerText;
     const links = [...box.querySelectorAll('a[href]')].filter(visible)
         .map(a => [a.innerText || a.getAttribute('aria-label') || '', a.href]);
@@ -112,6 +117,8 @@ class Window:
         return await labels.evaluate_all(PROBE, [self.site, self.landmark, read])
 
     async def read(self):
+        if self.site == "https://calendar.google.com":
+            return {"status": "private_calendar"}
         return await self._probe(True)
 
     async def calendar(self, zone, now):
@@ -127,7 +134,7 @@ class Window:
             labels = await self.page.evaluate(AGENDA, [nodes, CHIPS])
             if not labels:
                 return refused
-            status, row = next_event(schedule(labels, zone), now)
+            status, row = next_event(schedule([label for label, _ in labels], zone), now)
             if not row:
                 return {"status": status}, None
             if ((await self._probe(False))["status"] != "ready"
@@ -135,8 +142,13 @@ class Window:
                 return refused
             await nodes[row.index].click()
             await self.page.wait_for_selector('[role=dialog]:visible', state="visible")
-            details = await self.page.evaluate(DETAILS)
+            event_id = labels[row.index][1]
+            details = await self.page.evaluate(DETAILS, event_id)
             if not details:
+                return refused
+            # Reject a dialog still changing after the initial render.
+            await asyncio.sleep(0.25)
+            if await self.page.evaluate(DETAILS, event_id) != details:
                 return refused
             status, target = zoom_target(*details)
             return {"status": status, "start": row.start.isoformat()}, target
