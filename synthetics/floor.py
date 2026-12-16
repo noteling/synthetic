@@ -108,7 +108,7 @@ def _read_line(stdin):
 
 
 def attach(home, key_file, stdin=None, stdout=None, renew_seconds=None, sleep=time.sleep, session_factory=None,
-           cap_seconds=None):
+           cap_seconds=None, speech_mic=None):
     """Run one attach. Returns the exit status: 0 after a meeting ends, 2 when refused.
 
     F2: a begin line with `goal` runs the meeting session (_meeting); without one the attach only holds the idle
@@ -192,7 +192,7 @@ def attach(home, key_file, stdin=None, stdout=None, renew_seconds=None, sleep=ti
         if goal is not None:
             return _meeting(home, channel, credential, meeting, hold, goal, text_mode, first.get("started_by"),
                             stdin, stdout, renew_seconds, session_factory,
-                            MEETING_CAP if cap_seconds is None else cap_seconds)
+                            MEETING_CAP if cap_seconds is None else cap_seconds, first, speech_mic)
         _emit(stdout, dict(type="ready", meeting=meeting, hold_expires_at=hold["expires_at"]))
         stop = threading.Event()
         lost = []
@@ -260,12 +260,12 @@ def _stdin_lines(stdin, out):
 
 
 def _meeting(home, channel, credential, meeting, hold, goal, text_mode, started_by, stdin, stdout, renew_seconds,
-             session_factory, cap_seconds):
+             session_factory, cap_seconds, begin, speech_mic):
     """F2: one meeting under the floor hold (P0 §1-§4). Persona, run row, line dispatch, cap, wrap event."""
     import hashlib
 
     from . import channel as channel_mod
-    from . import floormeeting, floorpersona
+    from . import floormeeting, floorpersona, floorsay, saybridge
 
     # C1 (#132): every out line goes through this one lock. A thread that computes lines from the Meeting (an answer
     # in on_answer, a withdrawal in the watcher) holds it across compute + write, so a withdrawal computed for a turn
@@ -306,6 +306,34 @@ def _meeting(home, channel, credential, meeting, hold, goal, text_mode, started_
     stop = threading.Event()
     lost = []
 
+    speech = None
+
+    def report(result):
+        with Store(home) as store:
+            store.audit_note("floor.say", run["id"], result)
+
+    def send_speech(obj):
+        # Never queue a delayed write after cancellation. Other writers
+        # flush under this same lock. Only an actual Stand pipe is allowed.
+        import stat
+        if not emit_lock.acquire(timeout=.25):
+            raise TimeoutError
+        try:
+            fd = stdout.fileno()
+            if not stat.S_ISFIFO(os.fstat(fd).st_mode):
+                raise OSError("speech requires a pipe")
+            data = wire_line(obj).encode("ascii")
+            blocking = os.get_blocking(fd)
+            os.set_blocking(fd, False)
+            try:
+                if lane.write_pending(obj["id"], lambda: os.write(fd, data)) != len(data):
+                    failed.append("incomplete speech frame")
+                    raise OSError("short write")
+            finally:
+                os.set_blocking(fd, blocking)
+        finally:
+            emit_lock.release()
+
     def renew():
         while not stop.wait(renew_seconds):
             try:
@@ -341,6 +369,11 @@ def _meeting(home, channel, credential, meeting, hold, goal, text_mode, started_
     lease = runlease.begin(home, run["id"])  # storage P3a: company mode only; ended in the finally below
     try:
         try:
+            # No CLI or begin field can supply the trusted Zoom binding.
+            if speech_mic is not None and floorsay.advertised(begin):
+                lane = floorsay.Speech(meeting, speech_mic, send_speech)
+                speech = saybridge.Bridge(lane, report)
+                session.speech = speech
             session.start()
         except OSError as exc:
             failed.append("could not start the meeting session: %s" % exc)
@@ -352,6 +385,9 @@ def _meeting(home, channel, credential, meeting, hold, goal, text_mode, started_
         reader.start()
         deadline = time.monotonic() + cap_seconds
         while True:
+            if speech and speech.failed:
+                reason = "speech_cleanup_failed"
+                break
             if lost:
                 reason = "hold_lost"
                 break
@@ -372,6 +408,9 @@ def _meeting(home, channel, credential, meeting, hold, goal, text_mode, started_
             if item.get("type") == "end":
                 reason = "end"
                 break
+            if speech and item.get("type") == "say_done":
+                lane.done(item)
+                continue
             if item.get("type") == "_bad":
                 emit(dict(type="error", code="bad_line", message="not a v1 JSON object line"))
                 continue
@@ -381,6 +420,12 @@ def _meeting(home, channel, credential, meeting, hold, goal, text_mode, started_
             except floormeeting.LineError as exc:
                 emit(dict(type="error", code=exc.code, message=str(exc), id=item.get("id")))
     finally:
+        if speech:
+            try:
+                speech.close()
+            except Exception:
+                reason = "speech_cleanup_failed"
+                print("Floor: speech cleanup not confirmed; check Zoom microphone now", file=sys.stderr)
         room.end()                       # answers from now on are journaled late, never emitted
         try:
             cost = session.stop()
@@ -411,7 +456,7 @@ def _meeting(home, channel, credential, meeting, hold, goal, text_mode, started_
             store.meeting_end(meeting, token=hold["token"], reason=reason)
         emit(dict(type="ended", meeting=meeting, reason=reason, head=summary.get("head"),
                   wrap_event=(wrap or {}).get("event_id")))
-    return 0
+    return 2 if reason == "speech_cleanup_failed" else 0
 
 
 def add_parsers(sub):

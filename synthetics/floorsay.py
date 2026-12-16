@@ -62,6 +62,14 @@ class Speech:
             self._closed.set()
             self._wake.set()
 
+    def write_pending(self, key, write):
+        # The caller already owns the output lock. Only hold this lock for
+        # a nonblocking write, never while waiting for another writer.
+        with self._lock:
+            if self._closed.is_set() or key != self._pending:
+                raise OSError("speech cancelled")
+            return write()
+
     def done(self, item):
         with self._lock:
             if self._pending is not None and item.get("id") == self._pending and self._reply is None:

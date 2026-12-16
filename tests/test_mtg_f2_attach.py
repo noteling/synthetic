@@ -167,10 +167,6 @@ class AttachMeetingTest(unittest.TestCase):
             self.assertEqual((rc, out[0]["code"]), (2, "bad_line"))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class SpeechAttachTest(unittest.TestCase):
     setUp = AttachMeetingTest.setUp
     attach = AttachMeetingTest.attach
@@ -252,3 +248,7 @@ class SpeechAttachTest(unittest.TestCase):
         self.assertEqual(calls, ["unmute", "mute", "leave", "stop"])
         self.assertEqual(receipts[0]["outcome"], "cleanup_failed")
         self.assertEqual((ended["reason"], rc), ("speech_cleanup_failed", 2))
+
+
+if __name__ == "__main__":
+    unittest.main()
