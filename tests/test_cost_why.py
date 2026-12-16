@@ -111,7 +111,15 @@ class Background(unittest.TestCase):
 
     def test_ready_work_with_only_receipts(self):
         r = run(TODAY, None, [self.receipt], woke_by="work")
-        self.assertEqual(costwhy.run_waker(r, CFG, WORKS), ("other", None))
+        self.assertEqual(costwhy.run_waker(r, CFG, WORKS), ("work", None))
+
+    def test_recorded_work_is_not_an_unclassified_wake(self):
+        view = why([run(TODAY, None, woke_by="work"), run(TODAY, 1.0)])
+        buckets = {item["waker"]: item for item in view["woke_by"]}
+        self.assertEqual(set(buckets), {"work", "other"})
+        self.assertEqual(buckets["work"]["unknown_cost_runs"], 1)
+        self.assertIn("work", buckets["work"]["label"])
+        self.assertEqual(view["not_tied_to_one_work"]["runs"], 2)
 
     def test_expiry_counts_but_advice_cannot_help(self):
         r = run(TODAY, None, [self.receipt], woke_by="background")
