@@ -49,3 +49,38 @@ class Launch(unittest.TestCase):
                 with self.assertRaises(glance.GlanceError):
                     self.launch(["--fire"])
         self.assertEqual(self.calls, [])
+
+
+from tests.test_click import ClickBase, FIRED
+
+ACTIVE = dict(exit=10, ok=False, reason="user_active", pressed=False)
+
+
+class Yield(ClickBase):
+    def test_same_request_same_deadline_fresh_idle(self):
+        (self.home / "act-policy.json").unlink()
+        req = self.ask()["request"]
+        aid = self.record(req)["approval_id"]
+        before = self.store._get("approvals", aid)
+        self.fake.fire = ACTIVE
+        with patch.object(click, "idle", side_effect=[120, 0, 120]):
+            got = self.fire(req)
+            self.assertEqual((got["state"], got["reason"]), ("asked", "user_active"))
+            self.assertEqual(before, self.store._get("approvals", aid))
+            self.fake.fire = FIRED
+            self.assertEqual(self.fire(req)["reason"], "not_idle")
+            self.assertEqual(len(self.fake.fires()), 1)
+            self.assertEqual(self.fire(req)["state"], "done")
+            self.assertEqual(self.fire(req)["reason"], "already_used")
+        self.assertEqual(len(self.fake.fires()), 2)
+        self.assertEqual(*self.fake.fires())
+
+    def test_only_explicit_unspent_is_retryable(self):
+        for change in (dict(exit=7), dict(exit=10.0), dict(reason="other"), dict(pressed=0),
+                       dict(pressed=True), dict(pressed=None), dict(ok=True), dict(changed=True)):
+            with self.subTest(change=change):
+                ask = self.ask()
+                self.answer(ask["question_id"])
+                self.fake.fire = dict(ACTIVE, **change)
+                self.fire(ask["request"])
+                self.assertEqual(self.fire(ask["request"])["reason"], "already_used")
