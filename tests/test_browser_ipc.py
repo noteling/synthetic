@@ -65,6 +65,21 @@ class Bridge(unittest.IsolatedAsyncioTestCase):
             writer.close()
         self.window.perform.assert_not_called()
 
+    async def test_acknowledged_and_invalid_requests(self):
+        await self.start()
+        self.window.perform = AsyncMock(return_value={"status": "dispatched"})
+        args = dict(self.args2, action="click", name="Add")
+        for bad in [dict(args, script="sentinel"), dict(args, name=["sentinel"])]:
+            with self.assertRaisesRegex(ValueError, "Do not retry") as caught:
+                await asyncio.to_thread(self.client.call, "browser_session", bad)
+            self.assertNotIn("sentinel", str(caught.exception))
+        self.window.perform.assert_not_called()
+        result = await asyncio.to_thread(self.client.call, "browser_session", args)
+        self.assertEqual(result["status"], "dispatched")
+        await asyncio.wait_for(self.broker.revoke(), 2)
+        self.assertFalse(self.controller.sessions[self.args2["session"]].uncertain)
+        self.window.perform.assert_awaited_once()
+
     async def test_lost_reply(self):
         await self.start()
         self.window.perform = AsyncMock(return_value={"status": "dispatched"})
