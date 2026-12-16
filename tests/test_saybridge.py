@@ -82,6 +82,9 @@ class GrantsTest(unittest.TestCase):
         from synthetics.floorsession import MeetingSession
         bridge = Bridge(Mock(), Mock())
         self.addCleanup(bridge.close)
+        from synthetics.store import Store
+        with Store(bridge.directory.name) as store:
+            store.initialize("Vesper", "maintainer")
         session = MeetingSession(bridge.directory.name, "run-x", "m", "", Mock(), speech=bridge)
         session.process = Mock(stdin=io.StringIO())
         session.generation = 1

@@ -141,7 +141,9 @@ def journal_tail(home, meeting_id, limit=TAIL_LINES):
 
 class MeetingSession:
     def __init__(self, home, run_id, meeting_id, brief, on_answer, executable="claude", model="claude-opus-5-5",
-                 budget=100.0, on_error=None):
+                 budget=100.0, on_error=None, speech=None):
+        self.speech = speech
+        self.grant = None
         self.home = Path(home).expanduser().resolve()
         self.run_id, self.meeting_id, self.brief = run_id, meeting_id, brief
         self.on_answer, self.on_error = on_answer, on_error
@@ -171,10 +173,25 @@ class MeetingSession:
         base = ClaudeBrain(self.home, executable=self.executable, model=self.model, budget=self.budget)
         profile = self.recorded_profile()
         command = base.command(self.run_id, profile=profile)
+        allowed = floortools.MEETING_TOOLS
+        block = MEETING_BLOCK
+        if self.speech:
+            from secrets import token_hex
+            if self.grant is None:
+                self.grant = Path(self.speech.directory.name) / token_hex(16)
+            index = command.index("--mcp-config") + 1
+            config = json.loads(command[index])
+            server = config["mcpServers"]["synthetics"]
+            server.setdefault("env", {})["SYNTHETICS_SAY_GRANT"] = str(self.grant)
+            command[index] = json.dumps(config)
+            allowed = set(allowed) | {"say"}
+            block = block.replace("and floor_show.", "floor_show and say.")
+            block += ("\nUse say once for a live lookup answer, never for a sheet or restart. "
+                      "Do not retry. Report the outcome without repeating the spoken text.\n")
         swap = {"--output-format": ["stream-json", "--verbose", "--input-format", "stream-json"],
-                "--system-prompt": [system_prompt(self.home, profile) + MEETING_BLOCK + "\n# Brief\n" + (self.brief or "")],
+                "--system-prompt": [system_prompt(self.home, profile) + block + "\n# Brief\n" + (self.brief or "")],
                 "--tools": [""],
-                "--allowedTools": [",".join("mcp__synthetics__" + n for n in sorted(floortools.MEETING_TOOLS))]}
+                "--allowedTools": [",".join("mcp__synthetics__" + n for n in sorted(allowed))]}
         out, i = [], 0
         while i < len(command):
             arg = command[i]
@@ -235,7 +252,24 @@ class MeetingSession:
         """Send the next queued ask if none is in flight (caller holds the lock)."""
         if self.inflight is None and self.queue and not self.stopped and self.process is not None:
             self.inflight = self.queue.popleft()
+            if self.speech and "purpose" not in self.inflight:
+                ticket = self.speech.issue()
+                if ticket:
+                    try:
+                        self.grant.write_text(json.dumps([self.speech.path, ticket]), encoding="ascii")
+                    except OSError:
+                        self._fail("speech grant unavailable")
+                        return
             self._write(turn_text(self.inflight))
+
+    def _revoke(self):
+        if self.speech:
+            self.speech.revoke()
+            if self.grant:
+                try:
+                    self.grant.unlink(missing_ok=True)
+                except OSError:
+                    pass  # revoked server-side; directory removed on bridge close
 
     def _read(self, process, generation):
         try:
@@ -259,6 +293,7 @@ class MeetingSession:
                 cost = item.get("total_cost_usd")
                 if isinstance(cost, (int, float)) and not isinstance(cost, bool):
                     self.cost_now = float(cost)
+                self._revoke()
                 ask, self.inflight = self.inflight, None
                 text = item.get("result") if isinstance(item.get("result"), str) else ""
                 ok = not item.get("is_error") and text.strip()
@@ -279,10 +314,13 @@ class MeetingSession:
                 self._fail("the meeting session exited (status %s)" % process.poll())
 
     def _fail(self, reason):
+        self._revoke()
         if self.on_error:
             self.on_error(reason)
 
     def _end_process(self):
+        self._revoke()
+        self.grant = None
         process, self.process = self.process, None
         if self.cost_now is not None:
             self.cost_done += self.cost_now
