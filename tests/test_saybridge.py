@@ -60,6 +60,27 @@ class BridgeTest(unittest.TestCase):
         self.assertEqual(self.calls, ["unmute", "mute"])
         self.assertEqual(self.results, [dict(outcome="cancelled", mic="muted")])
 
+    def test_revoke_during_unmute_drains_without_sending(self):
+        entered, release = threading.Event(), threading.Event()
+        def mic(action):
+            self.calls.append(action)
+            if action == "unmute":
+                entered.set()
+                return release.wait(2)
+            return True
+        self.lane.mic = mic
+        with socket.socket(socket.AF_UNIX) as peer:
+            peer.settimeout(1)
+            peer.connect(self.path)
+            peer.sendall((json.dumps([self.bridge.issue(), "hi"]) + "\n").encode())
+            try:
+                self.assertTrue(entered.wait(1))
+                self.bridge.revoke()
+            finally:
+                release.set()
+            self.cancelled()
+            self.assertFalse(self.started.is_set())
+
     def test_peer_loss(self):
         self.pending().close()
         self.cancelled()
@@ -76,6 +97,31 @@ class BridgeTest(unittest.TestCase):
 
 
 class GrantsTest(unittest.TestCase):
+    def test_old_rejection_cannot_revoke_restarted_lookup(self):
+        from unittest.mock import Mock, patch
+        from synthetics.floorsession import MeetingSession
+        bridge = Bridge(Mock(), Mock())
+        self.addCleanup(bridge.close)
+        error = Mock()
+        session = MeetingSession(bridge.directory.name, "run-x", "m", "", Mock(),
+                                 speech=bridge, on_error=error)
+        session.generation = 1
+        session.inflight = dict(id="old")
+        bridge.issue()
+        def restart(text):
+            # Simulate a cancellation/restart while formatting a provider error.
+            session.generation += 1
+            session.inflight = dict(id="new")
+            self.new_ticket = bridge.issue()
+            return "old error"
+        process = Mock(stdout=['{"type":"result","is_error":true,"result":"error"}'])
+        with patch("synthetics.floorsession.provider_error_message", restart):
+            session._read_results(process, 1)
+        self.assertIsNotNone(self.new_ticket)
+        self.assertEqual(bridge.ticket, self.new_ticket)
+        error.assert_not_called()
+        session.on_answer.assert_not_called()
+
     def test_grant_only_for_lookup_fenced_by_process_generation(self):
         import io
         from unittest.mock import Mock
