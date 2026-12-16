@@ -4,6 +4,11 @@ The engine keeps full incoming events, current work, memory, relationships and e
 Only the JSON sent to an ordinary reasoning executor uses a lossless presentation of repeated
 event data. This applies to Claude CLI, Codex CLI and their configured connections.
 
+The snapshot uses JSON with line breaks but no indentation. Field estimates count
+UTF-8 bytes in this format, including repeated values if the reference header
+would cost more than it saves. Selection still uses the original indented sizes.
+A smaller rendered total can avoid a second pass that cuts the project digest or index.
+
 For example, when `events`, `pending_events` and the current run all contain the same input,
 the model message declares this reference map **outside** the JSON snapshot:
 

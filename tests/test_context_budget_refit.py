@@ -43,6 +43,15 @@ class Refit(Base):
 
 
 class A_FitsWithProjectCut(Refit):
+    def test_saved_indentation_avoids_total_refit(self):
+        est, first, _ = self.natural()
+        old = len(json.dumps(first, ensure_ascii=False, indent=2).encode())
+        self.assertGreater(old, (est + 10) * 3)
+        shown, record = self.prepare(total=est + 10)
+        self.assertNotIn("refit", record)
+        self.assertEqual(shown["project_knowledge"], first["project_knowledge"])
+        self.assertEqual(record["layered"]["total"]["bytes"], len(render(shown).encode()))
+
     def test_over_by_1000_comes_back_under_by_the_project_digest(self):
         est, first, first_rec = self.natural()
         self.assertGreater(first_rec["layered"]["layers"]["project"]["est_tokens"], 3500)

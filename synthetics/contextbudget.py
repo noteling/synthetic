@@ -75,6 +75,7 @@ ROUTINE_KEYS = ("routines_due",)
 
 
 def _size(value):
+    # Keep selection and clipping on their original conservative sizing.
     return len(json.dumps(value, ensure_ascii=False, indent=2).encode("utf-8"))
 
 
@@ -176,10 +177,10 @@ def account(context, config, rendered_bytes=None):
     """Per-layer bytes and est. tokens of ``context`` as the model would see it (after the lossless reference
     dedupe of promptcontext, so a list shown once is counted once). ``rendered_bytes`` (the whole message) makes
     the envelope/overhead visible: total = rendered, overhead = rendered - sum of fields."""
-    from .promptcontext import project_context
-    view, _references = project_context(context)
+    from .promptcontext import presentation, snapshot_json
+    view, _, _ = presentation(context)
     r = config["R"]
-    fields = {key: _size(value) for key, value in view.items()}
+    fields = {key: len(snapshot_json(value).encode("utf-8")) for key, value in view.items()}
     layers = {name: 0 for name in DEFAULT_CAPS}
     for key, nbytes in fields.items():
         layers[_layer_of(key)] += nbytes
@@ -274,7 +275,7 @@ def layered(store, full, config, demand=None, fit=None):
         room -= cost
     need["working"] += _size(working) + _size({"since": since_at, "memories": [], "more": 0})
     view["since_dream"] = {"since": since_at, "memories": since, "more": since_more}
-    while since and _size(working) + _size(view["since_dream"]) > caps["working"] * r:  # exact, as rendered
+    while since and _size(working) + _size(view["since_dream"]) > caps["working"] * r:
         shown_ids.discard(since.pop()["id"])
         view["since_dream"]["more"] = since_more = since_more + 1
     if since_more:
@@ -560,7 +561,7 @@ def _event_head(event, long_events, limit=EVENT_BODY_BYTES):
 
 def _events_layer_bytes(full, limit):
     """Bytes the events layer's input part (events, pending_events, run) would count with heads at ``limit``,
-    measured as account() measures it: after the lossless dedupe, each key serialized."""
+    using selection sizing after candidate reference deduplication."""
     from .promptcontext import project_context
     part = {}
     for key in ("events", "pending_events"):
