@@ -60,3 +60,67 @@ class BoundTests(unittest.TestCase):
             send.assert_not_called()
         finally:
             release.set()
+
+class LaunchTests(unittest.TestCase):
+    def setUp(self):
+        self.launch = dict(before=0, after=1, own_launch=True, prompt=True,
+                           exclusive=True, continuous=True, unique_new=True,
+                           session="pid-window-generation", number=None, mode="token-only")
+        self.reply = dict(session=self.launch["session"], number=None, mode="token-only",
+                          verified=True, continuous=True, exclusive=True, unique=True, state="Mute")
+        self.ensure = Mock(return_value=self.reply)
+
+    def bind(self, **changes):
+        return BoundZoom.from_launch("123456789", dict(self.launch, **changes), self.ensure)
+
+    def test_no_open_only_or_ambiguous_binding(self):
+        for key in self.launch:
+            data = self.launch.copy()
+            del data[key]
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                BoundZoom.from_launch("123456789", data, self.ensure)
+        for key, value in dict(before=1, after=2, own_launch=False, prompt=False, exclusive=1,
+                               continuous=False, unique_new=False, session="", number="123456788",
+                               mode="verified number").items():
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                self.bind(**{key: value})
+        with self.assertRaises(ValueError):
+            self.bind(before=False, after=True)
+        self.ensure.assert_not_called()
+
+    def test_token_requires_positive_continuity_and_explicit_unreadable(self):
+        zoom = self.bind()
+        self.assertEqual(zoom.mode, "token-only")
+        self.assertTrue(zoom("unmute"))
+        for key in self.reply:
+            data = self.reply.copy()
+            del data[key]
+            self.ensure.return_value = data
+            with self.subTest(key=key):
+                self.assertFalse(self.bind()("unmute"))
+        for key, value in dict(unique=False, exclusive=1, continuous=False, session="other",
+                               number="123456788", mode="verified number").items():
+            self.ensure.return_value = dict(self.reply, **{key: value})
+            with self.subTest(key=key):
+                self.assertFalse(self.bind()("unmute"))
+
+    def test_verified_number_never_downgrades(self):
+        launch = dict(mode="verified number", number="123456789")
+        with self.assertRaises(ValueError):
+            self.bind(mode="verified number", number="123456788")
+        zoom = self.bind(**launch)
+        self.assertEqual(zoom.mode, "verified number")
+        self.reply.update(launch)
+        self.assertTrue(zoom("unmute"))
+        self.reply.update(number=None, mode="token-only")
+        self.assertFalse(zoom("mute"))
+        self.reply.update(state="left")
+        self.assertFalse(zoom("leave"))
+
+    def test_unknown_leave_fails_cleanup(self):
+        self.reply.update(state="unknown")
+        send = Mock()
+        result = Speech("fixture", self.bind(), send).say("Hello")
+        self.assertEqual(result["mic"], "cleanup_failed")
+        self.assertEqual([c.args[2] for c in self.ensure.call_args_list], ["unmute", "mute", "leave"])
+        send.assert_not_called()
