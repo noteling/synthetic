@@ -100,7 +100,7 @@ class GrantsTest(unittest.TestCase):
             if purpose:
                 self.assertFalse(path.exists())
             else:
-                self.assertEqual(json.loads(path.read_text()), [bridge.path, bridge.ticket])
+                self.assertEqual(json.loads(path.read_text()), [bridge.path, bridge.ticket, "run-x", "m"])
                 self.assertNotIn(bridge.ticket, str(command))
             process = Mock(stdout=['{"type":"result","result":"ok"}'])
             session._read_results(process, 1)
@@ -113,3 +113,64 @@ class GrantsTest(unittest.TestCase):
             stop.assert_called_once()
         self.assertFalse(path.exists())
         self.assertNotIn(str(path), str(session.command()))
+
+
+class MeetingMCP(unittest.TestCase):
+    def setUp(self):
+        import os
+        from unittest.mock import Mock, patch
+        from synthetics import mcp
+        self.lane = Mock()
+        self.lane.say.return_value = dict(outcome="played", mic="muted")
+        self.bridge = Bridge(self.lane, Mock())
+        self.addCleanup(self.bridge.close)
+        home = Path(self.bridge.directory.name)
+        self.path = home / "grant"
+        self.row = dict(status="running", meeting="fixture", kind="meeting")
+        self.store = Mock(home=home, resolved={})
+        self.store.run_get.return_value = self.row
+        self.store.meeting_pending.return_value = None
+        self.log = home / "runs/run-x.mcp.jsonl"
+        env = patch.dict(os.environ, SYNTHETICS_SAY_GRANT=str(self.path))
+        env.start()
+        self.addCleanup(env.stop)
+        self.server = mcp.Server(self.store, "run-x")
+        self.text = "private canary"
+
+    def grant(self, run="run-x", meeting="fixture"):
+        self.path.write_text(json.dumps([self.bridge.path, self.bridge.issue(), run, meeting]))
+
+    def test_lookup_only_private(self):
+        self.assertIn("say", {t["name"] for t in self.server.tools()})
+        self.assertEqual(self.server.call("say", dict(text=self.text)), dict(outcome="unavailable"))
+        self.grant()
+        for args in ({}, dict(text=42), dict(text=self.text, mic=True)):
+            with self.assertRaises(ValueError):
+                self.server.call("say", args)
+        self.assertEqual(self.server.call("say", dict(text=self.text)), self.lane.say.return_value)
+        self.assertEqual(self.server.call("say", dict(text=self.text)), dict(outcome="unavailable"))
+        self.lane.say.assert_called_once_with(self.text)
+        self.assertNotIn(self.text, self.log.read_text())
+
+    def test_fence(self):
+        for run, meeting, state in [("run-y", "fixture", "running"), ("run-x", "wrong", "running"),
+                                    ("run-x", "fixture", "finished")]:
+            self.grant(run, meeting)
+            self.row["status"] = state
+            self.assertEqual(self.server.call("say", dict(text=self.text)), dict(outcome="unavailable"))
+        self.lane.say.assert_not_called()
+
+    def test_legacy_and_ordinary(self):
+        import os
+        from synthetics import mcp
+        self.grant()
+        self.store.run_get.return_value = dict(kind="ordinary", status="running")
+        ordinary = mcp.Server(self.store, "run-x")
+        del os.environ["SYNTHETICS_SAY_GRANT"]
+        self.store.run_get.return_value = self.row
+        for server in (ordinary, mcp.Server(self.store, "run-x")):
+            self.assertNotIn("say", {t["name"] for t in server.tools()})
+            with self.assertRaises(ValueError):
+                server.call("say", dict(text=self.text))
+        self.assertNotIn(self.text, self.log.read_text())
+        self.lane.say.assert_not_called()
