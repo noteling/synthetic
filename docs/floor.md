@@ -131,7 +131,12 @@ A `begin` line with `goal` (the human's brief for this meeting) runs the meeting
 - **Speech (integration tests only).** No CLI switch enables this. Attach needs both a trusted injected
   microphone controller and `"say"` in the peer's `begin.accepts` array. Only then does the meeting MCP
   also offer `say(text)`. Each ordinary lookup gets one use; sheet and restart turns get none. No free
-  microphone controls. Attach requires verified unmute before writing a `say` line (meeting, id, text;
+  microphone controls. The offline Zoom adapter accepts launch evidence only from a trusted observer:
+  zero meeting windows immediately before our launch, exactly one new window promptly after, exclusive
+  control throughout and a continuous process/window identity. Prefer a verified meeting number.
+  Token-only binding requires an explicitly unreadable number, never a mismatch. Recheck the binding
+  before each action and on readback; no silent downgrade. These are fixture checks, not live AX proof.
+  Attach requires verified unmute before writing a `say` line (meeting, id, text;
   maximum 8192 encoded bytes including newline). Stand replies with `say_done` and that id. `played`
   means local playback, not that anyone heard it. Never retry on missing or uncertain acknowledgement.
   Attach waits up to 10 seconds plus 0.2 seconds per word, then 600 ms after confirmed playback.
