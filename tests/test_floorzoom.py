@@ -9,8 +9,12 @@ from synthetics.floorsay import Speech
 class BoundTests(unittest.TestCase):
     def setUp(self):
         self.reply = dict(number="123456789", session="private", state="Mute", verified=True)
+        self.reply.update(mode="verified number", unique=True, continuous=True, exclusive=True)
+        self.launch = dict(before=0, after=1, own_launch=True, prompt=True, unique_new=True,
+                           continuous=True, exclusive=True, session="private",
+                           number="123456789", mode="verified number")
         self.ensure = Mock(return_value=self.reply)
-        self.zoom = BoundZoom("123456789", "private", self.ensure)
+        self.zoom = BoundZoom.from_launch("123456789", self.launch, self.ensure)
 
     def test_exact_readback(self):
         for action, state in (("unmute", "Mute"), ("mute", "Unmute"), ("leave", "left")):
@@ -26,14 +30,16 @@ class BoundTests(unittest.TestCase):
     def test_no_generic_actions_or_invalid_binding(self):
         for number, token in (("", "private"), ("123456789", " "), (123456789, "private")):
             with self.assertRaises(ValueError):
-                BoundZoom(number, token, self.ensure)
+                BoundZoom.from_launch(number, dict(self.launch, session=token), self.ensure)
+        with self.assertRaises(ValueError):
+            BoundZoom("123456789", "private", self.ensure)
         self.assertFalse(self.zoom("press"))
         self.ensure.assert_not_called()
 
     def test_reject_press_or_wrong_binding(self):
         for change in (dict(session="other"), dict(number="123456788"), dict(state="Unmute"),
                        dict(state=""), dict(verified=1), dict(verified=False, pressed=True)):
-            zoom = BoundZoom("123456789", "private", Mock(return_value=dict(self.reply, **change)))
+            zoom = BoundZoom.from_launch("123456789", self.launch, Mock(return_value=dict(self.reply, **change)))
             self.assertFalse(zoom("unmute"))
         self.assertFalse(self.zoom("leave"))
 
@@ -50,7 +56,7 @@ class BoundTests(unittest.TestCase):
                 raise TimeoutError
             return dict(self.reply, state="left")
 
-        zoom = BoundZoom("123456789", "private", ensure)
+        zoom = BoundZoom.from_launch("123456789", self.launch, ensure)
         zoom.budget = .1
         send = Mock()
         try:

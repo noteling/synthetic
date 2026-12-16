@@ -201,9 +201,18 @@ class SpeechAttachTest(unittest.TestCase):
                 calls.append("stop")
                 self.client.join(2)
 
-        def mic(action):
+        from synthetics.floorzoom import BoundZoom
+        mode = "verified number" if end == "ack" else "token-only"
+        binding = dict(session="private-binding", mode=mode, exclusive=True, continuous=True,
+                       number="91234567891" if mode == "verified number" else None)
+
+        def ensure(number, token, action, deadline):
             calls.append(action)
-            return action == "unmute" or verified
+            return dict(binding, state=BoundZoom.targets[action], unique=True,
+                        verified=action == "unmute" or verified)
+
+        launch = dict(binding, before=0, after=1, own_launch=True, prompt=True, unique_new=True)
+        mic = BoundZoom.from_launch("91234567891", launch, ensure)
 
         r, w = os.pipe()
         output = []
@@ -255,6 +264,11 @@ class SpeechAttachTest(unittest.TestCase):
             audit = json.dumps(store.audit_list())
         self.assertIn("floor.say", audit)
         self.assertNotIn("private reply", audit)
+        public = json.dumps([output, receipts])
+        for secret in ("private-binding", "91234567891"):
+            self.assertNotIn(secret, audit + public)
+        self.assertNotIn(mode, public)
+        self.assertIn(mode, audit)
         return calls, receipts, output[-1], rc
 
     def test_cap_cleanup(self):
