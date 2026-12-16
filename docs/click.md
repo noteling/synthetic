@@ -89,7 +89,9 @@ the token. Input during the later element lookup can still race the press.
 Only a clear pre-spend yield (exit 10, `ok=false`, `user_active`, `pressed=false`)
 can release a fire claim. If still `asked`, retry **the same request** after idle.
 The token, approval and deadline do not change. Do not retry a guard refusal
-(exit 7), spent token, timeout or ambiguous result.
+(exit 7), spent token, timeout or ambiguous result. If Noteling reports input
+after token spend (exit 6, `user_active_after_spend`, `pressed=false`), nothing
+was pressed but the request is final. Read again and prepare a fresh request.
 
 ## States
 

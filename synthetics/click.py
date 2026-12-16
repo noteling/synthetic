@@ -111,6 +111,7 @@ SENTENCES = {
     "stop_destructive": "This home refuses controls that delete or remove something. Nothing was pressed, and the "
                         "human was told.",
     "stop_excluded_host": "The owner excluded this site from clicks. Nothing was pressed, and the human was told.",
+    "user_active_after_spend": "Input detected after token use. Nothing pressed. Read again and prepare a new request.",
     "user_active": "Input detected. Nothing was pressed. Retry this same request after idle, before expiry.",
     "not_idle": "Someone used this Mac's keyboard or mouse in the last minute, so nothing was pressed. Try again "
                 "later (the request stays good for 10 minutes).",
@@ -649,6 +650,9 @@ def screen_click(store, request):
         report = _read(fire_arguments(record))
         code = report.get("exit")
         reason = EXITS.get(code, "bad_report") if code != 0 else None
+        if (type(code) is int and code == 6 and report.get("ok") is False
+                and report.get("reason") == "user_active_after_spend" and report.get("pressed") is False):
+            reason = "user_active_after_spend"
         # HeadlessClick.run returns this before spending the token. Never infer it
         # from exit alone, a post-spend refusal, or a malformed/ambiguous report.
         unspent = (type(code) is int and code == 10 and report.get("ok") is False

@@ -98,6 +98,15 @@ class Yield(ClickBase):
             self.assertEqual(self.fire(ask["request"])["state"], "expired")
         self.assertEqual(len(self.fake.fires()), 1)
 
+    def test_input_after_spend_is_distinct_and_terminal(self):
+        ask = self.ask()
+        self.answer(ask["question_id"])
+        self.fake.fire = dict(ACTIVE, exit=6, reason="user_active_after_spend")
+        got = self.fire(ask["request"])
+        self.assertEqual((got["state"], got["reason"], got["pressed"]),
+                         ("failed", "user_active_after_spend", False))
+        self.assertEqual(self.fire(ask["request"])["reason"], "already_used")
+
     def test_only_explicit_unspent_is_retryable(self):
         for change in (dict(exit=7), dict(exit=10.0), dict(reason="other"), dict(pressed=0),
                        dict(pressed=True), dict(pressed=None), dict(ok=True), dict(changed=True)):
