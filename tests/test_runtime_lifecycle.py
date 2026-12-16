@@ -178,6 +178,22 @@ class Lifecycle(unittest.TestCase):
         self.assertEqual([json.loads(line)["success"] for line in lines], [True, False])
 
     # -- execution at idle ---------------------------------------------------------
+    def test_before_restart_after_validation_before_write(self):
+        first = self.start()
+        path = self.home / runtime.CONFIG_FILE
+        old = path.read_bytes()
+        self.self_request({"timeout": 300})
+        def refuse():
+            raise RuntimeError("unconfirmed close")
+        with Store(self.home) as store:
+            self.assertFalse(first.idle(store, failure_paused=True, before_restart=refuse))
+            self.self_request({"timeout": 300}, key="other")
+            with self.assertRaisesRegex(RuntimeError, "unconfirmed close"):
+                first.idle(store, before_restart=refuse)
+        self.assertEqual(path.read_bytes(), old)
+        self.assertFalse(self.restarts)
+
+
     def test_full_cycle_restart_reconcile_probation_applied(self):
         first = self.start()
         request = self.self_request({"timeout": 300})

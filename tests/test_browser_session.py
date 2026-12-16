@@ -518,3 +518,69 @@ class Transport(unittest.TestCase):
                     "synthetics.browser_ipc.Broker.start", side_effect=OSError), worker.run(self.run_id):
                 with self.assertRaises(ValueError):
                     Client(self.home, self.run_id)
+
+    @patch("synthetics.mcp.browser_available", return_value=True)
+    def test_missing_supervisor_never_falls_back(self, _):
+        from synthetics import mcp
+        with patch("synthetics.browser_host.BrowserHost") as host:
+            with self.assertRaisesRegex(ValueError, "worker unavailable"):
+                mcp.Server(self.store, self.run_id, supervised=True).call("browser_session_request", self.args)
+            host.assert_not_called()
+
+    @patch("synthetics.mcp.browser_available", return_value=True)
+    def test_serve_two_runs(self, _):
+        import io
+        import json
+        import threading
+        from synthetics import mcp
+        from synthetics.brain import ClaudeBrain
+        from synthetics.codexbrain import CodexBrain
+        from synthetics.engine import Engine
+        from tests.test_engine import Brain
+
+        async def launch():
+            self.window = Window()
+            self.window.release.set()
+            self.window.origin = self.args["return_origin"]
+            self.window.visible.add("Inventory")
+            return self.window
+
+        stop = threading.Event()
+        results = []
+        self.store.run_finish(self.run_id, "done")
+        self.store.work_put("check cart")
+        brains = [ClaudeBrain(self.home), CodexBrain(self.home)]
+
+        def step(context):
+            run = context["run"]["id"]
+            if results:
+                stop.set()
+            path = self.home / "runs" / (".browser-" + run)
+            secret = json.loads(path.read_text())
+            for brain in brains:
+                command = str(brain.command(run))
+                self.assertIn("--browser-worker", command)
+                for key in ("address", "token"):
+                    self.assertNotIn(secret[key], command)
+            name, args = ("browser_session", dict(session=results[0]["session"], action="read")) if results else (
+                "browser_session_request", self.args)
+            output = io.StringIO()
+            request = dict(jsonrpc="2.0", id=1, method="tools/call", params=dict(name=name, arguments=args))
+            mcp.serve(self.home, run, [json.dumps(request)], output, supervised=True)
+            results.append(json.loads(json.loads(output.getvalue())["result"]["content"][0]["text"]))
+            self.assertFalse(self.window.closed.is_set())
+
+        timer = threading.Timer(6, stop.set)
+        timer.start()
+        try:
+            with patch("synthetics.browser_driver.launch", launch):
+                Engine(self.home, Brain(step)).serve(.01, .01, stop)
+        finally:
+            timer.cancel()
+        self.assertEqual(len(results), 2)
+        self.assertEqual(results[0]["lifetime"], "worker")
+        self.assertEqual(results[1]["text"], "private inventory")
+        self.assertTrue(self.window.closed.is_set())
+        self.assertFalse(list((self.home / "runs").glob(".browser-*")))
+        for brain in brains:
+            self.assertNotIn("--browser-worker", str(brain.command(self.run_id)))
