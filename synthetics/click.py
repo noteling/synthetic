@@ -53,6 +53,8 @@ ASK_WINDOW = countersign.CLICK_ANSWER_WINDOW  # ask -> answer (#181 b: 4 h; was 
 FIRE_WINDOW = countersign.CLICK_USE_WINDOW    # answer -> fire (10 min)
 FIRE_STALE = timedelta(minutes=2)    # a `firing` record older than this is a crash: becomes `unknown`, never retried
 MIN_VERSION = (0, 10, 38)
+ZOOM = "us.zoom.xos"
+ZOOM_CONTROLS = ("Mute", "Unmute", "Leave Meeting")
 WHY_MAX = 200
 RECENT = 5
 
@@ -75,6 +77,8 @@ EXITS = {0: "ok", 1: "not_found", 2: "usage", 3: "no_browser", 4: "no_permission
 NOT_LAUNCHED = ("invalid_idle", "noteling_missing", "noteling_too_old", "busy", "lock_failed")
 
 SENTENCES = {
+    "zoom_control_refused": "Zoom requires an explicit us.zoom.xos button: " + ", ".join(ZOOM_CONTROLS) + ".",
+    "zoom_target_changed": "Noteling did not verify the requested Zoom button. Nothing was pressed.",
     "disabled": "Clicking isn't enabled for this home.",
     "denied_word": "That control looks irreversible (buy, order, pay, send, delete, ...). Clicks like that are refused "
                    "in this version, whatever the human answers.",
@@ -185,6 +189,23 @@ def check(name, role=None, app=None, why=None):
         raise ValueError("why can't contain line breaks, control characters or invisible format characters.")
 
 
+def _zoom(app):
+    return isinstance(app, str) and app.lower() == ZOOM
+
+
+def _zoom_allowed(name, role, app):
+    return (app == ZOOM and name in ZOOM_CONTROLS
+            and (role is None or glance.ax_role(role) == "AXButton"))
+
+
+def _zoom_receipt(report, page, found, name):
+    # In addition to _hit_ok: don't accept a browser fallback, partial label or different kind of control.
+    hits = found["hits"]
+    return (report.get("ok") is True and type(report["exit"]) is int
+            and page.get("bundle") == ZOOM and type(found["count"]) is int
+            and len(hits) == 1 and hits[0].get("role") == "AXButton" and hits[0].get("label") == name)
+
+
 def _base(name, role, app):
     args = ["--click", name] + (["--role", glance.ax_role(role)] if role is not None else [])
     return args
@@ -213,6 +234,8 @@ class LaunchReader(glance.LaunchReader):
         if version is None or version < MIN_VERSION:
             # 0.10.5 has no --click: an unknown flag would start the full app, so never launch it.
             raise glance.GlanceError("noteling_too_old", "Noteling too old for clicks (need ≥ 0.10.38).")
+        if "--app" in args and _zoom(args[args.index("--app") + 1]) and version < (0, 10, 40):
+            raise glance.GlanceError("noteling_too_old", "Zoom controls need Noteling ≥ 0.10.40.")
         if "--fire" in args:
             from . import deskhand
             seconds = deskhand.MIN_IDLE
@@ -401,8 +424,9 @@ def screen_click_request(store, name, why, role=None, app=None, work_id=None):
         raise ValueError("Unknown tool: screen_click_request")
     check(name, role=role, app=app, why=why)
     from .store import timestamp
+    zoom = _zoom(app)
     record = dict(id="click-" + uuid.uuid4().hex, run_id=store.run_id, name=name, role=role, browser=app,
-                  backend="noteling", route="browser_control",
+                  backend="noteling", route="zoom_control" if zoom else "browser_control",
                   why=why, state="refused", reason=None, created_at=timestamp())
     try:
         human = countersign.approver(store)   # #181 F1: default_human, configured as a human sender
@@ -411,7 +435,9 @@ def screen_click_request(store, name, why, role=None, app=None, work_id=None):
     policy, _ = actpolicy.read(store.home)
     auto = policy["mode"] == "auto"           # mode ask: every rule below as before the act policy
     reason = None
-    if denied(name) and not auto:
+    if zoom and not _zoom_allowed(name, role, app):
+        reason = "zoom_control_refused"
+    elif denied(name) and not auto:
         reason = "denied_word"
     elif not human:
         reason = "no_human"
@@ -435,11 +461,14 @@ def screen_click_request(store, name, why, role=None, app=None, work_id=None):
     found = report.get("find")
     record["find"] = _summary(found)
     page = report.get("page") if isinstance(report.get("page"), dict) else {}
-    record["host"] = glance.host(report.get("host")) or glance.host(page.get("site"))
+    record["host"] = ZOOM if zoom else glance.host(report.get("host")) or glance.host(page.get("site"))
     record["guard"] = report.get("guard") if report.get("guard") in ("safe", "confirm", "forbidden") else None
     code = report.get("exit")
     if code == 0:
         ok, reason = _hit_ok(found)
+        if ok and (zoom or _zoom(page.get("bundle"))):
+            if not zoom or not _zoom_receipt(report, page, found, name):
+                ok, reason = False, "zoom_target_changed"
     elif code in (1, 8):
         ok, reason = False, (_hit_ok(found)[1] if isinstance(found, dict) else None) or "not_exact"
     elif code == 7 and report.get("reason") == "sheet_open":
@@ -465,6 +494,8 @@ def screen_click_request(store, name, why, role=None, app=None, work_id=None):
     if auto:
         decision, stop = actpolicy.classify(policy, [name], host=record["host"], guard=record["guard"],
                                             role="AXSecureTextField" if _secure(found) else None)
+        if zoom and name == "Unmute" and decision == "auto":
+            decision, stop = "ask", "unmute"
         record["policy"] = {"mode": "auto", "decision": decision, "stop": stop}
         if decision == "refuse":
             record.update(state="refused", reason="stop_" + stop)
@@ -494,7 +525,7 @@ def screen_click_request(store, name, why, role=None, app=None, work_id=None):
     with store._tx():
         # #181 s3: an owner-written standing grant approves a test click (GRANT_HOSTS) at ask time (no question, no
         # message). Matched and counted inside this transaction, so two asks can't both take a grant's last use.
-        grant = countersign.grant_for(store, "click", record["host"], name) if not auto else None
+        grant = countersign.grant_for(store, "click", record["host"], name) if not auto and not zoom else None
         if grant is not None:
             if _open_request(store) is not None:
                 record.update(state="refused", reason="request_open")
@@ -629,6 +660,14 @@ def screen_click(store, request):
             # A record asked before the role map (e.g. "push") is never sent raw to Noteling.
             _finish(store, record, "failed", "bad_role")
             return _result(record)
+        app = record.get("browser")
+        if _zoom(app) or record.get("route") == "zoom_control":
+            # Never replay approvals prepared under browser semantics before native support.
+            if (record.get("route") != "zoom_control" or record.get("host") != ZOOM
+                    or not record.get("approval_id") or not _zoom_allowed(record["name"], record.get("role"), app)
+                    or (record["name"] == "Unmute" and not record.get("question_id"))):
+                _finish(store, record, "refused", "zoom_control_refused")
+                return _result(record)
         if record.get("approval_id"):
             # #181: the approval moves to used (args digest re-checked) in this same transaction as the CAS below.
             approved = countersign.get(store, record["approval_id"])
@@ -711,7 +750,7 @@ def _text(description=""):
 
 TOOLS = [{
     "name": "screen_click_request",
-    "description": "Ask to press ONE named control on the human's front browser page. Noteling checks it is the "
+    "description": "Ask to press ONE named control on the front browser page or in Zoom. Noteling checks it is the "
                    "only exact, visible, enabled match. Nothing is pressed now. Then this home's act policy decides "
                    "(docs/act-policy.md). By default most controls need no question (policy auto: call screen_click "
                    "next). Pay, buy, order and checkout controls are refused, and the human is told. Sign-in or "
@@ -723,7 +762,8 @@ TOOLS = [{
         "name": _text("The control's name as a person would say it, e.g. \"Add to cart\"."),
         "why": _text("One line (≤200 chars) the human sees: why you want to press it."),
         "role": _text("Optional kind: " + glance.ACCEPTED_ROLES + " (or the AX role, e.g. AXButton)."),
-        "app": _text("Optional browser bundle ID (com.google.Chrome, com.apple.Safari)."),
+        "app": _text("Optional browser bundle ID or us.zoom.xos for explicit Zoom buttons only: "
+                     + ", ".join(ZOOM_CONTROLS) + ". Unmute always asks. Never capture before disclosure post and readback."),
         "work_id": _text("Optional: your work that waits on the human's answer."),
     }},
 }, {

@@ -1,4 +1,4 @@
-# Click: one named browser control
+# Click: one named browser or Zoom control
 
 An employee requests **one named control** on the front browser page. Synthetics
 checks the home's act policy and records the decision. Noteling presses at most
@@ -11,6 +11,28 @@ version returns `noteling_too_old` without launching. Browser reads are unchange
 **Act policy.** By default a home's act policy (docs/act-policy.md, `act-policy.json`) decides each click with no
 question: most (including send and submit) can go ahead after idle, pay words are refused, and sign-in/password (and other confirm-class) controls ask as
 described below. The question flow on this page is what mode `ask` (the owner's revoke) and the asking stops use.
+
+## Native Zoom controls (#300)
+
+Use the same opt-in and two tools below. For example, request
+`{"name":"Mute","app":"us.zoom.xos","why":"Mute my microphone for this meeting."}`
+then pass its request ID to `screen_click` after approval. Name only a button the
+task explicitly requests. The exact English buttons are **Mute**, **Unmute** and
+**Leave Meeting**. Never substitute End Meeting for All or press a nearby control.
+If the button is missing or different, stop. A press receipt is not proof of
+audio state or departure.
+
+Both phases require Noteling ≥ 0.10.40. Prepare must identify the Zoom bundle
+and one exact visible enabled AXButton with the requested label. Approval binds
+the bundle, name, role and tokens; the receipt route is `zoom_control`. The
+normal policy stops still apply, with no standing browser grants. Unmute always
+requires an explicit request and human approval, even in auto mode. Fire requires
+the front app and the usual idle guard. Exit 7 is terminal; only an explicit
+unspent `user_active` receipt (10) allows the same request to be tried later.
+
+**Capture requires a verified disclosure post + readback first.** A send attempt
+is not a receipt. If the disclosure cannot be read back in the meeting chat,
+do not capture. These controls do not post, read chat or start capture.
 
 ## Opt-in (off by default)
 
