@@ -746,6 +746,16 @@ def screen_click(store, request):
     return _result(record, **result)
 
 
+def zoom_press_receipt(store, request):
+    """Internal only: a completed Zoom press, not meeting identity or current state."""
+    record = store._find("clicks", request)
+    if not record or record.get("route") != "zoom_control" or record["state"] != "done":
+        return None
+    result = record["result"]
+    return dict(name=record["name"], hit_token=record["hit_token"], pressed=result["pressed"],
+                changed=result["changed"], exit=result["exit"])
+
+
 STATUS_KEYS = ("id", "run_id", "created_at", "updated_at", "name", "role", "browser", "host", "state", "reason",
                "question_id", "guard", "find", "result", "granted", "policy", "backend", "route")
 

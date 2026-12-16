@@ -25,6 +25,12 @@ audio state or departure. Even with `changed=false`, a successful
 a mute state, independently verify it (for example, check for the opposite
 button in the same Zoom window); otherwise report only the press.
 
+Internal callers can use `click.zoom_press_receipt(store, request)` to read
+a completed Zoom press (name, pressed, changed, exit, hit_token), otherwise
+`None`. The opaque prepared hit token is scoped to this request. Keep it
+internal: it cannot identify a meeting or match a subsequent request.
+A historical receipt does not establish current state or authorize a retry.
+
 Both phases require Noteling ≥ 0.10.40. Prepare must identify the Zoom bundle
 and one exact visible enabled AXButton with the requested label. Approval binds
 the bundle, name, role and tokens; the receipt route is `zoom_control`. The

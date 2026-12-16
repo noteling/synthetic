@@ -104,6 +104,24 @@ class ZoomClick(ClickBase):
         self.assertIn("--require-front", fire)
         self.assertIn("--require-front", prepare)
 
+    def test_internal_press_receipt_only_after_success(self):
+        receipt = getattr(click, "zoom_press_receipt", lambda *_: None)
+        self.assertIsNone(receipt(self.store, "click-missing"))
+        r = self.request("Mute")
+        self.assertIsNone(receipt(self.store, r["request"]))
+        self.answer(r["question_id"], "yes Mute")
+        result = self.fire(r["request"])
+        self.assertEqual(dict(name="Mute", hit_token=HIT_TOKEN, pressed=True, changed=False, exit=0),
+                         receipt(self.store, r["request"]))
+        for public in (r, result, click.recent(self.store)):
+            self.assertNotIn(HIT_TOKEN, json.dumps(public))
+
+    def test_internal_receipt_excludes_browser(self):
+        r = self.ask("Next")
+        self.answer(r["question_id"], "yes Next")
+        self.assertEqual("done", self.fire(r["request"])["state"])
+        self.assertIsNone(getattr(click, "zoom_press_receipt", lambda *_: {})(self.store, r["request"]))
+
     def test_press_without_observable_change_is_spent(self):
         r = self.request("Mute")
         self.answer(r["question_id"], "yes Mute")
