@@ -69,8 +69,10 @@ def guarded_join(home, run_id: str, meeting_ref: str, start: str, number: str,
 
     if not run_id:
         return "refused"
-    with Store(home, run_id=run_id) as store:
-        attempt = store.claim_join(meeting_ref, start, number)
+    # Worker owns settlement even if the requesting turn ends inside the helper.
+    # Only the claim needs an active run, checked under its write lock.
+    with Store(home) as store:
+        attempt = store.claim_join(run_id, meeting_ref, start, number)
         if not attempt:
             return "refused"
         try:

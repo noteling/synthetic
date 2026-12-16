@@ -5397,10 +5397,10 @@ class Store:
                 self._audit("runs.pruned", "runs", result)
         return result
 
-    def claim_join(self, meeting_ref, start, number):
+    def claim_join(self, run_id, meeting_ref, start, number):
         """Commit separately from run_finish. A new calendar lookup must not bypass a claim."""
         from . import countersign
-        if (not self.run_id or type(meeting_ref) is not str or not re.fullmatch("[a-f0-9]{32}", meeting_ref)
+        if (not run_id or type(meeting_ref) is not str or not re.fullmatch("[a-f0-9]{32}", meeting_ref)
                 or type(number) is not str or not re.fullmatch("[0-9]{9,11}", number) or type(start) is not str):
             return None
         try:
@@ -5412,6 +5412,8 @@ class Store:
         except (OverflowError, ValueError):
             return None
         with self._tx():
+            if (self._find("runs", run_id) or {}).get("status") != "running":
+                return None
             # Never put the random home key into _save (audit), or generate a replacement
             # over existing attempts: losing that key would silently disable deduplication.
             row = self.db.execute("SELECT secret FROM join_key WHERE id=1").fetchone()
