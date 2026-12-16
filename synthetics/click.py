@@ -54,6 +54,7 @@ FIRE_WINDOW = countersign.CLICK_USE_WINDOW    # answer -> fire (10 min)
 FIRE_STALE = timedelta(minutes=2)    # a `firing` record older than this is a crash: becomes `unknown`, never retried
 MIN_VERSION = (0, 10, 38)
 ZOOM = "us.zoom.xos"
+# Unverified English Zoom labels until live acceptance. Never fall back to fuzzy matches.
 ZOOM_CONTROLS = ("Mute", "Unmute", "Leave Meeting")
 WHY_MAX = 200
 RECENT = 5
@@ -101,7 +102,8 @@ SENTENCES = {
     "unknown": "A fire started but its outcome was never recorded (crash or timeout). It is never retried; tell the "
                "human and glance at the page to see what happened.",
     "page_changed": "The page or the control changed since the human approved it, so nothing was pressed.",
-    "not_front": "The browser wasn't the frontmost app, so nothing was pressed.",
+    "no_app_window": "Zoom has no focused window. Nothing was pressed.",
+    "not_front": "The target app wasn't the frontmost app, so nothing was pressed.",
     "bad_role": "This request's role is not one Glance accepts any more, so nothing was pressed. Ask again with an "
                 "accepted role, or leave role out.",
     # Act policy (docs/act-policy.md)
@@ -202,7 +204,9 @@ def _zoom_receipt(report, page, found, name):
     # In addition to _hit_ok: don't accept a browser fallback, partial label or different kind of control.
     hits = found["hits"]
     return (report.get("ok") is True and type(report["exit"]) is int
-            and page.get("bundle") == ZOOM and type(found["count"]) is int
+            and page.get("bundle") == ZOOM and page.get("surface") == "window"
+            and page.get("site") == "none" and report.get("host") is None
+            and type(found["count"]) is int
             and len(hits) == 1 and hits[0].get("role") == "AXButton" and hits[0].get("label") == name)
 
 
@@ -213,6 +217,8 @@ def _base(name, role, app):
 
 def prepare_arguments(name, role, app, token):
     args = _base(name, role, app) + ["--prepare", "--json", "--token", token]
+    if _zoom(app):
+        args.append("--require-front")
     return args + (["--app", app] if app is not None else [])
 
 
@@ -469,6 +475,8 @@ def screen_click_request(store, name, why, role=None, app=None, work_id=None):
         if ok and (zoom or _zoom(page.get("bundle"))):
             if not zoom or not _zoom_receipt(report, page, found, name):
                 ok, reason = False, "zoom_target_changed"
+    elif zoom and code == 3:
+        ok, reason = False, "no_app_window"
     elif code in (1, 8):
         ok, reason = False, (_hit_ok(found)[1] if isinstance(found, dict) else None) or "not_exact"
     elif code == 7 and report.get("reason") == "sheet_open":
@@ -700,6 +708,8 @@ def screen_click(store, request):
         if (type(code) is int and code == 0 and report.get("pressed") is True
                 and report.get("ok") is True and report.get("reason") is None and report.get("error") is None):
             final, pressed = ("done", None), True
+        elif _zoom(app) and type(code) is int and code in (3, 9) and report.get("pressed") is not True:
+            final, pressed = ("refused", "no_app_window" if code == 3 else "not_front"), False
         elif type(code) is int and code in EXITS and code != 0 and report.get("pressed") is not True:
             final, pressed = ("failed", reason), False
         else:

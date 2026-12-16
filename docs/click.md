@@ -17,7 +17,7 @@ described below. The question flow on this page is what mode `ask` (the owner's 
 Use the same opt-in and two tools below. For example, request
 `{"name":"Mute","app":"us.zoom.xos","why":"Mute my microphone for this meeting."}`
 then pass its request ID to `screen_click` after approval. Name only a button the
-task explicitly requests. The exact English buttons are **Mute**, **Unmute** and
+task explicitly requests. The provisional English labels (not yet live-verified) are **Mute**, **Unmute** and
 **Leave Meeting**. Never substitute End Meeting for All or press a nearby control.
 If the button is missing or different, stop. A press receipt is not proof of
 audio state or departure.
@@ -26,8 +26,8 @@ Both phases require Noteling ≥ 0.10.40. Prepare must identify the Zoom bundle
 and one exact visible enabled AXButton with the requested label. Approval binds
 the bundle, name, role and tokens; the receipt route is `zoom_control`. The
 normal policy stops still apply, with no standing browser grants. Unmute always
-requires an explicit request and human approval, even in auto mode. Fire requires
-the front app and the usual idle guard. Exit 7 is terminal; only an explicit
+requires an explicit request and human approval, even in auto mode. Both calls pass
+`--require-front`; exit 9 means stop, not retry. Fire also requires the usual idle guard. Exit 7 is terminal; only an explicit
 unspent `user_active` receipt (10) allows the same request to be tried later.
 
 **Capture requires a verified disclosure post + readback first.** A send attempt
