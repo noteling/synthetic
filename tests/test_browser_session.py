@@ -470,3 +470,51 @@ class Transport(unittest.TestCase):
                 self.assertEqual(host.call("browser_session", check)["status"], "closed")
             finally:
                 host.close()
+
+    def test_worker_rotation_and_shutdown(self):
+        from synthetics.browser_host import BrowserWorker
+        from synthetics.browser_ipc import Client
+
+        async def launch():
+            self.window = Window()
+            self.window.release.set()
+            self.window.origin = self.args["return_origin"]
+            self.window.visible.add("Inventory")
+            return self.window
+
+        with patch("synthetics.browser_driver.launch", launch), patch(
+                "synthetics.mcp.browser_available", return_value=True), BrowserWorker(self.home) as worker:
+            with self.assertRaisesRegex(RuntimeError, "brain failed"):
+                with worker.run(self.run_id):
+                    old = Client(self.home, self.run_id)
+                    result = old.call("browser_session_request", self.args)
+                    raise RuntimeError("brain failed")
+            with self.assertRaises(ValueError):
+                Client(self.home, self.run_id)
+            self.store.run_finish(self.run_id, "done")
+            second = self.store.run_begin()["id"]
+            check = dict(session=result["session"], action="read")
+            with worker.run(second):
+                with self.assertRaises(ValueError):
+                    old.call("browser_session", check)
+                self.assertEqual(Client(self.home, second).call("browser_session", check)["text"],
+                                 "private inventory")
+            self.assertFalse(self.window.closed.is_set())
+            worker.close()
+            self.assertTrue(self.window.closed.is_set())
+            self.store.run_finish(second, "done")
+            third = self.store.run_begin()["id"]
+            with worker.run(third), self.assertRaises(ValueError):
+                Client(self.home, third).call("browser_session", check)
+
+    def test_unavailable_worker_keeps_brain_usable(self):
+        from synthetics.browser_host import BrowserWorker
+        from synthetics.browser_ipc import Client
+        with BrowserWorker(self.home) as worker:
+            with patch("synthetics.mcp.browser_available", return_value=False), patch(
+                    "synthetics.browser_host.BrowserHost") as host, worker.run(self.run_id):
+                host.assert_not_called()
+            with patch("synthetics.mcp.browser_available", return_value=True), patch(
+                    "synthetics.browser_ipc.Broker.start", side_effect=OSError), worker.run(self.run_id):
+                with self.assertRaises(ValueError):
+                    Client(self.home, self.run_id)
