@@ -97,3 +97,26 @@ class Yield(ClickBase):
                 self.fake.fire = dict(ACTIVE, **change)
                 self.fire(ask["request"])
                 self.assertEqual(self.fire(ask["request"])["reason"], "already_used")
+
+    def test_route_visible_without_private_arguments(self):
+        ask = self.ask()
+        self.answer(ask["question_id"])
+        fired = self.fire(ask["request"])
+        for receipt in (ask, fired, click.recent(self.store)[0]):
+            self.assertEqual(receipt["backend"], "noteling")
+            self.assertEqual(receipt["route"], "browser_control")
+            for key in ("token", "hit_token", "page_token", "why"):
+                self.assertNotIn(key, receipt)
+        self.assertEqual(self.record(ask["request"])["backend"], "noteling")
+
+    def test_contradictory_success_never_claims_press(self):
+        for change in (dict(ok=False), dict(ok=None), dict(error="unexpected"),
+                       dict(reason="user_active"), dict(exit=False)):
+            with self.subTest(change=change):
+                ask = self.ask()
+                self.answer(ask["question_id"])
+                self.fake.fire = dict(FIRED, **change)
+                result = self.fire(ask["request"])
+                self.assertEqual(result["state"], "unknown")
+                self.assertIsNone(result["pressed"])
+                self.assertEqual(self.fire(ask["request"])["reason"], "already_used")

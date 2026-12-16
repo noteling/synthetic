@@ -366,7 +366,8 @@ def expire_stale(store, now=None):
 
 def _result(record, reason=None, **extra):
     out = dict(request=record["id"], state=record["state"], reason=reason or record.get("reason"),
-               question_id=record.get("question_id"))
+               question_id=record.get("question_id"), backend=record.get("backend", "noteling"),
+               route=record.get("route", "browser_control"))
     out.update(extra)
     sentence = SENTENCES.get(out["reason"])
     if sentence:
@@ -401,6 +402,7 @@ def screen_click_request(store, name, why, role=None, app=None, work_id=None):
     check(name, role=role, app=app, why=why)
     from .store import timestamp
     record = dict(id="click-" + uuid.uuid4().hex, run_id=store.run_id, name=name, role=role, browser=app,
+                  backend="noteling", route="browser_control",
                   why=why, state="refused", reason=None, created_at=timestamp())
     try:
         human = countersign.approver(store)   # #181 F1: default_human, configured as a human sender
@@ -653,11 +655,15 @@ def screen_click(store, request):
         unspent = (type(code) is int and code == 10 and report.get("ok") is False
                    and report.get("reason") == "user_active" and report.get("pressed") is False
                    and report.get("changed") is None and report.get("error") is None)
-        pressed = report.get("pressed") is True and code == 0
-        final = ("done", None) if pressed else (("failed", reason or "bad_report") if code in EXITS else
-                                                ("unknown", "unknown"))
-        result = dict(pressed=pressed, changed=report.get("changed") if isinstance(report.get("changed"), bool)
-                      else None, exit=code)
+        if (type(code) is int and code == 0 and report.get("pressed") is True
+                and report.get("ok") is True and report.get("reason") is None and report.get("error") is None):
+            final, pressed = ("done", None), True
+        elif type(code) is int and code in EXITS and code != 0 and report.get("pressed") is not True:
+            final, pressed = ("failed", reason), False
+        else:
+            final, pressed = ("unknown", "unknown"), None
+        result = dict(pressed=False if unspent else pressed,
+                      changed=report.get("changed") if isinstance(report.get("changed"), bool) else None, exit=code)
     except glance.GlanceError as exc:
         final = ("failed", exc.reason) if exc.reason in NOT_LAUNCHED else ("unknown", "unknown")
         result = dict(pressed=False if exc.reason in NOT_LAUNCHED else None, changed=None, exit=None,
@@ -687,7 +693,7 @@ def screen_click(store, request):
 
 
 STATUS_KEYS = ("id", "run_id", "created_at", "updated_at", "name", "role", "browser", "host", "state", "reason",
-               "question_id", "guard", "find", "result", "granted", "policy")
+               "question_id", "guard", "find", "result", "granted", "policy", "backend", "route")
 
 
 def recent(store, limit=RECENT):
@@ -723,7 +729,8 @@ TOOLS = [{
                    "approval. Approved means the act policy allowed it, the human answered that request's own "
                    "question with \"yes <name>\", or an owner grant approved it. A press the policy allowed waits "
                    "until nobody has used this Mac's keyboard or mouse for a minute (otherwise not_idle; try again). "
-                   "Otherwise it says waiting, declined, expired or not_approved. Never retried after a fire started.",
+                   "Otherwise it says waiting, declined, expired or not_approved. Only user_active means Noteling yielded before spending the token; "
+                   "retry the same request after idle within the original deadline. Never repeat an uncertain press.",
     "inputSchema": {"type": "object", "additionalProperties": False, "required": ["request"], "properties": {
         "request": _text("The click request ID from screen_click_request."),
     }},
