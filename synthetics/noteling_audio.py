@@ -2,11 +2,17 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import secrets
 import subprocess
 import time
+
+
+_LOG = logging.getLogger(__name__)
+_MIC_REASONS = ("not_bound", "binding_left", "preflight", "not_recognized",
+                "deadline_before_press")
 
 
 def prepare(number: str, executable: str, *, enabled: bool = False):
@@ -57,6 +63,15 @@ class _Audio:
             self.can_leave = False
             return {}
         code = result.returncode
+        if (code == 20 and isinstance(report, dict) and type(report.get("exit")) is int
+                and report["exit"] == code and report.get("ok") is False
+                and report.get("reason") == "ensure_busy"):
+            _LOG.warning("Noteling %s: ensure_busy", op)
+            # The lock refusal can precede binding. Never consume its state fields.
+            if (op == "left" and report.get("pressed", False) is False
+                    and "state_after" not in report and not report.get("error")):
+                return {"exit": 20}
+            return {}
         # Only pre-binding startup misses may be polled. No partial
         # transition, ambiguous reply or native error qualifies.
         if (startup_timeout is not None and op == "audio" and code == 3
@@ -181,6 +196,12 @@ class _Audio:
             if code and report.get("ok") is False:
                 self.mic_outcome = {20: "ensure_busy", 21: "mic_only_refused",
                                     11: "binding_mismatch", 13: "no_readback"}.get(code, "unknown")
+                if code == 21:
+                    reason = report.get("reason")
+                    _LOG.warning("Noteling mic_only_refused: %s",
+                                 reason if reason in _MIC_REASONS else "other")
+                elif code == 20:
+                    _LOG.warning("Noteling mic: ensure_busy")
                 return None
             opposite = "muted" if target == "unmuted" else "unmuted"
             if (code or report.get("ok") is not True or report.get("reason") is not None
@@ -203,5 +224,10 @@ class _Audio:
         if not self.can_leave:
             return False
         self.can_leave = False
-        report = self._call("left")
-        return report.get("pressed") is True and report.get("state_after") == "left"
+        for delay in (0, 0.25, 0.5):
+            if delay:
+                time.sleep(delay)
+            report = self._call("left")
+            if report.get("exit") != 20:
+                return report.get("pressed") is True and report.get("state_after") == "left"
+        return False

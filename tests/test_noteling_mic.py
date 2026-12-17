@@ -89,3 +89,14 @@ class StrictMic(unittest.TestCase):
             self.assertFalse(self.zoom("mute"))
             self.assertFalse(self.audio.can_leave)
         self.assertEqual(self.run.call_count, 2)
+
+    def test_refusal_log_and_new_tokens(self):
+        for reason in ("not_bound", "binding_left", "preflight", "not_recognized",
+                       "deadline_before_press", "private", ["private"]):
+            self.run.return_value = dict(exit=21, ok=False, reason=reason, steps=["private"]), None
+            with self.assertLogs("synthetics.noteling_audio") as log:
+                self.assertFalse(self.zoom("unmute"))
+            self.assertNotIn("private", str(log.output))
+            self.assertIn("other" if "private" in reason else reason, str(log.output))
+        self.assertEqual(self.run.call_count, 7)
+        self.assertEqual(len({c.args[0][-1] for c in self.run.call_args_list}), 7)
