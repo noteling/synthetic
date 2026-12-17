@@ -117,7 +117,8 @@ class KeysTest(ClaimBase):
         self.assertNotEqual(self.req("a", ea), self.req("b", eb))
 
     def test_k2_same_words_other_channel_within_window(self):
-        t = datetime(2026, 12, 10, 8, 0, tzinfo=timezone.utc)
+        # Keep both events in the past but inside the seven-day retention period.
+        t = datetime.now(timezone.utc) - timedelta(hours=1)
         ea = self.feed("a", body="@a please check the nightly build!", ext="tg-1", at=t)
         eb = self.feed("b", body="Please check the nightly build", ext="desk-9", source="codex-desktop:x",
                        at=t + timedelta(seconds=120))
@@ -127,7 +128,7 @@ class KeysTest(ClaimBase):
     def test_k1_finds_a_request_first_joined_by_k2(self):
         # A's copy of tg-1 joined desk-9's request by K2; B's copy of tg-1 was edited (other K2), so only
         # the provider message ID (K1) can bring it to that same request.
-        t = datetime(2026, 12, 10, 8, 0, tzinfo=timezone.utc)
+        t = datetime.now(timezone.utc) - timedelta(hours=1)
         first = self.feed("a", ext="desk-9", source="codex-desktop:x", at=t)
         ea = self.feed("a", ext="tg-1", at=t + timedelta(seconds=60))
         self.assertEqual(self.req("a", ea), self.req("a", first))
@@ -136,7 +137,7 @@ class KeysTest(ClaimBase):
         self.assertEqual(self.req("b", eb), self.req("a", first))
 
     def test_k2_outside_ten_minutes_is_another_request(self):
-        t = datetime(2026, 12, 10, 8, 0, tzinfo=timezone.utc)
+        t = datetime.now(timezone.utc) - timedelta(hours=1)
         ea = self.feed("a", ext="tg-1", at=t)
         eb = self.feed("b", ext="desk-9", source="codex-desktop:x", at=t + timedelta(seconds=660))
         self.assertNotEqual(self.req("a", ea), self.req("b", eb))

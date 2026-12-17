@@ -242,7 +242,8 @@ class CoordinatorTest(RemoteBase):
 
     def test_k2_matches_across_hosts_within_the_window(self):
         self.via()
-        t = datetime(2026, 12, 10, 8, 0, tzinfo=timezone.utc)
+        # Keep both events in the past but inside the seven-day retention period.
+        t = datetime.now(timezone.utc) - timedelta(hours=1)
         ea = self.feed("a", ext="tg-1", at=t.isoformat())
         eb = self.feed("b", ext="desk-9", source="codex-desktop:x", at=(t + timedelta(minutes=4)).isoformat())
         self.send("a", [ea], reply=ea["id"])
@@ -252,7 +253,7 @@ class CoordinatorTest(RemoteBase):
 
     def test_outside_the_window_is_another_request(self):
         self.via()
-        t = datetime(2026, 12, 10, 8, 0, tzinfo=timezone.utc)
+        t = datetime.now(timezone.utc) - timedelta(hours=1)
         ea = self.feed("a", ext="tg-1", at=t.isoformat())
         eb = self.feed("b", ext="desk-9", source="codex-desktop:x", at=(t + timedelta(minutes=11)).isoformat())
         self.send("a", [ea], reply=ea["id"])
