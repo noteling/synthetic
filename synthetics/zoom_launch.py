@@ -173,7 +173,6 @@ class Meeting:
         self.send = send
         self.lock = threading.Lock()
         self.closed = threading.Event()
-        self.speech_failed = threading.Event()
         self.audio = None
         self.watcher = None
         self.attempt = None

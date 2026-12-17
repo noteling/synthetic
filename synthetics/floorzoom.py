@@ -103,7 +103,9 @@ def speech_turn(meeting, room, audio, live, play):
     release the meeting lock with an outstanding native action. The confirmed
     watcher owns End and any eligible Leave, even on lost IPC.
     """
-    if not meeting.lock.acquire(blocking=False):
+    # Allow a short watcher read. live() still checks request age and the
+    # lease under the lock before opening the mic. Never retry an action.
+    if not meeting.lock.acquire(timeout=.2):
         return False
     try:
         mic = getattr(audio, "speech_mic", None)

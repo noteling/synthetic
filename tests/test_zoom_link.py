@@ -136,3 +136,18 @@ class LinkTests(unittest.TestCase):
         self.hold["ready_run"] = "other"
         self.assertTrue(self.room.speech_failed.wait(2))
         self.assertEqual(self.actions, ["unmute", "mute"])
+
+    def test_short_monitor_read_does_not_destroy_speech_lane(self):
+        mic = self.connect()
+        lock = self.room.lock
+        lock.acquire()
+        self.room.lock = Mock(wraps=lock)
+
+        def contend(*args, **kwargs):
+            threading.Timer(.02, lock.release).start()
+            return lock.acquire(*args, **kwargs)
+
+        self.room.lock.acquire.side_effect = contend
+        self.assertTrue(mic("unmute"))
+        self.assertTrue(mic("mute"))
+        self.assertEqual(self.actions, ["unmute", "mute"])

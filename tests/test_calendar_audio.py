@@ -345,6 +345,12 @@ class CalendarAudio(IsolatedAsyncioTestCase):
         self.assertNotEqual(a["meeting"], b["meeting"])
 
     async def test_launch_opens_speech_lane_until_shutdown(self):
+        await self._speech_lane(abort=False)
+
+    async def test_terminal_playback_error_remutes_then_watcher_ends_once(self):
+        await self._speech_lane(abort=True)
+
+    async def _speech_lane(self, abort):
         from synthetics import zoom_link, noteling_audio
         from synthetics.floorzoom import BoundZoom
         await self.setup_audio(READ, joined("muted"), receipt(pressed=True, state_after="left"))
@@ -373,6 +379,12 @@ class CalendarAudio(IsolatedAsyncioTestCase):
                 await asyncio.sleep(.02)
             self.assertIsNone(self.controller.meeting.attempt)
             self.assertTrue(await asyncio.to_thread(mic, "unmute"))
+            if abort:
+                self.assertTrue(await asyncio.to_thread(mic, "abort"))
+                watcher = self.controller.meeting.watcher
+                await asyncio.to_thread(watcher.join, 2)
+                self.assertFalse(watcher.is_alive())
+                self.assertEqual(self.urls, ["attend", "end"])
             await self.controller.shutdown()
             self.assertEqual(self.ops[-3:], ["unmute", "mute", "left"])
             self.assertEqual(self.urls, ["attend", "end"])
