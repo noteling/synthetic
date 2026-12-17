@@ -71,6 +71,38 @@ class AttachMeetingTest(unittest.TestCase):
         rc = floor.attach(self.home, self.key_file, stdin=stdin, stdout=stdout, **kw)
         return rc, [json.loads(line) for line in stdout.getvalue().splitlines()]
 
+    def test_authenticated_yield_marks_ready_only_after_emit(self):
+        home = self.home
+        with Store(home) as store:
+            target = store.run_begin(executor="claude")["id"]
+        seen = []
+
+        class Observe(io.StringIO):
+            def flush(self):
+                frame = json.loads(self.getvalue().splitlines()[-1])
+                with Store(home) as store:
+                    if frame["type"] == "waiting":
+                        pending = store.meeting_pending()
+                        seen.append((pending["session"], pending["yield_run"]))
+                        store.run_finish(target, "yield")
+                    elif frame["type"] == "ready":
+                        seen.append(store.worker_hold().get("ready_run"))
+
+        class Input(io.StringIO):
+            def readline(self, *args):
+                line = super().readline(*args)
+                if '"end"' in line:
+                    with Store(home) as store:
+                        hold = store.worker_hold()
+                        seen.append((hold["yield_run"], hold["ready_run"]))
+                return line
+
+        lines = [dict(v=1, type="begin", meeting="room", goal="Attend"), dict(v=1, type="end")]
+        stream = Input("".join(json.dumps(line) + "\n" for line in lines))
+        self.assertEqual(floor.attach(home, self.key_file, stdin=stream, stdout=Observe(),
+                                      session_factory=FakeSession), 0)
+        self.assertEqual(seen, [(True, target), None, (target, FakeSession.instances[0].run_id)])
+
     def test_ready_receipt_matches_only_while_attached(self):
         home = self.home
         matches = []

@@ -9,3 +9,8 @@ def fake_audio():
     audio.ensure_muted.return_value = True
     audio.leave.return_value = True
     return audio
+
+
+def fake_handoff(meeting, store, run_id, active):
+    """Unit boundary only. CalendarAudio exercises real pending + watch."""
+    return active() and store.settle_join(meeting.attempt, "dispatched") == "dispatched"

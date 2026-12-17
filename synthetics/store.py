@@ -4639,7 +4639,7 @@ class Store:
         if not isinstance(meeting_id, str) or not self.MEETING_ID.fullmatch(meeting_id):
             raise ValueError("meeting must be 1-64 letters, digits or _.:- characters.")
 
-    def meeting_begin(self, meeting_id, channel, grace=None):
+    def meeting_begin(self, meeting_id, channel, grace=None, *, session=False):
         """C3/F1: record a pending meeting. If a session is running it is the yield target: its tool results carry
         the yield notice and the worker stops it once `deadline` passes. Idempotent for the same meeting."""
         self._floor_only(meeting_id)
@@ -4665,6 +4665,8 @@ class Store:
             row = dict(meeting=meeting_id, channel=channel, at=timestamp(now), grace_seconds=grace, yield_run=running,
                        deadline=timestamp(now + timedelta(seconds=grace)) if running else None,
                        expires_at=timestamp(now + timedelta(seconds=grace + self.MEETING_WAIT_SECONDS)))
+            if session:
+                row["session"] = True
             self.db.execute("INSERT OR REPLACE INTO capture_meta(k,v) VALUES (?,?)", (self.MEETING_KEY, json.dumps(row)))
             self._audit("floor.meeting_pending", meeting_id, row)
             return row
@@ -4692,7 +4694,7 @@ class Store:
                 return None
             now = datetime.now(timezone.utc)
             hold = dict(kind="floor", op="floor attach", meeting=meeting_id, channel=row.get("channel"),
-                        token=uuid.uuid4().hex, at=timestamp(now),
+                        yield_run=row.get("yield_run"), token=uuid.uuid4().hex, at=timestamp(now),
                         expires_at=timestamp(now + timedelta(seconds=self.FLOOR_HOLD_SECONDS)))
             self.db.execute("INSERT OR REPLACE INTO capture_meta(k,v) VALUES (?,?)", (self.HOLD_KEY, json.dumps(hold)))
             self.db.execute("DELETE FROM capture_meta WHERE k=?", (self.MEETING_KEY,))
@@ -4759,22 +4761,40 @@ class Store:
             self.db.execute("UPDATE capture_meta SET v=? WHERE k=?", (json.dumps(hold), self.HOLD_KEY))
             return self._save("runs", record, "run.started")
 
-    def stand_session_matches(self, meeting_id, run_id):
-        """Cross-check a Stand ready receipt against this home's current Floor lease.
-
-        Not a readiness signal by itself: the run starts before the ready line.
-        Caller must independently correlate the meeting with its Attend request.
-        """
-        if not isinstance(run_id, str) or not run_id:
+    def _stand_session(self, hold, meeting_id, run_id):
+        if not (hold and hold.get("kind") == "floor" and hold.get("channel") == "stand"
+                and hold.get("meeting") == meeting_id and run_id and hold.get("floor_run") == run_id):
             return False
+        run = self._find("runs", run_id)
+        return bool(run and run.get("kind") == "meeting" and run.get("meeting") == meeting_id
+                    and run.get("status") == "running")
+
+    def stand_session_matches(self, meeting_id, run_id):
+        with self._tx():
+            return self._stand_session(self._hold_row(), meeting_id, run_id)
+
+    def floor_ready(self, meeting_id, token, run_id):
+        """Only the authenticated attach may mark the live lease after emitting ready."""
+        self._floor_only(meeting_id)
         with self._tx():
             hold = self._hold_row()
-            if not (hold and hold.get("kind") == "floor" and hold.get("channel") == "stand"
-                    and hold.get("meeting") == meeting_id and hold.get("floor_run") == run_id):
+            if not self._stand_session(hold, meeting_id, run_id) or token != hold["token"]:
                 return False
-            run = self._find("runs", run_id)
-            return bool(run and run.get("kind") == "meeting" and run.get("meeting") == meeting_id
-                        and run.get("status") == "running")
+            hold["ready_run"] = run_id
+            self.db.execute("UPDATE capture_meta SET v=? WHERE k=?", (json.dumps(hold), self.HOLD_KEY))
+            return True
+
+    def confirm_join(self, attempt, meeting_id, yield_run):
+        """Require the same yield target even after pending has become a hold."""
+        with self._tx():
+            record = self._get("join_attempts", attempt)
+            if record["status"] != "claimed":
+                return record["status"]
+            hold = self._hold_row()
+            if (yield_run and hold and hold.get("yield_run") == yield_run
+                    and self._stand_session(hold, meeting_id, hold.get("ready_run"))):
+                return self._settle_join(record, "dispatched")
+            return "claimed"
 
     def floor_yield_audit(self, run_id, meeting, grace, outcome):
         """C2: the worker records how a yield target ended: `stopped` after the grace, `ended` by itself, or

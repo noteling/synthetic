@@ -28,9 +28,17 @@ class CalendarAudio(IsolatedAsyncioTestCase):
         self.ops = []
         self.urls = []
 
-        def send(url):
+        def send(request):
+            url = request["action"]
             self.urls.append(url)
             self.at_send = self.ops.copy()
+            if url == "attend":
+                from synthetics.store import Store
+                self.room = request["meeting"]
+                with Store(request["home"]) as db:
+                    db.meeting_begin(self.room, "stand", session=True)
+            elif request["meeting"] != self.room:
+                self.urls.append("wrong room")
             return True
 
         self.controller.meeting = zoom.Meeting(send)
@@ -90,7 +98,7 @@ class CalendarAudio(IsolatedAsyncioTestCase):
         self.assertEqual(await self.join(), {"status": "refused"})
         self.assertEqual(self.ops, ["baseline", "claimed", "ready", "audio", "audio_joined",
                                     "muted"])
-        self.assertEqual(self.urls, ["stand://attend"])
+        self.assertEqual(self.urls, ["attend"])
         self.assertEqual(self.at_send, self.ops)
 
     async def test_shutdown_ends_once_and_leaves(self):
@@ -98,17 +106,17 @@ class CalendarAudio(IsolatedAsyncioTestCase):
         self.assertEqual(await self.join(), {"status": "dispatched"})
         await self.controller.shutdown()
         self.assertTrue(self.controller.meeting.shutdown())
-        self.assertEqual(self.urls, ["stand://attend", "stand://end"])
+        self.assertEqual(self.urls, ["attend", "end"])
         self.assertEqual(self.ops[-1], "left")
 
     async def test_end_failure_still_leaves_no_retry(self):
         await self.setup_audio(READ, joined("muted"), receipt(pressed=True, state_after="left"))
         self.assertEqual(await self.join(), {"status": "dispatched"})
-        self.controller.meeting.send = self.urls.append  # None is not acceptance
+        self.controller.meeting.send = lambda request: self.urls.append(request["action"])  # None is not acceptance
         with self.assertRaisesRegex(RuntimeError, "Meeting teardown"):
             await self.controller.shutdown()
         self.controller.meeting.shutdown()
-        self.assertEqual(self.urls, ["stand://attend", "stand://end"])
+        self.assertEqual(self.urls, ["attend", "end"])
         self.assertEqual(self.ops.count("left"), 1)
 
     async def test_no_transport_no_claim(self):
@@ -121,9 +129,10 @@ class CalendarAudio(IsolatedAsyncioTestCase):
     async def failed_attend(self, failure):
         await self.setup_audio(READ, joined("muted"), receipt(pressed=True, state_after="left"))
 
-        def send(url):
+        def send(request):
+            url = request["action"]
             self.urls.append(url)
-            if url == "stand://end":
+            if url == "end":
                 raise TimeoutError("raw_canary")
             if failure:
                 raise failure
@@ -133,7 +142,7 @@ class CalendarAudio(IsolatedAsyncioTestCase):
         self.assertEqual((await self.join())["status"], "uncertain")
         self.controller.meeting.shutdown()
         self.store.recover_runs()
-        self.assertEqual(self.urls, ["stand://attend", "stand://end"])
+        self.assertEqual(self.urls, ["attend", "end"])
         self.assertEqual(self.ops.count("left"), 1)
         alert, = [m for m in self.store.outbox_list() if m["id"] not in self.existing]
         self.assertIn("Stand", alert["body"])
@@ -145,9 +154,10 @@ class CalendarAudio(IsolatedAsyncioTestCase):
     async def test_turn_ends_during_attend(self):
         await self.setup_audio(READ, joined("muted"), receipt(pressed=True, state_after="left"))
 
-        def send(url):
+        def send(request):
+            url = request["action"]
             self.urls.append(url)
-            if url == "stand://attend":
+            if url == "attend":
                 from synthetics.store import Store
                 with Store(self.store.home) as db:
                     db.run_finish(self.first.run_id, "done")
@@ -156,13 +166,13 @@ class CalendarAudio(IsolatedAsyncioTestCase):
         self.controller.meeting.send = send
         with self.assertRaises(ValueError):
             await self.join()
-        self.assertEqual(self.urls, ["stand://attend", "stand://end"])
+        self.assertEqual(self.urls, ["attend", "end"])
         self.assertEqual(self.ops.count("left"), 1)
         self.assertEqual(self.store._all("join_attempts")[0]["status"], "uncertain")
         alert, = [m for m in self.store.outbox_list() if m["id"] not in self.existing]
         self.assertEqual(alert["level"], "urgent")
 
-    async def test_stand_url_refused(self):
+    async def test_stand_busy_refused(self):
         await self.failed_attend(None)
 
     async def test_dialog_one_urgent_even_after_recovery(self):
@@ -173,7 +183,7 @@ class CalendarAudio(IsolatedAsyncioTestCase):
         self.store.recover_runs()
         alert, = [m for m in self.store.outbox_list() if m["id"] not in self.existing]
         self.assertEqual(alert["level"], "urgent")
-        self.assertEqual(self.urls, ["stand://end"])
+        self.assertEqual(self.urls, [])
         self.assertIn("Join with Computer Audio may be showing", alert["body"])
         self.assertIn("Do not retry", alert["body"])
 
@@ -220,3 +230,61 @@ class CalendarAudio(IsolatedAsyncioTestCase):
         self.assertEqual(self.urls, [])
         self.assertEqual(self.ops, [])
         self.assertFalse(self.store._all("join_attempts"))
+
+    async def test_receipt_without_pending_is_not_dispatch(self):
+        await self.setup_audio(READ, joined("muted"), receipt(pressed=True, state_after="left"))
+        self.controller.meeting.send = lambda request: True
+        with patch.object(zoom, "PENDING_SECONDS", .05, create=True):
+            self.assertEqual((await self.join())["status"], "uncertain")
+        self.assertEqual(self.ops.count("left"), 1)
+
+    async def test_missing_attachment_leaves_once(self):
+        await self.setup_audio(READ, joined("muted"), receipt(pressed=True, state_after="left"))
+        with patch.object(zoom, "ATTACH_SECONDS", .25, create=True):
+            self.assertEqual((await self.join())["status"], "dispatched")
+        self.assertEqual(self.store._all("join_attempts")[0]["status"], "claimed")
+        self.store.run_finish(self.first.run_id, "done")
+        await asyncio.to_thread(self.controller.meeting.watcher.join, 3)
+        self.assertEqual(self.store._all("join_attempts")[0]["status"], "uncertain")
+        self.controller.meeting.shutdown()
+        self.store.recover_runs()
+        self.assertEqual(self.ops.count("left"), 1)
+        self.assertEqual(self.urls, ["attend", "end"])
+        self.assertEqual(len([m for m in self.store.outbox_list() if m["id"] not in self.existing]), 1)
+
+    async def test_ready_after_yield(self):
+        await self.setup_audio(READ, joined("muted"), receipt(pressed=True, state_after="left"))
+        self.assertEqual((await self.join())["status"], "dispatched")
+        room = self.store.meeting_pending()["meeting"]
+        self.store.run_finish(self.first.run_id, "done")
+        hold = self.store.meeting_attach(room)
+        run = self.store.meeting_run_begin(room, hold["token"])
+        await asyncio.sleep(.25)
+        self.assertEqual(self.store._all("join_attempts")[0]["status"], "claimed")
+        self.assertFalse(self.store.floor_ready(room, "wrong", run["id"]))
+        self.assertTrue(self.store.floor_ready(room, hold["token"], run["id"]))
+        await asyncio.to_thread(self.controller.meeting.watcher.join, 3)
+        self.assertEqual(self.store._all("join_attempts")[0]["status"], "dispatched")
+        self.assertEqual(self.urls, ["attend"])
+
+
+    async def test_stale_pending_never_ends_other_room(self):
+        await self.setup_audio(READ, joined("muted"), receipt(pressed=True, state_after="left"))
+        calls = []
+
+        def send(request):
+            calls.append(request)
+            if request["action"] == "attend":
+                from synthetics.store import Store
+                with Store(request["home"]) as db:
+                    db.meeting_begin("manual", "stand", session=True)
+                return True
+            return False  # mismatched End ignored
+
+        self.controller.meeting.send = send
+        self.assertEqual((await self.join())["status"], "uncertain")
+        attend, end = calls
+        self.assertRegex(attend["meeting"], r"^stand-[a-f0-9-]{36}$")
+        self.assertEqual(end, dict(attend, action="end"))
+        self.assertEqual(self.store.meeting_pending()["meeting"], "manual")
+        self.assertEqual(self.ops.count("left"), 1)

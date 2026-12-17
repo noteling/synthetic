@@ -75,18 +75,26 @@ meeting. Before live wiring, verify the intended Floor home and session,
 the receiver opt-in (allowLaunchURL), and bounded delivery to that running
 instance. Never send End to an unverified room.
 
-After confirmed mute, request exactly `stand://attend`. Only explicit
-transport acceptance with the turn still active permits dispatched
-settlement; this does not prove Stand started listening. Refusal, error
-or lost turn attempts `stand://end` and bound leave even if End fails.
-An uncertain Zoom join also requests End once, without Attend. No End
-on preflight refusal, duplicate claim or definite non-dispatch. The
-same single urgent uncertainty notice covers both apps. No automatic
-retry. Successful handoff retains the bound audio session until worker
-browser-controller shutdown (not tab close), which requests End once
-and attempts leave. A teardown failure raises locally, not a second
-settlement. Crash recovery cannot send End. Automatic detection of
-meeting completion and live teardown verification remain outstanding.
+After confirmed mute, send Attend with the absolute home and a fresh
+`stand-<lowercase UUIDv4>` (Stand 0.3.1 protocol). Never use manual
+links. Require explicit acceptance and, within five seconds, the same
+home's authenticated Stand pending session naming this ID and this
+still-running turn as yield target. Only then report **dispatched**
+to the tool. Yield now: the meeting cannot attach during this turn.
+
+The durable attempt remains claimed. A worker thread allows 75 seconds
+from pending confirmation (including the default 45-second yield grace).
+Floor marks the lease after emitting ready. The worker checks the live
+lease, matching meeting, yield target and running meeting run together
+with settlement. This proves local Floor readiness, not room playback.
+No proof before timeout, shutdown before proof or failed Attend: request
+End for that exact ID and attempt bound Zoom leave even if End fails.
+Before Attend, leave on uncertainty without contacting Stand. One urgent
+uncertainty notice, no automatic retry. A confirmed session stays bound
+until browser-controller shutdown (not tab close), which requests End
+and leave once. Teardown failure raises locally, not a second settlement.
+Crash recovery settles outstanding claims uncertain but cannot send End.
+Automatic room-end detection and live teardown checks remain outstanding.
 
 ### Noteling 0.10.44 provider (fixture tests only)
 

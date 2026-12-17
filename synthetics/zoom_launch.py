@@ -8,6 +8,8 @@ import re
 import subprocess
 import sys
 import threading
+import time
+import uuid
 
 
 # Isolate the blocking Launch Services call so the caller can time it out.
@@ -123,6 +125,10 @@ def _enter(audio, number, password, active, ready):
     return "uncertain"
 
 
+PENDING_SECONDS = 5
+ATTACH_SECONDS = 75
+
+
 class Meeting:
     """Worker-owned, not tied to a browser tab or a single model turn.
 
@@ -135,25 +141,79 @@ class Meeting:
         self.lock = threading.Lock()
         self.closed = threading.Event()
         self.audio = None
+        self.watcher = None
+        self.attempt = None
 
-    def _request(self, url):
+    def _request(self, action):
         try:
-            return self.send(url) is True
+            return self.send(dict(action=action, home=self.home, meeting=self.room)) is True
         except Exception:
             return False
 
     def _leave(self):
         audio, self.audio = self.audio, None
-        ended = self._request("stand://end")
+        ended = self._request("end")
         try:
             return audio.leave() is True and ended
         except Exception:
             return False
 
+    def _abort(self):
+        from .store import Store
+        ended = self._leave()
+        if self.attempt:
+            with Store(self.home) as store:
+                store.settle_join(self.attempt, "uncertain")
+            self.attempt = None
+        return ended
+
     def shutdown(self):
         self.closed.set()
         with self.lock:
-            return self.audio is None or self._leave()
+            ok = self.audio is None or self._abort()
+        if self.watcher and self.watcher.is_alive():
+            self.watcher.join(timeout=2)
+        return ok
+
+    def _watch(self, room, run_id, deadline):
+        from .store import Store
+        try:
+            with Store(self.home) as store:
+                while not self.closed.wait(.1):
+                    with self.lock:
+                        if self.room != room or self.audio is None:
+                            return
+                        if self.closed.is_set() or time.monotonic() >= deadline:
+                            break
+                        if not (store.worker_hold() or {}).get("ready_run"):
+                            continue
+                        status = store.confirm_join(self.attempt, room, run_id)
+                        if status == "dispatched":
+                            self.attempt = None
+                            return
+                        if status != "claimed":
+                            break
+        finally:
+            with self.lock:
+                if self.room == room and self.audio is not None and self.attempt:
+                    self._abort()
+
+    def _attend(self, store, run_id, active):
+        if not active() or not self._request("attend"):
+            return False
+        deadline = time.monotonic() + PENDING_SECONDS
+        while active() and time.monotonic() < deadline:
+            pending = store.meeting_pending()
+            if pending:
+                if (not pending.get("session") or pending.get("channel") != "stand" or pending.get("meeting") != self.room
+                        or pending.get("yield_run") != run_id or not active()):
+                    return False
+                self.watcher = threading.Thread(target=self._watch, daemon=True,
+                    args=(self.room, run_id, time.monotonic() + ATTACH_SECONDS))
+                self.watcher.start()
+                return True
+            self.closed.wait(.05)
+        return False
 
 
 def guarded_join(home, run_id: str, meeting_ref: str, start: str, number: str,
@@ -199,22 +259,15 @@ def _join(home, run_id, meeting_ref, start, number, password, meeting):
         status = _enter(audio, number, password, active, ready)
         if status == "dispatched":
             meeting.audio = audio
+            meeting.home = str(store.home.resolve())
+            meeting.room = "stand-" + str(uuid.uuid4())
+            meeting.attempt = attempt
             try:
-                attended = active() and meeting._request("stand://attend") and active()
+                if meeting._attend(store, run_id, active):
+                    # Dispatch is not settlement. Yield so Floor can attach.
+                    return "dispatched"
             except Exception:
-                attended = False
-            if attended:
-                try:
-                    result = store.settle_join(attempt, status)
-                except Exception:
-                    meeting._leave()
-                    raise
-                if result != "dispatched":
-                    meeting._leave()
-                return result
-            meeting._leave()
-            status = "uncertain"
-        elif status == "uncertain":
-            # _enter already attempted the bound Zoom leave.
-            meeting._request("stand://end")
+                pass
+            meeting._abort()
+            return "uncertain"
         return store.settle_join(attempt, status, dialog=getattr(audio, "dialog", False))

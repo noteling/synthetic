@@ -154,7 +154,7 @@ def attach(home, key_file, stdin=None, stdout=None, renew_seconds=None, sleep=ti
                 if backend != "claude":
                     raise ValueError("The selected executor does not support persistent meeting sessions; "
                                      "ordinary work has not been yielded.")
-            pending = store.meeting_begin(meeting, channel["id"], grace=first.get("grace"))
+            pending = store.meeting_begin(meeting, channel["id"], grace=first.get("grace"), session=goal is not None)
     except (ValueError, TypeError) as exc:
         _emit(stdout, dict(type="error", code="refused", message=str(exc)))
         return 2
@@ -402,6 +402,9 @@ def _meeting(home, channel, credential, meeting, hold, goal, text_mode, started_
         if not failed:
             emit(dict(type="ready", meeting=meeting, hold_expires_at=hold["expires_at"], run=run["id"],
                       **persona["ready"]))
+            if not broken.is_set() and hold.get("channel") == "stand" and hold.get("yield_run"):
+                with Store(home) as store:
+                    store.floor_ready(meeting, hold["token"], run["id"])
         reader.start()
         deadline = time.monotonic() + cap_seconds
         while True:
