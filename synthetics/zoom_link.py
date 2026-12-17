@@ -267,5 +267,8 @@ def connect(home, room, hold, floor):
         return Remote(peer, room, hold["yield_run"], floor, hold["token"])
     except (OSError, ValueError) as error:
         peer.close()
-        _LOG.warning("speech floor: %s_%s", phase, _reason(error))
+        reason = _reason(error)
+        if phase == "connect" and isinstance(error, (FileNotFoundError, ConnectionRefusedError)):
+            reason = "no_listener"
+        _LOG.warning("speech floor: %s_%s", phase, reason)
         return None

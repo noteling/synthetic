@@ -192,6 +192,17 @@ class Diagnostics(unittest.TestCase):
                                   dict(channel="stand", yield_run="private"), "private"))
         self.assertEqual([r.getMessage() for r in logs.records], ["speech floor: connect_io"])
 
+    def test_missing_or_stale_listener(self):
+        from unittest.mock import patch
+        for error in (FileNotFoundError, ConnectionRefusedError):
+            with self.subTest(error=error), patch.object(
+                    socket.socket, "connect", side_effect=error("private")):
+                with self.assertLogs(zoom_link.__name__) as logs:
+                    self.assertIsNone(zoom_link.connect(".", "private",
+                                      dict(channel="stand", yield_run="private"), "private"))
+                self.assertEqual([r.getMessage() for r in logs.records],
+                                 ["speech floor: connect_no_listener"])
+
     def test_worker_disconnect_during_handshake(self):
         from unittest.mock import patch
         import tempfile
