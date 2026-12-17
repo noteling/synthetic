@@ -56,6 +56,15 @@ class Guard(unittest.TestCase):
         self.launch.assert_not_called()
         self.assertFalse(self.db._all("join_attempts"))
 
+    def test_guard_rechecks_floor_executor_before_baseline(self):
+        for executor in ("configured", "codex"):
+            self.db.run_finish(self.run, "finished")
+            self.run = self.db.run_begin(executor=executor)["id"]
+            self.assertEqual(self.join(), "refused")
+        self.factory.assert_not_called()
+        self.launch.assert_not_called()
+        self.assertFalse(self.db._all("join_attempts"))
+
     def test_audio_order(self):
         audio = self.session()
         self.assertEqual(self.join(), "dispatched")

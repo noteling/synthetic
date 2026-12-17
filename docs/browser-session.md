@@ -102,8 +102,10 @@ report which view or step failed; use synthetic labels to reproduce.
 
 ### Native Zoom handoff (disabled)
 
-This build cannot be used for a live join. `launch_zoom` consumes a valid
-single-use `meeting_ref` in the same Calendar session but refuses before
+This build cannot be used for a live join. `launch_zoom` requires a valid
+single-use `meeting_ref` in the same Calendar session. An unsupported
+Floor executor (anything other than Claude) refuses before consuming it.
+Otherwise the worker consumes the reference but still refuses before
 claiming or opening Zoom. Even OS dispatch could auto-join with the mic
 on. The [dispatch guard](zoom-guard.md) prevents duplicate handoffs; it
 has no live audio provider. There is no setting to bypass this refusal.

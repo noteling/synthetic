@@ -19,6 +19,7 @@ class CalendarAudio(IsolatedAsyncioTestCase):
     feed = ipc.Bridge.feed
 
     async def setup_audio(self, *results):
+        self.real_rule = zoom.readiness_rule
         self.args.update(return_origin="https://calendar.google.com")
         await self.start()
         self.window.calendar = AsyncMock(return_value=(
@@ -89,6 +90,23 @@ class CalendarAudio(IsolatedAsyncioTestCase):
             self.assertNotIn(secret, dump)
             self.assertNotIn(secret, str(result))
         return result
+
+    async def test_unsupported_floor_preserves_ref_before_native_work(self):
+        await self.setup_audio(READ, joined("muted"))
+        with patch("synthetics.runtime.read_state", return_value={
+                "effective": {"brain": "configured"}}):
+            self.assertEqual(await self.join(), {"status": "refused"})
+        session = self.controller.sessions[self.args2["session"]]
+        self.assertIsNotNone(session.meeting)
+        self.assertEqual(self.ops, [])
+        self.assertFalse(self.store._all("join_attempts"))
+
+    async def test_real_readiness_between_dispatch_and_audio(self):
+        await self.setup_audio(READ, READ, joined("muted"),
+                               receipt(pressed=True, state_after="left"))
+        zoom.readiness_rule.side_effect = self.real_rule
+        self.assertEqual(await self.join(), {"status": "dispatched"})
+        self.assertEqual(self.at_send, ["baseline", "claimed", "audio", "audio", "audio_joined"])
 
     async def test_claim_order_and_duplicate(self):
         await self.setup_audio(READ, joined("unmuted"),

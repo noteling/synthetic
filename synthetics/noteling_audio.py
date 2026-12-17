@@ -32,7 +32,7 @@ class _Audio:
         self.dialog = False
         self.can_leave = False
 
-    def _call(self, op):
+    def _call(self, op, *, startup_timeout=None):
         args = [self.executable, "--ensure", op, "--profile", "zoom", "--json"]
         if op != "baseline":
             args.extend(["--baseline", self.baseline, "--number-stdin"])
@@ -41,7 +41,8 @@ class _Audio:
         try:
             result = subprocess.run(args, input=b"" if op == "baseline" else self.number,
                                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                    timeout=15, check=False)
+                                    timeout=15 if startup_timeout is None else startup_timeout,
+                                    check=False)
             # Exit 12 is also used for ambiguity. Don't even attempt leave
             # until a complete no-press transition receipt disambiguates it.
             if result.returncode == 12:
@@ -53,6 +54,14 @@ class _Audio:
             self.can_leave = False
             return {}
         code = result.returncode
+        # Only pre-binding startup misses may be polled. No partial
+        # transition, ambiguous reply or native error qualifies.
+        if (startup_timeout is not None and op == "audio" and code == 3
+                and isinstance(report, dict) and type(report.get("exit")) is int
+                and report["exit"] == code and report.get("ok") is False
+                and report.get("reason") in ("no_app", "no_meeting")
+                and report.keys() <= {"exit", "ok", "reason", "seen"}):
+            return report
         if (not isinstance(report, dict) or type(report.get("exit")) is not int
                 or report["exit"] != code or report.get("ok") is not (code == 0)
                 or (op != "baseline" and report.get("binding") != "verified number")):
@@ -64,13 +73,27 @@ class _Audio:
             return report
         return {}
 
+    @staticmethod
+    def _not_joined(read):
+        return (read.get("pressed") is False and read.get("audio_state") == "not_joined"
+                and "state_before" not in read and "state_after" not in read)
+
+    def observe_startup(self, timeout):
+        """Read only. Never advance the one-shot chain or authorize a press."""
+        if self.next_step != "audio":
+            return "stop"
+        read = self._call("audio", startup_timeout=timeout)
+        if read.get("exit") == 3:
+            return "waiting"
+        return "ready" if self._not_joined(read) else "stop"
+
     def audio_state(self):
         if self.next_step != "audio":
             return "unknown"
         self.next_step = None
         read = self._call("audio")
         if read.get("pressed") is False:
-            if read.get("audio_state") == "not_joined" and "state_after" not in read:
+            if self._not_joined(read):
                 self.next_step = "audio_joined"
                 return "not_joined"
             if read.get("audio_state") == "joined":

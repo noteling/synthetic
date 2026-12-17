@@ -43,15 +43,20 @@ checks the fixed absolute executable (no symlinks) and digest before
 baseline. As with other desktop actions this assumes a trusted host:
 it does not prevent replacement during a call.
 
-`readiness_rule()` is a stub pending the native probe. Even with a pin,
-no rule means no dispatch. Tests supply a predicate and fake native calls,
-not a real meeting:
+The browser checks the calling run supports Claude Floor before spending
+the reference. The worker repeats this check before baseline. A legacy run
+without executor metadata uses the effective brain, as at Floor attach.
+Tests use fake native calls, not a real meeting:
 
 1. Capture a private baseline. Never read or change Zoom preferences.
 2. Claim, then dispatch once. Bind only to a new meeting matching the
-   target number. After OS acceptance require readiness once, then read
-   `--ensure audio`: proceed only on `not_joined`.
-   Already joined or unknown stops entry.
+   target number. After OS acceptance observe read-only `--ensure audio`
+   for at most 10 seconds (20 observations, half-second pauses). Only
+   exit 3 with a clean unbound `no_app` or `no_meeting` permits waiting.
+   Require a verified-number, no-press `not_joined` receipt before the
+   deadline, then require a fresh matching read before proceeding.
+   Already joined, ambiguous, unknown or late stops entry. The bound
+   is an offline policy, not a measured Zoom startup time.
 3. `--ensure audio_joined` may press Join Audio at most once and report mic
    state. Accept `muted`; on `unmuted` immediately require verified
    `--ensure muted`. Missing readback (including exit 13) is not success.
