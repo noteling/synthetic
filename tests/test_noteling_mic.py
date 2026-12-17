@@ -1,8 +1,10 @@
 """Mic-only native contract: no application or helper runs."""
+import threading
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock
 
-from synthetics.floorzoom import BoundZoom
+from synthetics.floorzoom import BoundZoom, speech_turn
 from synthetics.noteling_audio import _Audio
 
 NUMBER = "123456789"
@@ -100,3 +102,26 @@ class StrictMic(unittest.TestCase):
             self.assertIn("other" if "private" in reason else reason, str(log.output))
         self.assertEqual(self.run.call_count, 7)
         self.assertEqual(len({c.args[0][-1] for c in self.run.call_args_list}), 7)
+
+    def test_refused_open_never_grants_playback_or_a_second_turn(self):
+        for reason in ("ensure_busy", "not_bound", "binding_left", "preflight",
+                       "not_recognized", "deadline_before_press"):
+            with self.subTest(reason=reason):
+                meeting = SimpleNamespace(lock=threading.Lock(), attempt=None, room="room",
+                                          audio=self.audio, confirmed=True, closed=threading.Event(),
+                                          speech_failed=threading.Event())
+                play = Mock(return_value=True)
+                self.run.reset_mock()
+                refusal = dict(exit=20 if reason == "ensure_busy" else 21,
+                               ok=False, pressed=False, reason=reason)
+                self.run.side_effect = [(refusal, None), (success("muted", "muted"), self.binding)]
+                turn = (meeting, "room", self.audio, lambda: True, play)
+                with self.assertLogs("synthetics.noteling_audio"):
+                    # True is a separate cleanup receipt, never a playback grant.
+                    self.assertTrue(speech_turn(*turn))
+                self.assertTrue(meeting.speech_failed.is_set())
+                self.assertFalse(speech_turn(*turn))
+                play.assert_not_called()
+                calls = [c.args[0] for c in self.run.call_args_list]
+                self.assertEqual([args[1] for args in calls], ["unmuted", "muted"])
+                self.assertNotEqual(calls[0][-1], calls[1][-1])
