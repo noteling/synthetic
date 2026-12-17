@@ -5,6 +5,7 @@ from unittest.mock import patch
 from synthetics import ledgerline
 from synthetics.brain import BrainError
 from synthetics.engine import Engine, failure_streak
+from synthetics.lantern import failure_class
 from synthetics.store import Store
 from tests.test_rtn_p1r1 import Base
 
@@ -40,7 +41,9 @@ class CutTests(Base):
                 kind = None if mode == "error" else "slept" if mode == "slept" else "timeout"
                 row = s.run_fail(rid, "timeout", failure_kind=kind)
                 self.assertEqual(row["status"], "failed")
-                self.assertEqual(row.get("failure_kind"), "cut" if mode in ("timeout", "slept") else kind)
+                self.assertEqual(row.get("failure_kind"), "cut" if mode == "timeout" else kind)
+                if mode == "slept":
+                    self.assertEqual(failure_class(row["status"], None, row["failure_kind"]), "host_slept")
 
     def test_routine_retry_and_notice_once(self):
         wid = self.seed(wake_in=-1)

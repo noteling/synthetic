@@ -231,8 +231,8 @@ retain inputs, back off for 60 seconds, and stop the worker after three consecut
 failures. A timeout with a tool invocation in the verified executor stream
 is recorded as failed with `failure_kind: cut`. It still backs off but neither
 counts toward nor resets that streak, and leaves a fired routine eligible
-for retry. A missing or broken stream, or a timeout without tool use, gets
-no exemption. Invocation is not proof of progress: reconcile tool effects
+for retry. Host sleep (reported as `host_slept`), a missing or broken stream,
+or a timeout without tool use gets no exemption. Invocation is not proof of progress: reconcile tool effects
 before retrying. At six consecutive cuts sharing a recorded work ID, the
 worker queues one notice to the routine report recipient if configured;
 it doesn't pause. Runtime probation still treats a cut as a failed run

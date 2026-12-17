@@ -5191,7 +5191,8 @@ class Store:
         provider (#98 D2/D3): {kind, status, api_error, reset_at} when the provider refused the session (quota,
         outage, auth; #142 slept adds slept_s); likewise no failure verdict and no routine quarantine.
         failure_kind (Now v2): a value of RUN_FAILURE_KINDS (brain.BrainError.failure_kind) is stored on the run as
-        failure_kind; anything else is not stored. Only an anchored stream can promote a timeout (including slept) to cut.
+        failure_kind; anything else is not stored. Only an anchored stream can promote a timeout to cut.
+        Host sleep ("slept") keeps its classification and normal quarantine behavior even with tool use.
         host_slept_s: as in run_finish."""
         if not isinstance(cost, (int, float)) or isinstance(cost, bool):
             cost = None
@@ -5216,7 +5217,7 @@ class Store:
             self._shell_net_audit(run_id)
             self._run_works_fold(run)
             if yielded is None and provider is None:
-                if run.get("failure_kind") in RUN_FAILURE_KINDS and self._working_timeout(run):
+                if run.get("failure_kind") == "timeout" and self._working_timeout(run):
                     run["failure_kind"] = "cut"
                     self._cut_notice(run)
                 else:
