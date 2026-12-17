@@ -8,7 +8,7 @@ message bodies (docs/lookout.md has the boundary table). Docket items carry only
 
 Fields (v1; add, never rename):
   v, employee, name, role, written_at, pid,
-  session {state running|idle, run, started_at, paused: null|{reason, ...}},
+  session {cut_while_working (newest 20 runs), state running|idle, run, started_at, paused: null|{reason, ...}},
   works [{id, title, status, priority, waiting_for, wake_at, waiting_question_ids, published, updated_at}]
            (not done/cancelled; updated_at added by VIS G7)
   docket (docket.build JSON for the default human, or null with docket_error)
@@ -86,10 +86,18 @@ def _routine(work):
                             quarantined=bool(r.get("quarantine")), failures=len(r.get("failures") or []))}
 
 
+CUT_WINDOW = 20
+
+
+def cut_count(runs):
+    return sum(run.get("failure_kind") == "cut" for run in runs[:CUT_WINDOW])
+
+
 def build(store, paused=None, now=None):
     now = now or datetime.now(timezone.utc)
     identity = store.identity()
-    runs = store.run_list(RUNS)
+    recent = store.run_list(max(RUNS, CUT_WINDOW))
+    runs = recent[:RUNS]
     active = next((run for run in runs if run.get("status") == "running"), None)
     works = []
     for work in store.work_list():
@@ -176,7 +184,8 @@ def build(store, paused=None, now=None):
     return dict(
         v=VERSION, employee=identity["id"], name=identity.get("name"), role=identity.get("role"),
         written_at=now.strftime("%Y-%m-%dT%H:%M:%S.%fZ"), pid=os.getpid(),
-        session=dict(state="running" if active else "idle", run=active["id"] if active else None,
+        session=dict(cut_while_working=cut_count(recent),
+                     state="running" if active else "idle", run=active["id"] if active else None,
                      started_at=active.get("started_at") if active else None, paused=_pause(paused)),
         works=works, docket=dock, docket_error=dock_error, questions_open=questions, runs=run_rows,
         outbox_stuck=dict(count=stuck.get("count", 0), older_than_48h=stuck.get("older_than_48h", 0),

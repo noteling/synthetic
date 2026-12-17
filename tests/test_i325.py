@@ -91,3 +91,61 @@ class CutTests(Base):
             Engine(self.home, Mixed()).serve(stop=stop)
         self.assertEqual(len(calls), 6)
         self.assertEqual(stop.wait.call_count, 5)
+
+    def test_no_tool_timeout_quarantines(self):
+        wid = self.seed(wake_in=-1)
+        class Silent:
+            def run(_, context):
+                raise BrainError("deadline", failure_kind="timeout")
+        with self.assertRaises(BrainError):
+            Engine(self.home, Silent()).run()
+        self.assertTrue(self.work(wid)["routine"]["quarantine"])
+
+    def test_local_window_log_and_lantern(self):
+        import json
+        from synthetics import lantern
+        events = []
+        with Store(self.home) as s:
+            s.feed("david", "test")
+            for i in range(20):
+                rid = s.run_begin()["id"]
+                if i in (0, 1):
+                    self.record(rid)
+                s.run_fail(rid, "deadline", failure_kind="timeout")
+        class Busy:
+            def run(_, context):
+                self.record(context["run"]["id"])
+                raise BrainError("deadline", failure_kind="timeout")
+        with self.assertRaises(BrainError):
+            Engine(self.home, Busy(), on_update=events.append).run()
+        self.assertEqual(events[-1]["cut_while_working"], 2)
+        status = json.loads((self.home / "shared" / "status.json").read_text())
+        self.assertEqual(status["session"]["cut_while_working"], 2)
+        self.assertEqual(len(status["runs"]), 10)
+        cfg = {"homes": {"emp": {"home": str(self.home)}}}
+        with patch.object(lantern, "load_config", return_value=cfg), patch.object(lantern, "is_temp_path", return_value=True):
+            self.assertEqual(lantern.status(self.home)["homes"]["emp"]["cut_while_working"], 2)
+
+    def test_wire_unchanged(self):
+        from synthetics import lantern
+        self.assertEqual(lantern.failure_class("failed", None, "cut"), "timeout")
+
+    def test_notice_resets_after_intervening_run(self):
+        wid = self.seed(wake_in=-1)
+        class Busy:
+            def run(_, context):
+                self.record(context["run"]["id"])
+                raise BrainError("deadline", failure_kind="timeout")
+        with patch.object(Store, "routine_route", return_value=dict(resolved=False, reason="no manager")):
+            for i in range(11):
+                if i == 5:
+                    with Store(self.home) as s:
+                        s.run_fail(s.run_begin()["id"], "other", yielded="meeting")
+                with self.assertRaises(BrainError):
+                    Engine(self.home, Busy()).run()
+                with Store(self.home) as s:
+                    notice = s.run_list(1)[0].get("cut_notice")
+                    self.assertEqual(bool(notice), i == 10)
+                    if notice:
+                        self.assertFalse(notice["sent"])
+                        self.assertEqual(notice["reason"], "no manager")

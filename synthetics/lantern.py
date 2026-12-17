@@ -163,7 +163,8 @@ PAUSED_KEYS = {"reason", "kind", "until"}
 # run.provider.kind (#98/#138/#142) -> failure class; run.failure_kind (store.RUN_FAILURE_KINDS) -> failure class
 PROVIDER_FAILURES = {"quota": "provider_quota", "outage": "provider_outage", "auth": "provider_auth",
                      "slept": "host_slept"}
-RUN_FAILURES = {"timeout": "timeout", "slept": "host_slept"}  # gap 12-05 Codex Q1 (a): contract 2 already has it
+# #325: only local status distinguishes cuts; contract 2 continues to see a timeout.
+RUN_FAILURES = {"timeout": "timeout", "slept": "host_slept", "cut": "timeout"}
 # shared/status.json session.paused.reason (engine) -> contract reason; anything else -> "other"
 PAUSE_REASONS = {"daily_limit": "daily_limit", "provider_unavailable": "provider",
                  "recent_failures": "recent_failures", "host_slept": "host_slept"}
@@ -549,15 +550,19 @@ def liveness(home, kill=os.kill, ps=_ps_command):
     return _is_worker_command(command, home), "pid"
 
 
-def paused_of(home):
-    """session.paused of HOME's shared/status.json as {reason, kind, until}; None without a pause or a file."""
+def _session_status(home):
     try:
         with open(os.path.join(str(home), "shared", "status.json"), "rb") as handle:
             value = json.loads(handle.read(1 << 20).decode("utf-8"))
     except (OSError, ValueError):
         return None
     session = value.get("session") if isinstance(value, dict) else None
-    paused = session.get("paused") if isinstance(session, dict) else None
+    return session if isinstance(session, dict) else None
+
+
+def paused_of(home):
+    """session.paused of HOME's shared/status.json as {reason, kind, until}; None without a pause or a file."""
+    paused = (_session_status(home) or {}).get("paused")
     if not isinstance(paused, dict) or not paused.get("reason"):
         return None
     kind = paused.get("kind")
@@ -1093,7 +1098,8 @@ def status(root, insecure_dev=True, now=None):
         entry["configured"] = bool(cfg and emp in cfg["homes"])
         home = cfg["homes"][emp]["home"] if entry["configured"] else None
         entry["lag"] = None
-        if home and os.environ.get(SESSION_ENV) and not is_temp_path(home):
+        restricted = home and os.environ.get(SESSION_ENV) and not is_temp_path(home)
+        if restricted:
             entry["lag"] = "n/a in a session"
         elif home and hs["cursor"] is not None and (Path(home) / "state.sqlite3").is_file():
             conn = sqlro.connect_ro(Path(home) / "state.sqlite3")
@@ -1101,6 +1107,11 @@ def status(root, insecure_dev=True, now=None):
                 entry["lag"] = conn.execute(QUERIES["max_seq"]).fetchone()[0] - hs["cursor"]
             finally:
                 conn.close()
+        entry["cut_while_working"] = None
+        if home and not restricted:
+            cuts = (_session_status(home) or {}).get("cut_while_working")
+            if type(cuts) is int and 0 <= cuts <= 20:
+                entry["cut_while_working"] = cuts
         entry["problem"] = problem(hs, now)
         out["homes"][emp] = entry
     return out

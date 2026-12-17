@@ -100,7 +100,8 @@ class StatusExportTests(_Root):
                                       "docket", "docket_error", "questions_open", "runs", "outbox_stuck", "glances",
                                       "routine_flags", "clicks", "board_busy", "shell_net", "relays",
                                       "context_budget", "background_pending", "jobs"})  # RTN P1; clicks; #151; #141; G5; #164; #170; #180 F3
-        self.assertEqual(value["session"], {"state": "idle", "run": None, "started_at": None, "paused": None})
+        self.assertEqual(value["session"], {"state": "idle", "run": None, "started_at": None,
+                                            "paused": None, "cut_while_working": 0})
         self.assertEqual([x["id"] for x in value["works"]], [w["id"]])
         self.assertEqual(set(value["works"][0]), {"id", "title", "status", "priority", "waiting_for", "wake_at",
                                                   "waiting_question_ids", "published", "updated_at"})  # G7

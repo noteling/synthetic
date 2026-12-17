@@ -769,6 +769,8 @@ class Engine:
                 failed_run = store.run_fail(
                     run["id"], str(error) or type(error).__name__, cost=getattr(error, "cost", None),
                     failure_kind=_failure_kind(error, measured), host_slept_s=measured.get("host_slept_s"))
+                if failed_run.get("failure_kind") == "cut":
+                    cuts = sharedstatus.cut_count(store.run_list(sharedstatus.CUT_WINDOW))
                 # a stop (KeyboardInterrupt) is no sign the provider is back; nor is a refused sign-in (R5)
                 if isinstance(error, Exception) and not auth_probation:
                     self._provider_resumed(store, run["id"], "failed")
@@ -781,7 +783,8 @@ class Engine:
                 if self.runtime is not None and isinstance(error, Exception):
                     self._probation(store, run["id"], str(error) or type(error).__name__)
             if failed_run.get("failure_kind") == "cut":
-                self.on_update({"type": "failed", "run_id": run["id"], "error": str(error), "failure_kind": "cut"})
+                self.on_update({"type": "failed", "run_id": run["id"], "error": str(error),
+                                "failure_kind": "cut", "cut_while_working": cuts})
                 raise WorkingTimeout(str(error), cost=failed_run.get("cost"), failure_kind="cut") from error
             self.on_update({"type": "failed", "run_id": run["id"], "error": str(error)})
             raise

@@ -235,7 +235,11 @@ for retry. A missing or broken stream, or a timeout without tool use, gets
 no exemption. Invocation is not proof of progress: reconcile tool effects
 before retrying. At six consecutive cuts sharing a recorded work ID, the
 worker queues one notice to the routine report recipient if configured;
-it doesn't pause. Runtime probation still treats a cut as a failed run.
+it doesn't pause. Runtime probation still treats a cut as a failed run
+and can revert new settings. The worker logs `cut_while_working` on a cut:
+the number of cuts among the newest 20 runs. See the same rolling count in
+`shared/status.json` under `session` and in local `lantern status` per home
+(null when unavailable). Telemetry contract 2 still reports a timeout.
 
 Model usage may consume the host's subscription or API allocation.
 
