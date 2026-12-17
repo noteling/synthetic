@@ -105,11 +105,22 @@ def speech_turn(meeting, room, audio, live, play):
     """
     # Allow a short watcher read. live() still checks request age and the
     # lease under the lock before opening the mic. Never retry an action.
-    if not meeting.lock.acquire(timeout=.2):
-        return False
+    # Floor can be ready one watcher tick before confirm_join. Wait only
+    # within the same contention budget and never hold the watcher lock
+    # while waiting for that transition.
+    until = time.monotonic() + .2
+    while True:
+        remaining = until - time.monotonic()
+        if remaining <= 0 or not meeting.lock.acquire(timeout=remaining):
+            return False
+        if meeting.attempt is None:
+            break
+        meeting.lock.release()
+        if meeting.closed.wait(.02):
+            return False
     try:
         mic = getattr(audio, "speech_mic", None)
-        if (meeting.room != room or meeting.audio is not audio or meeting.attempt is not None
+        if (meeting.room != room or meeting.audio is not audio or not meeting.confirmed
                 or not isinstance(mic, BoundZoom) or meeting.closed.is_set()
                 or meeting.speech_failed.is_set() or live() is not True):
             return False

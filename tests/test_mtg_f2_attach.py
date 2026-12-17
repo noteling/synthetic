@@ -277,6 +277,7 @@ class SpeechAttachTest(unittest.TestCase):
             from synthetics.zoom_launch import Meeting
             worker = Meeting()
             worker.room = "room"
+            worker.confirmed = "claim"
             worker.home = str(self.home)
             worker.audio = SimpleNamespace(speech_mic=mic)
             with Store(self.home) as db:

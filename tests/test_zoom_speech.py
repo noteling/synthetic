@@ -11,7 +11,7 @@ class WorkerSpeechTests(unittest.TestCase):
     def setUp(self):
         self.actions = []
         self.room = SimpleNamespace(lock=threading.Lock(), closed=threading.Event(),
-                                    speech_failed=threading.Event(), room="room", attempt=None)
+                                    speech_failed=threading.Event(), room="room", attempt=None, confirmed="claim")
         self.launch = dict(before=0, after=1, own_launch=True, prompt=True, unique_new=True,
                            continuous=True, exclusive=True, session="private",
                            number="123456789", mode="verified number")
@@ -70,3 +70,23 @@ class WorkerSpeechTests(unittest.TestCase):
         self.assertFalse(self.turn())
         self.assertTrue(self.room.speech_failed.is_set())
         self.assertEqual([c.args[2] for c in self.ensure.call_args_list], ["unmute", "mute"])
+
+    def test_missing_confirmation_never_opens(self):
+        self.room.confirmed = None
+        self.assertFalse(self.turn())
+        self.ensure.assert_not_called()
+
+    def test_first_turn_can_arrive_just_before_watcher_confirmation(self):
+        self.room.attempt, self.room.confirmed = "pending", None
+
+        def settle():
+            with self.room.lock:
+                self.room.confirmed, self.room.attempt = self.room.attempt, None
+
+        timer = threading.Timer(.04, settle)
+        timer.start()
+        try:
+            self.assertTrue(self.turn())
+            self.assertEqual(self.actions, [("unmute", True), ("mute", True)])
+        finally:
+            timer.join(1)

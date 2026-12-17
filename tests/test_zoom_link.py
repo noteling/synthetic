@@ -24,7 +24,7 @@ class LinkTests(unittest.TestCase):
         self.audio = SimpleNamespace(speech_mic=mic)
         self.room = SimpleNamespace(lock=threading.Lock(), closed=threading.Event(),
                                     speech_failed=threading.Event(), room="room",
-                                    attempt=None, audio=self.audio)
+                                    attempt=None, confirmed="claim", audio=self.audio)
         self.hold = dict(token="secret", floor_run="floor", yield_run="yield", ready_run="floor")
         self.store = Mock()
         self.store.speech_hold.side_effect = lambda *a: dict(self.hold)
