@@ -270,7 +270,16 @@ class Meeting:
                             continue
                         if time.monotonic() >= deadline:
                             break
-                        if not (store.worker_hold() or {}).get("ready_run"):
+                        # Attach atomically replaces pending with the hold.
+                        # Read in that order: End can consume even a ready
+                        # lease between ticks. Don't wait out the whole
+                        # attach deadline in Zoom after losing both.
+                        pending = store.meeting_pending() or {}
+                        hold = store.worker_hold() or {}
+                        if not any(row.get("meeting") == room and row.get("yield_run") == run_id
+                                   and row.get("channel") == "stand" for row in (pending, hold)):
+                            break
+                        if not hold.get("ready_run"):
                             continue
                         status, ready = store.confirm_join(self.attempt, room, run_id)
                         if status == "dispatched" and ready:
