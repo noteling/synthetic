@@ -4404,6 +4404,13 @@ class Store:
         from . import routines
         cycle = work["routine"].get("anchor_at")
         key = routines.quarantine_key(work["id"], cycle)
+        body = routines.quarantine_notice(work["routine"]["kind"], self.identity()["name"])
+        result = self._work_notice(work["id"], key, body, stamp)
+        if result.get("sent") and not result.get("repeat"):
+            result["recovery"] = routines.quarantine_recovery(work["routine"]["kind"], work["id"], self.home)
+        return result
+
+    def _work_notice(self, work_id, key, body, stamp):
         row = self.db.execute("SELECT record_id FROM idempotency WHERE namespace='message' AND key=?",
                               (key,)).fetchone()
         if row:
@@ -4412,14 +4419,12 @@ class Store:
         to = route.get("report_to") if route.get("resolved") else None
         if not to:
             return dict(key=key, sent=False, reason=route.get("reason") or "no report_to resolved")
-        body = routines.quarantine_notice(work["routine"]["kind"], self.identity()["name"])
-        payload = dict(to=to, body=body, work_id=work["id"])
+        payload = dict(to=to, body=body, work_id=work_id)
         message = dict(payload, id="message-" + uuid.uuid4().hex, sender=self.identity()["id"], kind="message",
                        question_id=None, created_at=stamp)
         self._save("messages", message, "outbox.queued")
         self._key("message", key, payload, message["id"])
-        return dict(key=key, sent=True, message_id=message["id"], to=to,
-                    recovery=routines.quarantine_recovery(work["routine"]["kind"], work["id"], self.home))
+        return dict(key=key, sent=True, message_id=message["id"], to=to)
 
     def routines_due(self, run=None, now=None):
         """Every snapshot (A2-C2): routines fired, quarantined or due within 15 min, each with its ready-made
@@ -5151,13 +5156,42 @@ class Store:
         self._routine_save(work, routine, stamp, "routine.fired", status="ready", waiting_for="",
                            waiting_question_id=None, waiting_question_ids=[], wake_at=None)
 
+    def _working_timeout(self, run):
+        """#325: only a tool_use fact in an intact executor stream, never error text or a caller-supplied cut."""
+        if not run.get("stream_chain"):
+            return False
+        path = self.home / "runs" / (run["id"] + ".stream.jsonl")
+        return ledgerline.working_stream(path, run["stream_chain"])
+
+    def _cut_notice(self, run):
+        """Intersect adjacent runs' recorded work IDs. Alert once at six, not again on the seventh."""
+        common = set(run["work_ids"])
+        if not common:
+            return
+        rows = self.db.execute("SELECT data FROM runs WHERE id != ? ORDER BY rowid DESC LIMIT 6", (run["id"],))
+        previous = [json.loads(row["data"]) for row in rows]
+        if len(previous) < 5:
+            return
+        for prior in previous[:5]:
+            if prior.get("failure_kind") != "cut":
+                return
+            common.intersection_update(prior.get("work_ids", ()))
+        if len(previous) == 6 and previous[5].get("failure_kind") == "cut":
+            common.difference_update(previous[5].get("work_ids", ()))
+        if not common:
+            return
+        body = ("%s: six consecutive sessions hit the timeout while using tools on %s. "
+                "Worker not paused. Check progress and reconcile before retrying any external actions."
+                % (self.identity()["name"], ", ".join(sorted(common))))
+        run["cut_notice"] = self._work_notice(sorted(common)[0], "cut-" + run["id"], body, run["finished_at"])
+
     def run_fail(self, run_id, error, cost=None, yielded=None, provider=None, failure_kind=None, host_slept_s=None):
         """Record a failed run. cost is the session's reported cost when known. yielded (MTG F1): the meeting this
         run was stopped for; such a run is no failure verdict and quarantines no routine (its inputs stay pending).
         provider (#98 D2/D3): {kind, status, api_error, reset_at} when the provider refused the session (quota,
         outage, auth; #142 slept adds slept_s); likewise no failure verdict and no routine quarantine.
         failure_kind (Now v2): a value of RUN_FAILURE_KINDS (brain.BrainError.failure_kind) is stored on the run as
-        failure_kind; anything else is not stored. It changes no verdict ("slept" included, Codex Q2 12-05).
+        failure_kind; anything else is not stored. Only an anchored stream can promote a timeout (including slept) to cut.
         host_slept_s: as in run_finish."""
         if not isinstance(cost, (int, float)) or isinstance(cost, bool):
             cost = None
@@ -5180,9 +5214,13 @@ class Store:
             run["receipt_chain"] = self._receipt_chain(run_id)
             self._stream_chain(run, run_id)
             self._shell_net_audit(run_id)
-            if yielded is None and provider is None:
-                self._quarantine_left_ready(run, "failed")
             self._run_works_fold(run)
+            if yielded is None and provider is None:
+                if run.get("failure_kind") in RUN_FAILURE_KINDS and self._working_timeout(run):
+                    run["failure_kind"] = "cut"
+                    self._cut_notice(run)
+                else:
+                    self._quarantine_left_ready(run, "failed")
             saved = self._save("runs", run, "run.failed")
         self._team_ask_end(saved, release=yielded is not None or provider is not None)
         return saved
