@@ -26,20 +26,32 @@ class Transport(unittest.TestCase):
 
     def test_off(self):
         with patch.object(Path, "home", side_effect=AssertionError):
-            self.assertIsNone(ipc.transport())
+            self.assertIsNone(ipc.transport(Mock()))
 
     def test_controller_wiring(self):
         from synthetics.browser_session import BrowserSessions
-        with patch.object(ipc, "_ENABLED", True), patch.object(ipc.sys, "platform", "darwin"), \
+        with patch.object(ipc, "_RUNNER", (self.directory, "runner")), patch.object(ipc.sys, "platform", "darwin"), \
                 patch.object(Path, "home", return_value=self.directory), \
                 patch("synthetics.capture.humans", return_value={}), patch("synthetics.sqlro.connect_ro"):
-            sender = BrowserSessions(Mock(), None).meeting.send
+            store = Mock(home=self.directory)
+            store.identity.return_value = {"id": "other"}
+            self.assertIsNone(BrowserSessions(store, None).meeting.send)
+            store.identity.return_value = {"id": "runner"}
+            store.home = self.directory / "copy"
+            self.assertIsNone(BrowserSessions(store, None).meeting.send)
+            store.home = self.directory
+            sender = BrowserSessions(store, None).meeting.send
+            self.assertEqual(sender.home, str(store.home))
             self.assertEqual(sender.directory, self.directory / ".stand-ipc")
 
     def test_refuse_before_connect(self):
         with patch.object(socket, "socket", side_effect=AssertionError):
-            send = ipc.Sender(self.directory)
-            self.assertFalse(send(dict(self.request, home="/" * 4096)))
+            send = ipc.Sender(self.directory, self.request["home"])
+            for action in ("attend", "end"):
+                self.assertFalse(send(dict(self.request, action=action, home="/other")))
+            for malformed in (None, [], 3, "attend"):
+                self.assertFalse(send(malformed))
+            self.assertFalse(send(dict(self.request, meeting="x" * 4096)))
             self.assertFalse(send(dict(self.request, extra="x")))
             self.path.chmod(0o660)
             self.assertFalse(send(self.request))
@@ -65,7 +77,8 @@ class Transport(unittest.TestCase):
         thread.start()
         try:
             with patch.object(ipc, "_TIMEOUT", .2 if stall else 1):
-                self.assertIs(ipc.Sender(self.directory)(self.request), expected)
+                send = ipc.Sender(self.directory, self.request["home"])
+                self.assertIs(send(self.request), expected)
         finally:
             release.set()
             thread.join(3)

@@ -75,7 +75,9 @@ readiness and a consented check of controls and actual entry state (#298).
 The browser controller owns one meeting across tabs and turns. The guard
 requires a dedicated Stand transport **as well as** the pin and readiness
 rule. The worker constructs the transport only on macOS with
-`stand_transport._ENABLED` (false until reviewed deployment). It contacts
+an exact match on both canonical employee home and employee ID against
+`stand_transport._RUNNER` (None until separately reviewed deployment).
+The sender rejects Attend and End for any other home. It contacts
 only an already running, opted-in Stand via ~/.stand-ipc/control.sock.
 Check effective user ownership and exact directory/socket modes 0700/0600
 on each request. These checks assume trusted same-user processes, not peer

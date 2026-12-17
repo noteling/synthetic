@@ -117,7 +117,7 @@ class BrowserSessions:
         self.store = store
         self.launch = launch
         self.interval = interval
-        self.meeting = zoom_launch.Meeting(send=stand_transport.transport())
+        self.meeting = zoom_launch.Meeting(send=stand_transport.transport(store))
         self.sessions = {}
         self.requests = {}
         self.cfg = capture.humans(store)

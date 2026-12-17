@@ -7,14 +7,16 @@ import sys
 import time
 from pathlib import Path
 
-_ENABLED = False
+_RUNNER = None  # Separate deployment review: (canonical home Path, employee id).
 _TIMEOUT = 2.0
 _OK = b"accepted\n"
 
 
-def transport():
-    if _ENABLED and sys.platform == "darwin":
-        return Sender(Path.home() / ".stand-ipc")
+def transport(store):
+    if _RUNNER is not None and sys.platform == "darwin":
+        home, employee = _RUNNER
+        if store.home == home and store.identity()["id"] == employee:
+            return Sender(Path.home() / ".stand-ipc", str(home))
     return None
 
 
@@ -24,13 +26,16 @@ def _private(path, mode):
 
 
 class Sender:
-    def __init__(self, directory):
+    def __init__(self, directory, home):
+        self.home = home
         self.directory = directory
 
     def __call__(self, request):
         path = self.directory / "control.sock"
         try:
-            if (request.keys() != {"action", "meeting", "home"}
+            if (not isinstance(request, dict)
+                    or request.get("home") != self.home
+                    or request.keys() != {"action", "meeting", "home"}
                     or request["action"] not in ("attend", "end")):
                 return False
             data = json.dumps(request, ensure_ascii=False, separators=(",", ":")).encode()
