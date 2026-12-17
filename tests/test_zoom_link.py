@@ -151,3 +151,20 @@ class LinkTests(unittest.TestCase):
         self.assertTrue(mic("unmute"))
         self.assertTrue(mic("mute"))
         self.assertEqual(self.actions, ["unmute", "mute"])
+
+    def test_separate_attach_process(self):
+        # Python 3.9 on macOS has a process-relative monotonic_ns origin.
+        import subprocess
+        import sys
+        child = """
+import socket, sys
+from synthetics.zoom_link import Remote
+with socket.socket(fileno=int(sys.argv[1])) as peer:
+    mic = Remote(peer, "room", "yield", "floor", "secret")
+    if not (mic("unmute") and mic.can_write() and mic("mute")):
+        sys.exit(1)
+"""
+        fd = self.right.fileno()
+        subprocess.run([sys.executable, "-B", "-c", child, str(fd)],
+                       pass_fds=(fd,), timeout=10, check=True)
+        self.assertEqual(self.actions, ["unmute", "mute"])

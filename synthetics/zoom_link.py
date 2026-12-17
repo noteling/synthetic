@@ -18,6 +18,12 @@ import time
 from .floorzoom import speech_turn
 
 
+def _host_ns():
+    # macOS Python 3.9 monotonic_ns() starts at a process-local epoch.
+    # Frames cross processes and may cross interpreter versions.
+    return time.clock_gettime_ns(time.CLOCK_MONOTONIC)
+
+
 def _read(peer, size, seconds):
     end = time.monotonic() + seconds
     data = bytearray()
@@ -46,7 +52,7 @@ class _Stream:
 
     def send(self, code):
         self.peer.settimeout(.5)
-        frame = code + struct.pack(">QQ", time.time_ns(), time.monotonic_ns())
+        frame = code + struct.pack(">QQ", time.time_ns(), _host_ns())
         self.peer.sendall(frame + self._tag(frame))
 
     def read(self, seconds):
@@ -63,7 +69,7 @@ class _Stream:
         wall, mono = self.stamp
         return (not select.select([self.peer], [], [], 0)[0]
                 and 0 <= time.time_ns() - wall <= seconds * 1e9
-                and 0 <= time.monotonic_ns() - mono <= seconds * 1e9)
+                and 0 <= _host_ns() - mono <= seconds * 1e9)
 
 
 class Remote:
