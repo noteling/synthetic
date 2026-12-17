@@ -16,6 +16,7 @@ so a killed attach frees the worker. F2 adds the meeting session and the remaini
 from __future__ import annotations
 
 import json
+import logging
 import os
 import queue
 import sys
@@ -391,9 +392,17 @@ def _meeting(home, channel, credential, meeting, hold, goal, text_mode, started_
     try:
         try:
             # No CLI or begin field can supply the trusted Zoom binding.
-            if speech_mic is None and floorsay.advertised(begin):
+            advertised = floorsay.advertised(begin)
+            if hold.get("yield_run") and not advertised:
+                logging.getLogger(__name__).warning("speech floor: say_not_advertised")
+                try:
+                    with Store(home) as store:
+                        store.audit_note("floor.speech", run["id"], dict(reason="say_not_advertised"))
+                except Exception:
+                    logging.getLogger(__name__).warning("speech floor: audit_failed")
+            if speech_mic is None and advertised:
                 remote = speech_mic = zoom_link.connect(home, meeting, hold, run["id"])
-            if speech_mic is not None and floorsay.advertised(begin):
+            if speech_mic is not None and advertised:
                 lane = floorsay.Speech(meeting, speech_mic, send_speech)
                 speech = saybridge.Bridge(lane, report)
                 session.speech = speech

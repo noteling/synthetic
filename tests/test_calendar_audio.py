@@ -351,19 +351,21 @@ class CalendarAudio(IsolatedAsyncioTestCase):
         await self._speech_lane(abort=True)
 
     async def _speech_lane(self, abort):
-        from synthetics import zoom_link, noteling_audio
-        from synthetics.floorzoom import BoundZoom
+        from synthetics import zoom_link
+        from tests.test_noteling_mic import success
         await self.setup_audio(READ, joined("muted"), receipt(pressed=True, state_after="left"))
         launch = dict(before=0, after=1, own_launch=True, prompt=True, unique_new=True,
-                      continuous=True, exclusive=True, session="private",
+                      continuous=True, exclusive=True, session=BASE,
                       number=NUMBER, mode="verified number")
 
-        def ensure(number, session, action, deadline):
-            self.ops.append(action)
-            return dict(launch, unique=True, verified=True, state=BoundZoom.targets[action])
+        def native(args, digits, deadline):
+            opening = args[1] == "unmuted"
+            self.ops.append("unmute" if opening else "mute")
+            report = success() if opening else success("unmuted", "muted")
+            return report, dict(launch, unique=True)
 
-        binding = BoundZoom.from_launch(NUMBER, launch, ensure)
-        with patch.object(noteling_audio._Audio, "speech_mic", binding, create=True):
+        meeting = self.controller.meeting
+        with patch.object(meeting, "speech_observer", lambda audio: launch), patch.object(meeting, "mic_run", native):
             self.assertEqual(await self.join(), {"status": "dispatched"})
             room = self.room
             self.store.run_finish(self.first.run_id, "done")

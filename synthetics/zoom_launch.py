@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import os
 from pathlib import Path
 import re
@@ -166,9 +167,14 @@ class Meeting:
     No live transport until the Floor home/session can be verified. Never
     fall back to open(1): even End can launch an app or stop another room.
     """
-    def __init__(self, send=None, *, room_ended=None):
+    def __init__(self, send=None, *, room_ended=None, speech_observer=None, mic_run=None):
         # Read-only fixture seam only. No live room-end detection exists yet.
         self.room_ended = room_ended
+        # Worker-only ports. Never synthesize launch evidence from entry,
+        # Stand's begin line, or a generic helper receipt.
+        self.speech_observer = speech_observer
+        self.mic_run = mic_run
+        self.listener = None
         self.speech_failed = threading.Event()
         self.send = send
         self.lock = threading.Lock()
@@ -177,6 +183,26 @@ class Meeting:
         self.watcher = None
         self.attempt = None
         self.confirmed = None
+
+    def _bind_speech(self, run_id):
+        from . import zoom_link
+        from .floorzoom import BoundZoom
+
+        self.listener = None
+        if self.speech_observer is None and self.mic_run is None:
+            return
+        try:
+            if (self.audio.entry_muted is not True or self.audio.can_leave is not True
+                    or not callable(self.speech_observer) or not callable(self.mic_run)):
+                raise ValueError("unverified speech entry")
+            evidence = self.speech_observer(self.audio)
+            mic = self.audio.bind_speech(evidence, self.mic_run)
+            if not isinstance(mic, BoundZoom) or self.audio.speech_mic is not mic:
+                raise ValueError("invalid speech binding")
+            self.listener = zoom_link.listen(self, run_id)
+        except Exception:
+            logging.getLogger(__name__).warning("speech worker: binding_failed")
+            raise
 
     def _request(self, action):
         try:
@@ -214,6 +240,9 @@ class Meeting:
             ok = self.audio is None or self._finish("shutdown")
         if self.watcher and self.watcher.is_alive():
             self.watcher.join(timeout=2)
+        if self.listener and self.listener.is_alive():
+            self.listener.join(timeout=3)
+            ok = ok and not self.listener.is_alive()
         return ok
 
     def _watch(self, room, run_id, deadline):
@@ -241,7 +270,16 @@ class Meeting:
                             continue
                         if time.monotonic() >= deadline:
                             break
-                        if not (store.worker_hold() or {}).get("ready_run"):
+                        # Attach atomically replaces pending with the hold.
+                        # Read in that order: End can consume even a ready
+                        # lease between ticks. Don't wait out the whole
+                        # attach deadline in Zoom after losing both.
+                        pending = store.meeting_pending() or {}
+                        hold = store.worker_hold() or {}
+                        if not any(row.get("meeting") == room and row.get("yield_run") == run_id
+                                   and row.get("channel") == "stand" for row in (pending, hold)):
+                            break
+                        if not hold.get("ready_run"):
                             continue
                         status, ready = store.confirm_join(self.attempt, room, run_id)
                         if status == "dispatched" and ready:
@@ -350,10 +388,7 @@ def _join(home, run_id, meeting_ref, start, number, password, meeting):
             meeting.room = "stand-" + str(uuid.uuid4())
             meeting.attempt = attempt
             try:
-                from . import zoom_link
-                from .floorzoom import BoundZoom
-                if isinstance(getattr(audio, "speech_mic", None), BoundZoom):
-                    zoom_link.listen(meeting, run_id)
+                meeting._bind_speech(run_id)
                 if meeting._attend(store, run_id, active):
                     # Dispatch is not settlement. Yield so Floor can attach.
                     return "dispatched"
@@ -361,4 +396,6 @@ def _join(home, run_id, meeting_ref, start, number, password, meeting):
                 pass
             meeting._finish("attach_failed")
             return "uncertain"
+        if meeting.speech_observer is not None or meeting.mic_run is not None:
+            logging.getLogger(__name__).warning("speech worker: entry_unverified")
         return store.settle_join(attempt, status, dialog=getattr(audio, "dialog", False))

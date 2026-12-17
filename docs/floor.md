@@ -136,6 +136,13 @@ A `begin` line with `goal` (the human's brief for this meeting) runs the meeting
   control throughout and a continuous process/window identity. Prefer a verified meeting number.
   Token-only binding requires an explicitly unreadable number, never a mismatch. Recheck the binding
   before each action and on readback; no silent downgrade. These are fixture checks, not live AX proof.
+  Managed entry requires verified muted audio before calling the worker-only launch observer
+  and binding the synchronous mic port. It requires a verified number. Both ports default to
+  absent; the Stand sender remains disabled. Do not enable without independent continuity and
+  readback evidence and a bounded guarantee that no native action remains outstanding.
+  The worker listens before sending attend. Stand advertises speech **to Floor** on begin,
+  not on the attend/end control socket. Missing advertisement on a yielded session leaves
+  speech unavailable and records `say_not_advertised` in the private `floor.speech` audit.
   For worker-bound speech the worker retains native control. The private local socket binds
   the meeting, yielding run and Floor run to the current hold token. The worker rechecks the
   ready lease before unmute and throughout playback; attach checks grant freshness at the pipe write.

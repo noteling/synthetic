@@ -57,6 +57,24 @@ class ZoomEnd(IsolatedAsyncioTestCase):
         for secret in (NUMBER, BASE, "password_canary", "raw_canary"):
             self.assertNotIn(secret, dump)
 
+    async def test_end_before_watcher_confirms(self):
+        await self.setup_audio(READ, joined("muted"), receipt(pressed=True, state_after="left"))
+        self.assertEqual(await self.join(), {"status": "dispatched"})
+        meeting = self.controller.meeting
+        with meeting.lock:
+            self.store.run_finish(self.first.run_id, "done")
+            token = self.store.meeting_attach(self.room)["token"]
+            run = self.store.meeting_run_begin(self.room, token)["id"]
+            self.assertTrue(self.store.floor_ready(self.room, token, run))
+            self.store.run_finish(run, "done")
+            self.store.meeting_end(self.room, token)
+        await asyncio.to_thread(meeting.watcher.join, 2)
+        self.assertFalse(meeting.watcher.is_alive())
+        meeting.shutdown()
+        self.assertEqual(self.urls, ["attend", "end"])
+        self.assertEqual(self.ops.count("left"), 1)
+        self.assertEqual(self.store._all("join_attempts")[0]["status"], "uncertain")
+
     async def test_finished_run_before_hold_release(self):
         await self.confirmed()
         self.store.run_finish(self.run_id, "done")
