@@ -68,8 +68,8 @@ def launch_zoom(number: str, password: str | None) -> str:
     return "dispatched" if result.returncode == 0 else "uncertain"
 
 
-# Temporary rollout switch: no operator-reviewed executable pinned yet.
-_AUDIO_SHA256 = None
+# Noteling 0.10.50 main executable. Stand transport is gated separately.
+_AUDIO_SHA256 = "9d35b7521240db19d693f5c117c2795e9d7ddff00183a4a450d143e1d7e7d66b"
 _BINARY = Path("/Applications/Noteling.app/Contents/MacOS/Noteling")
 
 

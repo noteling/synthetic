@@ -64,8 +64,15 @@ class NativeFixture(unittest.TestCase):
 
 
 class AudioTest(NativeFixture):
+    def test_release_pin(self):
+        # Executable, not the disk image. Do not inspect the installed app.
+        self.assertEqual(zoom_launch._AUDIO_SHA256,
+                         "9d35b7521240db19d693f5c117c2795e9d7ddff00183a4a450d143e1d7e7d66b")
+        self.assertEqual(str(zoom_launch._BINARY), "/Applications/Noteling.app/Contents/MacOS/Noteling")
+
     def test_disabled(self):
-        self.assertIsNone(zoom_launch.audio_session(NUMBER))
+        with patch.object(zoom_launch, "_AUDIO_SHA256", None):
+            self.assertIsNone(zoom_launch.audio_session(NUMBER))
         self.assertIsNone(noteling_audio.prepare(NUMBER, EXE))
         self.assertIsNone(noteling_audio.prepare(NUMBER, EXE, enabled="false"))
         self.assertIsNone(noteling_audio.prepare(NUMBER, "Noteling", enabled=True))

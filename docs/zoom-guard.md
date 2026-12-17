@@ -34,10 +34,11 @@ interrupted claims. Only after all are cleared can a new claim create a key.
 
 ## Managed audio (offline only)
 
-Live launch remains disabled. The worker refuses before claiming.
-The temporary audio switch is `zoom_launch._AUDIO_SHA256`
-(unset). After native review, pin the approved Noteling executable digest
-in a reviewed deployment. This is not a per-meeting permission prompt;
+Live launch remains disabled. Without a Stand sender the worker refuses
+before checking the binary, collecting a baseline or claiming a join.
+`zoom_launch._AUDIO_SHA256` pins the Noteling 0.10.50 **executable**,
+not the DMG. A different build requires a reviewed pin update. Set the
+constant to `None` to disable audio again. This is not a per-meeting permission prompt;
 requests cannot choose an executable or enable dispatch. The worker
 checks the fixed absolute executable (no symlinks) and digest before
 baseline. As with other desktop actions this assumes a trusted host:
@@ -106,7 +107,7 @@ and leave once. Teardown failure raises locally, not a second settlement.
 Crash recovery settles outstanding claims uncertain but cannot send End.
 Automatic room-end detection and live teardown checks remain outstanding.
 
-### Noteling 0.10.44 provider (fixture tests only)
+### Noteling provider (fixture tests only)
 
 `noteling_audio.prepare` defaults off. The guard passes an explicit opt-in
 only after checking the pin.

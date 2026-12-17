@@ -1,4 +1,4 @@
-"""One managed Zoom entry via Noteling 0.10.44. Worker rollout disabled."""
+"""One managed Zoom entry via Noteling. Worker rollout disabled."""
 from __future__ import annotations
 
 import json
