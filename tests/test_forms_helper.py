@@ -1,9 +1,9 @@
 """Browser forms f1 (docs/forms.md): Deskhand's browser modes --fields and --fill, and the localhost fixture pages.
 
-The helper is compiled from source into a temp folder and run only in ways that touch nothing on screen: its
---selftest (the pure label, text, host and argument rules) and argument refusals that happen before any AX call.
-The live read-back on the fixture needs the owner's Accessibility grant for the frozen build, so it runs in the f3
-kit, never here. Skipped where swiftc is missing (not macOS)."""
+Default discovery builds a temporary helper with live operations stubbed after argument checks.
+Only --selftest and early refusals are expected. SYNTHETICS_LIVE_FIELDS=1 additionally runs real
+--fields on Safari and Chrome: manual only, on an isolated Mac with disposable fixture pages.
+This can access browser contents and change Chrome accessibility state. Skip builds without swiftc."""
 
 import json
 import os
@@ -25,22 +25,43 @@ def swiftc():
     return shutil.which("swiftc") if sys.platform == "darwin" else None
 
 
+def offline_source(source):
+    # Keep Swift's actual parser and pure policy checks. Replace each live body
+    # before compilation, including non-AX operations like open and capture.
+    for name in ("preflight", "openApp", "press", "type", "read", "dump", "capture", "fields", "fill"):
+        start = source.index("\nfunc " + name + "(")
+        body = source.index("\n", start + 1) + 1
+        if not source[start:body].endswith(" -> Never {\n"):
+            raise AssertionError("review offline stub for " + name)
+        if name in ("press", "type", "capture"):
+            guard, _ = source[body:].split("\n", 1)
+            if not guard.startswith("    guard ") or "refuse(.usage," not in guard:
+                raise AssertionError("review offline guard for " + name)
+            body += len(guard) + 1
+        stop = source.index("\n}", body)
+        source = source[:body] + '    refuse(.failed, "live_operation")' + source[stop:]
+    return source
+
+
 @unittest.skipUnless(swiftc(), "swiftc (macOS) required to build the helper")
 class HelperBuild(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.tmp = tempfile.mkdtemp(prefix="forms-helper-")
-        cls.binary = os.path.join(cls.tmp, "Deskhand")
-        done = subprocess.run([swiftc(), "-Onone", "-swift-version", "5", "-o", cls.binary,
-                               str(HELPER / "Deskhand.swift"), "-framework", "AppKit", "-framework",
+        tmp = tempfile.TemporaryDirectory(prefix="forms-helper-")
+        cls.addClassCleanup(tmp.cleanup)
+        cls.binary = os.path.join(tmp.name, "Deskhand")
+        source = Path(tmp.name) / "Deskhand.swift"
+        source.write_text(offline_source((HELPER / source.name).read_text()))
+        cls.compile_helper(source, cls.binary)
+
+    @staticmethod
+    def compile_helper(source, binary):
+        done = subprocess.run([swiftc(), "-Onone", "-swift-version", "5", "-o", binary,
+                               str(source), "-framework", "AppKit", "-framework",
                                "ApplicationServices", "-framework", "CoreGraphics"],
                               stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=300)
         if done.returncode != 0:
             raise AssertionError("helper did not compile:\n" + done.stderr[-4000:])
-
-    @classmethod
-    def tearDownClass(cls):
-        shutil.rmtree(cls.tmp, ignore_errors=True)
 
     def run_helper(self, *args):
         done = subprocess.run([self.binary, *args], stdin=subprocess.DEVNULL, capture_output=True, text=True,
@@ -48,8 +69,32 @@ class HelperBuild(unittest.TestCase):
         lines = done.stdout.strip().splitlines()
         self.assertEqual(len(lines), 1, done.stdout)
         report = json.loads(lines[0])
+        self.assertNotEqual(report.get("reason"), "live_operation", args)
         self.assertEqual(report["exit"], done.returncode, report)
         return report
+
+    def test_offline_build_blocks_live_operations(self):
+        for args in [("--fields", SAFARI), ("--fields", CHROME), ("--read", CALC),
+                     ("--preflight",), ("--open", CALC), ("--dump", CALC),
+                     ("--type", CALC, "--text", "1"), ("--press", CALC, "--label", "1"),
+                     ("--capture", CALC, "--out", self.binary + ".png"),
+                     ("--fill", SAFARI, "--host", "localhost", "--label", "A",
+                      "--role", "AXTextField", "--text", "x")]:
+            with self.subTest(args=args), self.assertRaisesRegex(AssertionError, "live_operation"):
+                self.run_helper(*args)
+
+    @unittest.skipUnless(os.environ.get("SYNTHETICS_LIVE_FIELDS") == "1", "manual browser AX test")
+    def test_live_fields_accepts_browsers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = os.path.join(tmp, "Deskhand")
+            self.compile_helper(HELPER / "Deskhand.swift", binary)
+            for bundle in (SAFARI, CHROME):
+                # Do not log browser contents, even on failure.
+                done = subprocess.run([binary, "--fields", bundle], stdin=subprocess.DEVNULL,
+                                      capture_output=True, timeout=60)
+                self.assertGreaterEqual(done.returncode, 0)
+                self.assertNotEqual(done.returncode, USAGE)
+                self.assertEqual(json.loads(done.stdout)["exit"], done.returncode)
 
     def test_selftest_covers_the_form_rules(self):
         report = self.run_helper("--selftest")
@@ -68,11 +113,8 @@ class HelperBuild(unittest.TestCase):
                     report = self.run_helper(*args)
                     self.assertEqual((report["exit"], report["reason"]), (USAGE, "bad_arguments"))
 
-    def test_fields_is_accepted_for_browsers_only(self):
-        for bundle in (SAFARI, CHROME):
-            report = self.run_helper("--fields", bundle)
-            self.assertNotIn(report.get("reason"), ("app_not_allowed", "bad_arguments"), report)
-            self.assertNotEqual(report["exit"], USAGE, report)
+    def test_fields_rejects_non_browsers(self):
+        # --selftest checks isForms for Safari and Chrome without opening a page.
         report = self.run_helper("--fields", CALC)
         self.assertEqual((report["exit"], report["reason"]), (USAGE, "bad_arguments"))
         report = self.run_helper("--fields", "com.microsoft.edgemac")
