@@ -4753,7 +4753,28 @@ class Store:
             # #81 L2: the meeting prompt carries the role block too; record it. Always present (None = no profile.json),
             # so a record without the key is distinguishable and the session fails closed on it (#85 L1).
             record["profile"] = profiles.triple(self.home)
+            # Bind the lease to this exact run. Renewals preserve the field;
+            # an older, unbound lease cannot attest a Calendar session.
+            hold["floor_run"] = record["id"]
+            self.db.execute("UPDATE capture_meta SET v=? WHERE k=?", (json.dumps(hold), self.HOLD_KEY))
             return self._save("runs", record, "run.started")
+
+    def stand_session_matches(self, meeting_id, run_id):
+        """Cross-check a Stand ready receipt against this home's current Floor lease.
+
+        Not a readiness signal by itself: the run starts before the ready line.
+        Caller must independently correlate the meeting with its Attend request.
+        """
+        if not isinstance(run_id, str) or not run_id:
+            return False
+        with self._tx():
+            hold = self._hold_row()
+            if not (hold and hold.get("kind") == "floor" and hold.get("channel") == "stand"
+                    and hold.get("meeting") == meeting_id and hold.get("floor_run") == run_id):
+                return False
+            run = self._find("runs", run_id)
+            return bool(run and run.get("kind") == "meeting" and run.get("meeting") == meeting_id
+                        and run.get("status") == "running")
 
     def floor_yield_audit(self, run_id, meeting, grace, outcome):
         """C2: the worker records how a yield target ended: `stopped` after the grace, `ended` by itself, or

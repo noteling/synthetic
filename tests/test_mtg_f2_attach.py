@@ -71,6 +71,26 @@ class AttachMeetingTest(unittest.TestCase):
         rc = floor.attach(self.home, self.key_file, stdin=stdin, stdout=stdout, **kw)
         return rc, [json.loads(line) for line in stdout.getvalue().splitlines()]
 
+    def test_ready_receipt_matches_only_while_attached(self):
+        home = self.home
+        matches = []
+
+        class Observe(io.StringIO):
+            def flush(self):
+                super().flush()
+                frame = json.loads(self.getvalue().splitlines()[-1])
+                if frame["type"] == "ready":
+                    with Store(home) as store:
+                        matches.append(store.stand_session_matches(frame["meeting"], frame["run"]))
+
+        out = Observe()
+        lines = [dict(v=1, type="begin", meeting="room", goal="Attend"), dict(v=1, type="end")]
+        stream = io.StringIO("".join(json.dumps(line) + "\n" for line in lines))
+        self.assertEqual(floor.attach(home, self.key_file, stdin=stream, stdout=out, session_factory=FakeSession), 0)
+        self.assertEqual(matches, [True])
+        with Store(home) as store:
+            self.assertFalse(store.stand_session_matches("room", FakeSession.instances[0].run_id))
+
     def test_meeting_round_trip_and_wrap_event(self):
         rc, out = self.attach([dict(type="heard", seq=1, text="hello room"),
                                dict(type="ask", id="a1", rev=1, question="Where is the review?"),
