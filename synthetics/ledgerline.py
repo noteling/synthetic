@@ -139,7 +139,7 @@ def chain_head(path):
     return {"head_sha256": hashlib.sha256(lines[-1]).hexdigest() if lines else None, "lines": len(lines)}
 
 
-def check_chain(path, anchor):
+def check_chain(path, anchor, *, observe=None):
     """chain_ok / chain_broken / unanchored for a receipt file against the run's anchored head."""
     try:
         with open(str(path), "rb") as handle:
@@ -156,6 +156,8 @@ def check_chain(path, anchor):
             return {"chain": "unanchored", "line": number, "reason": "line written before the E1 chain"}
         if record["prev_sha256"] != previous:
             return {"chain": "chain_broken", "line": number, "reason": "prev_sha256 does not match line %d" % (number - 1)}
+        if observe is not None:
+            observe(record)  # observations are provisional until chain_ok
         previous = hashlib.sha256(raw).hexdigest()
     if not isinstance(anchor, dict):
         return {"chain": "unanchored", "lines": len(lines),
@@ -1028,6 +1030,23 @@ class StreamReducer:
             except Exception:  # noqa: BLE001
                 pass
             self.handle = None
+
+
+def working_stream(path, anchor):
+    """#325: a tool invocation, not just a thought, output, or Codex plan update."""
+    used = False
+
+    def observe(fact):
+        nonlocal used
+        if fact.get("kind") == "tool_use" or (
+                fact.get("provider") == "codex" and fact.get("kind") == "tool"
+                and fact.get("item_type") in ("command_execution", "mcp_tool_call", "file_change", "web_search")):
+            used = True
+
+    try:
+        return check_chain(path, anchor, observe=observe)["chain"] == "chain_ok" and used
+    except (OSError, ValueError, RecursionError):
+        return False
 
 
 def stream_shell_net(home, run_id):

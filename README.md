@@ -228,7 +228,20 @@ Opus 5.5 requires Claude Code 2.1.280 or newer. Override with `--model`,
 it is not a subscription charge or a change to the account's billing settings.
 These limits are per session, not a total daemon budget. Failed sessions
 retain inputs, back off for 60 seconds, and stop the worker after three consecutive
-failures. Model usage may consume the host's subscription or API allocation.
+failures. A timeout with a tool invocation in the verified executor stream
+is recorded as failed with `failure_kind: cut`. It still backs off but neither
+counts toward nor resets that streak, and leaves a fired routine eligible
+for retry. Host sleep (reported as `host_slept`), a missing or broken stream,
+or a timeout without tool use gets no exemption. Invocation is not proof of progress: reconcile tool effects
+before retrying. At six consecutive cuts sharing a recorded work ID, the
+worker queues one notice to the routine report recipient if configured;
+it doesn't pause. Runtime probation still treats a cut as a failed run
+and can revert new settings. The worker logs `cut_while_working` on a cut:
+the number of cuts among the newest 20 runs. See the same rolling count in
+`shared/status.json` under `session` and in local `lantern status` per home
+(null when unavailable). Telemetry contract 2 still reports a timeout.
+
+Model usage may consume the host's subscription or API allocation.
 
 The model receives the employee context and an MCP server with memory, work,
 communication, and reminder operations. It also has Claude's Read, Write, Edit,

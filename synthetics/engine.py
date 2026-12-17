@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from . import authmark
+from .brain import BrainError
 from .browser_host import BrowserWorker, browser_run
 from . import asks
 from . import board
@@ -45,6 +46,10 @@ SLEPT_KIND = "slept"  # #142: the host slept mid-session (measured); Lookout rea
 PROVIDER_REASONS = ("provider_unavailable", "host_slept")  # #142 Q3: both are the provider pause row
 AUTH_ESCALATE_SECONDS = 12 * 3600  # #138 R4: one more owner message if an auth pause lasts this long, then silence
 PROVIDER_RESET_MAX_AHEAD = 8 * 24 * 3600  # Codex Q3: a reset time later than this, or past, counts as unparsed
+
+
+class WorkingTimeout(BrainError):
+    """#325: failed run, but no worker failure verdict."""
 
 
 class ProviderStep(dict):
@@ -151,9 +156,11 @@ def failure_streak(runs, window=FAILURE_WINDOW):
     """Latest run id when the newest `window` runs all failed or were interrupted, else None.
     MTG F1 (C3): a run stopped for a meeting (`yielded`) is no verdict; it is skipped, neither failure nor success.
     MTG F2: a meeting run (kind `meeting`) is run by the attach process, not the worker: skipped too.
-    #98 D3: a run the provider refused (`provider`, quota/outage) is no verdict either: skipped."""
+    #98 D3: a run the provider refused (`provider`, quota/outage) is no verdict either: skipped.
+    #325: cuts during tool use are neutral too."""
     recent = [run for run in runs
-              if not run.get("yielded") and run.get("kind") != "meeting" and not run.get("provider")][:window]
+              if not run.get("yielded") and run.get("kind") != "meeting" and not run.get("provider")
+              and run.get("failure_kind") != "cut"][:window]
     if len(recent) < window or any(run.get("status") not in ("failed", "interrupted") for run in recent):
         return None
     return recent[0]["id"]
@@ -759,8 +766,11 @@ class Engine:
                 return self._provider_run(run["id"], error, host_slept_s=measured.get("host_slept_s"))
             # Tool effects may already exist. Failed input is retained for reconciliation.
             with Store(self.home) as store:
-                store.run_fail(run["id"], str(error) or type(error).__name__, cost=getattr(error, "cost", None),
-                               failure_kind=_failure_kind(error, measured), host_slept_s=measured.get("host_slept_s"))
+                failed_run = store.run_fail(
+                    run["id"], str(error) or type(error).__name__, cost=getattr(error, "cost", None),
+                    failure_kind=_failure_kind(error, measured), host_slept_s=measured.get("host_slept_s"))
+                if failed_run.get("failure_kind") == "cut":
+                    cuts = sharedstatus.cut_count(store.run_list(sharedstatus.CUT_WINDOW))
                 # a stop (KeyboardInterrupt) is no sign the provider is back; nor is a refused sign-in (R5)
                 if isinstance(error, Exception) and not auth_probation:
                     self._provider_resumed(store, run["id"], "failed")
@@ -772,6 +782,10 @@ class Engine:
                 # A deliberate stop (KeyboardInterrupt) is not a probation verdict; the next start retries it.
                 if self.runtime is not None and isinstance(error, Exception):
                     self._probation(store, run["id"], str(error) or type(error).__name__)
+            if failed_run.get("failure_kind") == "cut":
+                self.on_update({"type": "failed", "run_id": run["id"], "error": str(error),
+                                "failure_kind": "cut", "cut_while_working": cuts})
+                raise WorkingTimeout(str(error), cost=failed_run.get("cost"), failure_kind="cut") from error
             self.on_update({"type": "failed", "run_id": run["id"], "error": str(error)})
             raise
         if self.runtime is not None:
@@ -976,6 +990,9 @@ class Engine:
                     result = self._checked_step()
                     if not isinstance(result, (ProviderStep, YieldStep)) and result is not PROVIDER_IDLE:
                         failures = 0  # #98 P1, #101: a provider-refused or yielded run, or a pause, neither counts nor resets
+                except WorkingTimeout:
+                    stop.wait(retry_seconds)  # #325: back off, but neither count nor reset
+                    continue
                 except Exception as error:
                     failures += 1
                     if failures >= 3:
