@@ -151,6 +151,29 @@ class ZoomClick(ClickBase):
         self.assertEqual("no_app_window", self.ask("Mute", app=APP)["reason"])
         self.assertEqual([], self.questions())
 
+    def test_app_ambiguous_prepare(self):
+        self.fake.prepare = dict(ok=False, exit=12, reason="app_ambiguous")
+        r = self.ask("Mute", app=APP)
+        self.assertEqual(("refused", "app_ambiguous"), (r["state"], r["reason"]))
+        self.assertIn("more than one", r["explanation"])
+        self.assertEqual([], self.questions())
+
+    def test_app_ambiguous_fire_is_terminal(self):
+        self.auto()
+        with mock.patch.object(click, "idle", return_value=600):
+            for reason, pressed, expected in (("app_ambiguous", False, "refused"),
+                                              ("state_changed", False, "unknown"),
+                                              ("app_ambiguous", True, "unknown")):
+                r = self.request("Mute")
+                self.fake.fire = dict(ok=False, exit=12, reason=reason, pressed=pressed)
+                result = self.fire(r["request"])
+                self.assertEqual(expected, result["state"])
+                if expected == "refused":
+                    self.assertEqual("app_ambiguous", result["reason"])
+                    self.assertIs(result["pressed"], False)
+                self.fire(r["request"])
+        self.assertEqual(3, len(self.fake.fires()))
+
     def test_not_front_terminal(self):
         self.auto()
         r = self.request("Mute")
