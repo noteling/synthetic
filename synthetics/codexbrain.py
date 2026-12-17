@@ -10,6 +10,7 @@ import tempfile
 import threading
 import uuid
 
+from .brain import SessionDeadline
 from .brain import BrainError, BrainResult, ClaudeBrain, CURRENT, ProviderUnavailable, recorded_profile, system_prompt
 from .promptcontext import render_context
 
@@ -172,13 +173,14 @@ class CodexBrain(ClaudeBrain):
         return env
 
     @classmethod
-    def _read_events(cls, stream, reducer):
+    def _read_events(cls, stream, reducer, deadline):
         """Bound allocation before parsing, discarding the rest of oversized lines."""
         try:
             while True:
                 line = stream.readline(cls.MAX_LINE + 1)
                 if not line:
                     break
+                deadline.activity()
                 if len(line) > cls.MAX_LINE:
                     reducer.feed(line)  # records the oversized protocol error, not its bytes
                     while line and not line.endswith("\n"):
@@ -230,13 +232,13 @@ class CodexBrain(ClaudeBrain):
                         raise BrainError("Could not start Codex CLI: %s" % exc) from exc
                     self._current = process
                     try:
-                        reader = threading.Thread(target=self._read_events, args=(process.stdout, reducer), daemon=True)
+                        deadline = SessionDeadline(self.timeout)
+                        reader = threading.Thread(target=self._read_events, args=(process.stdout, reducer, deadline),
+                                                  daemon=True)
                         feeder = threading.Thread(target=self._feed, args=(process.stdin, message), daemon=True)
                         reader.start()
                         feeder.start()
-                        process.wait(timeout=self.timeout)
-                    except subprocess.TimeoutExpired:
-                        timed_out = True
+                        timed_out = deadline.wait(process)
                     finally:
                         self._stop_group(process)
                         self._current = None
@@ -276,8 +278,7 @@ class CodexBrain(ClaudeBrain):
                 if size > 16000:
                     error_path.write_bytes(tail)
         if timed_out:
-            raise BrainError("Codex session exceeded %.1f seconds; work and tool effects remain recorded." % self.timeout,
-                             failure_kind="timeout")
+            raise deadline.error("Codex", timed_out)
         if result.get("error_kind") == "quota":  # #98 D1/Q6: the error mapping only (separable hunk)
             raise ProviderUnavailable("provider_unavailable quota (codex): %s" % result.get("error"),
                                       kind="quota", text=result.get("error") or "")

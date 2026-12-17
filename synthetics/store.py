@@ -4904,7 +4904,7 @@ class Store:
                                                          run=self.run_id))
             return dict(record, accepted=dict(meeting=meeting, cid=cid, line=number, confirmed_by=confirmed_by))
 
-    def run_begin(self, event_ids=None, executor=None, executor_config=None):
+    def run_begin(self, event_ids=None, executor=None, executor_config=None, hard_cap_s=None):
         """Start a run. event_ids, when given, restricts the captured inputs to those pending events."""
         if executor is not None and executor not in ("claude", "codex", "configured"):
             raise ValueError("Unknown run executor.")
@@ -4949,6 +4949,8 @@ class Store:
             record = dict(id="run-" + uuid.uuid4().hex, status="running", started_at=now, created_at=now,
                           event_ids=[e["id"] for e in events], events=events, history_sequence=history_sequence,
                           finished_at=None, summary="", error=None, cost=None)
+            if hard_cap_s is not None:
+                record["hard_cap_s"] = hard_cap_s
             # #170 A4: what this session carried and what started it, for the 24 h count by level.
             levels = {level: sum(1 for e in events if event_level(e) == level) for level in LEVELS}
             record["levels"] = levels
@@ -5191,18 +5193,20 @@ class Store:
             common.difference_update(previous[5].get("work_ids", ()))
         if not common:
             return
-        body = ("%s: six consecutive sessions hit the timeout while using tools on %s. "
+        body = ("%s: six consecutive sessions hit a limit while working on %s. "
                 "Worker not paused. Check progress and reconcile before retrying any external actions."
                 % (self.identity()["name"], ", ".join(sorted(common))))
         run["cut_notice"] = self._work_notice(sorted(common)[0], "cut-" + run["id"], body, run["finished_at"])
 
-    def run_fail(self, run_id, error, cost=None, yielded=None, provider=None, failure_kind=None, host_slept_s=None):
+    def run_fail(self, run_id, error, cost=None, yielded=None, provider=None, failure_kind=None, host_slept_s=None,
+                 timeout_reason=None):
         """Record a failed run. cost is the session's reported cost when known. yielded (MTG F1): the meeting this
         run was stopped for; such a run is no failure verdict and quarantines no routine (its inputs stay pending).
         provider (#98 D2/D3): {kind, status, api_error, reset_at} when the provider refused the session (quota,
         outage, auth; #142 slept adds slept_s); likewise no failure verdict and no routine quarantine.
         failure_kind (Now v2): a value of RUN_FAILURE_KINDS (brain.BrainError.failure_kind) is stored on the run as
-        failure_kind; anything else is not stored. Only an anchored stream can promote a timeout to cut.
+        failure_kind; anything else is not stored. Streaming deadlines distinguish idle from cap; only legacy
+        timeouts fall back to the anchored tool stream.
         Host sleep ("slept") keeps its classification and normal quarantine behavior even with tool use.
         host_slept_s: as in run_finish."""
         if not isinstance(cost, (int, float)) or isinstance(cost, bool):
@@ -5228,7 +5232,10 @@ class Store:
             self._shell_net_audit(run_id)
             self._run_works_fold(run)
             if yielded is None and provider is None:
-                if run.get("failure_kind") == "timeout" and self._working_timeout(run):
+                if timeout_reason in ("idle", "cap") and run.get("failure_kind") in ("timeout", "slept"):
+                    run["timeout_reason"] = timeout_reason
+                if run.get("failure_kind") == "timeout" and (
+                        timeout_reason == "cap" or (timeout_reason is None and self._working_timeout(run))):
                     run["failure_kind"] = "cut"
                     self._cut_notice(run)
                 else:

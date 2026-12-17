@@ -95,9 +95,9 @@ class CodexReviewTests(unittest.TestCase):
         real_reader = CodexBrain._read_events
         starts = []
 
-        def reader(stream, reducer):
+        def reader(stream, reducer, deadline):
             try:
-                real_reader(stream, reducer)
+                real_reader(stream, reducer, deadline)
             finally:
                 read_done.set()
 

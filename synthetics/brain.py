@@ -1,6 +1,7 @@
 """Replaceable reasoning runtimes; Synthetics retains the employee's continuity."""
 
 import json
+import math
 import os
 from pathlib import Path
 import signal
@@ -84,6 +85,53 @@ class BrainError(RuntimeError):
         super().__init__(message)
         self.cost = cost
         self.failure_kind = failure_kind
+
+
+class SessionTimeout(BrainError):
+    """Trusted verdict from a streaming executor, distinct from legacy wall limits."""
+
+    def __init__(self, name, reason, seconds):
+        label = "inactivity limit" if reason == "idle" else "hard cap"
+        super().__init__("%s session exceeded %s of %.1f seconds; work and tool effects remain recorded."
+                         % (name, label, seconds), failure_kind="timeout")
+        self.reason = reason
+
+
+class SessionDeadline:
+    """One process and its stdout reader. Never shared across runs, even after a detached reader."""
+
+    CAP_MULTIPLE = 4
+
+    def __init__(self, interval, clock=time.monotonic):
+        self.clock = clock
+        self.lock = threading.Lock()
+        self.interval = interval
+        start = clock()
+        self.idle = start + interval
+        self.cap = start + interval * self.CAP_MULTIPLE
+
+    def activity(self):
+        with self.lock:
+            now = self.clock()
+            if now < min(self.idle, self.cap):
+                self.idle = now + self.interval
+
+    def wait(self, process):
+        while True:
+            with self.lock:
+                remaining = min(self.idle, self.cap) - self.clock()
+                if remaining <= 0:
+                    return "idle" if self.idle <= self.cap else "cap"
+            try:
+                process.wait(timeout=remaining)
+                return None
+            except subprocess.TimeoutExpired:
+                # The reader may have advanced the deadline during wait.
+                continue
+
+    def error(self, name, reason):
+        seconds = self.interval if reason == "idle" else self.interval * self.CAP_MULTIPLE
+        return SessionTimeout(name, reason, seconds)
 
 
 class ProviderUnavailable(BrainError):
@@ -352,7 +400,7 @@ class ClaudeBrain:
         self.model = model
         self.timeout = float(timeout)
         self.budget = float(budget)
-        if self.timeout <= 0 or self.budget <= 0:
+        if not math.isfinite(self.timeout * SessionDeadline.CAP_MULTIPLE) or self.timeout <= 0 or self.budget <= 0:
             raise ValueError("The session timeout and budget must be positive.")
         self.clocks = default_clocks  # #142 R2: tests inject fakes
 
@@ -548,10 +596,11 @@ class ClaudeBrain:
         return self._result(process, output_path, error_path, slept_s=slept_s)
 
     @staticmethod
-    def _drain(stream, reducer):
+    def _drain(stream, reducer, deadline):
         """E4-B reader thread: one line at a time from the pipe into the reducer; raw lines never reach disk."""
         try:
             for line in stream:
+                deadline.activity()
                 reducer.feed(line)
         except Exception:  # noqa: BLE001 - a read failure ends the facts, never the session result
             pass
@@ -588,18 +637,13 @@ class ClaudeBrain:
                 except OSError as exc:
                     raise BrainError("Could not start Claude CLI: %s" % exc) from exc
                 self._current = process  # MTG F1: yield_stop's target
-                reader = threading.Thread(target=self._drain, args=(process.stdout, reducer), daemon=True)
+                deadline = SessionDeadline(self.timeout)
+                reader = threading.Thread(target=self._drain, args=(process.stdout, reducer, deadline), daemon=True)
                 reader.start()
                 feeder = threading.Thread(target=self._feed, args=(process.stdin, user_message), daemon=True)
                 feeder.start()
                 try:
-                    process.wait(timeout=self.timeout)
-                except subprocess.TimeoutExpired as exc:
-                    self._stop_group(process)
-                    timed_out = exc
-                except BaseException:
-                    self._stop_group(process)
-                    raise
+                    timed_out = deadline.wait(process)
                 finally:
                     self._stop_group(process)
                     reader.join(timeout=self.READER_JOIN)
@@ -623,8 +667,7 @@ class ClaudeBrain:
                 os.chmod(output_path, 0o600)
                 output.write(reducer.output_text())
         if timed_out is not None:
-            raise BrainError("Claude session exceeded %.1f seconds; work and tool effects remain recorded." % self.timeout,
-                             failure_kind="timeout") from timed_out
+            raise deadline.error("Claude", timed_out)
         return process
 
     def _run_json(self, command, workspace, environment, user_message, output_path, error_path):

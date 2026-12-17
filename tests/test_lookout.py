@@ -491,6 +491,18 @@ class LivenessTests(_Root):
     def live(self, agents=None):
         return lookout.liveness(self.home, {"L": os.getpid()} if agents is None else agents, now=self.NOW)
 
+    def test_active_session_uses_hard_cap(self):
+        self.write_runtime(os.getpid())
+        self.status("running", started_at="2026-11-18T10:40:00Z")
+        path = sharedstatus.path(self.home)
+        data = json.loads(path.read_text())
+        data["session"]["hard_cap_s"] = 2400
+        path.write_text(json.dumps(data))
+        self.assertEqual(self.live()["session"]["state"], "running")
+        data["session"]["started_at"] = "2026-11-18T10:15:00Z"
+        path.write_text(json.dumps(data))
+        self.assertEqual(self.live()["session"]["state"], "suspect")
+
     def test_running_idle_suspect_stale(self):
         self.write_runtime(os.getpid())
         self.status("running", started_at="2026-11-18T11:00:00Z")

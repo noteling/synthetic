@@ -197,7 +197,8 @@ def liveness(home, agents, now=None):
         if sess.get("state") == "running" and not stale:
             began = _parse(sess.get("started_at"))
             elapsed = int((now - began).total_seconds()) if began else None
-            timeout = (state.get("effective") or {}).get("timeout")
+            # Idle time isn't observable here. Don't flag a still-active streaming session.
+            timeout = sess.get("hard_cap_s", (state.get("effective") or {}).get("timeout"))
             suspect = isinstance(timeout, (int, float)) and elapsed is not None and elapsed > timeout + SUSPECT_MARGIN
             session.update(state="suspect" if suspect else "running", run=sess.get("run"),
                            started_at=sess.get("started_at"), elapsed_s=elapsed, timeout_s=timeout)

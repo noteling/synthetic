@@ -217,8 +217,8 @@ the event has *finished*, not merely started. An event this channel did not
 deliver is `not_routed`.
 
 Expected latency: a running worker polls every `--poll` seconds (default 2) and
-starts a session for new events. That session may take minutes, up to the
-worker's `--timeout` (default 600 s), so poll `event-status` (every few seconds
+starts a session for new events. That session may take minutes, up to four times the
+worker's inactivity `--timeout` (default 600 s) for streaming executors, so poll `event-status` (every few seconds
 is enough) rather than waiting a fixed time. Without a running worker
 (`worker install`, §6, or `serve`) an event stays `accepted` indefinitely.
 

@@ -222,17 +222,30 @@ or save what the employee learned: its durable tools do that.
 
 `run` executes at most one model session unless `--turns N` is supplied. `serve`
 continues until stopped. Each model session defaults to Claude Opus 5.5
-(`claude-opus-5-5`), a five-minute timeout, and a $100 API-equivalent usage cap.
+(`claude-opus-5-5`), a five-minute inactivity timeout, and a $100 API-equivalent usage cap.
 Opus 5.5 requires Claude Code 2.1.280 or newer. Override with `--model`,
 `--timeout`, and `--budget`. The dollar cap uses Claude CLI's token-cost estimate;
 it is not a subscription charge or a change to the account's billing settings.
 These limits are per session, not a total daemon budget. Failed sessions
 retain inputs, back off for 60 seconds, and stop the worker after three consecutive
-failures. A timeout with a tool invocation in the verified executor stream
-is recorded as failed with `failure_kind: cut`. It still backs off but neither
-counts toward nor resets that streak, and leaves a fired routine eligible
-for retry. Host sleep (reported as `host_slept`), a missing or broken stream,
-or a timeout without tool use gets no exemption. Invocation is not proof of progress: reconcile tool effects
+failures.
+
+For streaming Claude and Codex, `--timeout` is seconds without a new stdout
+line (including tool events). Stderr, partial lines and unrelated jobs don't
+reset the clock. A silent long tool can still time out; use `job start` for
+long commands. Each executor process also has a hard cap of four intervals
+(20 minutes at the five-minute default). Both clocks use monotonic time.
+Claude with `stream_output: false` has no stream and retains its single fixed
+limit. Existing worker settings need no migration.
+
+Inactivity (`timeout_reason: idle`) counts as a failure even after tools ran,
+including when both deadlines expire together. Hitting the hard cap while
+active (`timeout_reason: cap`) is recorded as failed with `failure_kind: cut`,
+even without a tool call. A cut still backs off but neither counts toward nor
+resets that streak, and leaves a fired routine eligible for retry. Host sleep
+(reported as `host_slept`) takes precedence over both and gets no exemption.
+Legacy timeouts without a reason still need a tool invocation in the verified
+executor stream to qualify as cuts. Output isn't proof of progress: reconcile tool effects
 before retrying. At six consecutive cuts sharing a recorded work ID, the
 worker queues one notice to the routine report recipient if configured;
 it doesn't pause. Runtime probation still treats a cut as a failed run

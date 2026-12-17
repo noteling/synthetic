@@ -253,7 +253,7 @@ python3 -m synthetics --home .synthetics/manager thread \
 The adapter's macOS launch agent restarts on exit, throttled to 30 seconds. The
 worker starts at login, retains its three-failure stop and is not automatically
 restarted into repeated failed model calls. The current manager uses Claude Opus 5.5
-through Claude CLI, a 600-second timeout and a $100 API-equivalent usage cap per reasoning session. Idle polling
+through Claude CLI, a 600-second inactivity timeout (four times that as a streaming hard cap) and a $100 API-equivalent usage cap per reasoning session. Idle polling
 does not call the model; there is no aggregate lifetime usage cap yet.
 
 The adapter checks outgoing work at one-second intervals under normal provider
