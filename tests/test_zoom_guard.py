@@ -32,6 +32,9 @@ class Guard(unittest.TestCase):
         self.launch = fake.start()
         self.addCleanup(fake.stop)
 
+        rule = patch("synthetics.zoom_launch.readiness_rule", return_value=lambda audio: True)
+        rule.start()
+        self.addCleanup(rule.stop)
         factory = patch.object(zoom, "audio_session", side_effect=lambda number: fake_audio(),
                                create=True)
         self.factory = factory.start()

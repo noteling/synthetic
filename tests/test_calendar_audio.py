@@ -24,8 +24,9 @@ class CalendarAudio(IsolatedAsyncioTestCase):
         self.window.calendar = AsyncMock(return_value=(
             {"status": "found", "start": "2099-12-17T15:00:00+00:00"},
             ZoomTarget(NUMBER, "password_canary")))
+        self.existing = {m["id"] for m in self.store.outbox_list()}
         self.ops = []
-        self.binary = Path(self.store.home) / "fixture"
+        self.binary = Path(self.store.home).resolve() / "fixture"
         self.binary.write_bytes(b"fake native")
         self.binary.chmod(0o700)
         self.pin = hashlib.sha256(self.binary.read_bytes()).hexdigest()
@@ -40,7 +41,9 @@ class CalendarAudio(IsolatedAsyncioTestCase):
             return next(responses)
 
         def dispatch(*args):
-            self.ops.append(self.store._all("join_attempts")[0]["status"])
+            from synthetics.store import Store
+            with Store(self.store.home) as db:
+                self.ops.append(db._all("join_attempts")[0]["status"])
             return "dispatched"
 
         def ready(audio):
@@ -65,6 +68,7 @@ class CalendarAudio(IsolatedAsyncioTestCase):
         dump = "\n".join(self.store.db.iterdump())
         for secret in (NUMBER, BASE, "password_canary", found["meeting_ref"], "raw_canary"):
             self.assertNotIn(secret, dump)
+            self.assertNotIn(secret, str(result))
         return result
 
     async def test_claim_order_and_duplicate(self):
@@ -78,19 +82,19 @@ class CalendarAudio(IsolatedAsyncioTestCase):
     async def test_dialog_one_urgent_even_after_recovery(self):
         await self.setup_audio(READ, receipt(13, reason="no_readback", error="raw_canary",
                                              pressed=True))
-        self.assertEqual(await self.join(), {"status": "uncertain"})
+        self.assertEqual((await self.join())["status"], "uncertain")
         self.assertEqual(self.ops, ["baseline", "claimed", "ready", "audio", "audio_joined"])
         self.store.recover_runs()
-        alert, = self.store.outbox_list()
+        alert, = [m for m in self.store.outbox_list() if m["id"] not in self.existing]
         self.assertEqual(alert["level"], "urgent")
         self.assertIn("Join with Computer Audio may be showing", alert["body"])
         self.assertIn("Do not retry", alert["body"])
 
     async def test_ambiguous_stops(self):
         await self.setup_audio(READ, receipt(12, reason="app_ambiguous", error="raw_canary"))
-        self.assertEqual(await self.join(), {"status": "uncertain"})
+        self.assertEqual((await self.join())["status"], "uncertain")
         self.assertEqual(self.ops, ["baseline", "claimed", "ready", "audio", "audio_joined"])
-        alert, = self.store.outbox_list()
+        alert, = [m for m in self.store.outbox_list() if m["id"] not in self.existing]
         self.assertNotIn("Join with Computer Audio", alert["body"])
 
     async def test_cancel_during_readiness(self):
@@ -108,11 +112,21 @@ class CalendarAudio(IsolatedAsyncioTestCase):
         self.assertEqual(self.ops, ["baseline", "claimed"])
         self.assertEqual(self.store._all("join_attempts")[0]["status"], "uncertain")
 
+    async def test_readiness_requires_explicit_success(self):
+        await self.setup_audio(READ, joined("muted"))
+        zoom.readiness_rule.return_value = lambda audio: "unknown"
+        self.assertEqual((await self.join())["status"], "uncertain")
+        self.assertEqual(self.ops, ["baseline", "claimed"])
+
     async def test_missing_rule_or_untrusted_binary(self):
         await self.setup_audio()
         with patch.object(zoom, "_AUDIO_SHA256", None):
             self.assertEqual(await self.join(), {"status": "refused"})
         with patch.object(zoom, "readiness_rule", return_value=None):
+            self.assertEqual(await self.join(), {"status": "refused"})
+        alias = self.binary.with_name("alias")
+        alias.symlink_to(self.binary)
+        with patch.object(zoom, "_BINARY", alias):
             self.assertEqual(await self.join(), {"status": "refused"})
         self.binary.write_bytes(b"changed")
         self.assertEqual(await self.join(), {"status": "refused"})

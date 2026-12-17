@@ -34,13 +34,23 @@ interrupted claims. Only after all are cleared can a new claim create a key.
 
 ## Managed audio (offline only)
 
-Live launch remains disabled. The worker has no audio provider; it refuses
-before claiming. There is no request flag to bypass this. The following
-order is exercised with injected providers, not verified against Zoom:
+Live launch remains disabled. The worker refuses before claiming.
+The single temporary operator switch is `zoom_launch._AUDIO_SHA256`
+(unset). After native review, pin the approved Noteling executable digest
+in a reviewed deployment. This is not a per-meeting permission prompt;
+requests cannot choose an executable or enable dispatch. The worker
+checks the fixed absolute executable (no symlinks) and digest before
+baseline. As with other desktop actions this assumes a trusted host:
+it does not prevent replacement during a call.
+
+`readiness_rule()` is a stub pending the native probe. Even with a pin,
+no rule means no dispatch. Tests supply a predicate and fake native calls,
+not a real meeting:
 
 1. Capture a private baseline. Never read or change Zoom preferences.
 2. Claim, then dispatch once. Bind only to a new meeting matching the
-   target number. Read `--ensure audio`: proceed only on `not_joined`.
+   target number. After OS acceptance require readiness once, then read
+   `--ensure audio`: proceed only on `not_joined`.
    Already joined or unknown stops entry.
 3. `--ensure audio_joined` may press Join Audio at most once and report mic
    state. Accept `muted`; on `unmuted` immediately require verified
@@ -52,13 +62,12 @@ order is exercised with injected providers, not verified against Zoom:
 
 There may be a short **unmuted interval** on connection. This sequence
 cannot guarantee silent entry. Live use remains blocked pending native
-support and a consented check of controls and actual entry state (#298).
+readiness and a consented check of controls and actual entry state (#298).
 
 ### Noteling 0.10.44 provider (fixture tests only)
 
-`noteling_audio.prepare` defaults off. Only tests pass an explicit opt-in
-and executable; the worker does not call it. A future caller must verify
-the executable and coordinate meeting readiness before the first read.
+`noteling_audio.prepare` defaults off. The guard passes an explicit opt-in
+only after checking the pin.
 Each command runs separately, never in a shared session. Noteling owns
 baseline authentication and window binding. Require a single Zoom process
 at baseline and a verified number receipt on subsequent commands. Pass
@@ -66,10 +75,12 @@ the meeting number on stdin only.
 
 The guard asks for cleanup on uncertainty, but this provider refuses to
 press anything if the initial read found joined or unknown audio. It
-also stops on Join Audio exit 13 `no_readback`: the provider's `notice`
-warns that “Join with Computer Audio” may be showing. No confirmation,
+also stops on Join Audio exit 13 `no_readback`: the provider sets a boolean.
+Settlement adds “Join with Computer Audio may be showing” to the same
+urgent message, never the provider output. A crash before settlement
+leaves only the generic recovery warning. No confirmation,
 retry or leave in that case. These stops can leave the meeting open;
-check the mic manually. Live integration must surface that warning.
+check the mic manually.
 
 Only Join Audio exit 12 `state_changed` with no press and prior state
 `not_joined` indicates an autonomous change. Any other exit 12 or

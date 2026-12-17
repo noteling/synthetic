@@ -1,6 +1,9 @@
 """One bounded macOS Zoom handoff, independent of browser state."""
 from __future__ import annotations
 
+import hashlib
+import os
+from pathlib import Path
 import re
 import subprocess
 import sys
@@ -62,22 +65,43 @@ def launch_zoom(number: str, password: str | None) -> str:
     return "dispatched" if result.returncode == 0 else "uncertain"
 
 
-def audio_session(number: str):
-    """Unavailable until Noteling can bind and verify every operation.
+# Temporary rollout switch: no operator-reviewed executable pinned yet.
+_AUDIO_SHA256 = None
+_BINARY = Path("/Applications/Noteling.app/Contents/MacOS/Noteling")
 
-    A provider must take a pre-dispatch baseline, target only a new meeting
-    matching number, bound all waits and never retry a possible press.
-    Even leave must refuse an ambiguous or lost binding.
+
+def readiness_rule():
+    """Pending native observations: return a bounded predicate on the session.
+
+    None blocks even dispatch. The predicate runs once after OS acceptance,
+    before the initial audio read; it must never press or retry.
     """
     return None
 
 
-def _enter(audio, number, password, active):
+def audio_session(number: str):
+    from . import noteling_audio
+
+    if (not _AUDIO_SHA256 or sys.platform != "darwin" or not _BINARY.is_absolute()
+            or _BINARY.resolve() != _BINARY or not _BINARY.is_file()
+            or not os.access(_BINARY, os.X_OK)):
+        return None
+    digest = hashlib.sha256()
+    with _BINARY.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    if digest.hexdigest() != _AUDIO_SHA256:
+        return None
+    return noteling_audio.prepare(number, str(_BINARY), enabled=True)
+
+
+def _enter(audio, number, password, active, ready):
     try:
         outcome = launch_zoom(number, password)
         if outcome == "refused":
             return "refused"
         if (outcome == "dispatched" and active()
+                and ready(audio) is True and active()
                 and audio.audio_state() == "not_joined"
                 and active()):
             # One bound Join Audio press with mic readback. If exposed,
@@ -109,6 +133,9 @@ def guarded_join(home, run_id: str, meeting_ref: str, start: str, number: str,
     # Only the claim needs an active run, checked under its write lock.
     with Store(home) as store:
         try:
+            ready = readiness_rule()
+            if not callable(ready):
+                return "refused"
             audio = audio_session(number)
             if audio is None:
                 return "refused"
@@ -118,5 +145,5 @@ def guarded_join(home, run_id: str, meeting_ref: str, start: str, number: str,
         if not attempt:
             return "refused"
         status = _enter(audio, number, password,
-                        lambda: store.run_get(run_id)["status"] == "running")
-        return store.settle_join(attempt, status)
+                        lambda: store.run_get(run_id)["status"] == "running", ready)
+        return store.settle_join(attempt, status, dialog=audio.dialog)

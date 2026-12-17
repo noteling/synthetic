@@ -5431,14 +5431,14 @@ class Store:
                        status="claimed", created_at=timestamp()), "join.claimed")
             return attempt
 
-    def settle_join(self, attempt, status):
+    def settle_join(self, attempt, status, *, dialog=False):
         with self._tx():
             record = self._get("join_attempts", attempt)
             if record["status"] != "claimed":
                 return record["status"]
-            return self._settle_join(record, status)
+            return self._settle_join(record, status, dialog=dialog)
 
-    def _settle_join(self, record, status):
+    def _settle_join(self, record, status, *, dialog=False):
         # The one transition out of claimed and the outbox insert share a transaction.
         if type(status) is not str or status not in ("dispatched", "refused"):
             status = "uncertain"
@@ -5447,6 +5447,8 @@ class Store:
         if status == "uncertain":
             body = ("Zoom: uncertain join %s. Do not retry. Check Zoom meeting and microphone state "
                     "before clearing the attempt." % record["id"])
+            if dialog is True:
+                body += "\nJoin with Computer Audio may be showing."
             message = dict(id="message-" + uuid.uuid4().hex, sender=self.identity()["id"],
                            to=record["human"], body=body, kind="message", level="urgent",
                            question_id=None, work_id=None, created_at=timestamp())

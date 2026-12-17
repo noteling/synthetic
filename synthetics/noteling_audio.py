@@ -1,4 +1,4 @@
-"""One managed Zoom entry via Noteling 0.10.44. Not wired into live dispatch."""
+"""One managed Zoom entry via Noteling 0.10.44. Worker rollout disabled."""
 from __future__ import annotations
 
 import json
@@ -29,7 +29,7 @@ class _Audio:
         self.number = number.encode("ascii")
         self.executable = executable
         self.next_step = "audio"
-        self.notice = None
+        self.dialog = False
         self.can_leave = False
 
     def _call(self, op):
@@ -84,7 +84,7 @@ class _Audio:
         self.can_leave = True
         report = self._call("audio_joined")
         if report.get("exit") == 13:
-            self.notice = '“Join with Computer Audio” may be showing. Check Zoom manually.'
+            self.dialog = True
             self.can_leave = False
             return "unknown"
         if report.get("exit") == 12:

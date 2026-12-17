@@ -43,7 +43,7 @@ class AudioTest(unittest.TestCase):
         self.run.side_effect = [receipt(baseline=BASE), *results]
         self.audio = noteling_audio.prepare(NUMBER, EXE, enabled=True)
         self.assertIsNotNone(self.audio)
-        return zoom_launch._enter(self.audio, NUMBER, None, lambda: True)
+        return zoom_launch._enter(self.audio, NUMBER, None, lambda: True, lambda audio: True)
 
     def operations(self, *ops):
         self.assertEqual(self.run.call_count, 1 + len(ops))
@@ -105,7 +105,7 @@ class AudioTest(unittest.TestCase):
 
     def test_possible_dialog_stops(self):
         self.assertEqual(self.start(READ, DIALOG), "uncertain")
-        self.assertIn("Join with Computer Audio", self.audio.notice)
+        self.assertIs(self.audio.dialog, True)
         self.audio.ensure_audio_joined()
         self.audio.ensure_muted()
         self.operations("audio", "audio_joined")
