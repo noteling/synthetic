@@ -350,6 +350,10 @@ def _join(home, run_id, meeting_ref, start, number, password, meeting):
             meeting.room = "stand-" + str(uuid.uuid4())
             meeting.attempt = attempt
             try:
+                from . import zoom_link
+                from .floorzoom import BoundZoom
+                if isinstance(getattr(audio, "speech_mic", None), BoundZoom):
+                    zoom_link.listen(meeting, run_id)
                 if meeting._attend(store, run_id, active):
                     # Dispatch is not settlement. Yield so Floor can attach.
                     return "dispatched"

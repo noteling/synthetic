@@ -265,7 +265,8 @@ def _meeting(home, channel, credential, meeting, hold, goal, text_mode, started_
     import hashlib
 
     from . import channel as channel_mod
-    from . import floormeeting, floorpersona, floorsay, saybridge
+    from . import floormeeting, floorpersona, floorsay, saybridge, zoom_link
+    remote = None
 
     # C1 (#132): every out line goes through this one lock. A thread that computes lines from the Meeting (an answer
     # in on_answer, a withdrawal in the watcher) holds it across compute + write, so a withdrawal computed for a turn
@@ -320,7 +321,7 @@ def _meeting(home, channel, credential, meeting, hold, goal, text_mode, started_
 
     def report(result):
         from .floorzoom import BoundZoom
-        if isinstance(speech_mic, BoundZoom) and speech_mic.mode in ("verified number", "token-only"):
+        if isinstance(speech_mic, (BoundZoom, zoom_link.Remote)) and speech_mic.mode in ("verified number", "token-only"):
             result = dict(result, binding=speech_mic.mode)
         with Store(home) as store:
             store.audit_note("floor.say", run["id"], result)
@@ -390,6 +391,8 @@ def _meeting(home, channel, credential, meeting, hold, goal, text_mode, started_
     try:
         try:
             # No CLI or begin field can supply the trusted Zoom binding.
+            if speech_mic is None and floorsay.advertised(begin):
+                remote = speech_mic = zoom_link.connect(home, meeting, hold, run["id"])
             if speech_mic is not None and floorsay.advertised(begin):
                 lane = floorsay.Speech(meeting, speech_mic, send_speech)
                 speech = saybridge.Bridge(lane, report)
@@ -455,6 +458,8 @@ def _meeting(home, channel, credential, meeting, hold, goal, text_mode, started_
                 # and flag the wrap independently even if the pipe is gone.
                 emit(dict(type="error", code=reason,
                           message="Speech cleanup not confirmed; check Zoom microphone now"))
+        if remote:
+            remote.close()
         room.end()                       # answers from now on are journaled late, never emitted
         try:
             cost = session.stop()

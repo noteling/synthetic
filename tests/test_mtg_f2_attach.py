@@ -227,7 +227,12 @@ class SpeechAttachTest(unittest.TestCase):
         self.attach([], speech_mic=self.fail)
         self.assertIsNone(getattr(FakeSession.instances[0], "speech", None))
 
-    def exchange(self, end, verified=True):
+    def test_worker_link(self):
+        calls, receipts, _, rc = self.exchange("ack", remote=True)
+        self.assertEqual((calls, receipts, rc),
+                         (["unmute", "mute", "stop"], [dict(outcome="played", mic="muted")], 0))
+
+    def exchange(self, end, verified=True, remote=False):
         import queue
         from synthetics.saybridge import request
 
@@ -266,6 +271,24 @@ class SpeechAttachTest(unittest.TestCase):
         launch = dict(binding, before=0, after=1, own_launch=True, prompt=True, unique_new=True)
         mic = BoundZoom.from_launch("91234567891", launch, ensure)
 
+        if remote:
+            from types import SimpleNamespace
+            from synthetics import zoom_link
+            from synthetics.zoom_launch import Meeting
+            worker = Meeting()
+            worker.room = "room"
+            worker.confirmed = "claim"
+            worker.home = str(self.home)
+            worker.audio = SimpleNamespace(speech_mic=mic)
+            with Store(self.home) as db:
+                target = db.run_begin(executor="claude")["id"]
+                db.meeting_begin("room", "stand", session=True)
+                db.run_finish(target, "done")
+            thread = zoom_link.listen(worker, target)
+            self.addCleanup(thread.join, 2)
+            self.addCleanup(worker.closed.set)
+            mic = None
+
         r, w = os.pipe()
         output = []
         playing = threading.Event()
@@ -302,6 +325,8 @@ class SpeechAttachTest(unittest.TestCase):
                               speech_mic=mic, renew_seconds=.1, cap_seconds=.7 if end == "cap" else 5)
         peer.join(2)
         self.assertFalse(peer.is_alive())
+        if remote:
+            self.assertEqual(output.pop(0)["type"], "waiting")
         self.assertEqual([o["type"] for o in output[:2]], ["ready", "say"])
         with Store(self.home) as store:
             self.assertIsNone(store.worker_hold())
