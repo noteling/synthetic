@@ -214,3 +214,21 @@ class Readiness(NativeFixture):
         self.operations("audio")
         self.assertEqual(self.enter(*[waiting("no_app")] * 50), "uncertain")
         self.operations(*["audio"] * 20)
+
+
+class BusyLeave(NativeFixture):
+    @patch("synthetics.noteling_audio.time.sleep")
+    def test_only_busy_retries(self, sleep):
+        busy = receipt(20, reason="ensure_busy")
+        left = receipt(pressed=True, state_after="left")
+        for results, expected in [([busy, busy, left], True), ([busy]*3, False),
+                                  ([receipt(20, reason="other")], False),
+                                  ([receipt(20, reason="ensure_busy", pressed=True)], False),
+                                  ([receipt(21, reason="deadline_before_press")], False)]:
+            self.run.reset_mock()
+            self.run.side_effect = [receipt(baseline=BASE), *results]
+            audio = noteling_audio.prepare(NUMBER, EXE, enabled=True)
+            audio.can_leave = True
+            self.assertIs(audio.leave(), expected)
+            self.assertFalse(audio.leave())
+            self.operations(*(["left"] * len(results)))
