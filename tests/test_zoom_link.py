@@ -168,3 +168,39 @@ with socket.socket(fileno=int(sys.argv[1])) as peer:
         subprocess.run([sys.executable, "-B", "-c", child, str(fd)],
                        pass_fds=(fd,), timeout=10, check=True)
         self.assertEqual(self.actions, ["unmute", "mute"])
+
+
+class Diagnostics(unittest.TestCase):
+    def test_collision_keeps_existing_path_private(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        room = SimpleNamespace(home="private", room="private", audio=None)
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(zoom_link, "_directory", return_value=Path(tmp)):
+                with self.assertLogs(zoom_link.__name__) as logs, self.assertRaises(FileExistsError):
+                    zoom_link.listen(room, "private")
+            self.assertTrue(Path(tmp).is_dir())
+            self.assertEqual([r.getMessage() for r in logs.records],
+                             ["speech worker: endpoint_exists"])
+
+    def test_floor_connection_error_private(self):
+        from unittest.mock import patch
+        with patch.object(socket.socket, "connect", side_effect=OSError("private")):
+            with self.assertLogs(zoom_link.__name__) as logs:
+                self.assertIsNone(zoom_link.connect(".", "private",
+                                  dict(channel="stand", yield_run="private"), "private"))
+        self.assertEqual([r.getMessage() for r in logs.records], ["speech floor: connect_io"])
+
+    def test_worker_disconnect_during_handshake(self):
+        from unittest.mock import patch
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            room = SimpleNamespace(home=tmp, room="private", audio=object(), closed=threading.Event())
+            with patch("synthetics.store.Store"), self.assertLogs(zoom_link.__name__) as logs:
+                thread = zoom_link.listen(room, "private")
+                with socket.socket(socket.AF_UNIX) as client:
+                    client.connect(str(zoom_link._directory(tmp, room.room) / "s"))
+                thread.join(3)
+                self.assertFalse(thread.is_alive())
+            self.assertEqual([r.getMessage() for r in logs.records], ["speech worker: peer_closed"])

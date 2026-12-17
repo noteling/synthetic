@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hmac
 import json
+import logging
 import secrets
 import select
 import socket
@@ -16,6 +17,22 @@ import struct
 import time
 
 from .floorzoom import speech_turn
+
+
+_LOG = logging.getLogger(__name__)
+
+
+def _reason(error):
+    # Never interpolate exceptions: paths, hold data and frame contents are private.
+    if isinstance(error, (TimeoutError, socket.timeout)):
+        return "timeout"
+    if isinstance(error, ConnectionError):
+        return "peer_closed"
+    if isinstance(error, sqlite3.Error):
+        return "store"
+    if isinstance(error, ValueError):
+        return "protocol"
+    return "io"
 
 
 def _host_ns():
@@ -89,7 +106,9 @@ class Remote:
         self.receipt = False
 
     def close(self):
-        self.stream.peer.close()
+        if self.stream.peer.fileno() != -1:
+            self.stream.peer.close()
+            _LOG.info("speech floor: local_close")
 
     def can_write(self):
         return self.open and self.stream.current(.5)
@@ -104,15 +123,20 @@ class Remote:
                 self.receipt = code == b"M"
                 if not self.open:
                     self.close()
+                    _LOG.warning("speech floor: grant_refused")
                 return self.open
             if action in ("mute", "abort"):
                 if self.open:
                     self.open = False
                     self.stream.send(b"D" if action == "mute" else b"F")
-                    return self.stream.read(3) == b"M"
+                    muted = self.stream.read(3) == b"M"
+                    if not muted:
+                        _LOG.warning("speech floor: mute_unconfirmed")
+                    return muted
                 return self.receipt
-        except (OSError, ValueError):
+        except (OSError, ValueError) as error:
             self.close()
+            _LOG.warning("speech floor: turn_%s", _reason(error))
         return False
 
 
@@ -120,13 +144,13 @@ def serve(peer, store, meeting, room, audio, yielding):
     nonce = _read(peer, 32, 2)
     hold = store.speech_hold(room, yielding)
     if not hold:
-        return
+        return "no_hold"
     challenge = secrets.token_bytes(32)
     peer.settimeout(.5)
     peer.sendall(challenge)
     stream = _Stream(peer, hold["token"], room, yielding, hold["floor_run"], nonce + challenge)
     if stream.read(2) != b"A":
-        return
+        return "unexpected_handshake"
     stream.send({"verified number": b"V", "token-only": b"T"}[audio.speech_mic.mode])
 
     def lease_valid():
@@ -163,12 +187,15 @@ def serve(peer, store, meeting, room, audio, yielding):
         if not select.select([peer], [], [], .1)[0]:
             continue
         if stream.read(.5) != b"S":
-            return
+            return "unexpected_request"
         opened = False
         muted = speech_turn(meeting, room, audio, live, play)
         stream.send(b"M" if muted else b"X")
-        if not muted or meeting.speech_failed.is_set():
-            return
+        if not muted:
+            return "no_mute_receipt"
+        if meeting.speech_failed.is_set():
+            return "incomplete_turn"
+    return "meeting_closed"
 
 
 def _directory(home, room):
@@ -200,17 +227,21 @@ def listen(meeting, yielding):
                     peer, _ = listener.accept()
                     with peer, Store(home) as store:
                         store.db.execute("PRAGMA busy_timeout=150")
-                        serve(peer, store, meeting, room, audio, yielding)
+                        reason = serve(peer, store, meeting, room, audio, yielding)
+                    level = logging.INFO if reason == "meeting_closed" else logging.WARNING
+                    _LOG.log(level, "speech worker: %s", reason)
                     return
-        except (OSError, ValueError, sqlite3.Error):
-            pass  # Unauthenticated or disconnected: no retry.
+        except (OSError, ValueError, sqlite3.Error) as error:
+            _LOG.warning("speech worker: %s", _reason(error))
         finally:
             cleanup()
 
     try:
         directory.mkdir(mode=0o700)
-    except BaseException:
+    except BaseException as error:
         listener.close()
+        _LOG.warning("speech worker: %s", "endpoint_exists" if isinstance(error, FileExistsError)
+                     else "directory_failed")
         raise
     try:
         listener.bind(str(path))
@@ -219,6 +250,7 @@ def listen(meeting, yielding):
         thread.start()
         return thread
     except BaseException:
+        _LOG.warning("speech worker: listen_failed")
         cleanup()
         raise
 
@@ -226,11 +258,14 @@ def listen(meeting, yielding):
 def connect(home, room, hold, floor):
     if hold.get("channel") != "stand" or not hold.get("yield_run"):
         return None
+    phase = "connect"
     peer = socket.socket(socket.AF_UNIX)
     try:
         peer.settimeout(.5)
         peer.connect(str(_directory(home, room) / "s"))
+        phase = "handshake"
         return Remote(peer, room, hold["yield_run"], floor, hold["token"])
-    except (OSError, ValueError):
+    except (OSError, ValueError) as error:
         peer.close()
+        _LOG.warning("speech floor: %s_%s", phase, _reason(error))
         return None
