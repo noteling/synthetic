@@ -2,7 +2,7 @@
 import threading
 import unittest
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from synthetics.floorzoom import BoundZoom, speech_turn
 
@@ -79,14 +79,31 @@ class WorkerSpeechTests(unittest.TestCase):
     def test_first_turn_can_arrive_just_before_watcher_confirmation(self):
         self.room.attempt, self.room.confirmed = "pending", None
 
-        def settle():
+        def settle(timeout):
+            self.assertFalse(self.room.lock.locked())
             with self.room.lock:
                 self.room.confirmed, self.room.attempt = self.room.attempt, None
+            return False
 
-        timer = threading.Timer(.04, settle)
-        timer.start()
-        try:
+        # Schedule the watcher exactly at the unlocked wait, independent
+        # of host load. Don't patch the global clock used by threading.
+        with patch("synthetics.floorzoom.time") as clock, patch.object(
+                self.room.closed, "wait", side_effect=settle) as wait:
+            clock.monotonic.return_value = 1.
             self.assertTrue(self.turn())
-            self.assertEqual(self.actions, [("unmute", True), ("mute", True)])
-        finally:
-            timer.join(1)
+            wait.assert_called_once_with(.02)
+        self.assertEqual(self.actions, [("unmute", True), ("mute", True)])
+
+    def test_confirmation_after_contention_budget_never_opens(self):
+        self.room.attempt, self.room.confirmed = "pending", None
+
+        def late(timeout):
+            self.room.confirmed, self.room.attempt = self.room.attempt, None
+            return False
+
+        with patch("synthetics.floorzoom.time") as clock, patch.object(
+                self.room.closed, "wait", side_effect=late) as wait:
+            clock.monotonic.side_effect = [1., 1., 1.201]
+            self.assertFalse(self.turn())
+            wait.assert_called_once_with(.02)
+        self.ensure.assert_not_called()
