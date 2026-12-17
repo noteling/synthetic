@@ -41,8 +41,8 @@ order is exercised with injected providers, not verified against Zoom:
 1. Capture a private baseline. Never read or change Zoom preferences.
 2. Claim, then dispatch once. Bind only to a new meeting matching the
    target number. Read `--ensure audio`: proceed only on `not_joined`.
-   Already joined or unknown means leave, not another attempt.
-3. `--ensure audio_joined` must press Join Audio once and report mic
+   Already joined or unknown stops entry.
+3. `--ensure audio_joined` may press Join Audio at most once and report mic
    state. Accept `muted`; on `unmuted` immediately require verified
    `--ensure muted`. Missing readback (including exit 13) is not success.
 4. On possible dispatch without complete confirmation, attempt one bound
@@ -53,3 +53,26 @@ order is exercised with injected providers, not verified against Zoom:
 There may be a short **unmuted interval** on connection. This sequence
 cannot guarantee silent entry. Live use remains blocked pending native
 support and a consented check of controls and actual entry state (#298).
+
+### Noteling 0.10.44 provider (fixture tests only)
+
+`noteling_audio.prepare` defaults off. Only tests pass an explicit opt-in
+and executable; the worker does not call it. A future caller must verify
+the executable and coordinate meeting readiness before the first read.
+Each command runs separately, never in a shared session. Noteling owns
+baseline authentication and window binding. Require a single Zoom process
+at baseline and a verified number receipt on subsequent commands. Pass
+the meeting number on stdin only.
+
+The guard asks for cleanup on uncertainty, but this provider refuses to
+press anything if the initial read found joined or unknown audio. It
+also stops on Join Audio exit 13 `no_readback`: the provider's `notice`
+warns that “Join with Computer Audio” may be showing. No confirmation,
+retry or leave in that case. These stops can leave the meeting open;
+check the mic manually. Live integration must surface that warning.
+
+Exit 12 `state_changed` with no press means Zoom changed state itself.
+The receipt has no new mic state, so read audio once more without pressing.
+Only a verified joined state with mic readback can complete this step.
+Other uncertain outcomes after attempting Join Audio permit one bound
+leave attempt, never a retry of the join or mute.
