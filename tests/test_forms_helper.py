@@ -43,6 +43,10 @@ class HelperBuild(unittest.TestCase):
         shutil.rmtree(cls.tmp, ignore_errors=True)
 
     def run_helper(self, *args):
+        # Even a read-only --fields on a supported browser enters live AX.
+        if args[:1] == ("--fields",):
+            self.assertIn(args, (("--fields", CALC), ("--fields", "com.microsoft.edgemac")),
+                          "only offline --fields refusals may run in discovery")
         done = subprocess.run([self.binary, *args], stdin=subprocess.DEVNULL, capture_output=True, text=True,
                               timeout=60)
         lines = done.stdout.strip().splitlines()
@@ -68,11 +72,9 @@ class HelperBuild(unittest.TestCase):
                     report = self.run_helper(*args)
                     self.assertEqual((report["exit"], report["reason"]), (USAGE, "bad_arguments"))
 
-    def test_fields_is_accepted_for_browsers_only(self):
-        for bundle in (SAFARI, CHROME):
-            report = self.run_helper("--fields", bundle)
-            self.assertNotIn(report.get("reason"), ("app_not_allowed", "bad_arguments"), report)
-            self.assertNotEqual(report["exit"], USAGE, report)
+    def test_fields_rejects_non_browsers(self):
+        # --selftest checks isForms for Safari and Chrome without opening a page.
+        # A successful --fields invocation belongs only in the live kit.
         report = self.run_helper("--fields", CALC)
         self.assertEqual((report["exit"], report["reason"]), (USAGE, "bad_arguments"))
         report = self.run_helper("--fields", "com.microsoft.edgemac")
