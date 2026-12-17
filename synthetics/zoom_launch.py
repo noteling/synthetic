@@ -136,13 +136,17 @@ class Meeting:
     No live transport until the Floor home/session can be verified. Never
     fall back to open(1): even End can launch an app or stop another room.
     """
-    def __init__(self, send=None):
+    def __init__(self, send=None, *, room_ended=None):
+        # Read-only fixture seam only. No live room-end detection exists yet.
+        self.room_ended = room_ended
+        self.speech_failed = threading.Event()
         self.send = send
         self.lock = threading.Lock()
         self.closed = threading.Event()
         self.audio = None
         self.watcher = None
         self.attempt = None
+        self.confirmed = None
 
     def _request(self, action):
         try:
@@ -150,53 +154,102 @@ class Meeting:
         except Exception:
             return False
 
-    def _leave(self):
-        audio, self.audio = self.audio, None
-        ended = self._request("end")
-        try:
-            return audio.leave() is True and ended
-        except Exception:
-            return False
-
-    def _abort(self):
+    def _finish(self, reason):
+        """Caller holds lock. Consume ownership before either uncertain effect."""
         from .store import Store
-        ended = self._leave()
-        if self.attempt:
-            with Store(self.home) as store:
+        audio, self.audio = self.audio, None
+        confirmed, self.confirmed = self.confirmed, None
+        ended = self._request("end")
+        leave = "unconfirmed"
+        try:
+            if confirmed and audio.can_leave is not True:
+                leave = "ineligible"
+            elif audio.leave() is True:
+                leave = "verified"
+        except Exception:
+            pass
+        with Store(self.home) as store:
+            if confirmed:
+                # Cleanup is not another dispatch settlement or permission to retry.
+                store.audit_note("join.cleanup", confirmed, dict(
+                    reason=reason, end="accepted" if ended else "unconfirmed", leave=leave))
+            elif self.attempt:
                 store.settle_join(self.attempt, "uncertain")
-            self.attempt = None
-        return ended
+                self.attempt = None
+        return ended and leave == "verified"
 
     def shutdown(self):
         self.closed.set()
         with self.lock:
-            ok = self.audio is None or self._abort()
+            ok = self.audio is None or self._finish("shutdown")
         if self.watcher and self.watcher.is_alive():
             self.watcher.join(timeout=2)
         return ok
 
     def _watch(self, room, run_id, deadline):
         from .store import Store
+        floor_run = None
+        reported = set()
         try:
             with Store(self.home) as store:
                 while not self.closed.wait(.1):
                     with self.lock:
-                        if self.room != room or self.audio is None:
+                        if self.room != room or self.audio is None or self.closed.is_set():
                             return
-                        if self.closed.is_set() or time.monotonic() >= deadline:
+                        if floor_run:
+                            # The attach deadline no longer applies. Follow this
+                            # exact run, not the next occupant of the worker.
+                            if not store.stand_session_matches(room, floor_run):
+                                self._finish("floor")
+                                return
+                            if self.speech_failed.is_set():
+                                self._finish("speech_failed")
+                                return
+                            if self._room_over(store, reported):
+                                self._finish("room")
+                                return
+                            continue
+                        if time.monotonic() >= deadline:
                             break
                         if not (store.worker_hold() or {}).get("ready_run"):
                             continue
-                        status = store.confirm_join(self.attempt, room, run_id)
-                        if status == "dispatched":
-                            self.attempt = None
-                            return
-                        if status != "claimed":
+                        status, ready = store.confirm_join(self.attempt, room, run_id)
+                        if status == "dispatched" and ready:
+                            self.confirmed, self.attempt = self.attempt, None
+                            floor_run = ready
+                        elif status != "claimed":
                             break
-        finally:
-            with self.lock:
-                if self.room == room and self.audio is not None and self.attempt:
-                    self._abort()
+        except Exception:
+            # Lost monitoring. Never expose raw provider or storage errors.
+            print("Meeting monitor failed", file=sys.stderr)
+        with self.lock:
+            # Shutdown owns its result, including an unsuccessful teardown.
+            if self.room == room and self.audio is not None and not self.closed.is_set():
+                try:
+                    self._finish("monitor_error")
+                except Exception:
+                    print("Meeting cleanup audit failed", file=sys.stderr)
+
+    def _room_over(self, store, reported):
+        if self.room_ended is None:
+            reason = "unavailable"
+        else:
+            try:
+                result = self.room_ended(self.audio)
+            except Exception:
+                reason = "error"
+            else:
+                if result is True or result is False:
+                    return result
+                reason = "unknown"
+        # Once per reason per attempt, not ten writes per second.
+        if reason not in reported:
+            reported.add(reason)
+            try:
+                store.audit_note("join.room_probe", self.confirmed, dict(reason=reason))
+            except Exception:
+                print("Meeting room probe audit failed", file=sys.stderr)
+        return False
 
     def _attend(self, store, run_id, active):
         if not active() or not self._request("attend"):
@@ -258,6 +311,7 @@ def _join(home, run_id, meeting_ref, start, number, password, meeting):
             return store.settle_join(attempt, "refused")
         status = _enter(audio, number, password, active, ready)
         if status == "dispatched":
+            meeting.speech_failed.clear()
             meeting.audio = audio
             meeting.home = str(store.home.resolve())
             meeting.room = "stand-" + str(uuid.uuid4())
@@ -268,6 +322,6 @@ def _join(home, run_id, meeting_ref, start, number, password, meeting):
                     return "dispatched"
             except Exception:
                 pass
-            meeting._abort()
+            meeting._finish("attach_failed")
             return "uncertain"
         return store.settle_join(attempt, status, dialog=getattr(audio, "dialog", False))

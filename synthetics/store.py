@@ -4790,16 +4790,16 @@ class Store:
             return True
 
     def confirm_join(self, attempt, meeting_id, yield_run):
-        """Require the same yield target even after pending has become a hold."""
+        """Return status and the exact Floor run verified in this transaction."""
         with self._tx():
             record = self._get("join_attempts", attempt)
             if record["status"] != "claimed":
-                return record["status"]
+                return record["status"], None
             hold = self._hold_row()
             if (yield_run and hold and hold.get("yield_run") == yield_run
                     and self._stand_session(hold, meeting_id, hold.get("ready_run"))):
-                return self._settle_join(record, "dispatched")
-            return "claimed"
+                return self._settle_join(record, "dispatched"), hold["ready_run"]
+            return "claimed", None
 
     def floor_yield_audit(self, run_id, meeting, grace, outcome):
         """C2: the worker records how a yield target ended: `stopped` after the grace, `ended` by itself, or
