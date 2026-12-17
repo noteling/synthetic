@@ -35,7 +35,7 @@ interrupted claims. Only after all are cleared can a new claim create a key.
 ## Managed audio (offline only)
 
 Live launch remains disabled. The worker refuses before claiming.
-The single temporary operator switch is `zoom_launch._AUDIO_SHA256`
+The temporary audio switch is `zoom_launch._AUDIO_SHA256`
 (unset). After native review, pin the approved Noteling executable digest
 in a reviewed deployment. This is not a per-meeting permission prompt;
 requests cannot choose an executable or enable dispatch. The worker
@@ -68,12 +68,17 @@ readiness and a consented check of controls and actual entry state (#298).
 
 The browser controller owns one meeting across tabs and turns. The guard
 requires a dedicated Stand transport **as well as** the pin and readiness
-rule. Only fixtures supply that transport today. No shell URL opener,
-app launch, Floor startup or settings change. A generic opener could
-launch Stand, and even an already-running Stand can stop a panel-started
-meeting. Before live wiring, verify the intended Floor home and session,
-the receiver opt-in (allowLaunchURL), and bounded delivery to that running
-instance. Never send End to an unverified room.
+rule. The worker constructs the transport only on macOS with
+`stand_transport._ENABLED` (false until reviewed deployment). It contacts
+only an already running, opted-in Stand via ~/.stand-ipc/control.sock.
+Check effective user ownership and exact directory/socket modes 0700/0600
+on each request. These checks assume trusted same-user processes, not peer
+authentication. Send one JSON request through write EOF and require exactly
+`accepted\n` through read EOF within a shared two-second socket deadline.
+No retry, app launch, settings change or fallback to a manual link.
+A lost response can still mean Attend was acted on; attempt matching End.
+Stand rechecks home and opt-in. An unavailable or disabled receiver may
+prevent cleanup; inspect the panel manually on uncertainty.
 
 After confirmed mute, send Attend with the absolute home and a fresh
 `stand-<lowercase UUIDv4>` (Stand 0.3.1 protocol). Never use manual

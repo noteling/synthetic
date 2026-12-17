@@ -8,7 +8,7 @@ import re
 import secrets
 from urllib.parse import urlsplit
 
-from . import capture, sqlro, zoom_launch
+from . import capture, sqlro, stand_transport, zoom_launch
 
 
 def origin(url):
@@ -117,7 +117,7 @@ class BrowserSessions:
         self.store = store
         self.launch = launch
         self.interval = interval
-        self.meeting = zoom_launch.Meeting()
+        self.meeting = zoom_launch.Meeting(send=stand_transport.transport())
         self.sessions = {}
         self.requests = {}
         self.cfg = capture.humans(store)
