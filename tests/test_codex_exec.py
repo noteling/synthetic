@@ -155,7 +155,10 @@ class T3Capabilities(Temp):
     def test_doctor_shows_the_configured_value(self):
         report = self._doctor(write_config(self.dir / "b.json", sandbox="host-account"))
         self.assertEqual(report["executor"]["shell_sandbox"], "host-account")
+        self.assertEqual(report["access"]["mode"], "Full access")
+        self.assertEqual(report["access"]["source"], "argument")
         report = self._doctor(write_config(self.dir / "a.json"))
+        self.assertEqual(report["access"]["mode"], "Restricted shell only")
         self.assertEqual(report["executor"]["shell_sandbox"], "workspace-write")
 
     def test_doctor_shows_the_same_refusal_text(self):

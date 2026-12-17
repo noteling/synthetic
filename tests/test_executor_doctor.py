@@ -40,6 +40,45 @@ class ExecutorDoctorTests(unittest.TestCase):
                 mock.patch.object(subprocess, "Popen", side_effect=AssertionError("unexpected process")):
             return doctor.diagnose(self.home)
 
+    def test_access_card_reports_instructions_not_file_isolation(self):
+        self.runtime()
+        with Store(self.home) as store:
+            for mode in ("read", "write"):
+                store.access_grant(self.home / mode, mode, "private purpose", "owner")
+            old = store.access_grant(self.home / "old", "write", "expired", "owner")
+            store.access_revoke(old["id"], "owner")
+            store.channel_register("example", "a"*64, ["in:"], "owner", ["out"])
+        (self.home / "humans.json").write_text(json.dumps(
+            dict(version=1, senders=["alice"], channel_prefixes=["in:"])))
+        before = digest_tree(self.home)
+        report = self.diagnose()
+        card = report["access"]
+        self.assertEqual(card["mode"], "Full access")
+        self.assertEqual(card["source"], "saved")
+        self.assertEqual(card["folders"], {m: [str(self.home.resolve() / m)] for m in ("read", "write")})
+        self.assertEqual(card["roles"]["senders"], ["alice"])
+        self.assertEqual(card["channels"], [dict(id="example", source_prefixes=["in:"], routes=["out"])])
+        self.assertNotIn("private purpose", json.dumps(card))
+        self.assertNotIn("a"*64, json.dumps(card))
+        view = doctor.render(report)
+        for phrase in ("Access: Full access", "instructions", "Keychain reachable", "not an allowlist",
+                       "Network", "launchctl", "alice", "in:", "out", str(self.home.resolve() / "read")):
+            self.assertIn(phrase, view)
+        self.assertEqual(before, digest_tree(self.home))
+
+    def test_access_codex_shell_only(self):
+        self.runtime(brain="codex", codex=sys.executable, claude="", model="")
+        report = self.diagnose()
+        self.assertEqual(report["access"]["mode"], "Restricted shell only")
+        self.assertIn("workspace-write", doctor.render(report))
+        self.assertIn("networking enabled", report["access"]["network"])
+
+    def test_access_unknown_runtime_and_invalid_roles(self):
+        (self.home / "humans.json").write_text("{")
+        card = self.diagnose()["access"]
+        self.assertEqual(card["mode"], "Unknown")
+        self.assertIsNone(card["roles"])
+
     def test_legacy_runtime_reports_claude_guarantees(self):
         self.runtime()
         report = self.diagnose()

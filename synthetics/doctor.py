@@ -16,7 +16,7 @@ import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import capture, install, readiness, runtime
+from . import access_card, capture, install, readiness, runtime
 from .sqlro import connect_ro
 from .engine import FAILURE_WINDOW, failure_streak, read_limit_override, worker_status
 
@@ -494,6 +494,14 @@ def diagnose(home, label=None, compare=None, key_files=(), launchd=_launchd_pid,
         channels = _all(db, "channels")
         report["channels"] = [{"id": c.get("id"), "source_prefixes": c.get("source_prefixes"),
                                "routes": list(c.get("routes") or [])} for c in channels]
+        try:
+            grants = [json.loads(r["data"]) for r in db.execute("SELECT data FROM access_grants")]
+            if any(not isinstance(g, dict) or g.get("mode") not in ("read", "write")
+                   or not isinstance(g.get("path"), str) or not g["path"] for g in grants):
+                grants = None
+        except (sqlite3.Error, ValueError, TypeError):
+            grants = None  # older schema: not the same as an empty list
+        report["access"] = access_card.describe(home, report.get("executor"), grants, report["channels"], cfg)
         if not channels:
             add("info", "channel_unprovisioned",
                 "No channel records; in-process Telegram/Fieldpost keep today's unauthenticated behaviour.")
@@ -1082,6 +1090,8 @@ def render(report):
     if "ready" in report:
         lines.insert(0, "READY" if report["ready"]["ready"] else "NOT READY")
         lines += ["  todo    %s" % item for item in report["ready"]["todo"]]
+    if "access" in report:
+        lines.extend(access_card.render(report["access"]))
     for f in report["findings"]:
         lines.append("  %-7s %s%s" % (f["level"], f["code"], (": " + f["detail"]) if f.get("detail") else ""))
     for key in ("identity", "profile", "floor", "appearance", "runtime", "active_runtime", "executor", "brain_config", "worker", "launch_agent", "relay", "outbox", "capture", "compare_legacy",

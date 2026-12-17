@@ -169,6 +169,14 @@ boundary, and not more than Claude has. Only the owner sets it, in the pinned fi
 self-service key. Doctor, capabilities and the snapshot's `executor.shell_sandbox` show the value in effect.
 Lookout shows a worker's service as "unknown" rather than "not loaded" when `launchctl list` gives no answer.
 
+Read the **Access** section of `synthetics doctor` (JSON: `access`) locally. Its first
+line names the shell mode and the evidence: worker publication, saved settings, or an
+explicit brain-config preview. None probes actual OS permissions. Folder grants are
+current declarations, not a record of what an already-running session received. An
+unknown folder list is not an empty one. Channel prefixes and sender roles do not
+enumerate every possible sender. Treat the report as private: it includes paths,
+identities and routing addresses. This report does not change any permissions.
+
 MCP servers are host processes. The shell sandbox is not a sandbox around the Synthetics store,
 arbitrary MCP behavior, the host account or the company's credentials. Use an externally isolated
 account, container or machine when those boundaries are required. An instruction or role profile never

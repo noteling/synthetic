@@ -272,6 +272,7 @@ class ConfiguredControlTests(unittest.TestCase):
         self.assertEqual(report["executor"]["backend"], "configured")
         self.assertEqual(report["active_runtime"]["brain"], "configured")
         self.assertEqual(report["executor"]["source"], "worker")
+        self.assertEqual(report["access"]["source"], "worker")
         self.assertFalse(report["executor"]["live_meetings"])
         self.assertIn("runtime_saved_differs", {finding["code"] for finding in report["findings"]})
         self.assert_private(report)
