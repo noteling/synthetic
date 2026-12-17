@@ -288,3 +288,40 @@ class CalendarAudio(IsolatedAsyncioTestCase):
         self.assertEqual(end, dict(attend, action="end"))
         self.assertEqual(self.store.meeting_pending()["meeting"], "manual")
         self.assertEqual(self.ops.count("left"), 1)
+
+    async def test_no_reply_and_operator_cleared_retry_use_distinct_sessions(self):
+        cycle = (READ, joined("muted"), receipt(pressed=True, state_after="left"))
+        await self.setup_audio(*cycle, *cycle)
+        calls = []
+        self.controller.meeting.send = calls.append  # no reply to either action
+        with patch("webbrowser.open") as link, patch("subprocess.Popen") as spawn:
+            self.assertEqual((await self.join())["status"], "uncertain")
+            first, = self.store._all("join_attempts")
+            self.assertEqual(first["status"], "uncertain")
+
+            # Exercise the worker boundary directly: browser tokens are single-use.
+            def retry():
+                return zoom.guarded_join(self.store.home, self.first.run_id, "f" * 32,
+                                         "2099-12-17T15:00:00+00:00", NUMBER, None,
+                                         meeting=self.controller.meeting)
+
+            self.assertEqual(retry(), "refused")
+            self.assertEqual(len(calls), 2)
+            self.store.clear_join(first["id"])  # simulate explicit operator clearance
+            self.assertEqual(retry(), "uncertain")
+            link.assert_not_called()
+            spawn.assert_not_called()
+        self.assertEqual([a["status"] for a in self.store._all("join_attempts")],
+                         ["uncertain", "uncertain"])
+        self.assertEqual(self.ops.count("left"), 2)
+        for call in zoom.subprocess.run.call_args_list:
+            self.assertEqual(call.args[0][0], str(self.binary))
+            self.assertNotIn("stand://", str(call))
+        a, end_a, b, end_b = calls
+        for attend, end in ((a, end_a), (b, end_b)):
+            self.assertEqual(attend["action"], "attend")
+            self.assertEqual(attend["home"], str(self.store.home.resolve()))
+            self.assertRegex(attend["meeting"],
+                             r"^stand-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$")
+            self.assertEqual(end, dict(attend, action="end"))
+        self.assertNotEqual(a["meeting"], b["meeting"])
