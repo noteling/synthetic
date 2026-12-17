@@ -68,6 +68,9 @@ class Speech:
         with self._lock:
             if self._closed.is_set() or key != self._pending:
                 raise OSError("speech cancelled")
+            from .zoom_link import Remote
+            if isinstance(self.mic, Remote) and not self.mic.can_write():
+                raise OSError("speech grant expired")
             return write()
 
     def done(self, item):
@@ -107,6 +110,9 @@ class Speech:
 
     def say(self, text):
         if not isinstance(text, str) or not text.strip() or not text.isprintable():
+            return dict(outcome="invalid")
+        from .zoom_link import Remote
+        if isinstance(self.mic, Remote) and len(text.split()) > self.mic.max_words:
             return dict(outcome="invalid")
         obj = dict(type="say", meeting=self.meeting, id=uuid.uuid4().hex, text=text)
         if len(wire_line(obj).encode()) > 8192:

@@ -343,3 +343,36 @@ class CalendarAudio(IsolatedAsyncioTestCase):
                              r"^stand-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$")
             self.assertEqual(end, dict(attend, action="end"))
         self.assertNotEqual(a["meeting"], b["meeting"])
+
+    async def test_launch_opens_speech_lane_until_shutdown(self):
+        from synthetics import zoom_link, noteling_audio
+        from synthetics.floorzoom import BoundZoom
+        await self.setup_audio(READ, joined("muted"), receipt(pressed=True, state_after="left"))
+        launch = dict(before=0, after=1, own_launch=True, prompt=True, unique_new=True,
+                      continuous=True, exclusive=True, session="private",
+                      number=NUMBER, mode="verified number")
+
+        def ensure(number, session, action, deadline):
+            self.ops.append(action)
+            return dict(launch, unique=True, verified=True, state=BoundZoom.targets[action])
+
+        binding = BoundZoom.from_launch(NUMBER, launch, ensure)
+        with patch.object(noteling_audio._Audio, "speech_mic", binding, create=True):
+            self.assertEqual(await self.join(), {"status": "dispatched"})
+            room = self.room
+            self.store.run_finish(self.first.run_id, "done")
+            hold = self.store.meeting_attach(room)
+            run = self.store.meeting_run_begin(room, hold["token"])
+            mic = await asyncio.to_thread(zoom_link.connect, self.store.home, room, hold, run["id"])
+            self.assertIsNotNone(mic)
+            self.addCleanup(mic.close)
+            self.assertTrue(self.store.floor_ready(room, hold["token"], run["id"]))
+            for _ in range(100):
+                if self.controller.meeting.attempt is None:
+                    break
+                await asyncio.sleep(.02)
+            self.assertIsNone(self.controller.meeting.attempt)
+            self.assertTrue(await asyncio.to_thread(mic, "unmute"))
+            await self.controller.shutdown()
+            self.assertEqual(self.ops[-3:], ["unmute", "mute", "left"])
+            self.assertEqual(self.urls, ["attend", "end"])

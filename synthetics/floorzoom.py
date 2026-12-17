@@ -60,6 +60,19 @@ class BoundZoom:
         return (self._identity_matches(result)
                 and all(result.get(k) is True for k in ("exclusive", "continuous", "unique")))
 
+    def _readback(self, action, deadline):
+        try:
+            if self._ended and action != "leave" or time.monotonic() >= deadline:
+                return False
+            result = self._ensure(self._number, self._session, action, deadline)
+            return (time.monotonic() < deadline and type(result) is dict
+                    and result.get("verified") is True and self._matches(result)
+                    and result.get("session") == self._session
+                    and result.get("state") == self.targets[action])
+        except Exception:
+            # Do not log exceptions containing private native data.
+            return False
+
     def __call__(self, action):
         if self._ended or action not in self.targets:
             return False
@@ -72,19 +85,43 @@ class BoundZoom:
         def attempt():
             nonlocal verified
             try:
-                if time.monotonic() >= deadline:
-                    return
-                result = self._ensure(self._number, self._session, action, deadline)
-                verified = (type(result) is dict and result.get("verified") is True
-                            and self._matches(result)
-                            and result.get("session") == self._session
-                            and result.get("state") == self.targets[action])
-            except Exception:
-                # Do not log exceptions containing private native data.
-                pass
+                verified = self._readback(action, deadline)
             finally:
                 done.set()
 
         threading.Thread(target=attempt, daemon=True).start()
         return (done.wait(max(0, deadline - time.monotonic()))
                 and time.monotonic() < deadline and verified)
+
+
+def speech_turn(meeting, room, audio, live, play):
+    """Worker side of one Floor exchange. Returns ONLY the mute receipt.
+
+    live checks the exact authenticated Floor run/lease. play grants playback
+    and waits for its bounded completion frame, not a claim of audibility.
+    The worker's native adapter must enforce deadlines synchronously: never
+    release the meeting lock with an outstanding native action. The confirmed
+    watcher owns End and any eligible Leave, even on lost IPC.
+    """
+    if not meeting.lock.acquire(blocking=False):
+        return False
+    try:
+        mic = getattr(audio, "speech_mic", None)
+        if (meeting.room != room or meeting.audio is not audio or meeting.attempt is not None
+                or not isinstance(mic, BoundZoom) or meeting.closed.is_set()
+                or meeting.speech_failed.is_set() or live() is not True):
+            return False
+        complete = False
+        try:
+            if (mic._readback("unmute", time.monotonic() + mic.budget)
+                    and not meeting.closed.is_set() and live() is True):
+                complete = play() is True
+        except Exception:
+            pass
+        finally:
+            muted = mic._readback("mute", time.monotonic() + mic.budget)
+            if not muted or not complete:
+                meeting.speech_failed.set()
+        return muted
+    finally:
+        meeting.lock.release()

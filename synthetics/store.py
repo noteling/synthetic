@@ -4778,6 +4778,17 @@ class Store:
         with self._tx():
             return self._stand_session(self._hold_row(), meeting_id, run_id)
 
+    def speech_hold(self, meeting_id, yield_run):
+        """Worker-only binding snapshot. Never return this to a tool."""
+        if self.run_id is not None or not yield_run:
+            return None
+        with self._tx():
+            hold = self._hold_row()
+            if (hold and hold.get("yield_run") == yield_run
+                    and self._stand_session(hold, meeting_id, hold.get("floor_run"))):
+                return hold
+        return None
+
     def floor_ready(self, meeting_id, token, run_id):
         """Only the authenticated attach may mark the live lease after emitting ready."""
         self._floor_only(meeting_id)
