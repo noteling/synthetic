@@ -35,7 +35,8 @@ class FixtureTests(unittest.TestCase):
                      "profiles.py", "contextbudget.py", "promptcontext.py", "compaction.py", "ids.py",
                      "jobs.py", "jobrun.py", "countersign.py", "imagefile.py", "asks.py", "actpolicy.py", "requestclaims.py",
                      "remoteproject.py", "runlease.py", "projectmirror.py",
-                     "browser_host.py", "browser_driver.py", "browser_session.py", "browser_ipc.py", "zoom_launch.py"):
+                     "browser_host.py", "browser_driver.py", "browser_session.py", "browser_ipc.py", "zoom_launch.py",
+                     "stand_transport.py"):
             (self.source / "synthetics" / name).write_text((ROOT / "synthetics" / name).read_text())
         # Storage P1: projects imports the projectstore package.
         (self.source / "synthetics" / "projectstore").mkdir()
