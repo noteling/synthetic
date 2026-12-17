@@ -6,6 +6,7 @@ import os
 import re
 import secrets
 import subprocess
+import time
 
 
 def prepare(number: str, executable: str, *, enabled: bool = False):
@@ -30,6 +31,8 @@ class _Audio:
         self.executable = executable
         self.next_step = "audio"
         self.dialog = False
+        self.entry_muted = False
+        self.mic_outcome = None
         self.can_leave = False
 
     def _call(self, op, *, startup_timeout=None):
@@ -127,6 +130,7 @@ class _Audio:
             return "unknown"
         if mic == "unmuted":
             self.next_step = "muted"
+        self.entry_muted = mic == "muted"
         return mic
 
     def ensure_muted(self):
@@ -134,9 +138,65 @@ class _Audio:
             return False
         self.next_step = None
         report = self._call("muted")
-        return (report.get("state_after") == "muted"
+        self.entry_muted = (report.get("state_after") == "muted"
                 and type(report.get("pressed")) is bool
                 and report.get("state_before") == ("unmuted" if report["pressed"] else "muted"))
+        return self.entry_muted
+
+    def bind_speech(self, launch, run):
+        """After verified muted entry, under worker ownership only.
+
+        run(args, stdin_bytes, absolute_deadline) is a trusted synchronous
+        port, not subprocess.run. It must verify the pinned helper, enforce
+        the *outer* deadline (including startup), wait for quiescence and
+        return (authenticated JSON object, independent readback binding).
+        Never treat a generic helper receipt as proof of continuity.
+        No live implementation yet.
+        """
+        from .floorzoom import BoundZoom
+        number = self.number.decode("ascii")
+        if (not self.entry_muted or not self.can_leave or type(launch) is not dict
+                or launch.get("session") != self.baseline or launch.get("number") != number
+                or launch.get("mode") != "verified number"):
+            raise ValueError("unverified speech binding")
+
+        def ensure(digits, session, action, deadline):
+            self.mic_outcome = "unknown"
+            target = {"mute": "muted", "unmute": "unmuted"}.get(action)
+            if (not target or not self.can_leave or session != self.baseline
+                    or digits.encode("ascii") != self.number or time.monotonic() >= deadline):
+                return None
+            args = ["--ensure", target, "--profile", "zoom", "--json",
+                    "--mic-only", "--deadline", "2", "--baseline", session,
+                    "--number-stdin", "--token", secrets.token_hex(32)]
+            report, binding = run(args, self.number, deadline)
+            if not isinstance(report, dict):
+                return None
+            code = report.get("exit")
+            if code == 12 or report.get("reason") == "app_ambiguous":
+                self.can_leave = False
+                return None
+            if type(code) is not int:
+                return None
+            if code and report.get("ok") is False:
+                self.mic_outcome = {20: "ensure_busy", 21: "mic_only_refused",
+                                    11: "binding_mismatch", 13: "no_readback"}.get(code, "unknown")
+                return None
+            opposite = "muted" if target == "unmuted" else "unmuted"
+            if (code or report.get("ok") is not True or report.get("reason") is not None
+                    or report.get("error") is not None or report.get("binding") != "verified number"
+                    or type(report.get("pressed")) is not bool or report.get("state_after") != target
+                    or report.get("state_before") != (opposite if report["pressed"] else target)
+                    or type(binding) is not dict or binding.get("session") != session
+                    or binding.get("number") != digits or binding.get("mode") != "verified number"
+                    or not all(binding.get(k) is True for k in ("exclusive", "continuous", "unique"))
+                    or time.monotonic() >= deadline):
+                return None
+            self.mic_outcome = target
+            return dict(binding, verified=True, state=BoundZoom.targets[action])
+
+        self.speech_mic = BoundZoom.from_launch(number, launch, ensure)
+        return self.speech_mic
 
     def leave(self):
         self.next_step = None
