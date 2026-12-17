@@ -146,4 +146,4 @@ def guarded_join(home, run_id: str, meeting_ref: str, start: str, number: str,
             return "refused"
         status = _enter(audio, number, password,
                         lambda: store.run_get(run_id)["status"] == "running", ready)
-        return store.settle_join(attempt, status, dialog=audio.dialog)
+        return store.settle_join(attempt, status, dialog=getattr(audio, "dialog", False))

@@ -63,6 +63,15 @@ class Guard(unittest.TestCase):
         self.assertEqual(audio.mock_calls, [
             call.dispatch(*TARGET), call.audio_state(), call.ensure_audio_joined()])
 
+    def test_missing_dialog_flag_still_settles_and_alerts(self):
+        audio = self.session()
+        del audio.dialog
+        audio.ensure_audio_joined.side_effect = TimeoutError()
+        self.assertEqual(self.join(), "uncertain")
+        audio.leave.assert_called_once_with()
+        self.check_alert()
+        self.assertEqual(self.join(NEW), "refused")
+
     def test_already_connected_leaves_immediately(self):
         audio = self.session()
         audio.audio_state.side_effect = ["joined"]
