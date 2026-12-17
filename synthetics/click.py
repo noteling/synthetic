@@ -92,6 +92,7 @@ SENTENCES = {
     "no_human": "This home has no default human (humans.json), or that ID isn't configured as a human sender, so "
                 "there is nobody who can approve a click.",
     "request_open": "Another click request of this home is still open; finish or let it expire first.",
+    "app_ambiguous": "Noteling found more than one copy of the app. No click was made. Check which copy to use.",
     "bad_report": "Noteling's answer was incomplete, so nothing was asked.",
     "waiting": "The human hasn't answered yet. Nothing was pressed; call screen_click again after the answer.",
     "declined": "The human didn't approve this exact control. The request is closed; nothing was pressed.",
@@ -292,6 +293,13 @@ def _parse(stamp):
     return datetime.fromisoformat(stamp.replace("Z", "+00:00"))
 
 
+def _app_ambiguous(report):
+    # Exit 12 alone is not a no-press receipt (other commands reuse it).
+    return (type(report.get("exit")) is int and report["exit"] == 12
+            and report.get("ok") is False and report.get("reason") == "app_ambiguous"
+            and report.get("pressed", False) is False and report.get("changed", False) is False)
+
+
 def _hit_ok(found):
     """(ok, reason) for a prepare's find: exact, exactly one, visible, enabled."""
     if not isinstance(found, dict):
@@ -487,6 +495,8 @@ def screen_click_request(store, name, why, role=None, app=None, work_id=None):
         if ok and (zoom or _zoom(page.get("bundle"))):
             if not zoom or not _zoom_receipt(report, page, found, name):
                 ok, reason = False, "zoom_target_changed"
+    elif _app_ambiguous(report):
+        ok, reason = False, "app_ambiguous"
     elif zoom and code == 3:
         ok, reason = False, "no_app_window"
     elif code in (1, 8):
@@ -728,6 +738,8 @@ def _screen_click(store, request):
         if (type(code) is int and code == 0 and report.get("pressed") is True
                 and report.get("ok") is True and report.get("reason") is None and report.get("error") is None):
             final, pressed = ("done", None), True
+        elif _app_ambiguous(report) and report.get("pressed") is False:
+            final, pressed = ("refused", "app_ambiguous"), False
         elif _zoom(app) and type(code) is int and code in (3, 9) and report.get("pressed") is not True:
             final, pressed = ("refused", "no_app_window" if code == 3 else "not_front"), False
         elif type(code) is int and code in EXITS and code != 0 and report.get("pressed") is not True:

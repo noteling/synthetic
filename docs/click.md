@@ -8,6 +8,10 @@ There is no fallback to Deskhand or a coordinate click.
 **Requires Noteling ≥ 0.10.38** for both prepare and fire. An older or unreadable
 version returns `noteling_too_old` without launching. Browser reads are unchanged.
 
+If Noteling reports exit 12 `app_ambiguous`, more than one copy of the
+app is running. Stop rather than choosing a process or retrying. Fire
+requires explicit `pressed=false` to report refusal instead of unknown.
+
 **Act policy.** By default a home's act policy (docs/act-policy.md, `act-policy.json`) decides each click with no
 question: most (including send and submit) can go ahead after idle, pay words are refused, and sign-in/password (and other confirm-class) controls ask as
 described below. The question flow on this page is what mode `ask` (the owner's revoke) and the asking stops use.
