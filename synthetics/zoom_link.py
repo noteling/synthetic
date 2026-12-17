@@ -99,10 +99,10 @@ class Remote:
                 if not self.open:
                     self.close()
                 return self.open
-            if action == "mute":
+            if action in ("mute", "abort"):
                 if self.open:
                     self.open = False
-                    self.stream.send(b"D")
+                    self.stream.send(b"D" if action == "mute" else b"F")
                     return self.stream.read(3) == b"M"
                 return self.receipt
         except (OSError, ValueError):

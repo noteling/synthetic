@@ -121,6 +121,7 @@ class LinkTests(unittest.TestCase):
         self.assertEqual(self.actions, [])
         self.assertEqual(lane.say("hello"), dict(outcome="write_failed", mic="muted"))
         self.assertEqual(written, [])
+        self.assertTrue(self.room.speech_failed.is_set())
 
     def test_busy_before_unmute(self):
         import sqlite3

@@ -129,12 +129,16 @@ class Speech:
             finally:
                 with self._lock:
                     self._pending = None
-                if self._verified("mute"):
+                terminal = outcome not in ("played", "cut", "failed", "refused")
+                # A terminal Floor failure must still collect a mute receipt,
+                # but is not a completed exchange for the worker watcher.
+                abort = terminal and isinstance(self.mic, Remote)
+                if self._verified("abort" if abort else "mute"):
                     state = "muted"
                 else:
                     self.close()
                     state = "left" if self._verified("leave") else "unknown"
-                if outcome not in ("played", "cut", "failed", "refused"):
+                if terminal:
                     self.close()
             return dict(outcome=outcome, mic=state)
         finally:
