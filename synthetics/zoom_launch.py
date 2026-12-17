@@ -73,13 +73,43 @@ _AUDIO_SHA256 = None
 _BINARY = Path("/Applications/Noteling.app/Contents/MacOS/Noteling")
 
 
-def readiness_rule():
-    """Pending native observations: return a bounded predicate on the session.
+def floor_supported(store, run_id):
+    """Mirror Floor attach for the exact caller, including legacy run records."""
+    try:
+        run = store.run_get(run_id)
+        if run["status"] != "running":
+            return False
+        backend = run.get("executor")
+        if backend is None:
+            from . import runtime
+            effective = (runtime.read_state(store.home) or {}).get("effective") or {}
+            backend = effective.get("brain", "claude")
+        return backend == "claude"
+    except Exception:
+        return False
 
-    None blocks even dispatch. The predicate runs once after OS acceptance,
-    before the initial audio read; it must never press or retry.
-    """
-    return None
+
+def readiness_rule(active):
+    """Observe startup, never retry an action or interpret elapsed time as ready."""
+    def ready(audio):
+        deadline = time.monotonic() + 10
+        for attempt in range(20):
+            if not active():
+                return False
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            observation = audio.observe_startup(remaining)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            if observation != "waiting":
+                return observation == "ready"
+            if attempt < 19:
+                time.sleep(min(.5, remaining))
+        return False
+
+    return ready
 
 
 def audio_session(number: str):
@@ -238,8 +268,14 @@ def _join(home, run_id, meeting_ref, start, number, password, meeting):
     # Worker owns settlement even if the requesting turn ends inside the helper.
     # Only the claim needs an active run, checked under its write lock.
     with Store(home) as store:
+        if not floor_supported(store, run_id):
+            return "refused"
+
+        def active():
+            return not meeting.closed.is_set() and store.run_get(run_id)["status"] == "running"
+
         try:
-            ready = readiness_rule()
+            ready = readiness_rule(active)
             if not callable(ready):
                 return "refused"
             audio = audio_session(number)
@@ -250,9 +286,6 @@ def _join(home, run_id, meeting_ref, start, number, password, meeting):
         attempt = store.claim_join(run_id, meeting_ref, start, number)
         if not attempt:
             return "refused"
-
-        def active():
-            return not meeting.closed.is_set() and store.run_get(run_id)["status"] == "running"
 
         if meeting.closed.is_set():
             return store.settle_join(attempt, "refused")

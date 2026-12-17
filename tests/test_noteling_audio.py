@@ -29,7 +29,7 @@ def joined(mic, pressed=True):
                    state_before="not_joined" if pressed else mic, state_after=mic)
 
 
-class AudioTest(unittest.TestCase):
+class NativeFixture(unittest.TestCase):
     def setUp(self):
         native = patch.object(subprocess, "run")
         self.run = native.start()
@@ -62,6 +62,8 @@ class AudioTest(unittest.TestCase):
             self.assertEqual(call.kwargs["input"], b"" if op == "baseline" else NUMBER.encode())
             self.assertTrue(0 < call.kwargs["timeout"] <= 15)
 
+
+class AudioTest(NativeFixture):
     def test_disabled(self):
         self.assertIsNone(zoom_launch.audio_session(NUMBER))
         self.assertIsNone(noteling_audio.prepare(NUMBER, EXE))
@@ -161,3 +163,54 @@ class AudioTest(unittest.TestCase):
             self.assertEqual(self.start(READ, receipt(12, **fields), joined("muted", False)),
                              "uncertain")
             self.operations("audio", "audio_joined")
+
+
+def waiting(reason, **fields):
+    body = dict(exit=3, ok=False, reason=reason, **fields)
+    return subprocess.CompletedProcess([], 3, json.dumps(body).encode())
+
+
+class Readiness(NativeFixture):
+    def enter(self, *responses, active=lambda: True):
+        self.run.reset_mock()
+        self.run.side_effect = [receipt(baseline=BASE), *responses]
+        self.audio = noteling_audio.prepare(NUMBER, EXE, enabled=True)
+        return zoom_launch._enter(self.audio, NUMBER, None, active,
+                                  zoom_launch.readiness_rule(active))
+
+    @patch("synthetics.zoom_launch.time.sleep")
+    def test_only_positive_observation_then_fresh_read(self, sleep):
+        self.assertEqual(self.enter(waiting("no_app"), waiting("no_meeting"),
+                                    READ, READ, joined("muted")), "dispatched")
+        self.operations("audio", "audio", "audio", "audio", "audio_joined")
+        self.launch.assert_called_once()
+        self.assertEqual(sleep.call_count, 2)
+        self.assertEqual(self.enter(READ, joined("unmuted", False)), "uncertain")
+        self.operations("audio", "audio")
+
+    @patch("synthetics.zoom_launch.time.sleep")
+    def test_stop_on_ambiguity_or_invalid_receipt(self, sleep):
+        for reply in [waiting("audio_prompt_only"), waiting("read_truncated"),
+                      waiting("no_app", pressed=False), waiting("no_meeting", binding="verified number"),
+                      receipt(12, reason="two_meetings"), receipt(14, reason="number_mismatch"),
+                      receipt(pressed=False, audio_state="unknown"), joined("muted", False),
+                      receipt(pressed=False, audio_state="not_joined", state_before="muted"),
+                      receipt(pressed=True, audio_state="not_joined"), subprocess.TimeoutExpired([], 1)]:
+            with self.subTest(reply=reply):
+                self.assertEqual(self.enter(reply, READ), "uncertain")
+                self.operations("audio")
+        sleep.assert_not_called()
+
+    def test_no_late_success(self):
+        with patch("synthetics.zoom_launch.time.monotonic", side_effect=[0, 1, 100]):
+            self.assertEqual(self.enter(READ), "uncertain")
+        self.operations("audio")
+        self.assertLess(self.run.call_args.kwargs["timeout"], 15)
+
+    @patch("synthetics.zoom_launch.time.sleep")
+    def test_stop_on_cancellation_and_attempt_limit(self, sleep):
+        self.assertEqual(self.enter(waiting("no_app"), READ,
+                                    active=lambda: not sleep.called), "uncertain")
+        self.operations("audio")
+        self.assertEqual(self.enter(*[waiting("no_app")] * 50), "uncertain")
+        self.operations(*["audio"] * 20)

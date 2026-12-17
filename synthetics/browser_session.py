@@ -297,6 +297,8 @@ class BrowserSessions:
                 meeting = s.meeting
                 if not meeting or meeting[0] != meeting_ref:
                     raise ValueError("Invalid or consumed meeting reference.")
+                if not zoom_launch.floor_supported(store, store.run_id):
+                    return s.report({"status": "refused"})
             if write:
                 # Consume before yielding, including on refusal or cancellation.
                 s.meeting = None
