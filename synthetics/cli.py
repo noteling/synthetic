@@ -1177,7 +1177,8 @@ def parser():
         runner.add_argument("--claude", default="claude", help="Claude executable")
         runner.add_argument("--codex", default="codex", help="Codex executable")
         runner.add_argument("--model", help="executor model (default: Claude Opus, or Codex CLI default)")
-        runner.add_argument("--timeout", type=float, default=300)
+        runner.add_argument("--timeout", type=float, default=300,
+                            help="idle seconds (default 300); streaming hard cap 4x, non-stream fixed limit")
         runner.add_argument("--budget", type=float, default=100.0,
                             help="Claude API-equivalent USD session cap, not a subscription charge; "
                                  "Codex has no dollar-cap capability")

@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from . import authmark
-from .brain import BrainError
+from .brain import BrainError, ClaudeBrain, SessionDeadline, SessionTimeout
 from .browser_host import BrowserWorker, browser_run
 from . import asks
 from . import board
@@ -157,7 +157,7 @@ def failure_streak(runs, window=FAILURE_WINDOW):
     MTG F1 (C3): a run stopped for a meeting (`yielded`) is no verdict; it is skipped, neither failure nor success.
     MTG F2: a meeting run (kind `meeting`) is run by the attach process, not the worker: skipped too.
     #98 D3: a run the provider refused (`provider`, quota/outage) is no verdict either: skipped.
-    #325: cuts during tool use are neutral too."""
+    #325: cuts during activity are neutral too."""
     recent = [run for run in runs
               if not run.get("yielded") and run.get("kind") != "meeting" and not run.get("provider")
               and run.get("failure_kind") != "cut"][:window]
@@ -253,6 +253,9 @@ class Engine:
 
     def _run_executor(self):
         result = {"executor": getattr(self.brain, "backend", "claude")}
+        delegate = getattr(self.brain, "delegate", self.brain)
+        if isinstance(delegate, ClaudeBrain) and (delegate.backend == "codex" or delegate.stream_output):
+            result["hard_cap_s"] = delegate.timeout * SessionDeadline.CAP_MULTIPLE
         configuration = getattr(self.brain, "configuration", None)
         if configuration is not None:
             result["executor_config"] = configuration.metadata()
@@ -768,6 +771,7 @@ class Engine:
             with Store(self.home) as store:
                 failed_run = store.run_fail(
                     run["id"], str(error) or type(error).__name__, cost=getattr(error, "cost", None),
+                    timeout_reason=error.reason if isinstance(error, SessionTimeout) else None,
                     failure_kind=_failure_kind(error, measured), host_slept_s=measured.get("host_slept_s"))
                 if failed_run.get("failure_kind") == "cut":
                     cuts = sharedstatus.cut_count(store.run_list(sharedstatus.CUT_WINDOW))

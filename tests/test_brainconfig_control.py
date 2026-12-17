@@ -52,6 +52,15 @@ class ConfiguredControlTests(unittest.TestCase):
                                brain_config_sha256=self.configuration.fingerprint)
         self.pin = {"path": str(self.configuration.path), "sha256": self.configuration.fingerprint}
 
+    def test_configured_codex_cap_tracks_runtime_even_with_claude_stream_disabled(self):
+        from synthetics.configuredbrain import ConfiguredBrain
+        from synthetics.engine import Engine
+        executor = ConfiguredBrain(self.home, self.path)
+        engine = Engine(self.home, executor)
+        for interval in (600, 900):
+            executor.apply_runtime(dict(self.config, timeout=interval, stream_output=False))
+            self.assertEqual(engine._run_executor()["hard_cap_s"], interval * 4)
+
     def call(self, *args):
         out, err = io.StringIO(), io.StringIO()
         with redirect_stdout(out), redirect_stderr(err):

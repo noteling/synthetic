@@ -152,7 +152,7 @@ session {state, run, started_at, paused}, works[] (G7 adds updated_at), docket, 
    pid, and the pid in `worker.lock` with whether that process is alive. A disagreement is shown as
    a mismatch.
 2. **Session.** `running` when status.json says running and the worker is alive; `suspect` when it
-   has been running longer than the effective timeout plus 5 minutes; `stale (worker not running)`
+   has been running longer than the reported session hard cap (otherwise the effective timeout) plus 5 minutes; `stale (worker not running)`
    when the worker is gone or status.json was written before the worker started; otherwise `idle`
    or `paused`. A stale file is never shown as running.
    `written_at` carries microseconds, like `runtime.state.json` `started_at`; a whole-second
