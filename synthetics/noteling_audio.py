@@ -42,8 +42,15 @@ class _Audio:
             result = subprocess.run(args, input=b"" if op == "baseline" else self.number,
                                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                     timeout=15, check=False)
+            # Exit 12 is also used for ambiguity. Don't even attempt leave
+            # until a complete no-press transition receipt disambiguates it.
+            if result.returncode == 12:
+                self.can_leave = False
             report = json.loads(result.stdout)
         except (OSError, ValueError, subprocess.SubprocessError, RecursionError):
+            return {}
+        if isinstance(report, dict) and report.get("reason") == "app_ambiguous":
+            self.can_leave = False
             return {}
         code = result.returncode
         if (not isinstance(report, dict) or type(report.get("exit")) is not int
@@ -81,8 +88,11 @@ class _Audio:
             self.can_leave = False
             return "unknown"
         if report.get("exit") == 12:
-            if report.get("pressed") is not False:
+            if (report.get("pressed") is not False or report.get("error") is not None
+                    or report.get("audio_state") != "not_joined"
+                    or report.get("state_before") != "not_joined" or "state_after" in report):
                 return "unknown"
+            self.can_leave = True
             # No press; state_changed carries the old state, not a mic receipt.
             report = self._call("audio")
             if report.get("pressed") is not False:

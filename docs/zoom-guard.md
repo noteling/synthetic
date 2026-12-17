@@ -71,7 +71,9 @@ warns that “Join with Computer Audio” may be showing. No confirmation,
 retry or leave in that case. These stops can leave the meeting open;
 check the mic manually. Live integration must surface that warning.
 
-Exit 12 `state_changed` with no press means Zoom changed state itself.
+Only Join Audio exit 12 `state_changed` with no press and prior state
+`not_joined` indicates an autonomous change. Any other exit 12 or
+`app_ambiguous` stops all further actions, including leave.
 The receipt has no new mic state, so read audio once more without pressing.
 Only a verified joined state with mic readback can complete this step.
 Other uncertain outcomes after attempting Join Audio permit one bound

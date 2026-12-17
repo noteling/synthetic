@@ -111,10 +111,7 @@ class AudioTest(unittest.TestCase):
         self.operations("audio", "audio_joined")
 
     def test_no_retry_on_untrusted_receipt_or_timeout(self):
-        for bad in [receipt(12, reason="state_unknown", pressed=False),
-                    receipt(12, reason="state_changed", pressed=True),
-                    subprocess.CompletedProcess([], 12, joined("muted").stdout),
-                    subprocess.CompletedProcess([], 0, b'{"exit":false,"ok":true}'),
+        for bad in [subprocess.CompletedProcess([], 0, b'{"exit":false,"ok":true}'),
                     subprocess.CompletedProcess([], 0, b'private'),
                     subprocess.TimeoutExpired([], 15),
                     joined("unknown"),
@@ -138,3 +135,29 @@ class AudioTest(unittest.TestCase):
                                     receipt(pressed=True, state_after="unmuted"), left), "uncertain")
         self.audio.leave()
         self.operations("audio", "audio_joined", "muted", "left")
+
+    def test_ambiguous_exit_stops_even_cleanup(self):
+        ambiguous = receipt(12, reason="app_ambiguous", pressed=False)
+        self.run.side_effect = [receipt(12, reason="app_ambiguous", baseline=BASE)]
+        self.assertIsNone(noteling_audio.prepare(NUMBER, EXE, enabled=True))
+        for results, ops in [
+                ([ambiguous], ["audio"]),
+                ([READ, subprocess.CompletedProcess([], 12, joined("muted").stdout)], ["audio", "audio_joined"]),
+                ([READ, ambiguous], ["audio", "audio_joined"]),
+                ([READ, CHANGE, ambiguous], ["audio", "audio_joined", "audio"]),
+                ([READ, joined("unmuted"), CHANGE], ["audio", "audio_joined", "muted"]),
+                ([READ, joined("unmuted"), ambiguous], ["audio", "audio_joined", "muted"])]:
+            with self.subTest(ops=ops):
+                self.assertEqual(self.start(*results), "uncertain")
+                self.assertFalse(self.audio.leave())
+                self.operations(*ops)
+
+    def test_changed_requires_matching_prior_state(self):
+        for fields in [dict(reason="state_unknown", pressed=False),
+                       dict(reason="state_changed", pressed=True),
+                       dict(reason="state_changed", pressed=False),
+                       dict(reason="state_changed", pressed=False, state_before="not_joined",
+                            audio_state="joined")]:
+            self.assertEqual(self.start(READ, receipt(12, **fields), joined("muted", False)),
+                             "uncertain")
+            self.operations("audio", "audio_joined")
