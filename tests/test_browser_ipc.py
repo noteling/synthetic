@@ -73,6 +73,7 @@ class Bridge(unittest.IsolatedAsyncioTestCase):
     def allow_fake_handoff(self):
         from unittest.mock import patch
         from tests.zoom_fixture import fake_audio
+        self.controller.meeting.send = lambda url: True
         rule = patch("synthetics.zoom_launch.readiness_rule", return_value=lambda audio: True)
         rule.start()
         self.addCleanup(rule.stop)
@@ -162,7 +163,8 @@ class Bridge(unittest.IsolatedAsyncioTestCase):
                                              dict(self.args2, action="launch_zoom", meeting_ref=ref))
             self.assertEqual(result, {"status": "refused"})
             guard.assert_called_once_with(self.store.home, second.run_id, ref,
-                                          "2099-12-17T15:00:00+00:00", "123456789", "private")
+                                          "2099-12-17T15:00:00+00:00", "123456789", "private",
+                                          meeting=self.controller.meeting)
             launch.assert_not_called()
 
     async def test_lease_ends_at_launch_landmark(self):

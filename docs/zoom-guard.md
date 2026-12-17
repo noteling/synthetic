@@ -1,7 +1,7 @@
 # Zoom dispatch guard
 
 Worker wiring calls `synthetics.zoom_launch.guarded_join(home, run_id,
-meeting_ref, start, number, password)` in a worker thread after checking
+meeting_ref, start, number, password, meeting=…)` in a worker thread after checking
 the private calendar target and permission to act. Never call the low-level
 `launch_zoom` directly from wiring. This guard does not grant permission,
 resolve a ref, or confirm a join.
@@ -63,6 +63,30 @@ not a real meeting:
 There may be a short **unmuted interval** on connection. This sequence
 cannot guarantee silent entry. Live use remains blocked pending native
 readiness and a consented check of controls and actual entry state (#298).
+
+### Stand handoff (offline only)
+
+The browser controller owns one meeting across tabs and turns. The guard
+requires a dedicated Stand transport **as well as** the pin and readiness
+rule. Only fixtures supply that transport today. No shell URL opener,
+app launch, Floor startup or settings change. A generic opener could
+launch Stand, and even an already-running Stand can stop a panel-started
+meeting. Before live wiring, verify the intended Floor home and session,
+the receiver opt-in (allowLaunchURL), and bounded delivery to that running
+instance. Never send End to an unverified room.
+
+After confirmed mute, request exactly `stand://attend`. Only explicit
+transport acceptance with the turn still active permits dispatched
+settlement; this does not prove Stand started listening. Refusal, error
+or lost turn attempts `stand://end` and bound leave even if End fails.
+An uncertain Zoom join also requests End once, without Attend. No End
+on preflight refusal, duplicate claim or definite non-dispatch. The
+same single urgent uncertainty notice covers both apps. No automatic
+retry. Successful handoff retains the bound audio session until worker
+browser-controller shutdown (not tab close), which requests End once
+and attempts leave. A teardown failure raises locally, not a second
+settlement. Crash recovery cannot send End. Automatic detection of
+meeting completion and live teardown verification remain outstanding.
 
 ### Noteling 0.10.44 provider (fixture tests only)
 

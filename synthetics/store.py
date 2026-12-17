@@ -5445,7 +5445,7 @@ class Store:
         record.update(status=status, settled_at=timestamp())
         self._save("join_attempts", record, "join." + status)
         if status == "uncertain":
-            body = ("Zoom: uncertain join %s. Do not retry. Check Zoom meeting and microphone state "
+            body = ("Zoom: uncertain join %s. Do not retry. Check Stand, Zoom meeting and microphone state "
                     "before clearing the attempt." % record["id"])
             if dialog is True:
                 body += "\nJoin with Computer Audio may be showing."

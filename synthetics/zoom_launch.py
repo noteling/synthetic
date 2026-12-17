@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import threading
 
 
 # Isolate the blocking Launch Services call so the caller can time it out.
@@ -122,8 +123,53 @@ def _enter(audio, number, password, active, ready):
     return "uncertain"
 
 
+class Meeting:
+    """Worker-owned, not tied to a browser tab or a single model turn.
+
+    send is a bounded transport for an already running, dedicated Stand.
+    No live transport until the Floor home/session can be verified. Never
+    fall back to open(1): even End can launch an app or stop another room.
+    """
+    def __init__(self, send=None):
+        self.send = send
+        self.lock = threading.Lock()
+        self.closed = threading.Event()
+        self.audio = None
+
+    def _request(self, url):
+        try:
+            return self.send(url) is True
+        except Exception:
+            return False
+
+    def _leave(self):
+        audio, self.audio = self.audio, None
+        ended = self._request("stand://end")
+        try:
+            return audio.leave() is True and ended
+        except Exception:
+            return False
+
+    def shutdown(self):
+        self.closed.set()
+        with self.lock:
+            return self.audio is None or self._leave()
+
+
 def guarded_join(home, run_id: str, meeting_ref: str, start: str, number: str,
-                 password: str | None) -> str:
+                 password: str | None, *, meeting: Meeting) -> str:
+    """One in-flight or active meeting per worker. Never queue a second join."""
+    if not meeting.lock.acquire(blocking=False):
+        return "refused"
+    try:
+        if meeting.closed.is_set() or meeting.audio is not None or not callable(meeting.send):
+            return "refused"
+        return _join(home, run_id, meeting_ref, start, number, password, meeting)
+    finally:
+        meeting.lock.release()
+
+
+def _join(home, run_id, meeting_ref, start, number, password, meeting):
     """Worker-thread boundary. Only a fresh durable claim permits a handoff."""
     from .store import Store
 
@@ -144,6 +190,31 @@ def guarded_join(home, run_id: str, meeting_ref: str, start: str, number: str,
         attempt = store.claim_join(run_id, meeting_ref, start, number)
         if not attempt:
             return "refused"
-        status = _enter(audio, number, password,
-                        lambda: store.run_get(run_id)["status"] == "running", ready)
+
+        def active():
+            return not meeting.closed.is_set() and store.run_get(run_id)["status"] == "running"
+
+        if meeting.closed.is_set():
+            return store.settle_join(attempt, "refused")
+        status = _enter(audio, number, password, active, ready)
+        if status == "dispatched":
+            meeting.audio = audio
+            try:
+                attended = active() and meeting._request("stand://attend") and active()
+            except Exception:
+                attended = False
+            if attended:
+                try:
+                    result = store.settle_join(attempt, status)
+                except Exception:
+                    meeting._leave()
+                    raise
+                if result != "dispatched":
+                    meeting._leave()
+                return result
+            meeting._leave()
+            status = "uncertain"
+        elif status == "uncertain":
+            # _enter already attempted the bound Zoom leave.
+            meeting._request("stand://end")
         return store.settle_join(attempt, status, dialog=getattr(audio, "dialog", False))

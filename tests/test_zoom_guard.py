@@ -162,7 +162,8 @@ class Guard(unittest.TestCase):
         self.check_alert()
 
     def join(self, ref=REF, start=START, number=TARGET[0], password=TARGET[1]):
-        return zoom.guarded_join(self.db.home, self.run, ref, start, number, password)
+        return zoom.guarded_join(self.db.home, self.run, ref, start, number, password,
+                                 meeting=zoom.Meeting(lambda url: True))
 
     def check_private(self):
         dump = "\n".join(self.db.db.iterdump())

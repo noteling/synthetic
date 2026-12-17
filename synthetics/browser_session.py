@@ -117,6 +117,7 @@ class BrowserSessions:
         self.store = store
         self.launch = launch
         self.interval = interval
+        self.meeting = zoom_launch.Meeting()
         self.sessions = {}
         self.requests = {}
         self.cfg = capture.humans(store)
@@ -125,8 +126,12 @@ class BrowserSessions:
     async def shutdown(self):
         try:
             # One failed close must not abandon other signed-in windows.
-            results = await asyncio.gather(*(s.close() for s in self.sessions.values()),
-                                           return_exceptions=True)
+            ended, *results = await asyncio.gather(
+                asyncio.to_thread(self.meeting.shutdown),
+                *(s.close() for s in self.sessions.values()),
+                return_exceptions=True)
+            if ended is not True:
+                raise RuntimeError("Meeting teardown not confirmed. Check Stand and Zoom.")
             if any(isinstance(result, BaseException) for result in results):
                 raise RuntimeError("Browser teardown not confirmed.")
         finally:
@@ -342,7 +347,8 @@ class BrowserSessions:
             # Lease checked after readiness above. Once submitted, stop
             # cannot recall the handoff. The guard owns its DB connection.
             status = await asyncio.to_thread(zoom_launch.guarded_join, store.home, store.run_id,
-                                             ref, start, target.number, target.password)
+                                             ref, start, target.number, target.password,
+                                             meeting=self.meeting)
             return {"status": status}
         if action == "next_meeting":
             result, target = await s.window.calendar(zone, datetime.now(timezone.utc))

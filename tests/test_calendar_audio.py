@@ -26,6 +26,14 @@ class CalendarAudio(IsolatedAsyncioTestCase):
             ZoomTarget(NUMBER, "password_canary")))
         self.existing = {m["id"] for m in self.store.outbox_list()}
         self.ops = []
+        self.urls = []
+
+        def send(url):
+            self.urls.append(url)
+            self.at_send = self.ops.copy()
+            return True
+
+        self.controller.meeting = zoom.Meeting(send)
         self.binary = Path(self.store.home).resolve() / "fixture"
         self.binary.write_bytes(b"fake native")
         self.binary.chmod(0o700)
@@ -59,6 +67,9 @@ class CalendarAudio(IsolatedAsyncioTestCase):
             p.start()
             self.addCleanup(p.stop)
 
+        # Release retained audio before removing the fake native boundary.
+        self.addCleanup(self.controller.meeting.shutdown)
+
     async def join(self):
         async def call(action, **kwargs):
             return await asyncio.to_thread(self.client.call, "browser_session",
@@ -73,11 +84,86 @@ class CalendarAudio(IsolatedAsyncioTestCase):
 
     async def test_claim_order_and_duplicate(self):
         await self.setup_audio(READ, joined("unmuted"),
-                               receipt(pressed=True, state_before="unmuted", state_after="muted"))
+                               receipt(pressed=True, state_before="unmuted", state_after="muted"),
+                               receipt(pressed=True, state_after="left"))
         self.assertEqual(await self.join(), {"status": "dispatched"})
         self.assertEqual(await self.join(), {"status": "refused"})
         self.assertEqual(self.ops, ["baseline", "claimed", "ready", "audio", "audio_joined",
-                                    "muted", "baseline"])
+                                    "muted"])
+        self.assertEqual(self.urls, ["stand://attend"])
+        self.assertEqual(self.at_send, self.ops)
+
+    async def test_shutdown_ends_once_and_leaves(self):
+        await self.setup_audio(READ, joined("muted"), receipt(pressed=True, state_after="left"))
+        self.assertEqual(await self.join(), {"status": "dispatched"})
+        await self.controller.shutdown()
+        self.assertTrue(self.controller.meeting.shutdown())
+        self.assertEqual(self.urls, ["stand://attend", "stand://end"])
+        self.assertEqual(self.ops[-1], "left")
+
+    async def test_end_failure_still_leaves_no_retry(self):
+        await self.setup_audio(READ, joined("muted"), receipt(pressed=True, state_after="left"))
+        self.assertEqual(await self.join(), {"status": "dispatched"})
+        self.controller.meeting.send = self.urls.append  # None is not acceptance
+        with self.assertRaisesRegex(RuntimeError, "Meeting teardown"):
+            await self.controller.shutdown()
+        self.controller.meeting.shutdown()
+        self.assertEqual(self.urls, ["stand://attend", "stand://end"])
+        self.assertEqual(self.ops.count("left"), 1)
+
+    async def test_no_transport_no_claim(self):
+        await self.setup_audio()
+        self.controller.meeting = zoom.Meeting()
+        self.assertEqual(await self.join(), {"status": "refused"})
+        self.assertFalse(self.ops)
+        self.assertFalse(self.store._all("join_attempts"))
+
+    async def failed_attend(self, failure):
+        await self.setup_audio(READ, joined("muted"), receipt(pressed=True, state_after="left"))
+
+        def send(url):
+            self.urls.append(url)
+            if url == "stand://end":
+                raise TimeoutError("raw_canary")
+            if failure:
+                raise failure
+            return False
+
+        self.controller.meeting = zoom.Meeting(send)
+        self.assertEqual((await self.join())["status"], "uncertain")
+        self.controller.meeting.shutdown()
+        self.store.recover_runs()
+        self.assertEqual(self.urls, ["stand://attend", "stand://end"])
+        self.assertEqual(self.ops.count("left"), 1)
+        alert, = [m for m in self.store.outbox_list() if m["id"] not in self.existing]
+        self.assertIn("Stand", alert["body"])
+        self.assertEqual(alert["level"], "urgent")
+
+    async def test_stand_not_running(self):
+        await self.failed_attend(ProcessLookupError("raw_canary"))
+
+    async def test_turn_ends_during_attend(self):
+        await self.setup_audio(READ, joined("muted"), receipt(pressed=True, state_after="left"))
+
+        def send(url):
+            self.urls.append(url)
+            if url == "stand://attend":
+                from synthetics.store import Store
+                with Store(self.store.home) as db:
+                    db.run_finish(self.first.run_id, "done")
+            return True
+
+        self.controller.meeting.send = send
+        with self.assertRaises(ValueError):
+            await self.join()
+        self.assertEqual(self.urls, ["stand://attend", "stand://end"])
+        self.assertEqual(self.ops.count("left"), 1)
+        self.assertEqual(self.store._all("join_attempts")[0]["status"], "uncertain")
+        alert, = [m for m in self.store.outbox_list() if m["id"] not in self.existing]
+        self.assertEqual(alert["level"], "urgent")
+
+    async def test_stand_url_refused(self):
+        await self.failed_attend(None)
 
     async def test_dialog_one_urgent_even_after_recovery(self):
         await self.setup_audio(READ, receipt(13, reason="no_readback", error="raw_canary",
@@ -87,6 +173,7 @@ class CalendarAudio(IsolatedAsyncioTestCase):
         self.store.recover_runs()
         alert, = [m for m in self.store.outbox_list() if m["id"] not in self.existing]
         self.assertEqual(alert["level"], "urgent")
+        self.assertEqual(self.urls, ["stand://end"])
         self.assertIn("Join with Computer Audio may be showing", alert["body"])
         self.assertIn("Do not retry", alert["body"])
 
@@ -130,5 +217,6 @@ class CalendarAudio(IsolatedAsyncioTestCase):
             self.assertEqual(await self.join(), {"status": "refused"})
         self.binary.write_bytes(b"changed")
         self.assertEqual(await self.join(), {"status": "refused"})
+        self.assertEqual(self.urls, [])
         self.assertEqual(self.ops, [])
         self.assertFalse(self.store._all("join_attempts"))
