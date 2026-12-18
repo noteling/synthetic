@@ -10,7 +10,7 @@ from synthetics.store import Store
 from tests.test_hire import HireCase
 
 
-class Requests(HireCase):
+class ProfileCase(HireCase):
     def setUp(self):
         super().setUp()
         self.grant()
@@ -42,6 +42,8 @@ class Requests(HireCase):
         with patch.dict(os.environ, self.env(session), clear=True):
             return hire_profiles.preflight(self.manager, self.employee, self.pin, agents=self.root / "agents")
 
+
+class Requests(ProfileCase):
     def test_only_id_and_no_command(self):
         with patch.object(hire, "inherited", side_effect=AssertionError):
             self.request()
@@ -249,11 +251,7 @@ class Requests(HireCase):
             self.assertEqual(len([e for e in s.event_pending() if e["source"] == "hire-runner"]), 1)
 
 
-class Provision(HireCase):
-    setUp = Requests.setUp
-    request = Requests.request
-    save = Requests.save
-    check = Requests.check
+class Provision(ProfileCase):
 
     def fixture(self):
         self.request()
