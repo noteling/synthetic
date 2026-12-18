@@ -690,7 +690,8 @@ history. Changing the reader key changes opaque handles. Prior unmarked
 incoming records stay hidden. Addressing must be personal: enable only if
 the default human's address is never a shared alias. Ordinary employee
 messages addressed solely to this human appear as Outbox (a destination
-route need not exist); images are placeholders. Questions stay in the inbox.
+route need not exist); images are placeholders. Omit held, dropped,
+cancelled and claim-pending messages. Questions stay in the inbox.
 
 ### Opt-in direct compose (feature `chat-send`)
 

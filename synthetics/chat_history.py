@@ -43,7 +43,8 @@ def _visible(store, employee, human, labels, routed):
             yield item, origin, labels[origin], "human", "accepted"
         else:
             if (item.get("sender") != employee or item.get("to") != human
-                    or item.get("kind") not in ("message", "image") or item.get("awaiting_claim")):
+                    or item.get("kind") not in ("message", "image")
+                    or any(item.get(flag) for flag in ("awaiting_claim", "held", "dropped", "cancelled"))):
                 continue
             status = store.delivery_summary(item)
             if status == "uncertain":

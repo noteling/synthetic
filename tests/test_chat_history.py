@@ -93,6 +93,29 @@ class History(unittest.TestCase):
         self.assertEqual(rows[0]["receipt"], "unavailable")
         self.assertEqual(rows[1]["receipt"], "accepted")
 
+    def test_outbox_hold_and_drop(self):
+        mid = self.s.message_send("human", "withheld", key="hold")["id"]
+        visible = self.history()
+        self.assertTrue(visible["threads"])
+        self.assertEqual(self.s.outbox_hold_unfinished("restore"), [mid])
+        with self.subTest(state="held"):
+            self.assertEqual(self.history()["threads"], [])
+        self.s.outbox_release(mid, "operator")
+        self.assertEqual(self.history(), visible)
+        self.s.outbox_drop(mid, "operator", "never send")
+        with self.subTest(state="dropped"):
+            self.assertEqual(self.history()["threads"], [])
+
+    def test_claim_controls_projection(self):
+        for state in ("awaiting_claim", "cancelled"):
+            with self.subTest(state=state):
+                mid = self.s.message_send("human", "withheld", key=state)["id"]
+                with self.s._tx():
+                    message = self.s._get("messages", mid)
+                    message[state] = {"by": "claim"}
+                    self.s._save("messages", message, "message.claim_" + state)
+                self.assertEqual(self.history()["threads"], [])
+
     def test_no_thread(self):
         self.incoming("a", thread=None)
         self.incoming("b", thread=None)
