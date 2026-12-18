@@ -430,6 +430,34 @@ def is_project_name(raw) -> bool:
 TAG_BY = ("feeder", "sender", "work")
 
 
+def local_board(root, project):
+    """Desk: board changes and explicit posting grants from ONE shared project snapshot.
+
+    Neither a mirror nor log.jsonl proves current access or redaction. Never open
+    an employee database or create a new project. The caller excludes company homes.
+    """
+    if not is_project_name(project):
+        return [], set()
+    path = Path(root) / "projects" / project / "memory.sqlite3"
+    if path.is_symlink() or path.parent.is_symlink() or path.parent.parent.is_symlink() or not path.is_file():
+        return [], set()
+    try:
+        conn = connect_ro(path)
+        try:
+            conn.execute("BEGIN")
+            posters = {r[0] for r in conn.execute("SELECT employee FROM grants WHERE mode IN ('post','write')")}
+            if not posters:
+                return [], set()
+            rows = conn.execute("SELECT seq,id,kind,author,at,body FROM entries "
+                                "WHERE kind IN ('post','backlog','retract','redact') ORDER BY seq")
+            return [dict(seq=n, id=i, kind=k, author=a, at=t, body=json.loads(b))
+                    for n, i, k, a, t, b in rows], posters
+        finally:
+            conn.close()
+    except (sqlite3.Error, ValueError, TypeError):
+        return [], set()
+
+
 def sender_may_write(store, project: str, sender: str) -> bool:
     """Read-only grant check against P's own grants (D7.2); never creates the project file. Company mode: the
     server answers (a reader may see another member's grant)."""

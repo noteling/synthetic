@@ -32,10 +32,17 @@ is set, so an employee session can't pair or serve. The desk binds to `127.0.0.1
 
 ## Pairing and sessions
 
+- A code and the resulting browser or native session belong to one exact
+  `humans.json` `default_human` ID. With several configured owners, run
+  `answer-desk pair --human ID` in the owner's terminal. No matching home
+  means no code. Unconfigured homes do not grant access. Every request is
+  limited to homes currently owned by that ID; reassignment doesn't transfer
+  a session. Old codes and unbound cookies cannot be upgraded: pair again.
+
 - `answer-desk pair` prints a one-time code of four groups of five letters and digits. It is
   valid for 5 minutes. Only a salted SHA-256 of it is written, to
   `ROOT/answer-desk/pairing.json` (directory 0700, file 0600); the code itself is never on
-  disk or in a log. The file holds the salt, the hash, the expiry and the count of wrong tries.
+  disk or in a log. The file holds the salt, the hash, the owner ID, the expiry and the count of wrong tries.
   Typed codes are compared in constant time. Five wrong codes delete the
   pairing, and a new `pair` is needed. A used code is deleted.
 - The code is four groups of five characters from a 31-character alphabet (no `0 1 i l o`),
@@ -46,7 +53,7 @@ is set, so an employee session can't pair or serve. The desk binds to `127.0.0.1
   and `logout-all` are separate processes. So concurrent wrong codes still count one by one and
   the fifth kills the pairing. Each write goes to a fresh `mkstemp` file and is renamed into place.
 - Typing the code at `http://127.0.0.1:8766/pair` sets the cookie `desk` (32 random bytes, hex;
-  `HttpOnly; SameSite=Strict; Path=/; Max-Age=43200`). Only its SHA-256 is stored, in
+  `HttpOnly; SameSite=Strict; Path=/; Max-Age=43200`). Its SHA-256, owner ID and expiry are stored in
   `ROOT/answer-desk/sessions.json` (0600). `answer-desk logout-all` deletes every session and
   any pending code.
 
@@ -82,14 +89,19 @@ boundary against malicious processes running as that user. Lookout remains keyle
 * GET `/api/v1/inbox` → `{as_of,needs_you,worth_noticing,blockers,you_could}`.
   Each list contains `{id,employee,home,title,timestamp,ref:{kind,id,project?}}`;
   UTC timestamps may be null; home can be empty for nonlocal authors.
-  Docket summaries (kind `question`) go to Needs you, except a leading literal
-  `[suggest]` moves one to You could. Worth noticing is the latest 50 published
-  done work projections and non-redacted `[notice]` Board topics (kinds `work`,
-  `notice`), newest first. Blockers are waiting non-routine work, with
-  `waiting_for`, `on_whom` (array of linked open question recipients),
-  `wake_at` and `since` (null: update time is **not** the start of a wait).
-  This is a snapshot, not a live contract check. Shared exports may lag or be
-  missing; recent accepted desk answers are filtered out even before refresh.
+  Docket IDs are checked via keyed `channel question`. First-line summaries
+  (kind `question`) go to Needs you. A leading literal `[suggest] ` moves a
+  direct, open, non-approval question to You could. Worth noticing is the latest
+  50 published done work projections and non-redacted `[notice] ` Board topics
+  (not replies), newest first. The author's matching home and a current post
+  or write grant are required. Desk uses local project records, never mirror
+  data or a log export alone; company-mode project rows are not supported.
+  Both markers are case-sensitive at offset zero, require an ASCII space and a
+  nonempty label not starting with `[` after trimming. Markers confer no rights.
+  Blockers are waiting non-routine work, with `waiting_for`, `on_whom`
+  (confirmed direct recipients only), `wake_at` and `since` (null: update
+  time is **not** the start of a wait). Shared exports may lag or be missing;
+  recent accepted desk answers are filtered out even before refresh.
 * GET `/api/v1/q/<home>/<question-id>` checks the contract and returns
   `{question_id,body,nonce,token}`. Use the row's home and ref.id, not the row id.
   Approval requests return 409 `approval_required`; use the existing web page instead.
@@ -107,8 +119,9 @@ boundary against malicious processes running as that user. Lookout remains keyle
 
 To compose additional trusted read sources, pass
 `sources=(desk_feed.local, corp_rows)` to `answer_desk.serve`. Each callable takes
-the root and yields (group name, public row) pairs with globally namespaced stable
-IDs; first ID wins. Project only display-safe fields, never credentials or private
+a request scope (including `scope.root` and `scope.human`) and must authorize
+every row for that human before yielding (group name, public row) pairs with
+globally namespaced stable IDs. Identical copies collapse; conflicting IDs are omitted. Project only display-safe fields, never credentials or private
 messages. No dynamic imports from requests. Only real local channel questions
 can be answered here. Chat and provider transport belong in
 [the channel contract](channel-contract.md), not in the feed.
@@ -117,7 +130,7 @@ can be answered here. Chat and provider transport belong in
 
 | Path | What |
 |---|---|
-| `/` | Open questions across the homes, first line only (from `status.json`), then any **unconfirmed submits** (below). |
+| `/` | Open questions in matching homes, first line only (Docket IDs rechecked via `channel question`), then any **unconfirmed submits** (below). |
 | `/q/<home>/<question>` | The full question via `channel question` (contract §3.2), its context (below) and the answer form. Any question the contract refuses (not open, not addressed to that home's human, relayed elsewhere, unknown) is 404 with the same text. |
 | `POST /a/<home>/<question>` | Submits one `channel inbound` line (below). The answer is 1 to 8192 bytes. Success is 303 to the status page. |
 | `/s/<home>/<event>` | Status in three steps (below). A `?q=` on older links is ignored. |
@@ -231,7 +244,9 @@ same-user process. It needs JavaScript and the `localhost` host, because WebAuth
 hosts.
 
 A same-form retry needs the cookie that signed the form's token, so it is possible for at most the
-12-hour session; the journal's 7 days only matter for the unconfirmed-submits listing.
+12-hour session. The status page and follow-up replies also require the desk's
+journal entry linking the event to this human in this home (7 days, latest 200).
+Without that proof the desk cannot confirm submission, even with the event ID.
 
 ## Follow-through verification
 

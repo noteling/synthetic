@@ -41,7 +41,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
-from . import desk_feed, sharedstatus
+from . import capture, desk_feed, lookout, sharedstatus
 from .store import SESSION_ENV
 
 BIND = "127.0.0.1"
@@ -142,14 +142,31 @@ def new_code():
     return "-".join("".join(secrets.choice(CODE_ALPHABET) for _ in range(5)) for _ in range(4))
 
 
-def pair(root, now=None):
+def _owner(home):
+    if home.is_symlink() or not SLUG.fullmatch(home.name):
+        return None
+    try:
+        return capture.default_human(home)
+    except (OSError, ValueError):
+        return None
+
+
+def pair(root, now=None, *, human=None):
     """Start a pairing: returns the one-time code for the human's terminal. Only its salted hash is stored."""
     now = time.time() if now is None else now
+    owners = {_owner(home) for home in lookout.homes(root)}
+    owners.discard(None)
+    if human is None and len(owners) > 1:
+        raise SystemExit("Different home owners; specify --human ID.")
+    if human is None and owners:
+        human, = owners
+    if human not in owners:
+        raise SystemExit("No matching default_human for this pairing.")
     code = new_code()
     salt = secrets.token_hex(16)
     with _locked(root):
         _write_private(state_dir(root) / "pairing.json",
-                       dict(salt=salt, hash=_sha(salt + code), expires=now + PAIR_SECONDS, tries=0))
+                       dict(human=human, salt=salt, hash=_sha(salt + code), expires=now + PAIR_SECONDS, tries=0))
     return code
 
 
@@ -168,7 +185,7 @@ def redeem(root, code, now=None):
 def _redeem_locked(root, code, now):
     path = state_dir(root) / "pairing.json"
     pairing = _read_private(path)
-    if not pairing:
+    if not pairing or not pairing.get("human"):
         return None
     if now > float(pairing.get("expires") or 0):
         path.unlink(missing_ok=True)
@@ -180,7 +197,7 @@ def _redeem_locked(root, code, now):
         path.unlink(missing_ok=True)
         cookie = secrets.token_hex(32)
         sessions = _sessions(root, now)
-        sessions[_sha(cookie)] = now + SESSION_SECONDS
+        sessions[_sha(cookie)] = dict(expires=now + SESSION_SECONDS, human=pairing["human"])
         _write_private(state_dir(root) / "sessions.json", dict(sessions=sessions))
         return cookie
     pairing["tries"] = int(pairing.get("tries") or 0) + 1
@@ -194,15 +211,30 @@ def _redeem_locked(root, code, now):
 def _sessions(root, now):
     value = _read_private(state_dir(root) / "sessions.json") or {}
     sessions = value.get("sessions") if isinstance(value.get("sessions"), dict) else {}
-    return {k: v for k, v in sessions.items() if isinstance(v, (int, float)) and v > now}
+    active = {}
+    for digest, record in sessions.items():
+        expires = record.get("expires") if isinstance(record, dict) else record
+        if isinstance(expires, (int, float)) and expires > now:
+            active[digest] = record
+    return active
+
+
+def _principal(root, cookie, now=None):
+    """Return None for absent/expired, empty string for a live but unbound legacy session."""
+    now = time.time() if now is None else now
+    if cookie and re.fullmatch(r"[0-9a-f]{64}", cookie):
+        digest = _sha(cookie)
+        for known, record in _sessions(root, now).items():
+            if hmac.compare_digest(digest, known):
+                human = record.get("human") if isinstance(record, dict) else None
+                if isinstance(human, str) and human:
+                    return human
+                return ""
+    return None
 
 
 def valid_session(root, cookie, now=None):
-    now = time.time() if now is None else now
-    if not cookie or not re.match(r"^[0-9a-f]{64}$", cookie):
-        return False
-    digest = _sha(cookie)
-    return any(hmac.compare_digest(digest, known) for known in _sessions(root, now))
+    return bool(_principal(root, cookie, now))
 
 
 def logout_all(root):
@@ -325,23 +357,33 @@ def page(title, body):
             "</style></head><body><h1>%s</h1>%s</body></html>" % (E(title), E(title), body))
 
 
-def asks(root):
-    """Each home's open asks of its human: the Docket items in status.json, first line only (the full body
-    needs the key and `channel question`)."""
-    out = []
-    try:
-        children = sorted(Path(root).iterdir())
-    except OSError:
-        return out
-    for child in children:
-        status = sharedstatus.read(child) if child.is_dir() else None
-        dock = status.get("docket") if status else None
-        if not isinstance(dock, dict):
-            continue
-        for item in dock.get("items") or []:
-            if isinstance(item, dict) and QID.match(str(item.get("question_id") or "")):
-                out.append((child.name, status.get("name") or child.name, item))
-    return out
+class Scope:
+    """One authenticated request. Recheck ownership before using a home or a journal entry."""
+
+    def __init__(self, root, key_file, human):
+        self.root, self.key_file, self.human = root, key_file, human
+
+    def home(self, slug):
+        home = home_of(self.root, slug)
+        return home if home and _owner(home) == self.human else None
+
+    def homes(self):
+        for home in lookout.homes(self.root):
+            if self.home(home.name):
+                yield home
+
+    def owns(self, entry):
+        return entry.get("sender") == self.human and self.home(entry["home"]) is not None
+
+    def question(self, home, qid):
+        if not home or not isinstance(qid, str) or not QID.fullmatch(qid):
+            return None
+        row = contract(home, self.key_file, "question", "--id", qid)
+        if row.get("error"):
+            return row
+        if row.get("to") != self.human or row.get("question_id") != qid:
+            return None
+        return row
 
 
 def _when(at):
@@ -366,14 +408,14 @@ def lookup(home, key_file, qid, nonce):
     return "unknown"
 
 
-def reconcile_pending(root, key_file, now=None):
+def reconcile_pending(root, key_file, now=None, *, scope=None):
     """P2 §3: a submit left `pending` (the desk was killed, or the response was lost) is settled from a record:
     `event-status --source --external-id` finds the event only if this channel fed it (D2(b)). Vesper's #71
     L1: one still missing LOST_AFTER after its claim settles `lost`, so it costs one lookup (and one audit row)
     at most once more, not one per view for 7 days. A same-form resend of a lost entry still looks it up first."""
     now = time.time() if now is None else now
     for entry in journal(root, now):
-        if entry.get("state") != "pending":
+        if entry.get("state") != "pending" or (scope and not scope.owns(entry)):
             continue
         home = home_of(root, entry.get("home") or "")
         if not home:
@@ -389,14 +431,14 @@ def reconcile_pending(root, key_file, now=None):
             journal_settle(root, entry["home"], entry["question_id"], entry["nonce"], "lost", expect_at=at)
 
 
-def index_page(root, key_file=None):
-    if key_file is not None:
-        reconcile_pending(root, key_file)
-    rows = ["<li><a href='/q/%s/%s'>%s</a> — %s</li>" % (quote(slug), quote(item["question_id"]), E(name),
-                                                          E(str(item.get("summary") or "")))
-            for slug, name, item in asks(root)]
+def index_page(scope):
+    reconcile_pending(scope.root, scope.key_file, scope=scope)
+    entries = [e for e in journal(scope.root) if scope.owns(e)]
+    rows = ["<li><a href='/q/%s/%s'>%s</a> — %s</li>" % (
+        quote(row["home"]), quote(row["ref"]["id"]), E(row["employee"]), E(row["title"]))
+        for _, row in desk_feed.questions(scope)]
     body = "<ul>%s</ul>" % "".join(rows) if rows else "<p>No open questions.</p>"
-    pending = [e for e in journal(root) if e.get("state") == "pending"]
+    pending = [e for e in entries if e.get("state") == "pending"]
     if pending:
         body += ("<h2>Unconfirmed submits</h2><p class='muted'>The desk sent these but has no record that they "
                  "arrived. If a question is no longer listed above, it was probably taken; open it to send the "
@@ -404,7 +446,7 @@ def index_page(root, key_file=None):
             "<li>%s · %s for %s in %s</li>" % (E(_when(e.get("at"))), E(str(e.get("kind"))),
                                                E(str(e.get("question_id"))), E(str(e.get("home"))))
             for e in pending)
-    lost = [e for e in journal(root) if e.get("state") == "lost"]
+    lost = [e for e in entries if e.get("state") == "lost"]
     if lost:
         body += ("<h2>Not received</h2><p class='muted'>The desk sent these but the store has no record of them. "
                  "If the question is still listed above, answer it again.</p><ul>%s</ul>") % "".join(
@@ -484,7 +526,8 @@ def context_rows(root, slug, question):
     for link in (open_q or {}).get("carries") or []:
         rows.append("Carries %s from %s" % (link.get("question_id"), link.get("asker")))
     for entry in journal(root):
-        if entry.get("home") == slug and entry.get("question_id") == qid:
+        if (entry.get("home") == slug and entry.get("question_id") == qid
+                and entry.get("sender") == question["to"]):
             rows.append("Sent here earlier: %s · %s · %s%s" % (
                 _when(entry.get("at")), entry.get("kind"), entry.get("state"),
                 " · %s" % entry["event_id"] if entry.get("event_id") else ""))
@@ -683,10 +726,14 @@ def make_handler(root, key_file, *, sources=(desk_feed.local,)):
             fields = parse_qs(raw.decode("utf-8", "replace"), keep_blank_values=True)
             return {k: v[-1] for k, v in fields.items()}
 
-        def _authed(self):
+        def _authed(self, redirect=False):
             cookie = self._cookie()
-            if not valid_session(root, cookie):
-                raise Refused(401, "Not paired.")
+            human = _principal(root, cookie)
+            if not human:
+                if redirect and human is None:
+                    return None
+                raise Refused(401, "Not paired; please pair again.")
+            self.scope = Scope(root, key_file, human)
             return cookie
 
         def _parts(self):
@@ -698,10 +745,10 @@ def make_handler(root, key_file, *, sources=(desk_feed.local,)):
             cookie = self._authed()
             post = self.command == "POST"
             if not post and parts == ["inbox"]:
-                data = desk_feed.inbox(root, sources)
+                data = desk_feed.inbox(self.scope, sources)
                 # Shared status can lag the receipt. Context submissions do not close asks.
                 closed = {(e["home"], e["question_id"]) for e in journal(root)
-                          if e.get("state") == "accepted" and e.get("kind") in ("answer", *APPROVAL_KINDS)}
+                          if self.scope.owns(e) and e.get("state") == "accepted" and e.get("kind") in ("answer", *APPROVAL_KINDS)}
                 for group in ("needs_you", "you_could"):
                     data[group] = [r for r in data[group] if (r["home"], r["ref"]["id"]) not in closed]
                 return self._json(200, data, head_only)
@@ -717,8 +764,8 @@ def make_handler(root, key_file, *, sources=(desk_feed.local,)):
                         or not hmac.compare_digest(csrf(cookie, scope, nonce), token)):
                     raise Refused(403, "Bad token.")
                 return self._submit(cookie, slug, qid, nonce, "answer", fields["answer"], native=True)
-            home = home_of(root, slug)
-            row = contract(home, key_file, "question", "--id", qid) if home else None
+            home = self.scope.home(slug)
+            row = self.scope.question(home, qid) if home else None
             if row and (row.get("error") or {}).get("code") == "no_response":
                 raise Refused(503, "Not confirmed.")
             if not row or row.get("error"):
@@ -733,22 +780,25 @@ def make_handler(root, key_file, *, sources=(desk_feed.local,)):
             self._check_host()
             if parts == ["pair"]:
                 return self._send(200, pair_page(), head_only=head_only)
-            if not valid_session(root, self._cookie()):
+            cookie = self._authed(redirect=True)
+            if not cookie:
                 return self._redirect("/pair")
-            cookie = self._cookie()
             if not parts:
-                return self._send(200, index_page(root, key_file), head_only=head_only)
+                return self._send(200, index_page(self.scope), head_only=head_only)
             if len(parts) == 3 and parts[0] == "q" and QID.match(parts[2]):
-                home = home_of(root, parts[1])
-                row = contract(home, key_file, "question", "--id", parts[2]) if home else None
+                home = self.scope.home(parts[1])
+                row = self.scope.question(home, parts[2]) if home else None
                 if not row or row.get("error"):
                     raise Refused(404, "No open question for you with that ID.")
                 return self._send(200, question_page(root, parts[1], row, cookie), head_only=head_only)
             if len(parts) == 3 and parts[0] == "s" and EID.match(parts[2]):
-                home = home_of(root, parts[1])
+                home = self.scope.home(parts[1])
                 if not home:
                     raise Refused(404, "No such page.")
                 # The question comes from the event record (D2(a)); a ?q= from older links is ignored (P1 L1).
+                if not any(e.get("event_id") == parts[2] and e.get("home") == parts[1]
+                           and self.scope.owns(e) for e in journal(root)):
+                    return self._send(200, status_page(root, parts[1], parts[2], {}), head_only=head_only)
                 row = contract(home, key_file, "event-status", "--event", parts[2])
                 def number(name):
                     value = _query.get(name, ["0"])[0]
@@ -787,10 +837,12 @@ def make_handler(root, key_file, *, sources=(desk_feed.local,)):
             answer = text.strip()
             if not answer or len(answer.encode("utf-8")) > MAX_BODY:
                 raise Refused(400, "The answer must be 1 to %d bytes." % MAX_BODY)
-            home = home_of(root, slug)
+            home = self.scope.home(slug)
             if not home:
                 raise Refused(409, "That question is not open for you any more.")
             entry = journal_find(root, slug, qid, nonce)
+            if entry is not None and not self.scope.owns(entry):
+                raise Refused(409, "Not open.")
             if entry is not None and entry.get("kind") != kind:
                 raise Refused(409, "This form was already sent as %s; open the question again for a new form."
                               % entry.get("kind"))
@@ -811,8 +863,8 @@ def make_handler(root, key_file, *, sources=(desk_feed.local,)):
                     entry = None
             if entry is None:
                 # First send of this form: the question must be open for the human now (D1(b)).
-                question = contract(home, key_file, "question", "--id", qid)
-                if (question.get("error") or {}).get("code") == "no_response":
+                question = self.scope.question(home, qid)
+                if ((question or {}).get("error") or {}).get("code") == "no_response":
                     if native:
                         raise Refused(503, "Not confirmed.")
                     return self._send(503, page("Not confirmed", (
@@ -826,7 +878,7 @@ def make_handler(root, key_file, *, sources=(desk_feed.local,)):
                     # found event counts (Vesper's P2 F1); anything else stays a 409.
                     entry = journal_find(root, slug, qid, nonce)
                     found = None
-                    if entry is not None and entry.get("kind") == kind:
+                    if entry is not None and self.scope.owns(entry) and entry.get("kind") == kind:
                         found = entry.get("event_id") or lookup(home, key_file, qid, nonce)
                     if found == "no_response":
                         if native:
@@ -845,6 +897,8 @@ def make_handler(root, key_file, *, sources=(desk_feed.local,)):
                     # default_human). The journal keeps it so the same form sent again is the same line (P2 §3).
                     entry = journal_claim(root, slug, qid, nonce, kind, question["to"], question.get("thread"),
                                           question.get("work_ids"))
+            if not self.scope.owns(entry):
+                raise Refused(409, "Not open.")
             line = dict(v=1, kind="message", external_id=external_id(qid, nonce), sender=entry["sender"],
                         body=answer, source=SOURCE, thread=entry.get("thread"))
             if kind == "answer":
@@ -886,10 +940,12 @@ def make_handler(root, key_file, *, sources=(desk_feed.local,)):
             def again(code_text, status=503):
                 return self._send(status, page("Not confirmed", "<p>%s</p>%s" % (
                     E(code_text), approval_form(slug, qid, cookie, nonce=nonce))))
-            home = home_of(root, slug)
+            home = self.scope.home(slug)
             if not home:
                 raise Refused(409, "That question is not open for you any more.")
             entry = journal_find(root, slug, qid, nonce)
+            if entry is not None and not self.scope.owns(entry):
+                raise Refused(409, "Not open.")
             if entry is not None and entry.get("kind") != kind:
                 raise Refused(409, "This form was already sent as %s; that answer stands." % entry.get("kind"))
             if entry is not None:
@@ -901,8 +957,8 @@ def make_handler(root, key_file, *, sources=(desk_feed.local,)):
                     if not entry.get("event_id"):
                         journal_settle(root, slug, qid, nonce, "accepted", event_id=found)
                     return self._redirect("/s/%s/%s" % (quote(slug), quote(found)))
-            question = contract(home, key_file, "question", "--id", qid)
-            if (question.get("error") or {}).get("code") == "no_response":
+            question = self.scope.question(home, qid)
+            if ((question or {}).get("error") or {}).get("code") == "no_response":
                 return again("The desk could not check the request (no response). Nothing was sent.")
             if not question or question.get("error"):
                 raise Refused(409, "That question is not open for you any more.")
@@ -914,6 +970,8 @@ def make_handler(root, key_file, *, sources=(desk_feed.local,)):
                 entry = journal_claim(root, slug, qid, nonce, kind, question["to"], question.get("thread"),
                                       question.get("work_ids"))
             body = approval["approve_text"] if kind == "approve" else DECLINE_TEXT
+            if not self.scope.owns(entry):
+                raise Refused(409, "Not open.")
             line = dict(v=1, kind="message", external_id=external_id(qid, nonce), sender=entry["sender"],
                         body=body, source=SOURCE, thread=entry.get("thread"), question_id=qid)
             row = contract(home, key_file, "inbound", lines=[line])
@@ -940,7 +998,10 @@ def make_handler(root, key_file, *, sources=(desk_feed.local,)):
                 if native:
                     code = {400: "invalid", 401: "not_paired", 403: "forbidden", 404: "not_open",
                             409: "not_open", 503: "not_confirmed"}.get(exc.status, "error")
-                    return self._json(exc.status, {"error": code}, *args)
+                    error = {"error": code}
+                    if exc.status == 401:
+                        error["message"] = str(exc)
+                    return self._json(exc.status, error, *args)
                 self._send(exc.status, page("Refused", "<p>%s</p>" % E(str(exc))))
             except Exception as exc:  # noqa: BLE001 - never a traceback page
                 if native:

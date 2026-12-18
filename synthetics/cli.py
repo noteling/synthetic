@@ -828,6 +828,8 @@ def parser():
                        ("logout-all", "forget every paired browser and any pending code")):
         cmd = desk_sub.add_parser(name, help=text)
         cmd.add_argument("--root", help="homes root (default: the directory holding --home)")
+        if name == "pair":
+            cmd.add_argument("--human", help="exact default_human to pair (required for mixed homes)")
         if name == "serve":
             cmd.add_argument("--key-file", required=True, help="the lookout-desk channel key (0600)")
             cmd.add_argument("--port", type=int, default=8766)
@@ -1556,7 +1558,7 @@ def main(argv=None):
             answer_desk.refuse_in_session(args.desk_command)
             root = Path(args.root).expanduser().resolve() if args.root else home.parent
             if args.desk_command == "pair":
-                code = answer_desk.pair(root)
+                code = answer_desk.pair(root, human=args.human)
                 print("Type this code at http://127.0.0.1:<desk port>/pair within 5 minutes: %s" % code)
                 return 0
             if args.desk_command == "logout-all":

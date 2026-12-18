@@ -14,7 +14,7 @@ from pathlib import Path
 from unittest import mock
 from urllib.parse import urlencode
 
-from synthetics import answer_desk, lookout, sharedstatus
+from synthetics import answer_desk, capture, lookout, sharedstatus
 from synthetics.capture import write_humans
 from synthetics.store import Store
 
@@ -505,19 +505,21 @@ class NativeDeskTests(DeskBase):
         status = sharedstatus.read(self.home)
         status["works"].append(dict(status["works"][0], id="timer", routine={"kind": "dream"}))
         sharedstatus.path(self.home).write_text(json.dumps(status))
-        project = self.root / "projects" / "example"
-        project.mkdir(parents=True)
-        with (project / "log.jsonl").open("w") as log:
-            for n, (kind, body) in enumerate([
-                ("backlog", dict(work_id="w1", status="done", title="Published", evidence=["PRIVATE"])),
-                ("backlog", dict(work_id="w2", status="done", title="PRIVATE")),
-                ("backlog", dict(work_id="w2", status="ready", title="PRIVATE")),
-                ("post", dict(topic="[notice] Shipped", body="PRIVATE")),
-                ("post", dict(topic="PRIVATE", body="PRIVATE")),
-                ("post", dict(topic="[notice] PRIVATE", redacted=True)),
-            ]):
-                print(json.dumps(dict(kind=kind, body=body, id="pm-%s" % n, seq=n+1,
-                                      author=status["employee"], at=status["written_at"])), file=log)
+        author = status["employee"]
+        with Store(self.home) as store, capture.open_project(store, "example") as project:
+            project.grant(author, "post", by="operator")
+            posts = project.append([
+                dict(kind="backlog", body=dict(work_id="work-1", status="done", title="Published", evidence=["PRIVATE"])),
+                dict(kind="backlog", body=dict(work_id="work-2", status="done", title="PRIVATE")),
+                dict(kind="backlog", body=dict(work_id="work-2", status="ready", title="PRIVATE")),
+                dict(kind="post", body=dict(topic="[notice] Shipped", body="PRIVATE")),
+                dict(kind="post", body=dict(topic="PRIVATE", body="PRIVATE")),
+                dict(kind="post", body=dict(topic="[notice] PRIVATE", body="PRIVATE")),
+            ], author=author)["ids"]
+            project.append([dict(kind="post", body=dict(topic="[notice] PRIVATE", reply_to=posts[3],
+                                                        body="PRIVATE"))], author=author)
+            project.append([dict(kind="redact", body=dict(target=posts[5], reason="removed"))],
+                           author="operator:test", operator=True)
         code, _, raw = self.request("GET", "/api/v1/inbox", cookie=cookie)
         self.assertEqual(code, 200, raw)
         self.assertNotIn("PRIVATE", raw)
@@ -557,7 +559,13 @@ class NativeDeskTests(DeskBase):
         _, cookie = self.paired()
         path = "/api/v1/q/rowan/" + self.question["id"]
         detail = json.loads(self.request("GET", path, cookie=cookie)[2])
-        with mock.patch.object(answer_desk, "contract", return_value={"approval": {"approve_text": "yes"}}) as call:
+        approval = dict(to="david", question_id=self.question["id"], created_at=self.question["created_at"],
+                        body="[suggest] Approve?", approval={"approve_text": "yes"})
+        with mock.patch.object(answer_desk, "contract", return_value=approval) as call:
+            data = json.loads(self.request("GET", "/api/v1/inbox", cookie=cookie)[2])
+            self.assertFalse(data["you_could"])
+            self.assertEqual(data["needs_you"][0]["title"], "[suggest] Approve?")
+            call.reset_mock()
             self.assertEqual(self.request("GET", path, cookie=cookie)[0], 409)
             raw = json.dumps(dict(answer="yes", token=detail["token"], nonce=detail["nonce"])).encode()
             code, _, _ = self.request("POST", path, raw=raw, cookie=cookie,
