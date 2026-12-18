@@ -711,6 +711,8 @@ def parser():
     p.add_argument("--home", default=os.environ.get("SYNTHETICS_HOME", str(Path.home() / ".synthetics" / "default")),
                    help="employee home (default: SYNTHETICS_HOME or ~/.synthetics/default)")
     sub = p.add_subparsers(dest="command", required=True)
+    sub.add_parser("open-chatgpt", help="macOS: request ChatGPT without passing employee environment "
+                   "(fully quit any contaminated instance first)")
     steward = sub.add_parser("steward", help="inspect a proposal without approving or running it")
     actions = steward.add_subparsers(dest="steward_command", required=True)
     actions.add_parser("inspect").add_argument("artifact")
@@ -1287,6 +1289,31 @@ def _routine_command(store, args):
 
 def main(argv=None):
     args = parser().parse_args(argv)
+    if args.command == "open-chatgpt":
+        # LaunchServices can forward the caller environment on a cold start.
+        # Never scrub the parent or accept arbitrary targets, arguments or URLs.
+        import subprocess
+        if sys.platform != "darwin":
+            print("open-chatgpt requires macOS", file=sys.stderr)
+            return 1
+        try:
+            result = subprocess.run(
+                ["/usr/bin/open", "-a", "/Applications/ChatGPT.app"],
+                env={"PATH": "/usr/bin:/bin:/usr/sbin:/sbin"}, cwd="/",
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                timeout=10,
+            )
+        except subprocess.TimeoutExpired:
+            print("ChatGPT launch timed out; outcome unknown, check before retrying", file=sys.stderr)
+            return 1
+        except OSError as error:
+            print("Cannot run open: %s" % error, file=sys.stderr)
+            return 1
+        if result.returncode:
+            print("Launch request failed; check /Applications/ChatGPT.app and GUI session", file=sys.stderr)
+            return 1
+        output({"status": "requested", "note": "An already running app retains its environment."})
+        return 0
     if args.command == "steward":
         if args.steward_command == "inspect":
             from .steward import inspect_bundle

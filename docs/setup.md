@@ -68,6 +68,22 @@ worker that stops itself on purpose stays stopped. `doctor --ready` reports whet
 auto-start. It also reports the Mac's sleep settings and whether it is on AC power. These are warnings only, and
 setup never changes `pmset`.
 
+## Opening ChatGPT for the owner on macOS
+
+From an employee session, use `synthetics open-chatgpt` instead of
+`open -a ChatGPT`. On a cold launch the latter can pass employee session
+markers to the desktop app and its children, making operator commands
+correctly refuse to run. The helper requests only /Applications/ChatGPT.app
+through the system opener with a fixed PATH and no other inherited environment.
+It accepts no app arguments, URLs or alternate paths. It does not change
+the caller's environment or relax operator checks.
+
+A successful request does not verify app startup or identity. LaunchServices
+can reuse a running app; if it already inherited employee markers, have the
+owner save work and fully quit it before a fresh launch. If in doubt, launch
+from Finder in a clean owner session. This helper does not intercept raw
+shell commands or sanitize the login session.
+
 ## Bring your own executor model and channel adapter (D2b)
 
 ### A model name that is not `claude-*`
