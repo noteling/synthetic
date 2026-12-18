@@ -432,5 +432,116 @@ class LookoutLinkTests(DeskBase):
         self.assertIs(handler.do_POST, handler.do_PUT)  # still refused, unchanged
 
 
+class NativeDeskTests(DeskBase):
+    def test_paired_inbox_answer_and_replay(self):
+        _, cookie = self.paired()
+        inbox = "/api/v1/inbox"
+        self.assertEqual(self.request("GET", inbox)[0], 401)
+        status, headers, raw = self.request("GET", inbox, cookie=cookie)
+        self.assertEqual(status, 200)
+        self.assertIn("application/json", headers["Content-Type"])
+        self.assertEqual(headers["Cache-Control"], "no-store")
+        self.assertNotIn(SECOND_LINE, raw)
+        row, = json.loads(raw)["needs_you"]
+        self.assertEqual(row["ref"]["id"], self.question["id"])
+        path = "/api/v1/q/%s/%s" % (row["home"], row["ref"]["id"])
+        status, _, raw = self.request("GET", path, cookie=cookie)
+        self.assertEqual(status, 200)
+        detail = json.loads(raw)
+        self.assertEqual(detail["body"], BODY)
+        fields = dict(answer=ANSWER, token=detail["token"], nonce=detail["nonce"])
+
+        def submit(origin=self.origin, **changes):
+            return self.request("POST", path, raw=json.dumps(dict(fields, **changes)).encode(),
+                                headers={"Origin": origin, "Content-Type": "application/json"}, cookie=cookie)
+
+        self.assertEqual(submit(origin=None)[0], 403)
+        self.assertEqual(submit(token="bad")[0], 403)
+        self.assertEqual(submit(kind="approve")[0], 400)
+        self.assertEqual(self.stored(), ("open", "waiting", 0))
+        status, _, raw = submit()
+        self.assertEqual(status, 200)
+        receipt = json.loads(raw)
+        self.assertEqual(receipt["status"], "accepted")
+        self.assertRegex(receipt["event_id"], r"^event-[0-9a-f]{32}$")
+        self.assertEqual(json.loads(submit()[2]), receipt)
+        self.assertEqual(self.stored(), ("answered", "ready", 1))
+        self.assertEqual(submit(answer="different")[0], 409)
+        self.assertFalse(json.loads(self.request("GET", inbox, cookie=cookie)[2])["needs_you"])
+        with Store(self.home) as store:
+            event = store._get("events", receipt["event_id"])
+            self.assertEqual(event["body"], ANSWER)
+            self.assertEqual(event["source"], "lookout:desk")
+
+    def test_groups_are_projections_not_private_content(self):
+        _, cookie = self.paired()
+        with Store(self.home) as store:
+            store.question_ask("david", "[suggest] Faster?", key="q2")
+            sharedstatus.write(store)
+        status = sharedstatus.read(self.home)
+        status["works"].append(dict(status["works"][0], id="timer", routine={"kind": "dream"}))
+        sharedstatus.path(self.home).write_text(json.dumps(status))
+        project = self.root / "projects" / "example"
+        project.mkdir(parents=True)
+        with (project / "log.jsonl").open("w") as log:
+            for n, (kind, body) in enumerate([
+                ("backlog", dict(work_id="w1", status="done", title="Published", evidence=["PRIVATE"])),
+                ("backlog", dict(work_id="w2", status="done", title="PRIVATE")),
+                ("backlog", dict(work_id="w2", status="ready", title="PRIVATE")),
+                ("post", dict(topic="[notice] Shipped", body="PRIVATE")),
+                ("post", dict(topic="PRIVATE", body="PRIVATE")),
+                ("post", dict(topic="[notice] PRIVATE", redacted=True)),
+            ]):
+                print(json.dumps(dict(kind=kind, body=body, id="pm-%s" % n, seq=n+1,
+                                      author=status["employee"], at=status["written_at"])), file=log)
+        code, _, raw = self.request("GET", "/api/v1/inbox", cookie=cookie)
+        self.assertEqual(code, 200, raw)
+        self.assertNotIn("PRIVATE", raw)
+        data = json.loads(raw)
+        self.assertEqual(len(data["needs_you"]), 1)
+        self.assertEqual([r["title"] for r in data["you_could"]], ["Faster?"])
+        blocker, = data["blockers"]
+        self.assertEqual(blocker["on_whom"], ["david"])
+        self.assertIsNone(blocker["since"])
+        self.assertEqual(sorted(r["title"] for r in data["worth_noticing"]), ["Published", "Shipped"])
+
+    def test_source_composition_and_token_scope(self):
+        def extra(root):
+            yield "worth_noticing", dict(id="external:1", title="Report", timestamp=None,
+                                         employee="Team", home="", ref=dict(kind="notice", id="external:1"))
+
+        self.server.RequestHandlerClass = answer_desk.make_handler(
+            self.root, self.key, sources=(answer_desk.desk_feed.local, extra, extra))
+        _, cookie = self.paired()
+        data = json.loads(self.request("GET", "/api/v1/inbox", cookie=cookie)[2])
+        self.assertEqual([r["id"] for r in data["worth_noticing"]], ["external:1"])
+        path = "/api/v1/q/rowan/" + self.question["id"]
+        detail = json.loads(self.request("GET", path, cookie=cookie)[2])
+        fields = dict(answer="yes", token=detail["token"], nonce=detail["nonce"])
+        for target, changes, code in [
+            (path.replace("rowan", "another"), {}, 403),
+            (path, {"token": "é"}, 403),
+            (path, {"answer": True}, 400),
+            (path, {"answer": " "}, 400),
+        ]:
+            self.assertEqual(self.request("POST", target, cookie=cookie,
+                                          raw=json.dumps(dict(fields, **changes)).encode(),
+                                          headers={"Content-Type": "application/json"})[0], code)
+        self.assertEqual(self.stored(), ("open", "waiting", 0))
+
+    def test_native_never_approves(self):
+        _, cookie = self.paired()
+        path = "/api/v1/q/rowan/" + self.question["id"]
+        detail = json.loads(self.request("GET", path, cookie=cookie)[2])
+        with mock.patch.object(answer_desk, "contract", return_value={"approval": {"approve_text": "yes"}}) as call:
+            self.assertEqual(self.request("GET", path, cookie=cookie)[0], 409)
+            raw = json.dumps(dict(answer="yes", token=detail["token"], nonce=detail["nonce"])).encode()
+            code, _, _ = self.request("POST", path, raw=raw, cookie=cookie,
+                                      headers={"Content-Type": "application/json"})
+            self.assertEqual(code, 409)
+            self.assertEqual([c.args[2] for c in call.call_args_list], ["question", "question"])
+        self.assertEqual(self.stored(), ("open", "waiting", 0))
+
+
 if __name__ == "__main__":
     unittest.main()

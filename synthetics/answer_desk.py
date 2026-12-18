@@ -41,7 +41,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
-from . import sharedstatus
+from . import desk_feed, sharedstatus
 from .store import SESSION_ENV
 
 BIND = "127.0.0.1"
@@ -609,16 +609,16 @@ def status_page(root, slug, event_id, event_status, replies=None):
 # ---------------------------------------------------------------- HTTP
 
 
-def make_handler(root, key_file):
+def make_handler(root, key_file, *, sources=(desk_feed.local,)):
     root = str(root)
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "AnswerDesk/1"
 
-        def _send(self, code, body, extra=(), head_only=False):
+        def _send(self, code, body, extra=(), head_only=False, mime="text/html"):
             data = body.encode("utf-8")
             self.send_response(code)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Type", mime + "; charset=utf-8")
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
@@ -631,6 +631,9 @@ def make_handler(root, key_file):
             self.end_headers()
             if not head_only:
                 self.wfile.write(data)
+
+        def _json(self, status, data, head_only=False):
+            self._send(status, json.dumps(data), head_only=head_only, mime="application/json")
 
         def _redirect(self, location, extra=()):
             self._send(303, page("See other", "<p><a href='%s'>Continue</a></p>" % E(location)),
@@ -650,7 +653,7 @@ def make_handler(root, key_file):
             if self.headers.get("Host") != self._host():
                 raise Refused(403, "Wrong Host.")
 
-        def _check_post(self):
+        def _check_post(self, native=False):
             self._check_host()
             if self.headers.get("Origin") != "http://" + self._host():
                 raise Refused(403, "Cross-origin or missing Origin.")
@@ -658,15 +661,26 @@ def make_handler(root, key_file):
             if site is not None and site != "same-origin":
                 raise Refused(403, "Not same-origin.")
             ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
-            if ctype != "application/x-www-form-urlencoded":
-                raise Refused(400, "Form posts only.")
+            if ctype != ("application/json" if native else "application/x-www-form-urlencoded"):
+                raise Refused(400, "Wrong content type.")
             try:
                 length = int(self.headers.get("Content-Length") or "-1")
             except ValueError:
                 length = -1
             if length < 0 or length > MAX_BODY * 4:
                 raise Refused(400, "Missing or oversized body.")
-            fields = parse_qs(self.rfile.read(length).decode("utf-8", "replace"), keep_blank_values=True)
+            raw = self.rfile.read(length)
+            if native:
+                try:
+                    fields = json.loads(raw.decode("utf-8"))
+                    if (not isinstance(fields, dict) or set(fields) != {"answer", "nonce", "token"}
+                            or not all(isinstance(v, str) for v in fields.values())):
+                        raise ValueError
+                    fields["answer"].encode("utf-8")
+                except (ValueError, RecursionError):
+                    raise Refused(400, "Invalid answer.")
+                return fields
+            fields = parse_qs(raw.decode("utf-8", "replace"), keep_blank_values=True)
             return {k: v[-1] for k, v in fields.items()}
 
         def _authed(self):
@@ -679,9 +693,44 @@ def make_handler(root, key_file):
             split = urlsplit(self.path)
             return [unquote(p) for p in split.path.split("/") if p], parse_qs(split.query)
 
-        def _get(self, head_only=False):
+        def _native(self, parts, head_only=False):
             self._check_host()
-            parts, _query = self._parts()
+            cookie = self._authed()
+            post = self.command == "POST"
+            if not post and parts == ["inbox"]:
+                data = desk_feed.inbox(root, sources)
+                # Shared status can lag the receipt. Context submissions do not close asks.
+                closed = {(e["home"], e["question_id"]) for e in journal(root)
+                          if e.get("state") == "accepted" and e.get("kind") in ("answer", *APPROVAL_KINDS)}
+                for group in ("needs_you", "you_could"):
+                    data[group] = [r for r in data[group] if (r["home"], r["ref"]["id"]) not in closed]
+                return self._json(200, data, head_only)
+            if not (len(parts) == 3 and parts[0] == "q" and SLUG.fullmatch(parts[1])
+                    and QID.fullmatch(parts[2])):
+                raise Refused(404, "Unknown route.")
+            slug, qid = parts[1:]
+            scope = "v1/" + slug + "/" + qid
+            if post:
+                fields = self._check_post(native=True)
+                nonce, token = fields["nonce"], fields["token"]
+                if (not NONCE.fullmatch(nonce) or not token.isascii()
+                        or not hmac.compare_digest(csrf(cookie, scope, nonce), token)):
+                    raise Refused(403, "Bad token.")
+                return self._submit(cookie, slug, qid, nonce, "answer", fields["answer"], native=True)
+            home = home_of(root, slug)
+            row = contract(home, key_file, "question", "--id", qid) if home else None
+            if row and (row.get("error") or {}).get("code") == "no_response":
+                raise Refused(503, "Not confirmed.")
+            if not row or row.get("error"):
+                raise Refused(404, "Not open.")
+            if isinstance(row.get("approval"), dict):
+                return self._json(409, {"error": "approval_required"}, head_only)
+            nonce = secrets.token_hex(16)
+            return self._json(200, dict(question_id=qid, body=row["body"], nonce=nonce,
+                                        token=csrf(cookie, scope, nonce)), head_only)
+
+        def _get(self, parts, _query, head_only=False):
+            self._check_host()
             if parts == ["pair"]:
                 return self._send(200, pair_page(), head_only=head_only)
             if not valid_session(root, self._cookie()):
@@ -711,9 +760,8 @@ def make_handler(root, key_file):
                 return self._send(200, status_page(root, parts[1], parts[2], row, replies), head_only=head_only)
             raise Refused(404, "No such page.")
 
-        def _post(self):
+        def _post(self, parts, _query):
             fields = self._check_post()
-            parts, _query = self._parts()
             if parts == ["pair"]:
                 cookie = redeem(root, fields.get("code"))
                 if cookie is None:
@@ -733,7 +781,10 @@ def make_handler(root, key_file):
                 return self._post_approval(cookie, slug, qid, nonce, kind)
             if kind not in KINDS:
                 raise Refused(400, "Unknown button.")
-            answer = (fields.get("answer") or "").strip()
+            return self._submit(cookie, slug, qid, nonce, kind, fields.get("answer") or "")
+
+        def _submit(self, cookie, slug, qid, nonce, kind, text, native=False):
+            answer = text.strip()
             if not answer or len(answer.encode("utf-8")) > MAX_BODY:
                 raise Refused(400, "The answer must be 1 to %d bytes." % MAX_BODY)
             home = home_of(root, slug)
@@ -748,6 +799,8 @@ def make_handler(root, key_file):
                 # event (D2(b) lookup). Otherwise the earlier send never arrived and this is a first send.
                 found = lookup(home, key_file, qid, nonce)
                 if found == "no_response":
+                    if native:
+                        raise Refused(503, "Not confirmed.")
                     return self._send(503, page("Not confirmed", (
                         "<p>The desk could not check whether this form arrived (no response). Your text is "
                         "kept below.</p>%s") % answer_form(slug, qid, cookie, nonce=nonce, text=answer,
@@ -760,6 +813,8 @@ def make_handler(root, key_file):
                 # First send of this form: the question must be open for the human now (D1(b)).
                 question = contract(home, key_file, "question", "--id", qid)
                 if (question.get("error") or {}).get("code") == "no_response":
+                    if native:
+                        raise Refused(503, "Not confirmed.")
                     return self._send(503, page("Not confirmed", (
                         "<p>The desk could not check the question (no response). Nothing was sent. Your text is "
                         "kept below.</p>%s") % answer_form(slug, qid, cookie, nonce=nonce, text=answer,
@@ -774,6 +829,8 @@ def make_handler(root, key_file):
                     if entry is not None and entry.get("kind") == kind:
                         found = entry.get("event_id") or lookup(home, key_file, qid, nonce)
                     if found == "no_response":
+                        if native:
+                            raise Refused(503, "Not confirmed.")
                         return self._send(503, page("Not confirmed", (
                             "<p>The desk could not check whether this form arrived (no response). Your text is "
                             "kept below.</p>%s") % answer_form(slug, qid, cookie, nonce=nonce, text=answer,
@@ -797,11 +854,15 @@ def make_handler(root, key_file):
             row = contract(home, key_file, "inbound", lines=[line])
             if row.get("result") in ("accepted", "duplicate") and EID.match(str(row.get("event_id") or "")):
                 journal_settle(root, slug, qid, nonce, "accepted", event_id=row["event_id"])
+                if native:
+                    return self._json(200, dict(status="accepted", event_id=row["event_id"]))
                 return self._redirect("/s/%s/%s" % (quote(slug), quote(row["event_id"])))
             code = (row.get("error") or {}).get("code") or "rejected"
             if code in FINAL_CODES:
                 if code == "invalid_state" and entry.get("state") == "pending":
                     journal_settle(root, slug, qid, nonce, "refused", error_code=code)
+                if native:
+                    return self._json(409, {"error": "conflict" if code == "conflict" else "not_open"})
                 text = ("This form was already sent with different text; the first text is the one on record."
                         if code == "conflict" else
                         "The question was answered elsewhere first (for example on Telegram), so this was not "
@@ -811,6 +872,8 @@ def make_handler(root, key_file):
                                             % (E(text), E(answer))))
             # Not confirmed (timeout, no response, a transient refusal): the same form again is safe, since the
             # store counts one external_id once. Re-render it with the human's own text (P2 §3 step 4).
+            if native:
+                raise Refused(503, "Not confirmed.")
             return self._send(503, page("Not confirmed", (
                 "<p>Not confirmed (%s). Your text is kept below. Send again: the same form can't be counted "
                 "twice.</p>%s") % (E(code), answer_form(slug, qid, cookie, nonce=nonce, text=answer,
@@ -866,11 +929,22 @@ def make_handler(root, key_file):
             return again("Not confirmed (%s). Press again: it can't count twice." % code)
 
         def _guard(self, fn, *args):
+            native = False
             try:
-                fn(*args)
+                parts, query = self._parts()
+                native = parts[:2] == ["api", "v1"]
+                if native:
+                    return self._native(parts[2:], *args)
+                fn(parts, query, *args)
             except Refused as exc:
+                if native:
+                    code = {400: "invalid", 401: "not_paired", 403: "forbidden", 404: "not_open",
+                            409: "not_open", 503: "not_confirmed"}.get(exc.status, "error")
+                    return self._json(exc.status, {"error": code}, *args)
                 self._send(exc.status, page("Refused", "<p>%s</p>" % E(str(exc))))
             except Exception as exc:  # noqa: BLE001 - never a traceback page
+                if native:
+                    return self._json(500, {"error": "error"}, *args)
                 self._send(500, page("Error", "<p>%s</p>" % E(type(exc).__name__)))
 
         def do_GET(self):
@@ -892,14 +966,14 @@ def make_handler(root, key_file):
     return Handler
 
 
-def serve(root, key_file, port=DEFAULT_PORT, ready=None):
+def serve(root, key_file, port=DEFAULT_PORT, ready=None, *, sources=(desk_feed.local,)):
     key_file = Path(key_file).expanduser().resolve()
     mode = key_file.stat().st_mode
     if mode & 0o077:
         raise ValueError("Key file %s must not be readable by group or others (chmod 600)." % key_file)
     root = Path(root).resolve()
     state_dir(root)
-    server = ThreadingHTTPServer((BIND, port), make_handler(root, key_file))
+    server = ThreadingHTTPServer((BIND, port), make_handler(root, key_file, sources=sources))
     if ready is not None:
         ready(server)
     try:

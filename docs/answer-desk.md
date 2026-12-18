@@ -55,10 +55,10 @@ is set, so an employee session can't pair or serve. The desk binds to `127.0.0.1
 - `Host` must be exactly `127.0.0.1:<port>` (DNS rebinding), on GET as well as POST.
   `localhost:<port>` is refused too, so open the desk as `http://127.0.0.1:<port>/`.
 - Every page except `/pair` needs a paired cookie; without one, GET redirects to `/pair` and
-  POST is 401.
+  POST is 401. The native API returns 401 for both.
 - Every POST also needs `Origin: http://127.0.0.1:<port>` (missing is refused),
   `Sec-Fetch-Site: same-origin` when that header is present, `Content-Type:
-  application/x-www-form-urlencoded`, and a per-form token: HMAC-SHA256(cookie, question ID |
+  application/x-www-form-urlencoded` (JSON for native answers), and after pairing a per-form token: HMAC-SHA256(cookie, question ID |
   form nonce), compared in constant time.
 - Every response sets `Cache-Control: no-store`, `X-Frame-Options: DENY`,
   `Referrer-Policy: same-origin` and `Content-Security-Policy: default-src 'none';
@@ -69,6 +69,49 @@ is set, so an employee session can't pair or serve. The desk binds to `127.0.0.1
 `same-origin` preserves the Origin header on the desk's own form submissions while suppressing
 referrers to other origins. `no-referrer` would make browsers send `Origin: null` for those form
 POSTs, which the desk correctly refuses. Missing, null and cross-origin Origin values stay refused.
+
+## Native Desk v1
+
+Same answer-desk port, owner pairing and session. No app-held channel key.
+Use a private, in-memory cookie jar scoped to this exact loopback **port** (HTTP cookies
+alone do not isolate ports). POST the one-time code as form field `code` to `/pair` with
+the exact Origin above; retain the desk cookie on 303, don't follow redirects to other
+origins. Don't log cookies, bodies, codes or tokens. This trusts the host account, not a
+boundary against malicious processes running as that user. Lookout remains keyless.
+
+* GET `/api/v1/inbox` → `{as_of,needs_you,worth_noticing,blockers,you_could}`.
+  Each list contains `{id,employee,home,title,timestamp,ref:{kind,id,project?}}`;
+  UTC timestamps may be null; home can be empty for nonlocal authors.
+  Docket summaries (kind `question`) go to Needs you, except a leading literal
+  `[suggest]` moves one to You could. Worth noticing is the latest 50 published
+  done work projections and non-redacted `[notice]` Board topics (kinds `work`,
+  `notice`), newest first. Blockers are waiting non-routine work, with
+  `waiting_for`, `on_whom` (array of linked open question recipients),
+  `wake_at` and `since` (null: update time is **not** the start of a wait).
+  This is a snapshot, not a live contract check. Shared exports may lag or be
+  missing; recent accepted desk answers are filtered out even before refresh.
+* GET `/api/v1/q/<home>/<question-id>` checks the contract and returns
+  `{question_id,body,nonce,token}`. Use the row's home and ref.id, not the row id.
+  Approval requests return 409 `approval_required`; use the existing web page instead.
+* POST to that same URL with Origin, cookie, Content-Type `application/json` and
+  exactly `{"answer":"yes","nonce":"…","token":"…"}` (strings). Native tokens
+  scope the question ID as `v1/<home>/<question-id>`. Answer is 1–8192 UTF-8 bytes
+  after trimming, request at most 32768 bytes. Yes and no are ordinary answers,
+  **not** act permissions. No context, approval, sender or command field.
+  200 `{"status":"accepted","event_id":"event-…"}` confirms storage, not action.
+  The same submission returns the same receipt. First answer anywhere wins.
+* Errors use `{"error":"…"}`: 400 invalid, 401 not_paired, 403 forbidden,
+  404/409 not_open, 409 conflict (changed text), 503 not_confirmed. After a
+  timeout or uncertain response keep the text and retry **the identical submission**
+  rather than starting another. Never treat a missing receipt as success.
+
+To compose additional trusted read sources, pass
+`sources=(desk_feed.local, corp_rows)` to `answer_desk.serve`. Each callable takes
+the root and yields (group name, public row) pairs with globally namespaced stable
+IDs; first ID wins. Project only display-safe fields, never credentials or private
+messages. No dynamic imports from requests. Only real local channel questions
+can be answered here. Chat and provider transport belong in
+[the channel contract](channel-contract.md), not in the feed.
 
 ## Pages
 
