@@ -179,6 +179,8 @@ class Meeting:
         self.send = send
         self.lock = threading.Lock()
         self.closed = threading.Event()
+        self.watch_wake = threading.Event()
+        self.attach_done = threading.Event()
         self.audio = None
         self.watcher = None
         self.attempt = None
@@ -215,6 +217,7 @@ class Meeting:
         from .store import Store
         audio, self.audio = self.audio, None
         confirmed, self.confirmed = self.confirmed, None
+        self.attach_done.set()
         ended = self._request("end")
         leave = "unconfirmed"
         try:
@@ -236,6 +239,8 @@ class Meeting:
 
     def shutdown(self):
         self.closed.set()
+        self.attach_done.set()
+        self.watch_wake.set()
         with self.lock:
             ok = self.audio is None or self._finish("shutdown")
         if self.watcher and self.watcher.is_alive():
@@ -251,7 +256,9 @@ class Meeting:
         reported = set()
         try:
             with Store(self.home) as store:
-                while not self.closed.wait(.1):
+                while not self.closed.is_set():
+                    self.watch_wake.wait(.1)
+                    self.watch_wake.clear()
                     with self.lock:
                         if self.room != room or self.audio is None or self.closed.is_set():
                             return
@@ -284,6 +291,7 @@ class Meeting:
                         status, ready = store.confirm_join(self.attempt, room, run_id)
                         if status == "dispatched" and ready:
                             self.confirmed, self.attempt = self.attempt, None
+                            self.attach_done.set()
                             floor_run = ready
                         elif status != "claimed":
                             break
@@ -386,6 +394,7 @@ def _join(home, run_id, meeting_ref, start, number, password, meeting):
             meeting.audio = audio
             meeting.home = str(store.home.resolve())
             meeting.room = "stand-" + str(uuid.uuid4())
+            meeting.attach_done = threading.Event()
             meeting.attempt = attempt
             try:
                 meeting._bind_speech(run_id)

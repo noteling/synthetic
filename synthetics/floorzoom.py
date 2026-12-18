@@ -109,14 +109,21 @@ def speech_turn(meeting, room, audio, live, play):
     # within the same contention budget and never hold the watcher lock
     # while waiting for that transition.
     until = time.monotonic() + .2
-    while True:
+    for check in range(2):
         remaining = until - time.monotonic()
         if remaining <= 0 or not meeting.lock.acquire(timeout=remaining):
             return False
         if meeting.attempt is None:
             break
+        # Prompt a fresh lease check instead of spending half the
+        # budget on the monitor's ordinary poll interval. Never grant
+        # based on this signal; the monitor still owns confirm_join.
+        done = meeting.attach_done
+        meeting.watch_wake.set()
         meeting.lock.release()
-        if meeting.closed.wait(.02):
+        # Timer sleeps can overshoot the whole budget. Wait for this
+        # attempt only, then recheck the deadline and state under lock.
+        if check or not done.wait(max(0., until - time.monotonic())):
             return False
     try:
         mic = getattr(audio, "speech_mic", None)

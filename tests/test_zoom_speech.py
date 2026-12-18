@@ -4,13 +4,15 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from synthetics.zoom_launch import Meeting
 from synthetics.floorzoom import BoundZoom, speech_turn
 
 
 class WorkerSpeechTests(unittest.TestCase):
     def setUp(self):
         self.actions = []
-        self.room = SimpleNamespace(lock=threading.Lock(), closed=threading.Event(),
+        self.room = SimpleNamespace(attach_done=threading.Event(), watch_wake=threading.Event(),
+                                    lock=threading.Lock(), closed=threading.Event(),
                                     speech_failed=threading.Event(), room="room", attempt=None, confirmed="claim")
         self.launch = dict(before=0, after=1, own_launch=True, prompt=True, unique_new=True,
                            continuous=True, exclusive=True, session="private",
@@ -83,15 +85,56 @@ class WorkerSpeechTests(unittest.TestCase):
             self.assertFalse(self.room.lock.locked())
             with self.room.lock:
                 self.room.confirmed, self.room.attempt = self.room.attempt, None
-            return False
+            return True
 
         # Schedule the watcher exactly at the unlocked wait, independent
         # of host load. Don't patch the global clock used by threading.
         with patch("synthetics.floorzoom.time") as clock, patch.object(
-                self.room.closed, "wait", side_effect=settle) as wait:
-            clock.monotonic.return_value = 1.
+                self.room.attach_done, "wait", side_effect=settle) as wait:
+            clock.monotonic.side_effect = [1.] * 50 + [2.]
             self.assertTrue(self.turn())
-            wait.assert_called_once_with(.02)
+            wait.assert_called_once()
+            self.assertAlmostEqual(wait.call_args.args[0], .2)
+        self.assertEqual(self.actions, [("unmute", True), ("mute", True)])
+
+    def test_pending_turn_wakes_its_own_monitor_without_a_poll_tick(self):
+        other = Meeting()
+        self.room = Meeting()
+        self.room.room, self.room.audio = "room", self.audio
+        self.room.home, self.room.attempt = "fixture", "claim"
+        with patch("synthetics.store.Store") as factory, patch("synthetics.floorzoom.time") as clock:
+            clock.monotonic.side_effect = [1.] * 50 + [2.]
+            store = factory.return_value.__enter__.return_value
+            store.meeting_pending.return_value = None
+            store.worker_hold.return_value = dict(meeting="room", yield_run="run",
+                                                  channel="stand", ready_run="floor")
+            store.confirm_join.return_value = ("dispatched", "floor")
+
+            waiting = threading.Event()
+            wait = self.room.watch_wake.wait
+
+            def tick(seconds):
+                # Suppress the ordinary poll. A wake is the only path
+                # to a tick; the test timeout instead shuts down.
+                waiting.set()
+                if not wait(2):
+                    self.room.closed.set()
+
+            with patch.object(self.room.watch_wake, "wait", side_effect=tick):
+                watcher = threading.Thread(target=self.room._watch, daemon=True,
+                                           args=("room", "run", float("inf")))
+                watcher.start()
+                try:
+                    self.assertTrue(waiting.wait(1))
+                    self.assertTrue(self.turn())
+                    self.assertFalse(other.watch_wake.is_set())
+                finally:
+                    self.room.closed.set()
+                    self.room.watch_wake.set()
+                    watcher.join(3)
+                self.assertFalse(watcher.is_alive())
+            self.assertTrue(self.room.attach_done.is_set())
+            store.confirm_join.assert_called_once_with("claim", "room", "run")
         self.assertEqual(self.actions, [("unmute", True), ("mute", True)])
 
     def test_confirmation_after_contention_budget_never_opens(self):
@@ -99,11 +142,12 @@ class WorkerSpeechTests(unittest.TestCase):
 
         def late(timeout):
             self.room.confirmed, self.room.attempt = self.room.attempt, None
-            return False
+            return True
 
         with patch("synthetics.floorzoom.time") as clock, patch.object(
-                self.room.closed, "wait", side_effect=late) as wait:
-            clock.monotonic.side_effect = [1., 1., 1.201]
+                self.room.attach_done, "wait", side_effect=late) as wait:
+            clock.monotonic.side_effect = [1., 1., 1., 1.201]
             self.assertFalse(self.turn())
-            wait.assert_called_once_with(.02)
+            wait.assert_called_once()
+            self.assertAlmostEqual(wait.call_args.args[0], .2)
         self.ensure.assert_not_called()
