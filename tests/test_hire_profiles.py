@@ -231,3 +231,19 @@ class Requests(HireCase):
                 hire_runner.consume(self.manager, self.ids["ada"], self.pin,
                                     agents=self.root / "agents", start=self.fail)
         self.assertEqual(self.consume(lambda *_: False)[0]["state"], "stopped")
+
+    def test_only_report_retried(self):
+        from synthetics import hire_runner
+        self.request()
+        record = hire_runner._record
+
+        def crash(store, action, *args, **kwargs):
+            if action == hire_runner.SENT:
+                raise OSError
+            record(store, action, *args, **kwargs)
+
+        with patch.object(hire_runner, "_record", crash), self.assertRaises(OSError):
+            self.consume(lambda *_: True)
+        self.assertEqual(self.consume(self.fail)[0]["state"], "started")
+        with Store(self.manager) as s:
+            self.assertEqual(len([e for e in s.event_pending() if e["source"] == "hire-runner"]), 1)
