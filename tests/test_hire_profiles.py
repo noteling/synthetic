@@ -465,6 +465,59 @@ class Provision(ProfileCase):
             p.publish()
         self.assertFalse(self.marker.exists())
 
+    def test_two_hires_real_doctor(self):
+        from contextlib import ExitStack
+        import plistlib
+        from unittest.mock import Mock
+        from synthetics import engine, hire_control, hire_runner, runtime
+        secret = b"offline fixture key"
+        digest = Store.credential_hash(secret)
+        self.fixture(digest)
+        second = self.hire(dict(name="Dora", executor_profile="chat"))["employee"]
+        agents = self.root / "agents"
+        agents.mkdir()
+        key = self.root / "key"
+        key.write_bytes(secret)
+        key.chmod(0o600)
+        relay = agents / "relay.plist"
+        cmd = ["python", "-u", "-m", "fieldpost", "relay", "--config", str(self.routes)]
+        relay.write_bytes(plistlib.dumps(dict(Label="relay", ProgramArguments=cmd)))
+        pin = hashlib.sha256(relay.read_bytes()).hexdigest()
+        args = ["poll", str(self.manager), self.ids["ada"], self.pin, str(agents),
+                str(self.routes), str(key), digest, str(relay), pin, str(self.undo)]
+        ctl = Mock()
+        pids = {"relay": 42}
+        ctl.pid.side_effect = lambda path: pids[path.stem]
+        ctl.job.side_effect = lambda label: ("running", pids[label]) if label in pids else ("absent", None)
+        ctl.restart.side_effect = lambda label: pids.update({label: pids[label]+1})
+
+        def bootstrap(path):
+            argv = plistlib.loads(path.read_bytes())["ProgramArguments"]
+            cfg = argv[argv.index("--brain-config")+1]
+            home = Path(cfg).parent
+            stack.enter_context(engine.WorkerLock(home))
+            effective = json.loads((home / runtime.CONFIG_FILE).read_text())
+            del effective["version"]
+            pids[path.stem] = os.getpid()
+            policy = dict(allowed_claude=[], allowed_config=dict(path=cfg, sha256=effective["brain_config_sha256"]))
+            state = dict(pid=os.getpid(), label=path.stem, source="file", policy=policy,
+                         problems=[], probation=None, effective=effective)
+            (home / runtime.STATE_FILE).write_text(json.dumps(state))
+
+        ctl.bootstrap.side_effect = bootstrap
+        with ExitStack() as stack, patch.dict(os.environ, dict(self.env(), HOME=str(self.root)), clear=True), \
+                patch.object(hire_control, "Control", return_value=ctl), patch.object(hire_control.time, "sleep"):
+            self.assertEqual(hire_runner.main(args), 0)
+            self.assertEqual(hire_runner.main(args), 0)
+        self.assertEqual(ctl.bootstrap.call_count, 2)
+        self.assertEqual(pids["relay"], 44)
+        self.assertEqual(len(json.loads(self.routes.read_bytes())["routes"]), 10)
+        for uid, name in [(self.employee, "cleo"), (second, "dora")]:
+            self.assertTrue((self.undo / uid / "routes.before").exists())
+            with Store(self.root / name) as s:
+                self.assertEqual(s.channel_list()[0]["routes"], sorted([*self.ids, *self.ids.values()]))
+        self.assertFalse(self.marker.exists())
+
     def relay(self, fault=""):
         import plistlib
         from unittest.mock import Mock
