@@ -13,15 +13,15 @@ import AppKit
             [owner: NSNumber(value: 4), layer: 0, number: 9],
         ]
         // Both new IDs count even when only one is on layer zero.
-        guard normalWindows(rows, 4) == [77, 8, 9] else {
+        guard zoomWindows(rows, 4) == [77, 8, 9] else {
             print("missing Zoom window across layers")
             exit(1)
         }
-        precondition(normalWindows(rows, 6) == [])
-        precondition(normalWindows(rows, 5) == nil)
-        precondition(normalWindows([], 4) == nil)
-        precondition(normalWindows(rows + [[:]], 4) == nil)
-        precondition(normalWindows(rows + [[owner: Int32(4), layer: 0]], 4) == nil)
+        precondition(zoomWindows(rows, 6) == [])
+        precondition(zoomWindows(rows, 5) == nil)
+        precondition(zoomWindows([], 4) == nil)
+        precondition(zoomWindows(rows + [[:]], 4) == nil)
+        precondition(zoomWindows(rows + [[owner: Int32(4), layer: 0]], 4) == nil)
         print("6 checks OK")
     }
 }

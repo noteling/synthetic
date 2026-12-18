@@ -15,12 +15,14 @@ from the meeting request. Hash verification assumes a trusted local account;
 it does not protect against simultaneous replacement by another process.
 
 The helper reads window metadata, not images. It returns a JSON array of
-Zoom PID, launch time in epoch milliseconds (truncated), and layer-zero
-window IDs, including minimized windows. No titles or other apps' details
-are emitted. The worker checks for one new normal window relative to the
+Zoom PID, launch time in epoch milliseconds (truncated), and window IDs
+across all layers, including minimized windows. No titles or other apps' details
+are emitted. The worker checks for one new window relative to the
 Noteling baseline and checks continuity around each mic action. This alone
 cannot identify a meeting: Noteling must still verify the meeting number,
-binding and mic state. An extra normal dialog can cause refusal.
+binding and mic state. An extra dialog on any layer causes
+refusal. Require matching PID, kernel start and window ID on every entry
+and successful mic receipt; missing identity is not evidence of continuity.
 
 Stage 1 requires a successful Noteling baseline (no meeting, prompt or
 preflight; no "seen" counts on success) and exactly one already-running

@@ -38,10 +38,10 @@ def snapshot(path, digest, timeout):
 class Observer:
     """Serialized under Meeting.lock. One armed generation, consumed on bind.
 
-    snapshot(timeout) reads [pid, launchDate marker, *normal CG window IDs]
+    snapshot(timeout) reads [pid, launchDate marker, *CG window IDs on all layers]
     for exactly one Zoom copy. pinned(path) checks the configured executable.
     Noteling baseline success excludes an existing meeting, not other UI.
-    Require only one new normal window, even if that rejects a helper dialog.
+    Require only one new window, even if that rejects a helper dialog.
     """
 
     def __init__(self, snapshot, pinned):
@@ -58,7 +58,6 @@ class Observer:
 
     def arm(self, audio):
         self.bound = self.armed = None
-        self.require_identity = False
         _require(self.pinned(audio.executable) is True)
         baseline = audio.baseline
         parts = baseline.split(".")
@@ -80,6 +79,8 @@ class Observer:
             new = windows - old
             _require(process == origin and len(new) == 1)
             generation = (origin[0], started, new.pop())
+            # At minimum, the initial audio read and the joined receipt.
+            _require(len(audio.entry_ids) >= 2)
             for report in audio.entry_ids:
                 self._match(report, generation)
             identity = dict(session=baseline, number=audio.number.decode("ascii"),
@@ -94,8 +95,13 @@ class Observer:
 
     def run(self, args, digits, deadline):
         executable, identity, generation, old, origin = self.bound
+        if args.count("--baseline") != 1:
+            raise ValueError("expected one --baseline")
+        index = args.index("--baseline") + 1
+        if index >= len(args) or not args[index]:
+            raise ValueError("missing --baseline value")
         _require(self.pinned(executable) is True and digits == identity["number"].encode()
-                 and args[args.index("--baseline") + 1] == identity["session"])
+                 and args[index] == identity["session"])
 
         def check():
             process, windows = self._windows(deadline)
@@ -117,8 +123,7 @@ class Observer:
         # _Audio owns strict state_before/state_after and number verification.
         return report, dict(identity, unique=True)
 
-    def _match(self, report, generation):
-        if self.require_identity or any(k in report for k in _ID):
-            self.require_identity = True
-            _require(all(type(report.get(k)) is int and str(report[k]) == str(value)
-                         for k, value in zip(_ID, generation)))
+    @staticmethod
+    def _match(report, generation):
+        _require(all(type(report.get(k)) is int and str(report[k]) == str(value)
+                     for k, value in zip(_ID, generation)))

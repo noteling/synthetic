@@ -10,6 +10,6 @@ func zoom() -> (Int32, Int64)? {
 // Include minimized and off-screen windows; reject process churn during the scan.
 guard let before = zoom(),
       let rows = CGWindowListCopyWindowInfo(.optionAll, kCGNullWindowID) as? [[String: Any]],
-      let ids = normalWindows(rows, before.0),
+      let ids = zoomWindows(rows, before.0),
       let after = zoom(), before == after else { exit(1) }
 print(([Int(before.0), Int(before.1)] + ids).description)
