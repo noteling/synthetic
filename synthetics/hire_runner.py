@@ -1,7 +1,10 @@
 """One owner poll. Only delivery of a recorded outcome may be retried."""
 from __future__ import annotations
 
+import fcntl
 import json
+import stat
+from contextlib import contextmanager
 import os
 import re
 from pathlib import Path
@@ -12,6 +15,7 @@ from .store import Store
 CLAIM = "hire.runner.claim"
 STEP = "hire.runner.step"
 RESULT = "hire.runner.result"
+RECONCILED = "hire.runner.reconciled"
 SENT = "hire.runner.reported"
 
 
@@ -24,8 +28,8 @@ def _pickup(store, employee):
     # Serialize even across two runner processes. Never expire a claim.
     with store._tx():
         row = store.db.execute(
-            "SELECT action,data FROM audit WHERE record_id=? AND action IN (?,?,?,?) "
-            "ORDER BY seq DESC LIMIT 1", (employee, CLAIM, STEP, RESULT, SENT)).fetchone()
+            "SELECT action,data FROM audit WHERE record_id=? AND action IN (?,?,?,?,?) "
+            "ORDER BY seq DESC LIMIT 1", (employee, CLAIM, STEP, RESULT, SENT, RECONCILED)).fetchone()
         if row:
             return row[0], json.loads(row[1])
         store._audit(CLAIM, employee, {"step": "preflight"})
@@ -52,7 +56,7 @@ def _run(store, employee, pin, agents, start):
     except Exception:
         # Never put exception text (paths, subprocess output etc) in the inbox.
         pass
-    result = dict(employee=employee, state="started" if ok else "stopped", step=step)
+    result = dict(employee=employee, state="started" if ok else ("uncertain" if step == "cleanup" else "stopped"), step=step)
     _record(store, RESULT, employee, state=result["state"], step=step)
     return result
 
@@ -64,7 +68,7 @@ def _report(store, result):
                ("Confirm first reply separately." if ok else "Inspect partial setup. Do not retry."),
                source="hire-runner", external_id="hire-result-" + employee,
                level="normal" if ok else "urgent")
-    _record(store, SENT, employee)
+    _record(store, SENT, employee, state=result["state"], step=result["step"])
 
 
 def _orphans(root, actor, published):
@@ -78,29 +82,68 @@ def _orphans(root, actor, published):
             yield dict(directory=child.name, state="unpublished")
 
 
-def consume(manager, actor, pin, *, agents, start):
-    """Trusted arguments from owner installation. start(plan, stage) must attest success."""
+@contextmanager
+def _exclusive(manager, actor):
     check = hire_profiles._check
     check(authority.SESSION_ENV not in os.environ and authority.HOME_ENV not in os.environ, "session")
     manager = Path(manager)
     check(manager.resolve() == manager and actor and authority.home_identity(manager) == actor, "manager")
     hire._no_company_mode(manager, "hire runner")
+    path = manager / ".hire-runner.lock"
+    fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    try:
+        meta = os.fstat(fd)
+        check(stat.S_ISREG(meta.st_mode) and meta.st_uid == os.getuid()
+              and not meta.st_mode & 0o077 and meta.st_nlink == 1, "lock")
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise hire.HireError("hire_busy", "runner busy") from None
+        with Store(manager) as store:
+            store._refuse_sealed()
+            yield store
+    finally:
+        os.close(fd)
+
+
+def reconcile(manager, actor, employee):
+    """Owner acknowledgement only. Never unclaim or resume this hire."""
+    with _exclusive(manager, actor) as store, store._tx():
+        row = store.db.execute(
+            "SELECT action,data FROM audit WHERE record_id=? AND action IN (?,?) "
+            "ORDER BY seq DESC LIMIT 1", (employee, SENT, RECONCILED)).fetchone()
+        hire_profiles._check(row and row[0] == SENT and
+                             json.loads(row[1])["state"] in ("uncertain", "stopped"), "reconcile")
+        store._audit(RECONCILED, employee, {})
+
+
+def consume(manager, actor, pin, *, agents, start):
+    """Trusted arguments from owner installation. start(plan, stage) must attest success."""
     results = []
-    with Store(manager) as store:
-        store._refuse_sealed()
+    with _exclusive(manager, actor) as store:
         published = [row[0] for row in store.db.execute(
-            "SELECT DISTINCT record_id FROM audit WHERE action=?", (hire_profiles.REQUEST,))]
+            "SELECT record_id FROM audit WHERE action=? GROUP BY record_id ORDER BY MIN(seq)",
+            (hire_profiles.REQUEST,))]
         for employee in published:
-            check(re.fullmatch("employee-[a-f0-9]{32}", employee), "request")
+            hire_profiles._check(re.fullmatch("employee-[a-f0-9]{32}", employee), "request")
             action, data = _pickup(store, employee)
+            if action == RECONCILED:
+                continue
             if action == SENT:
+                if data["state"] != "started":
+                    results.append(dict(employee=employee, state="blocked", step=data["step"]))
+                    break
                 continue
             if action in (CLAIM, STEP):
-                results.append(dict(employee=employee, state="claimed", step=data["step"]))
-                continue
+                # No other poll holds the lock: a previous process died mid-hire.
+                data = dict(state="uncertain", step=data["step"])
+                _record(store, RESULT, employee, **data)
+                action = RESULT
             result = (dict(data, employee=employee) if action == RESULT else
                       _run(store, employee, pin, agents, start))
             _report(store, result)
             results.append(result)
-        results.extend(_orphans(manager.parent, actor, set(published)))
+            if result["state"] != "started":
+                break
+        results.extend(_orphans(store.home.parent, actor, set(published)))
     return results

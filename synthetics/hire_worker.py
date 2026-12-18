@@ -108,5 +108,8 @@ def launch(pending, ctl, relay_check, stage):
                    "verify")
             return True
         except BaseException:
-            _cleanup(ctl, label, path, owned)
+            try:
+                _cleanup(ctl, label, path, owned)
+            except Exception as exc:
+                raise hire.HireError("hire_cleanup", "cleanup uncertain") from exc
             raise
