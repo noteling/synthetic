@@ -415,7 +415,8 @@ class Scope:
         raise Refused(404, "Unknown collection.")
 
     def owns(self, entry):
-        return entry.get("sender") == self.human and self.home(entry["home"]) is not None
+        slug = entry.get("home")
+        return entry.get("sender") == self.human and isinstance(slug, str) and self.home(slug) is not None
 
     def question(self, home, qid):
         if not home or not isinstance(qid, str) or not QID.fullmatch(qid):

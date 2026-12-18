@@ -4,6 +4,8 @@ import subprocess
 import sys
 import time
 import unittest
+from pathlib import Path
+from unittest.mock import Mock
 
 from synthetics import answer_desk, capture, desk_feed, sharedstatus
 from synthetics.capture import write_humans
@@ -66,6 +68,21 @@ class ListReads(fixture.DeskBase):
         data = self.inbox(cookie)
         self.assertNotIn("PRIVATE", json.dumps(data))
         self.assertFalse(data["you_could"])
+
+
+class MalformedRows(unittest.TestCase):
+    def test_missing_timestamp_does_not_hide_next_question(self):
+        scope = Mock()
+        scope.question.side_effect = [dict(body="broken"), dict(body="ok", created_at="2026-12-01T00:00:00Z")]
+        status = dict(docket=dict(items=[dict(question_id="a"), dict(question_id="b")]))
+        rows = desk_feed._questions(scope, Path("rowan"), status)
+        self.assertEqual([row["ref"]["id"] for _, row in rows], ["b"])
+
+    def test_journal_without_valid_home_is_not_owned(self):
+        scope = answer_desk.Scope(None, None, "david")
+        for entry in (dict(sender="david"), dict(sender="david", home=["rowan"])):
+            with self.subTest(entry=entry):
+                self.assertFalse(scope.owns(entry))
 
 
 class FeedOrder(unittest.TestCase):

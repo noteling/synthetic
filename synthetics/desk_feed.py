@@ -55,12 +55,15 @@ def _questions(scope, home, status):
         record = scope.question(home, qid)
         if not record or record.get("error") or not isinstance(record.get("body"), str):
             continue
+        created = record.get("created_at")
+        if not isinstance(created, str) or not created:
+            continue
         first = (record["body"].splitlines() or [""])[0]
         label = None if record.get("approval") is not None else _mark(first, "[suggest] ")
         title = docket.summary(label or first)
         name = _name(status, home)
         yield ("you_could" if label else "needs_you"), _row(
-            home.name, name, title, record["created_at"], "question", qid)
+            home.name, name, title, created, "question", qid)
 
 
 def questions(scope):
