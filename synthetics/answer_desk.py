@@ -41,7 +41,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
-from . import capture, desk_feed, lookout, sharedstatus
+from . import capture, chat_pages, desk_feed, lookout, sharedstatus
 from .store import SESSION_ENV
 
 BIND = "127.0.0.1"
@@ -372,6 +372,38 @@ class Scope:
             if self.home(home.name):
                 yield home
 
+    def histories(self, employee=None):
+        seen = set()
+        for home in self.homes():
+            if not (home / "desk-chat.json").is_file():
+                continue
+            target = (sharedstatus.read(home) or {}).get("employee")
+            if not target or (employee is not None and target != employee):
+                continue
+            result = contract(home, self.key_file, "chat-history", "--human", self.human)
+            if result.get("error"):
+                if result["error"].get("code") == "not_routed":
+                    continue
+                raise Refused(503, "History unavailable.")
+            if result.get("human") != self.human or result.get("employee") != target:
+                continue
+            if target in seen:
+                raise Refused(503, "Ambiguous identity.")
+            seen.add(target)
+            yield result
+
+    def chat_rows(self, parts):
+        if parts == ["employees"]:
+            return sorted((dict(id=h["employee"], name=h["name"], route=h["route"])
+                           for h in self.histories()), key=lambda r: r["id"])
+        if len(parts) in (2, 3) and parts[1] == "threads":
+            for history in list(self.histories(parts[0])):
+                if len(parts) == 2:
+                    return history["threads"]
+                if parts[2] in history["messages"]:
+                    return history["messages"][parts[2]]
+        raise Refused(404, "Unknown collection.")
+
     def owns(self, entry):
         return entry.get("sender") == self.human and self.home(entry["home"]) is not None
 
@@ -655,6 +687,8 @@ def status_page(root, slug, event_id, event_status, replies=None):
 def make_handler(root, key_file, *, sources=(desk_feed.local,)):
     root = str(root)
 
+    pages = chat_pages.Pages()
+
     class Handler(BaseHTTPRequestHandler):
         server_version = "AnswerDesk/1"
 
@@ -744,6 +778,21 @@ def make_handler(root, key_file, *, sources=(desk_feed.local,)):
             self._check_host()
             cookie = self._authed()
             post = self.command == "POST"
+            if not post and parts[:1] == ["chat"]:
+                split = urlsplit(self.path)
+                path = "/api/v1/" + "/".join(parts)
+                if (split.path != path or not all(re.fullmatch(r"[a-zA-Z0-9_-]{1,256}", p) for p in parts)
+                        or split.query and not re.fullmatch(r"older=[a-zA-Z0-9_-]{1,256}", split.query)):
+                    raise Refused(404, "Unknown collection.")
+                older = split.query[6:] or None
+                rows = self.scope.chat_rows(parts[1:])
+                try:
+                    data = pages.page([_sha(cookie), self.scope.human], path, rows, older)
+                except chat_pages.NotFound:
+                    raise Refused(404, "Unknown cursor.")
+                except chat_pages.Restart:
+                    raise Refused(409, "Refresh history.")
+                return self._json(200, data, head_only)
             if not post and parts == ["inbox"]:
                 data = desk_feed.inbox(self.scope, sources)
                 # Shared status can lag the receipt. Context submissions do not close asks.
