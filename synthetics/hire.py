@@ -28,7 +28,7 @@ import re
 import shutil
 from pathlib import Path
 
-from . import authority
+from . import authority, file_needs
 
 NAMES = ("employee_hire", "employee_retire")
 HIRE, RETIRE = "employee.hire", "employee.retire"
@@ -48,6 +48,8 @@ TOOLS = [{
         "name": {"type": "string", "description": "Display name (1-%d characters)." % NAME_MAX},
         "role": {"type": "string", "description": "Role (1-%d characters)." % ROLE_MAX},
         "purpose": {"type": "string", "description": "Purpose (at most %d characters)." % PURPOSE_MAX},
+        "needs": {"type": "array", "items": {"type": "string", "enum": list(file_needs.NEEDS)},
+                  "description": "Declare non-file requirements. Empty means files only. Cannot grant full."},
         "profile": {"type": "string", "description": "Optional shipped role profile (e.g. developer, manager)."},
     }},
 }, {
@@ -138,6 +140,10 @@ def hire(store, run_id, arguments, env=None, agents=None):
     role = _text(arguments, "role", ROLE_MAX)
     purpose = _text(arguments, "purpose", PURPOSE_MAX, required=False)
     profile = arguments.get("profile")
+    try:
+        needs = file_needs.declared(profile, arguments.get("needs", []))
+    except ValueError as error:
+        raise HireError("bad_needs", str(error))
     if profile is not None:
         from . import profiles
         try:
@@ -167,7 +173,7 @@ def hire(store, run_id, arguments, env=None, agents=None):
         shutil.copyfile(humans, target / "humans.json")
         os.chmod(target / "humans.json", 0o600)
         with Store(target) as s:
-            ident = s.initialize(name, role, purpose=purpose)
+            ident = s.initialize(name, role, purpose=purpose, non_file_needs=needs)
             # mandatory receipt in the new home before anything else is recorded about it
             s.audit_note(RECEIPT[HIRE], warrant["delegation"], dict(authority.receipt(warrant), what=what,
                                                                     target=ident["id"], home=str(target)))
@@ -186,6 +192,7 @@ def hire(store, run_id, arguments, env=None, agents=None):
         if profile is not None:
             from . import profiles
             profiles.set_config(target, profile)
+        mode = file_needs.notice(ident, s)
         s.feed(owner, "Welcome, %s. Your role is %s. %s You were hired by %s. Read your identity and current "
                "situation and introduce yourself through the outbox." % (name, role, purpose, warrant["actor"]),
                kind="onboarding", source="provisioning", external_id="welcome")
@@ -195,7 +202,7 @@ def hire(store, run_id, arguments, env=None, agents=None):
     _write_json(target / HIRE_FILE, record)
     return {"employee": hid, "name": name, "home": str(target), "delegation": warrant["delegation"],
             "delegations": 0, "owner_command": command, "not_inherited": not_inherited,
-            "tell_owner": TELL_OWNER % (name, name)}
+            "configured_claude": mode, "tell_owner": TELL_OWNER % (name, name) + " " + mode}
 
 
 def _default_human(home: Path) -> str:
@@ -232,8 +239,16 @@ def inherited(hirer: Path, hirer_id: str, agents=None) -> tuple:
     elif "--brain-config" in args and args.index("--brain-config") + 1 < len(args):
         try:
             cfg = json.loads(Path(args[args.index("--brain-config") + 1]).read_text())
-            executor, model = cfg["executor"]["executable"], cfg["connection"]["model"]
-        except (OSError, ValueError, KeyError, TypeError):
+            if cfg["executor"].get("adapter") == "claude-cli":
+                # The adapter, not the model spelling, selects configured Claude.
+                # Never transfer the parent's full opt-out to the child.
+                from .brainconfig import DEFAULT_CLAUDE_MODEL
+                argv += ["--configured-claude", "default"]
+                executor = cfg["executor"]["executable"]
+                model = cfg["connection"].get("model") or DEFAULT_CLAUDE_MODEL
+            else:
+                executor, model = cfg["executor"]["executable"], cfg["connection"]["model"]
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
             missing.append({"value": "executor, model", "why": "the hirer's brain config could not be read"})
     else:
         try:

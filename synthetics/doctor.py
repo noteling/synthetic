@@ -399,7 +399,9 @@ def diagnose(home, label=None, compare=None, key_files=(), launchd=_launchd_pid,
         if config_path is not None:
             from . import brainconfig
             try:
+                from .configuredbrain import capabilities
                 configuration = brainconfig.load(config_path)
+                configured = capabilities(configuration, identities[0] if identities else {})
                 if (brain_config is None and configuration.fingerprint != selection.get("brain_config_sha256")):
                     raise ValueError("brain_config changed during diagnosis; inspect it again.")
             except ValueError as error:
@@ -414,11 +416,8 @@ def diagnose(home, label=None, compare=None, key_files=(), launchd=_launchd_pid,
             from .brain import executor_capabilities
             backend = selection.get("brain", "claude")
             if configuration is not None:
-                adapter_backend = "codex" if configuration.adapter == "codex-cli" else "claude"
                 executable = configuration.executable
-                report["executor"] = dict(executor_capabilities(adapter_backend, sandbox=configuration.sandbox),
-                                          executable=executable)
-                report["executor"].update(configuration.metadata(), backend="configured", live_meetings=False)
+                report["executor"] = dict(configured, executable=executable)
             else:
                 executable = selection.get("codex" if backend == "codex" else "claude")
                 report["executor"] = dict(executor_capabilities(backend), executable=executable)
@@ -511,7 +510,7 @@ def diagnose(home, label=None, compare=None, key_files=(), launchd=_launchd_pid,
             except RootRejected as error:
                 # Keep paths on the local access card, not in shared finding details.
                 report["access"]["box_refusal"] = (
-                    "Rejected %s: %s. The whole box refuses to start."
+                    "Rejected %s: %s. The whole box refuses to start. Correct the root or ask the owner for executor.sandbox=full."
                     % (json.dumps(error.path), error.reason))
                 add("error", "boxed_root_rejected", "Check the workspace and grants on the Access card.")
             except (OSError, RuntimeError):

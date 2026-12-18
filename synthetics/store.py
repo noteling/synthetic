@@ -642,13 +642,15 @@ class Store:
         files.update({"views/" + roster._safe_name(pid): text for pid, text in r["views"].items()})
         return roster.write_rendered(self.home / "roster", files)
 
-    def initialize(self, name, role, purpose=""):
+    def initialize(self, name, role, purpose="", *, non_file_needs=None):
         name, role = _text(name, "name"), _text(role, "role")
         with self._tx():
             if self._all("identity"):
                 raise ValueError("This employee is already initialized.")
             identity = {"id": "employee-" + uuid.uuid4().hex, "name": name, "role": role,
                         "purpose": purpose, "created_at": timestamp()}
+            if non_file_needs is not None:
+                identity["non_file_needs"] = non_file_needs
             self._save("identity", identity, "identity.created")
             self._save("entities", {"id": identity["id"], "name": name, "kind": "self",
                                    "description": role, "created_at": identity["created_at"],

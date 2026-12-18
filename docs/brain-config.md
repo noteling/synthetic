@@ -96,7 +96,7 @@ overrides excluded. Its model defaults to `claude-opus-5-5`. Login connections
 reject gateway/auth/header fields. Install and sign in to the chosen CLI before
 starting the worker; Synthetics does not perform login automatically.
 
-## Claude boxed shell (opt-in, macOS)
+## Claude boxed shell (macOS)
 
 In an owner-pinned brain config, use this executor with the Claude login above:
 
@@ -104,7 +104,8 @@ In an owner-pinned brain config, use this executor with the Claude login above:
 {"adapter": "claude-cli", "executable": "claude", "sandbox": "boxed-shell"}
 ```
 
-Omit the key to keep the normal host-account Claude tools. The box does not
+New file-only hires default to boxed; non-file `--needs` require explicit `"sandbox": "full"`; existing homes keep their default.
+The box does not
 apply to Codex or direct `--brain claude` launches. Check Doctor's Access
 card for the selected mode. In boxed mode Doctor checks directory metadata
 without running the shell. If a root blocks the whole box, the local card

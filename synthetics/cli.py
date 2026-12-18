@@ -748,6 +748,9 @@ def parser():
     init = sub.add_parser("init", help="provision one employee and private workspace")
     init.add_argument("--name", required=True)
     init.add_argument("--role", required=True)
+    from .file_needs import NEEDS
+    init.add_argument("--needs", choices=NEEDS, action="append", default=[],
+                      help="declare non-file needs (repeatable); configured Claude requires explicit full")
     init.add_argument("--purpose", default="")
     init.add_argument("--by", help="initial colleague's stable ID (default: --human, else humans.json default_human)")
     init.add_argument("--colleague-name", help="initial colleague's display name (default: their ID)")
@@ -1683,7 +1686,9 @@ def main(argv=None):
                 colleague = _human_or_fail(home, args.by or args.human, "--by")
         with Store(home) as store:
             if args.command == "init":
-                result = store.initialize(args.name, args.role, purpose=args.purpose)
+                from . import file_needs
+                result = store.initialize(args.name, args.role, purpose=args.purpose,
+                                          non_file_needs=file_needs.declared(args.profile, args.needs))
                 seeded = []
                 if args.routines == "default":
                     from . import costdefaults
@@ -1697,7 +1702,8 @@ def main(argv=None):
                            "Welcome, %s. Your role is %s. %s Read your identity and current situation, introduce yourself through the outbox, and ask for onboarding information you need. Your workspace starts empty. Access to a working copy and company accounts will be provided separately."
                            % (args.name, args.role, args.purpose),
                            kind="onboarding", source="provisioning", external_id="welcome")
-                shown = {"identity": result, "home": str(home), "workspace": str(home / "workspace"),
+                shown = {"configured_claude": file_needs.notice(result, store),
+                         "identity": result, "home": str(home), "workspace": str(home / "workspace"),
                          "humans": humans_written, "routines": seeded,
                          "colleague": {"id": canonical or colleague, "company_person": canonical is not None}}
                 if args.profile is not None:

@@ -88,10 +88,14 @@ class Setup:
     def __init__(self, home, owner, name=None, role=None, purpose="", executor=None, model=None,
                  daily_limit=0.0, postern_dir=None, key_dir=DEFAULT_CHANNEL_DIR, launch_agents_dir=None,
                  start=True, reinstall=False, python=None, runner=None, out=None, adapter=None, adapter_cmd=None,
-                 adapter_args=(), brain_config_dir=None, preset=None, ask=None):
+                 adapter_args=(), brain_config_dir=None, preset=None, ask=None, configured_claude=None):
         self.home = Path(home).expanduser().resolve()
         self.owner = owner
         self.name, self.role, self.purpose = name, role, purpose or ""
+        self.configured_claude = configured_claude
+        if configured_claude and model is None:
+            from .brainconfig import DEFAULT_CLAUDE_MODEL
+            model = DEFAULT_CLAUDE_MODEL
         self.executor, self.model = executor, model
         self.daily_limit = float(daily_limit)
         self.postern_dir = Path(postern_dir).expanduser().resolve() if postern_dir else None
@@ -105,7 +109,7 @@ class Setup:
         self.adapter_cmd = adapter_cmd
         self.adapter_args = [str(a) for a in adapter_args or ()]
         self.brain_dir = Path(brain_config_dir).expanduser().resolve() if brain_config_dir else None
-        self.configured = model is not None and not CLAUDE_MODEL_RE.fullmatch(model)
+        self.configured = bool(configured_claude) or (model is not None and not CLAUDE_MODEL_RE.fullmatch(model))
         self.prefix = (adapter + ":") if adapter else SOURCE_PREFIX
         self.preset_name = preset
         self.ask = ask or ask_terminal
@@ -198,6 +202,20 @@ class Setup:
             self.executor, (probe.get("version") or "?").strip()[:60],
             ", model %s via brain-config" % self.model if self.configured else "")))
 
+    def check_shell(self):
+        if not self.configured or "non_file_needs" not in self.identity:
+            return
+        if self.configured_claude == "full":
+            self.record("shell", "ok", "Configured Claude: explicit full access")
+            return
+        from . import file_needs
+        from .store import Store
+        with Store(self.home) as store:
+            detail = file_needs.refusal(self.identity, store)
+        if detail:
+            raise SetupError(detail + " To opt out, use --configured-claude full.")
+        self.record("shell", "ok", file_needs.DEFAULT_NOTICE)
+
     def employee(self):
         self.identity = self._read_identity()
         if self.identity is not None:
@@ -211,6 +229,7 @@ class Setup:
                 raise SetupError("humans.json of %s lists human channel prefixes %s, not %r; setup never rewrites "
                                  "humans.json: add %r to channel_prefixes yourself, then rerun"
                                  % (self.home, prefixes, self.prefix, self.prefix))
+            self.check_shell()
             self.record("employee", "already", "%s (%s)" % (self.identity.get("name"), self.identity["id"]))
             return
         if not self.name or not self.role:
@@ -220,6 +239,7 @@ class Setup:
         self.identity = self._read_identity()
         if self.identity is None:
             raise SetupError("init reported success but %s has no identity" % self.home)
+        self.check_shell()
         # Act policy O2 (memory-42b0b6fa): a new home starts with the default act-policy.json written out, so the
         # owner can read and change it; an existing home's policy is never touched.
         self.cli("act-policy", "mode", "auto")
@@ -318,6 +338,8 @@ class Setup:
         path = self.brain_config_path()
         wanted = {"version": 1, "executor": {"adapter": "claude-cli", "executable": self.executor},
                   "connection": {"protocol": "claude-login", "model": self.model}}
+        if self.configured_claude == "full":
+            wanted["executor"]["sandbox"] = "full"
         if path.exists():
             try:
                 current = json.loads(path.read_text())
@@ -425,6 +447,8 @@ def add_parser(sub):
     p.add_argument("--executor", help="Claude-CLI-compatible executable (default ~/.local/bin/claude, then PATH)")
     p.add_argument("--model", help="model name (default claude-opus-5-5); a name that is not claude-* runs through a "
                    "brain-config file for the --executor (D2b)")
+    p.add_argument("--configured-claude", choices=("default", "full"),
+                   help="use configured Claude even for claude-* models; full opts out of file-only boxing")
     p.add_argument("--brain-config-dir", help="where a non-claude --model's brain-config.json goes (default "
                    "~/.local/share/synthetics/brain/<id8>)")
     p.add_argument("--adapter", metavar="NAME", help="your own channel adapter instead of Postern (D2b): channel NAME, "
@@ -476,7 +500,7 @@ def cli(args, home, out=None):
                   key_dir=args.key_dir, launch_agents_dir=args.launch_agents_dir, start=not args.no_start,
                   reinstall=args.reinstall, out=out, adapter=args.adapter, adapter_cmd=args.adapter_cmd,
                   adapter_args=_strip_dashdash(args.adapter_args),
-                  brain_config_dir=args.brain_config_dir, preset=args.preset)
+                  brain_config_dir=args.brain_config_dir, preset=args.preset, configured_claude=args.configured_claude)
     result = setup.run()
     if args.json:
         print(json.dumps(result, indent=2, sort_keys=True))

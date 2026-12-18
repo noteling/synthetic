@@ -15,6 +15,8 @@ def describe(home, executor, grants, channels, humans):
         network = "Host network; no Synthetics shell restriction."
     elif sandbox == "boxed-shell":
         mode = "Boxed shell (Claude only)"
+        if executor.get("shell_default"):
+            mode += " — file-only default"
         shell = ("macOS boxed_shell: workspace and checked grants, no native file tools. "
                  "Use clean directories; existing hard links share data. Not available on Codex.")
         network = "Network denied in boxed_shell only."

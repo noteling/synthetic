@@ -4,12 +4,16 @@ from pathlib import Path
 
 from .brain import BrainError, ClaudeBrain, executor_capabilities
 from .brainconfig import load
+from . import file_needs
 
 
-def capabilities(configuration):
+def capabilities(configuration, identity=None):
     """Runtime guarantees and redacted connection provenance; never credential values."""
     backend = {"claude-cli": "claude", "codex-cli": "codex"}[configuration.adapter]
-    result = executor_capabilities(backend, sandbox=configuration.sandbox)
+    sandbox, default = file_needs.shell(configuration, identity or {})
+    result = executor_capabilities(backend, sandbox=sandbox)
+    if backend == "claude":
+        result["shell_default"] = default
     result.update(configuration.metadata(), backend="configured", live_meetings=False)
     return result
 
@@ -28,6 +32,7 @@ class ConfiguredBrain:
         self.configuration = load(config_path)
         self.home = Path(home).expanduser().resolve()
         config = self.configuration
+        self._identity = file_needs.read_identity(self.home) if config.adapter == "claude-cli" else {}
         options = dict(executable=config.executable, model=config.model, timeout=timeout,
                        budget=budget, stream_output=stream_output)
         if config.adapter == "codex-cli":
@@ -35,11 +40,12 @@ class ConfiguredBrain:
             self.delegate = CodexBrain(home, connection=config.to_dict()["connection"], sandbox=config.sandbox,
                                        **options)
         else:
-            self.delegate = ClaudeBrain(home, configured_login=True, sandbox=config.sandbox, **options)
+            sandbox, _ = file_needs.shell(config, self._identity)
+            self.delegate = ClaudeBrain(home, configured_login=True, sandbox=sandbox, **options)
 
     @property
     def capabilities(self):
-        return capabilities(self.configuration)
+        return capabilities(self.configuration, self._identity)
 
     @property
     def executable(self):
