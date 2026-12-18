@@ -16,6 +16,19 @@ def _row(home, employee, title, at, kind, key, project=None):
                 timestamp=at, ref=ref)
 
 
+def _rows(rows, required, optional=()):
+    """Check only fields projected by Desk. One damaged row must not hide its neighbors."""
+    if not isinstance(rows, list):
+        return
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        if not all(isinstance(row.get(k), str) and row[k] for k in required):
+            continue
+        if all(row.get(k) is None or isinstance(row[k], str) for k in optional):
+            yield row
+
+
 def local(root):
     """One shared export per home; no per-question contract calls on refresh."""
     people = {}
@@ -23,9 +36,14 @@ def local(root):
         status = sharedstatus.read(home)
         if not status:
             continue
-        name = status.get("name") or home.name
-        people[status.get("employee")] = (home.name, name)
-        for ask in (status.get("docket") or {}).get("items") or []:
+        name = status.get("name")
+        if not isinstance(name, str) or not name:
+            name = home.name
+        if isinstance(status.get("employee"), str):
+            people[status["employee"]] = (home.name, name)
+        docket = status.get("docket")
+        items = docket.get("items") if isinstance(docket, dict) else None
+        for ask in _rows(items, ("question_id", "summary"), ("asked_at",)):
             title = ask["summary"]
             group = "needs_you"
             if title.startswith("[suggest]"):
@@ -33,13 +51,16 @@ def local(root):
                 title = title[len("[suggest]"):].strip() or title
             yield group, _row(home.name, name, title, ask.get("asked_at"), "question", ask["question_id"])
 
-        recipients = {q["id"]: q.get("to") for q in status.get("questions_open") or []}
-        for work in status.get("works") or []:
+        recipients = {q["id"]: q["to"] for q in _rows(status.get("questions_open"), ("id", "to"))}
+        for work in _rows(status.get("works"), ("id", "title"),
+                          ("updated_at", "published", "waiting_for", "wake_at")):
             if work.get("status") != "waiting" or work.get("routine"):
+                continue
+            linked = work.get("waiting_question_ids") or []
+            if not isinstance(linked, list) or not all(isinstance(q, str) for q in linked):
                 continue
             row = _row(home.name, name, work["title"], work.get("updated_at"), "work", work["id"],
                        work.get("published"))
-            linked = work.get("waiting_question_ids") or []
             row.update(waiting_for=work.get("waiting_for") or "", wake_at=work.get("wake_at"),
                        on_whom=sorted({recipients[q] for q in linked if recipients.get(q)}), since=None)
             yield "blockers", row
