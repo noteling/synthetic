@@ -100,7 +100,7 @@ an employee session.
   prints `{"v":1,"supported":[1],"synthetics":"…","features":[…]}`. A future v2 adds
   commands or fields; v1 lines keep working while `supported` lists 1.
 - `features` lists additive v1 pieces (#100 P1): `inbound.provider` (the inbound
-  `provider` field, §3), `identity` (§3.3), and, for remote relays (relay R3),
+  `provider` field, §3), `inbound.direct_chat` (one-to-one chat, §3), `identity` (§3.3), and, for remote relays (relay R3),
   `inbound.level` (the inbound `level` field, §3), `hop` (`channel hop`, §4.1)
   `ack.routed_to` (`routed_to` on a delivered question's ack, §4) and `reconcile.routed_to`
   (`channel reconcile --routed-to`, §4, #188), `image` (`kind: "image"` rows with
@@ -164,6 +164,17 @@ One request line per message:
 | `provider` | no | provider message references, e.g. `{"message_id": 41, "reply_to_message_id": 40, "chat_id": 7}` (#100 P1, feature `inbound.provider`) |
 | `level` | no | the sender's message level `urgent`, `normal` or `background` (#170); absent or null is normal, anything else `bad_line`. Part of the idempotency payload, like `provider`. An answer is stored urgent whatever its level (#170 U1). Feature `inbound.level` |
 | `kind` | no | `"message"` (the only v1 kind) |
+| `direct_chat` | no | `true` only: authenticated one-to-one conversation (feature `inbound.direct_chat`) |
+
+With `direct_chat: true` the adapter attests that the verified human sender
+and this employee alone are participants. Never set it for groups, shared
+threads, forwarded transcripts, peers or uncertain audiences. It preserves exact
+nonblank body text (including outer whitespace), never triggers automatic
+approval matching and cannot accompany a question answer or team ask.
+The flag participates in idempotency; only the original channel may replay
+that message. Neither a matching thread nor provider metadata substitutes
+for this assertion. A client relying on these semantics must refuse to send
+if the engine does not advertise the feature.
 
 One response line per request line, in order:
 

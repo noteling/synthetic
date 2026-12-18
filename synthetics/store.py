@@ -2237,7 +2237,7 @@ class Store:
 
     def feed(self, sender, body, kind="message", thread=None, reply_to=None, source="manual", external_id=None, occurred_at=None,
              in_reply_to=None, credential=None, recipient_work_id=None, project=None, project_by="feeder",
-             route=None, provider=None, level=None, late_answer=None, team_leg=None):
+             route=None, provider=None, level=None, late_answer=None, team_leg=None, direct_chat=False):
         """team_leg (team ask T2, channel feature team_ask): {project, ask, asker} of a leg a remote asker's relay
         client sent this home; stored on the event (inside the idempotency payload, present only when given).
         route: the routed_by label of a relayed answer (channel C1). The question_routed stamp is then
@@ -2248,7 +2248,12 @@ class Store:
         late_answer is outside the idempotency payload (derived by the feeder, like auth); it upgrades only when
         Store.late_reply_target confirms it (a closed question this sender was asked), else it is ignored."""
         self._refuse_sealed()
+        original_body = body
         sender, body, source = _text(sender, "sender"), _text(body, "body"), _text(source, "source")
+        if direct_chat:
+            if credential is None or reply_to is not None or team_leg is not None or late_answer is not None:
+                raise ValueError("direct_chat requires a keyed message, not an answer or team ask.")
+            body = original_body  # exact display text and idempotency, after nonblank validation
         if route is not None:
             route = _text(route, "route")
             if not reply_to:
@@ -2288,16 +2293,21 @@ class Store:
             payload["project_by"] = project_by
         with self._tx():
             channel = self._channel_for(credential, source) if credential is not None else None
+            if direct_chat:
+                payload["direct_chat"] = True
             previous = self._once("feed:" + source, external_id, payload)
             if previous:
-                return self._get("events", previous)
+                event = self._get("events", previous)
+                if direct_chat and (event.get("auth") or {}).get("channel") != channel["id"]:
+                    raise ValueError("A different channel accepted this direct message.")
+                return event
             if route is not None:
                 self._question_routed(reply_to, sender, route)
             # kit-r2 A (Codex GO event-d8224a86): a plain "yes <name>" from the human's own Telegram binds to the one
             # open click approval; with two or more open it binds nothing and the human is told which to Reply to.
             from . import countersign
             bound, ambiguous = None, None
-            if reply_to is None and route is None:
+            if reply_to is None and route is None and not direct_chat:
                 try:
                     target = countersign.uncorrelated_target(self, sender, body, payload["kind"], source, channel)
                 except ValueError:   # a malformed humans.json binds nothing; the message is still fed
