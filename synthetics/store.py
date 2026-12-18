@@ -2237,7 +2237,7 @@ class Store:
 
     def feed(self, sender, body, kind="message", thread=None, reply_to=None, source="manual", external_id=None, occurred_at=None,
              in_reply_to=None, credential=None, recipient_work_id=None, project=None, project_by="feeder",
-             route=None, provider=None, level=None, late_answer=None, team_leg=None, direct_chat=False):
+             route=None, provider=None, level=None, late_answer=None, team_leg=None, direct_chat=False, desk_send=None):
         """team_leg (team ask T2, channel feature team_ask): {project, ask, asker} of a leg a remote asker's relay
         client sent this home; stored on the event (inside the idempotency payload, present only when given).
         route: the routed_by label of a relayed answer (channel C1). The question_routed stamp is then
@@ -2295,7 +2295,19 @@ class Store:
             channel = self._channel_for(credential, source) if credential is not None else None
             if direct_chat:
                 payload["direct_chat"] = True
-            previous = self._once("feed:" + source, external_id, payload)
+            if desk_send is not None:
+                from .chat_history import project as project_chat
+                employee, target, rid = desk_send
+                anchor = project_chat(self, credential, sender, (employee, target))
+                payload["desk_request"] = rid
+                if anchor:
+                    payload["in_reply_to"] = anchor
+            try:
+                previous = self._once("feed:" + source, external_id, payload)
+            except ValueError:
+                if desk_send is not None:
+                    raise ChannelError("conflict", "Chat request conflict.")
+                raise
             if previous:
                 event = self._get("events", previous)
                 if direct_chat and (event.get("auth") or {}).get("channel") != channel["id"]:

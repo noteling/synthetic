@@ -2,6 +2,7 @@
 import hashlib
 import hmac
 import json
+import re
 
 from .capture import default_human
 from .store import ChannelError
@@ -57,44 +58,92 @@ def chat_history(store, credential, human):
         raise ChannelError("in_session", "Adapter operation only.")
     store._refuse_sealed()
     with store._tx():
-        reader = store._channel_by_key(credential)["id"]
-        me = store.identity()
-        policy = _grant(store, reader, human, me["id"])
-        labels = policy["connectors"]
-        trusted = {c["id"]: labels[c["id"]] for c in store.channel_list() if c["id"] in labels}
-        routed = bool(store.routed_by(human))
-        key = credential.strip()
-        if isinstance(key, str):
-            key = key.encode()
+        return project(store, credential, human)
 
-        def opaque(*parts):
-            data = json.dumps([me["id"], human, *parts]).encode()
-            return hmac.new(key, data, hashlib.sha256).hexdigest()
 
-        threads, messages, seen, groups = {}, {}, {}, {}
-        for item, origin, label, direction, status in _visible(store, me["id"], human, trusted, routed):
-            mid = opaque("row", item["id"])
-            parent = seen.get(item.get("in_reply_to"))
-            group = (origin, item.get("thread"))
-            # A cross-connector explicit link joins this row, not the connector's
-            # whole raw thread. A hidden or forward reference is never emitted.
-            if parent:
-                tid = parent[0]
-            elif group[1]:
-                tid = groups.setdefault(group, opaque("thread", *group))
-            else:
-                tid = opaque("root", item["id"])
-            seen[item["id"]] = tid, mid
-            image = item["kind"] == "image"
-            row = dict(id=mid, direction=direction, channel=label, time=item["created_at"],
-                       parent=parent[1] if parent else None, kind="attachment" if image else "message",
-                       text="Attachment not shown" if image else item["body"], receipt=status)
-            messages.setdefault(tid, []).append(row)
-            thread = threads.pop(tid, dict(id=tid, channel=label, title="Conversation"))
-            thread["latest"] = row["time"]
-            threads[tid] = thread
-        for rows in messages.values():
-            rows.reverse()
-        return dict(v=1, error=None, employee=me["id"], name=me["name"], human=human,
-                    route="configured" if routed else "unavailable",
-                    threads=list(reversed(threads.values())), messages=messages)
+def project(store, credential, human, send=None):
+    """Caller holds the transaction. Raw anchors never leave the engine."""
+    reader = store._channel_by_key(credential)["id"]
+    me = store.identity()
+    policy = _grant(store, reader, human, me["id"])
+    labels = policy["connectors"]
+    trusted = {c["id"]: labels[c["id"]] for c in store.channel_list() if c["id"] in labels}
+    compose = policy.get("compose") is True and reader in trusted
+    routed = bool(store.routed_by(human))
+    key = credential.strip()
+    if isinstance(key, str):
+        key = key.encode()
+
+    def opaque(*parts):
+        data = json.dumps([me["id"], human, *parts]).encode()
+        return hmac.new(key, data, hashlib.sha256).hexdigest()
+
+    threads, messages, seen, groups = {}, {}, {}, {}
+    for item, origin, label, direction, status in _visible(store, me["id"], human, trusted, routed):
+        mid = opaque("row", item["id"])
+        parent = seen.get(item.get("in_reply_to"))
+        group = (origin, item.get("thread"))
+        # A cross-connector explicit link joins this row, not the connector's
+        # whole raw thread. A hidden or forward reference is never emitted.
+        if parent:
+            tid = parent[0]
+        elif group[1]:
+            tid = groups.setdefault(group, opaque("thread", *group))
+        else:
+            tid = opaque("root", item["id"])
+        seen[item["id"]] = tid, mid
+        image = item["kind"] == "image"
+        row = dict(id=mid, direction=direction, channel=label, time=item["created_at"],
+                   parent=parent[1] if parent else None, kind="attachment" if image else "message",
+                   text="Attachment not shown" if image else item["body"], receipt=status)
+        if origin == reader and "desk_request" in item:
+            row["request_id"] = item["desk_request"]
+        messages.setdefault(tid, []).append(row)
+        thread = threads.pop(tid, dict(id=tid, channel=label, title="Conversation"))
+        thread["latest"] = row["time"]
+        threads[tid] = thread
+    for rows in messages.values():
+        rows.reverse()
+    if send is not None:
+        employee, target = send
+        if employee != me["id"] or not compose:
+            raise ChannelError("not_routed", "Compose disabled.")
+        if target is None:
+            return None
+        for raw, (tid, _) in seen.items():
+            if target == tid:
+                return raw  # oldest visible anchor; never pick a moving latest row
+        raise ChannelError("unknown_message", "Unknown thread.")
+    return dict(v=1, compose=compose, error=None, employee=me["id"], name=me["name"], human=human,
+                route="configured" if routed else "unavailable",
+                threads=list(reversed(threads.values())), messages=messages)
+
+
+def chat_send(store, credential, human, request):
+    if store.run_id is not None:
+        raise ChannelError("in_session", "Adapter operation only.")
+    if not isinstance(request, dict) or set(request) != {"employee", "thread", "text", "request_id"}:
+        raise ChannelError("bad_line", "Expected one chat request.")
+    text, rid = request["text"], request["request_id"]
+    if (not isinstance(text, str) or not text.strip() or "\0" in text
+            or len(text.encode("utf8", "surrogatepass")) > 8192 or re.search(r"[\ud800-\udfff]", text)
+            or not isinstance(rid, str)
+            or not re.fullmatch(r"[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}", rid)):
+        raise ChannelError("bad_line", "Invalid chat text or request ID.")
+    rid = rid.lower()
+    employee, target = request["employee"], request["thread"]
+    scope = hashlib.sha256(json.dumps([employee, human]).encode()).hexdigest()
+    external = "desk:" + scope + ":" + rid
+    event = store.feed(human, text, source="lookout:chat", credential=credential,
+                       thread=external if target is None else "desk:" + str(target),
+                       external_id=external, direct_chat=True, desk_send=(employee, target, rid))
+    # Reproject before returning any handles. If permission changed after commit,
+    # caller can retry with the same UUID when access is restored.
+    history = chat_history(store, credential, human)
+    key = credential.strip()
+    data = json.dumps([employee, human, "row", event["id"]]).encode()
+    mid = hmac.new(key.encode() if isinstance(key, str) else key, data, hashlib.sha256).hexdigest()
+    for tid, rows in history["messages"].items():
+        if any(row["id"] == mid for row in rows):
+            return dict(v=1, error=None, thread=tid, id=mid, receipt="accepted")
+    raise ChannelError("invalid_state", "Receipt unavailable.")

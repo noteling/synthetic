@@ -113,3 +113,67 @@ class History(unittest.TestCase):
         self.assertEqual(next(iter(self.history()["messages"].values()))[0]["receipt"], "pending")
         self.s.delivery_record(msg["id"], self.keys["mail"])
         self.assertEqual(next(iter(self.history()["messages"].values()))[0]["receipt"], "delivered")
+
+    def compose(self, **changes):
+        self.enable(compose=True, **changes)
+        self.s.channel_register("desk", Store.credential_hash(self.keys["desk"]), ["lookout:", "chat:"], "test")
+
+    def send(self, **changes):
+        request = dict(employee=self.policy["employee"], thread=None, text=" yes ",
+                       request_id="d5467782-925c-4fd0-80c4-b8d1d36a7ba9")
+        request.update(changes)
+        return channel.chat_send(self.s, self.keys["desk"], "human", request)
+
+    def test_send(self):
+        self.compose()
+        result = self.send()
+        self.assertEqual(result, self.send())
+        row, = self.history()["messages"][result["thread"]]
+        self.assertEqual(row["id"], result["id"])
+        self.assertEqual(row["text"], " yes ")
+        self.assertEqual(row["request_id"], "d5467782-925c-4fd0-80c4-b8d1d36a7ba9")
+        self.assertEqual(result["receipt"], "accepted")
+        self.enable()
+        with self.assertRaises(ChannelError):
+            self.send()
+
+    def test_reply_retry(self):
+        self.compose()
+        self.incoming("root", "mail")
+        tid = self.history()["threads"][0]["id"]
+        result = self.send(thread=tid)
+        self.assertEqual(result["thread"], tid)
+        self.incoming("new", "mail")
+        self.assertEqual(result, self.send(thread=tid))
+        with self.assertRaisesRegex(ChannelError, "conflict"):
+            self.send(thread=tid, text="yes")
+        with self.assertRaisesRegex(ChannelError, "conflict"):
+            self.send()
+        self.enable(compose=True, connectors={"desk": "Desk"})
+        with self.assertRaises(ChannelError):
+            self.send(thread=tid)
+
+    def test_invalid(self):
+        self.compose()
+        for change in [dict(text=" "), dict(text="é"*4097), dict(text="a\0"), dict(text=3), dict(text="\ud800"),
+                       dict(request_id=4), dict(request_id="bad"), dict(thread="hidden"), dict(employee="other"), dict(extra=1)]:
+            with self.subTest(change=list(change)), self.assertRaises(ChannelError):
+                self.send(**change)
+        self.assertEqual(self.history()["threads"], [])
+
+    def test_no_compose(self):
+        self.compose()
+        for opts in [{}, dict(compose=1), dict(compose=True, connectors={})]:
+            self.enable(**opts)
+            with self.assertRaises(ChannelError):
+                self.send()
+        self.assertEqual(self.history()["threads"], [])
+
+        self.assertEqual(self.s.db.execute("SELECT COUNT(*) FROM events").fetchone()[0], 0)
+
+    def test_send_session(self):
+        self.compose()
+        self.s.run_id = "run-test"
+        with self.assertRaises(ChannelError) as err:
+            self.send()
+        self.assertEqual(err.exception.code, "in_session")

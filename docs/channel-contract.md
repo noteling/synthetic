@@ -691,3 +691,16 @@ incoming records stay hidden. Addressing must be personal: enable only if
 the default human's address is never a shared alias. Ordinary employee
 messages addressed solely to this human appear as Outbox (a destination
 route need not exist); images are placeholders. Questions stay in the inbox.
+
+### Opt-in direct compose (feature `chat-send`)
+
+Set `"compose":true` in the same policy, list the reader under connectors
+and authorize its source prefix for `lookout:chat`. History reports compose
+as a boolean. `channel chat-send --human NAME --key-file FILE` takes exactly
+one v1 JSON line on stdin: employee ID as employee, opaque thread or null,
+text (nonblank, no NUL, at most 8192 UTF-8 bytes), and request_id (UUID).
+Returns one v1 object with thread, id and receipt accepted (stored, not read).
+Recheck history permission on retries. Repeat the exact UUID, thread and
+text after an uncertain write; a changed payload conflicts. Desk human rows
+include request_id for reconciliation. An explicit reply uses the oldest
+visible thread anchor. This never answers a question or approval.
