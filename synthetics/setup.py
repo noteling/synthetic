@@ -203,7 +203,7 @@ class Setup:
             ", model %s via brain-config" % self.model if self.configured else "")))
 
     def check_shell(self):
-        if not self.configured or "non_file_needs" not in self.identity:
+        if "non_file_needs" not in self.identity or not self.configured:
             return
         if self.configured_claude == "full":
             self.record("shell", "ok", "Configured Claude: explicit full access")
