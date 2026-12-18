@@ -113,18 +113,25 @@ def readiness_rule(active):
     return ready
 
 
+def pinned_binary(path, expected):
+    if (not expected or sys.platform != "darwin" or not path.is_absolute()
+            or path.resolve() != path or not path.is_file() or not os.access(path, os.X_OK)):
+        return False
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest() == expected
+
+
+def audio_pinned(executable):
+    return executable == str(_BINARY) and pinned_binary(_BINARY, _AUDIO_SHA256)
+
+
 def audio_session(number: str):
     from . import noteling_audio
 
-    if (not _AUDIO_SHA256 or sys.platform != "darwin" or not _BINARY.is_absolute()
-            or _BINARY.resolve() != _BINARY or not _BINARY.is_file()
-            or not os.access(_BINARY, os.X_OK)):
-        return None
-    digest = hashlib.sha256()
-    with _BINARY.open("rb") as stream:
-        for block in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(block)
-    if digest.hexdigest() != _AUDIO_SHA256:
+    if not audio_pinned(str(_BINARY)):
         return None
     return noteling_audio.prepare(number, str(_BINARY), enabled=True)
 

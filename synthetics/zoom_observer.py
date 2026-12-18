@@ -24,6 +24,17 @@ def _remaining(deadline):
     return left
 
 
+def snapshot(path, digest, timeout):
+    """Run only the separately built and pinned helpers/zoom-windows binary."""
+    from .zoom_launch import pinned_binary
+
+    deadline = time.monotonic() + timeout
+    _require(pinned_binary(path, digest))
+    result = subprocess.run([str(path)], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL, timeout=_remaining(deadline), check=True)
+    return json.loads(result.stdout)
+
+
 class Observer:
     """Serialized under Meeting.lock. One armed generation, consumed on bind.
 
@@ -48,6 +59,7 @@ class Observer:
     def arm(self, audio):
         self.bound = self.armed = None
         self.require_identity = False
+        _require(self.pinned(audio.executable) is True)
         baseline = audio.baseline
         parts = baseline.split(".")
         pid = int(parts[2].split("_")[0])
@@ -65,6 +77,8 @@ class Observer:
             new = windows - old
             _require(process == origin and len(new) == 1)
             generation = (*origin, new.pop())
+            for report in audio.entry_ids:
+                self._match(report, generation)
             identity = dict(session=baseline, number=audio.number.decode("ascii"),
                             mode="verified number", continuous=True, exclusive=True)
             self.bound = audio.executable, identity, generation, old
@@ -95,10 +109,13 @@ class Observer:
         if result.returncode:
             return report, None
         check()
+        self._match(report, generation)
+        _remaining(deadline)
+        # _Audio owns strict state_before/state_after and number verification.
+        return report, dict(identity, unique=True)
+
+    def _match(self, report, generation):
         if self.require_identity or any(k in report for k in _ID):
             self.require_identity = True
             _require(all(type(report.get(k)) is int and report[k] == value
                          for k, value in zip(_ID, generation)))
-        _remaining(deadline)
-        # _Audio owns strict state_before/state_after and number verification.
-        return report, dict(identity, unique=True)

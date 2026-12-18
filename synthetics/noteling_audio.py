@@ -36,6 +36,7 @@ class _Audio:
         self.number = number.encode("ascii")
         self.executable = executable
         self.next_step = "audio"
+        self.entry_ids = []
         self.dialog = False
         self.entry_muted = False
         self.mic_outcome = None
@@ -85,6 +86,9 @@ class _Audio:
                 or (op != "baseline" and report.get("binding") != "verified number")):
             return {}
         if code == 0 and not report.get("reason") and not report.get("error"):
+            if op in ("audio_joined", "muted"):
+                self.entry_ids.append({k: report[k] for k in
+                                       ("pid", "pid_started", "window_id") if k in report})
             return report
         if op == "audio_joined" and (code, report.get("reason")) in (
                 (12, "state_changed"), (13, "no_readback")):

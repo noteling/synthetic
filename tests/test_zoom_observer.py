@@ -96,3 +96,52 @@ class Observation(unittest.TestCase):
             self.snapshot.side_effect = slow_snapshot
             self.assertFalse(mic._readback("unmute", 4))
         self.run.assert_not_called()
+
+    def test_entry_generation_checked(self):
+        import json
+        for fields in [dict(window_id=10), dict(pid=4, pid_started=567, window_id=11)]:
+            result = joined("muted")
+            result.stdout = json.dumps(dict(json.loads(result.stdout), **fields)).encode()
+            self.run.side_effect = [READ, result]
+            self.snapshot.return_value = [4, 567, 8, 9]
+            with self.assertRaises(ValueError):
+                self.bind()
+            self.assertIsNone(self.port.bound)
+            self.audio.next_step = "audio"
+
+    def test_entry_requires_identity_thereafter(self):
+        import json
+        result = joined("muted")
+        result.stdout = json.dumps(dict(json.loads(result.stdout), pid=4, pid_started=567,
+                                        window_id=10)).encode()
+        self.run.side_effect = [READ, result]
+        mic = self.bind()
+        self.run.return_value = self.answer()
+        self.assertFalse(mic("unmute"))
+
+    def test_arm_checks_pin(self):
+        self.port.pinned = lambda path: False
+        with self.assertRaises(ValueError):
+            self.port.arm(self.audio)
+
+    def test_snapshot_requires_pin(self):
+        import hashlib
+        from pathlib import Path
+        import tempfile
+        from synthetics.zoom_observer import snapshot
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root).resolve() / "helper"
+            path.write_bytes(b"fixture")
+            path.chmod(0o700)
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            self.run.reset_mock()
+            self.run.side_effect = None
+            self.run.return_value = subprocess.CompletedProcess([], 0, b"[4,567,8]")
+            with patch.object(zoom_launch.sys, "platform", "darwin"):
+                self.assertEqual(snapshot(path, digest, 1), [4, 567, 8])
+                self.assertEqual(self.run.call_args.args[0], [str(path)])
+                self.assertLessEqual(self.run.call_args.kwargs["timeout"], 1)
+                path.write_bytes(b"replacement")
+                with self.assertRaises(ValueError):
+                    snapshot(path, digest, 1)
+            self.run.assert_called_once()
