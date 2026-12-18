@@ -115,6 +115,28 @@ class OwnerScope(fixture.DeskBase):
                 self.assertEqual(code, 404)
                 self.assertNotIn("PRIVATE", raw)
 
+    def test_foreign_post_with_valid_token(self):
+        # Even a paired native client with the cookie can compute a valid token.
+        cookie = answer_desk.redeem(self.root, answer_desk.pair(self.root))
+        qid = self.other_home()
+        with Store(self.root / "second") as store:
+            web_id = store.question_ask("alex", "Other question", key="web")["id"]
+        for native, qid in ((True, qid), (False, web_id)):
+            with self.subTest(native=native):
+                nonce = "d" * 32
+                if native:
+                    path = "/api/v1/q/second/" + qid
+                    token = answer_desk.csrf(cookie, "v1/second/" + qid, nonce)
+                    args = dict(raw=json.dumps(dict(answer="yes", nonce=nonce, token=token)).encode(),
+                                headers={"Content-Type": "application/json"})
+                else:
+                    path = "/a/second/" + qid
+                    args = dict(fields=dict(answer="yes", nonce=nonce, csrf=answer_desk.csrf(cookie, qid, nonce)))
+                code = self.request("POST", path, cookie=cookie, **args)[0]
+                with Store(self.root / "second") as store:
+                    self.assertEqual(store._get("questions", qid)["status"], "open")
+                self.assertEqual(code, 409)
+
     def test_pair_mixed(self):
         self.other_home()
         cmd = [sys.executable, "-m", "synthetics", "--home", str(self.home), "answer-desk", "pair"]
