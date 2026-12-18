@@ -353,3 +353,79 @@ class Provision(ProfileCase):
         self.assertEqual(self.routes.read_bytes(), self.before + b" ")
         with Store(self.manager) as s:
             self.assertEqual(s.routed_by(self.employee), [])
+
+    def launch(self, fault=""):
+        import plistlib
+        from unittest.mock import Mock
+        self.fixture()
+        p = self.prepare()
+        p.agents.mkdir()
+        self.plist = hire.worker_plist(self.employee, p.agents)
+        ctl = self.ctl = Mock()
+        ctl.job.return_value = ("absent", None)
+
+        def bootstrap(path):
+            self.assertEqual(path, self.plist)
+            args = plistlib.loads(path.read_bytes())["ProgramArguments"]
+            self.assertEqual(args[args.index("--brain-config")+1], p.expected["brain_config"])
+            self.assertIn("--runtime-config", args)
+            ctl.job.return_value = ("running", 321)
+            ctl.pid.return_value = 321
+            if fault == "foreign":
+                path.unlink()
+                path.write_bytes(b"replacement")
+            if fault == "other":
+                ctl.pid.return_value = 123
+
+        ctl.bootstrap.side_effect = bootstrap
+        ctl.bootout.side_effect = lambda label: setattr(ctl.job, "return_value", ("absent", None))
+        state = dict(pid=321, label=self.plist.stem, source="file", policy=dict(allowed_claude=[]),
+                     problems=[], probation=None, effective=p.expected if fault != "runtime" else {})
+        digest = p.expected["brain_config_sha256"]
+        report = dict(active_runtime=dict(brain_config_sha256=digest),
+                      executor=dict(config_sha256=digest, adapter="codex-cli", protocol="chatgpt-login",
+                                    shell_sandbox="host-account"),
+                      findings=[] if fault != "doctor" else [dict(level="warning", code="route_missing")])
+        with patch.dict(os.environ, self.env(), clear=True), patch("synthetics.runtime.read_state", return_value=state):
+            p.publish()
+            if fault == "collision":
+                self.plist.write_bytes(b"other")
+            from synthetics import hire_worker
+            with patch.object(hire_worker, "_report", return_value=report):
+                return hire_worker.launch(p, ctl, lambda: None, lambda step: None)
+
+    def test_launch(self):
+        self.assertTrue(self.launch())
+        self.assertTrue(self.plist.exists())
+        self.ctl.bootout.assert_not_called()
+        self.assertFalse(self.marker.exists())
+
+    def test_bad_runtime(self):
+        with self.assertRaises(hire.HireError):
+            self.launch("runtime")
+        self.assertFalse(self.plist.exists())
+        self.ctl.bootout.assert_called_once()
+
+    def test_final_doctor(self):
+        with self.assertRaises(hire.HireError):
+            self.launch("doctor")
+        self.assertFalse(self.plist.exists())
+        self.ctl.bootout.assert_called_once()
+
+    def test_worker_replaced(self):
+        with self.assertRaises(hire.HireError):
+            self.launch("foreign")
+        self.assertEqual(self.plist.read_bytes(), b"replacement")
+        self.ctl.bootout.assert_not_called()
+
+    def test_job_path_changed(self):
+        with self.assertRaises(hire.HireError):
+            self.launch("other")
+        self.assertTrue(self.plist.exists())
+        self.ctl.bootout.assert_not_called()
+
+    def test_worker_collision(self):
+        with self.assertRaises(hire.HireError):
+            self.launch("collision")
+        self.assertEqual(self.plist.read_bytes(), b"other")
+        self.ctl.bootstrap.assert_not_called()
