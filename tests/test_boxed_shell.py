@@ -35,6 +35,36 @@ class Box(unittest.TestCase):
     def grant(self, path, mode):
         return self.store.access_grant(path, mode, 'fixture', 'fixture')
 
+    @unittest.skipUnless(sys.platform == 'darwin', 'macOS sandbox')
+    def test_workspace_cd(self):
+        office = self.ws / 'Office'
+        nested = office / 'in progress'
+        nested.mkdir(parents=True)
+        result = boxed_shell.run(self.store, """
+            cd Office && cd "$1" && pwd && echo ready > note &&
+            cd .. && cat "$1/note" && cd "$HOME" && pwd
+        """, nested.name)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.decode().splitlines(), [str(nested), 'ready', str(self.ws)])
+        self.assertEqual(result.stderr, b'')
+        self.assertEqual((nested / 'note').read_text(), 'ready\n')
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'macOS sandbox')
+    def test_parent_cd(self):
+        (self.ws / 'back').symlink_to(self.store.home)
+        for path in ('..', str(self.store.home), 'back', '/'):
+            with self.subTest(path=path):
+                result = boxed_shell.run(self.store, 'cd "$1"', path)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(b'cd:', result.stderr)
+        # A shell function is not the boundary. Even a direct builtin
+        # change of directory must not give access to the parent's files.
+        for command in ('cat fixture', 'ls .', 'echo bad > forbidden'):
+            result = boxed_shell.run(self.store, 'command cd -P .. && ' + command)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertNotIn(b'synthetic', result.stdout)
+        self.assertFalse((self.store.home / 'forbidden').exists())
+
     def test_invalid_roots(self):
         for path in (self.store.home, self.root, self.root / 'missing',
                      self.ro, self.root / 'bad\nname', Path('/')):
