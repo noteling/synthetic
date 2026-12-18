@@ -77,3 +77,48 @@ class ChatHTTP(DeskBase):
         thread, = self.get(self.path)["rows"]
         row, = self.get(self.path + "/" + thread["id"])["rows"]
         self.assertEqual(row["text"], text)
+
+    def enable(self):
+        self.send = self.path[:-7] + "send"
+        policy = json.loads(self.policy.read_text())
+        self.policy.write_text(json.dumps(dict(policy, compose=True, connectors={"lookout-desk": "Desk"})))
+        return dict(thread=None, text=" hi\n", request_id="d5467782-925c-4fd0-80c4-b8d1d36a7ba9")
+
+    def post(self, fields, status=200, **headers):
+        code, _, raw = self.request("POST", self.send, raw=json.dumps(fields).encode(), cookie=self.cookie,
+                                    headers={"Content-Type": "application/json", **headers})
+        self.assertEqual(code, status, raw)
+        return json.loads(raw)
+
+    def test_send_real(self):
+        data = self.enable()
+        result = self.post(dict(data, **self.get(self.send)))
+        self.assertEqual(set(result), {"thread", "receipt", "id"})
+        self.assertEqual(result["receipt"], "accepted")
+        row, = self.get(self.path + "/" + result["thread"])["rows"]
+        self.assertEqual((row["text"], row["request_id"], row["id"]),
+                         (data["text"], data["request_id"], result["id"]))
+        self.assertEqual(self.post(dict(data, **self.get(self.send))), result)
+        self.post(dict(data, text="changed", **self.get(self.send)), 409)
+        self.post(dict(data, text="", **self.get(self.send)), 400)
+        self.post(dict(data, thread="wrong", **self.get(self.send)), 404)
+
+    def test_send_scope(self):
+        policy = self.policy.read_text()
+        data = self.enable()
+        auth = self.get(self.send)
+        fields = dict(data, **auth)
+        self.get(self.send + "?older=x", 404)
+        self.post(fields, 403, Origin=None)
+        self.post(dict(fields, extra=True), 400)
+        self.post(dict(fields, token="bad"), 403)
+        self.post(dict(fields, thread=[]), 400)
+        _, self.cookie = self.paired()
+        self.post(fields, 403)
+        fields.update(self.get(self.send))
+        self.policy.write_text(policy)
+        self.get(self.send, 403)
+        self.post(fields, 403)
+        self.policy.unlink()
+        self.get(self.send, 404)
+        self.post(fields, 404)

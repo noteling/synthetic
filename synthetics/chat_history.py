@@ -63,12 +63,14 @@ def chat_history(store, credential, human):
 
 def project(store, credential, human, send=None):
     """Caller holds the transaction. Raw anchors never leave the engine."""
-    reader = store._channel_by_key(credential)["id"]
+    channel = store._channel_by_key(credential)
+    reader = channel["id"]
     me = store.identity()
     policy = _grant(store, reader, human, me["id"])
     labels = policy["connectors"]
     trusted = {c["id"]: labels[c["id"]] for c in store.channel_list() if c["id"] in labels}
-    compose = policy.get("compose") is True and reader in trusted
+    compose = (policy.get("compose") is True and reader in trusted
+               and any("lookout:chat".startswith(p) for p in channel["source_prefixes"]))
     routed = bool(store.routed_by(human))
     key = credential.strip()
     if isinstance(key, str):

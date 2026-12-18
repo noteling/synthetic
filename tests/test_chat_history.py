@@ -177,3 +177,9 @@ class History(unittest.TestCase):
         with self.assertRaises(ChannelError) as err:
             self.send()
         self.assertEqual(err.exception.code, "in_session")
+
+    def test_compose_requires_source_permission(self):
+        self.enable(compose=True)
+        self.assertIs(self.history().get("compose", False), False)
+        self.compose()
+        self.assertIs(self.history().get("compose", False), True)
