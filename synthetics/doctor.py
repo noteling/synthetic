@@ -502,6 +502,20 @@ def diagnose(home, label=None, compare=None, key_files=(), launchd=_launchd_pid,
         except (sqlite3.Error, ValueError, TypeError):
             grants = None  # older schema: not the same as an empty list
         report["access"] = access_card.describe(home, report.get("executor"), grants, report["channels"], cfg)
+        if grants is not None and (report.get("executor") or {}).get("shell_sandbox") == "boxed-shell":
+            from .boxed_shell import RootRejected, checked_roots
+            active = (g for g in grants if g.get("revoked_at") is None)
+            try:
+                checked_roots(home, home / "workspace",
+                              sorted(active, key=lambda g: (g["path"], g["mode"])))
+            except RootRejected as error:
+                # Keep paths on the local access card, not in shared finding details.
+                report["access"]["box_refusal"] = (
+                    "Rejected %s: %s. The whole box refuses to start."
+                    % (json.dumps(error.path), error.reason))
+                add("error", "boxed_root_rejected", "Check the workspace and grants on the Access card.")
+            except (OSError, RuntimeError):
+                add("error", "boxed_roots_unknown", "Cannot resolve the account home for boxed shell.")
         if not channels:
             add("info", "channel_unprovisioned",
                 "No channel records; in-process Telegram/Fieldpost keep today's unauthenticated behaviour.")

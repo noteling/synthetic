@@ -51,6 +51,8 @@ def render(card):
     lines = ["Access: %s (%s)" % (card["mode"], source),
              "  Shell: " + card["shell"], "  Network: " + card["network"],
              "  Workspace (write): " + json.dumps(card["workspace"])]
+    if "box_refusal" in card:
+        lines.append("  " + card["box_refusal"])
     if card["folders"] is None:
         lines.append("  Folder grants: unknown")
     else:

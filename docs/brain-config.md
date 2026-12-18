@@ -106,7 +106,11 @@ In an owner-pinned brain config, use this executor with the Claude login above:
 
 Omit the key to keep the normal host-account Claude tools. The box does not
 apply to Codex or direct `--brain claude` launches. Check Doctor's Access
-card for the selected mode; this is not a live test. Each boxed session
+card for the selected mode. In boxed mode Doctor checks directory metadata
+without running the shell. If a root blocks the whole box, the local card
+names the first rejected path and why. Correct the workspace or revoke or
+replace the offending grant and rerun Doctor; other roots may still fail.
+This is not a live test. Each boxed session
 checks the active run, a short sandbox command and MCP tool discovery before
 starting Claude. If startup fails, check the grants and whether this Mac
 supports `/usr/bin/sandbox-exec`. There is no native fallback.

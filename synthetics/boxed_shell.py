@@ -11,11 +11,26 @@ import time
 from pathlib import Path
 
 
+class RootRejected(ValueError):
+    def __init__(self, path, reason):
+        super().__init__("Box refuses a directory root.")
+        self.path = str(path)
+        self.reason = reason
+
+
 def _root(path):
     path = Path(path)
-    if (not path.is_absolute() or not str(path).isascii() or not str(path).isprintable()
-            or not path.is_dir() or path.resolve() != path):
-        raise ValueError("Box requires existing, canonical printable ASCII directories.")
+    if not path.is_absolute() or not str(path).isascii() or not str(path).isprintable():
+        raise RootRejected(path, "requires an absolute printable ASCII path")
+    try:
+        exists = path.is_dir()
+        canonical = exists and path.resolve() == path
+    except (OSError, RuntimeError) as error:
+        raise RootRejected(path, "cannot verify directory") from error
+    if not exists:
+        raise RootRejected(path, "requires an accessible existing directory")
+    if not canonical:
+        raise RootRejected(path, "requires a canonical path without symlinks")
     return path
 
 
@@ -25,22 +40,32 @@ def _overlap(a, b):
     return a == b or a in b.parents or b in a.parents
 
 
-def profile(store):
-    """Generate anew for each invocation; revocation affects subsequent launches."""
-    workspace = _root(store.workspace)
-    roots = {workspace: 'write'}
+def checked_roots(home, workspace, grants):
+    roots = {_root(workspace): 'write'}
     user = Path.home().resolve()
-    protected = (store.home, user / 'Library', user / '.ssh', user / '.config',
-                 user / '.claude', user / '.codex', user / '.aws', user / '.gnupg',
-                 user / '.kube', user / '.docker', user / '.azure')
-    for grant in store.access_list():
+    protected = ('Library', '.ssh', '.config', '.claude', '.codex', '.aws',
+                 '.gnupg', '.kube', '.docker', '.azure')
+    for grant in grants:
         path = Path(grant['path'])
         mode = grant['mode']
-        if (mode not in ('read', 'write') or len(path.parts) < 4
-                or any(_overlap(path, p) for p in protected)
-                or any(_overlap(path, p) and mode != m for p, m in roots.items())):
-            raise ValueError("Box refuses broad, sensitive or conflicting grants.")
+        if mode not in ('read', 'write'):
+            raise RootRejected(path, "invalid mode")
+        if len(path.parts) < 4:
+            raise RootRejected(path, "too broad")
+        if _overlap(path, home):
+            raise RootRejected(path, "overlaps employee home")
+        for name in protected:
+            if _overlap(path, user / name):
+                raise RootRejected(path, "overlaps ~/" + name)
+        if any(_overlap(path, p) and mode != m for p, m in roots.items()):
+            raise RootRejected(path, "conflicts with another directory's access mode")
         roots[_root(path)] = mode
+    return roots
+
+
+def profile(store):
+    """Generate anew for each invocation; revocation affects subsequent launches."""
+    roots = checked_roots(store.home, store.workspace, store.access_list())
     bins = ('sh bash dash cat chmod cp date echo expr ln ls mkdir mv pwd rm rmdir '
             'sleep test').split()
     programs = '(literal ' + ' '.join(json.dumps('/bin/' + name) for name in bins) + ')'
