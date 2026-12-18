@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from unittest.mock import call, patch
-from tests.zoom_fixture import fake_audio, fake_handoff
+from tests.zoom_fixture import fake_audio, fake_handoff, fake_speech
 
 from synthetics import cli, zoom_launch as zoom
 from synthetics.store import Store, SESSION_ENV
@@ -173,7 +173,7 @@ class Guard(unittest.TestCase):
     def join(self, ref=REF, start=START, number=TARGET[0], password=TARGET[1]):
         with patch.object(zoom.Meeting, "_attend", fake_handoff):
             return zoom.guarded_join(self.db.home, self.run, ref, start, number, password,
-                                     meeting=zoom.Meeting(lambda request: True))
+                                     meeting=fake_speech(zoom.Meeting(lambda request: True)))
 
     def check_private(self):
         dump = "\n".join(self.db.db.iterdump())

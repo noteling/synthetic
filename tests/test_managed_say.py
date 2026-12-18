@@ -60,6 +60,23 @@ class Managed(unittest.TestCase):
         return zoom.guarded_join(self.home, self.target, "ab" * 16, "2026-12-17T15:00:00Z",
                                  NUMBER, None, meeting=meeting)
 
+    def arm(self, audio):
+        self.assertIs(audio, self.audio)
+        zoom.launch_zoom.assert_not_called()
+        return self.observe
+
+    def test_no_silent_dispatch(self):
+        for observer, run in ((None, None), (self.arm, None), (None, self.native),
+                              (lambda audio: None, self.native), (Mock(side_effect=OSError), self.native)):
+            with self.subTest(observer=observer, run=run):
+                worker = zoom.Meeting(Mock(), speech_observer=observer, mic_run=run)
+                with patch.object(worker, "_attend", return_value=False):
+                    self.assertEqual(self.join(worker), "refused")
+                zoom.launch_zoom.assert_not_called()
+                worker.send.assert_not_called()
+        with Store(self.home) as db:
+            self.assertEqual(db._all("join_attempts"), [])
+
     def test_default_off(self):
         with Store(self.home) as db, patch.object(zoom_link, "listen") as listen:
             self.assertIsNone(stand_transport._RUNNER)
@@ -69,7 +86,7 @@ class Managed(unittest.TestCase):
             zoom.launch_zoom.assert_not_called()
 
     def rejected(self):
-        worker = zoom.Meeting(Mock(), speech_observer=self.observe, mic_run=self.native)
+        worker = zoom.Meeting(Mock(), speech_observer=self.arm, mic_run=self.native)
         with patch.object(zoom_link, "listen") as listen, self.assertLogs(zoom.__name__, "WARNING") as log:
             self.assertEqual(self.join(worker), "uncertain")
             listen.assert_not_called()
@@ -93,7 +110,7 @@ class Managed(unittest.TestCase):
         self.observe.assert_not_called()
 
     def test_attend_refused_closes_listener(self):
-        worker = zoom.Meeting(Mock(return_value=False), speech_observer=self.observe, mic_run=self.native)
+        worker = zoom.Meeting(Mock(return_value=False), speech_observer=self.arm, mic_run=self.native)
         self.assertEqual(self.join(worker), "uncertain")
         worker.listener.join(3)
         self.assertFalse(worker.listener.is_alive())
@@ -146,7 +163,7 @@ class Managed(unittest.TestCase):
             confirmed.set()
             return False
 
-        worker = zoom.Meeting(sender, speech_observer=self.observe, mic_run=self.native,
+        worker = zoom.Meeting(sender, speech_observer=self.arm, mic_run=self.native,
                               room_ended=observe_room)
         self.addCleanup(worker.shutdown)
         actions = []

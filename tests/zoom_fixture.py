@@ -14,3 +14,11 @@ def fake_audio():
 def fake_handoff(meeting, store, run_id, active):
     """Unit boundary only. CalendarAudio exercises real pending + watch."""
     return active() and store.settle_join(meeting.attempt, "dispatched") == "dispatched"
+
+
+def fake_speech(meeting):
+    """Isolate guard tests which fake the whole audio and Stand handoff."""
+    meeting.speech_observer = Mock(return_value=Mock())
+    meeting.mic_run = Mock()
+    meeting._bind_speech = Mock()
+    return meeting

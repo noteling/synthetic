@@ -72,8 +72,8 @@ class Bridge(unittest.IsolatedAsyncioTestCase):
 
     def allow_fake_handoff(self):
         from unittest.mock import patch
-        from tests.zoom_fixture import fake_audio, fake_handoff
-        self.controller.meeting.send = lambda request: True
+        from tests.zoom_fixture import fake_audio, fake_handoff, fake_speech
+        fake_speech(self.controller.meeting).send = lambda request: True
         attend = patch("synthetics.zoom_launch.Meeting._attend", fake_handoff)
         attend.start()
         self.addCleanup(attend.stop)

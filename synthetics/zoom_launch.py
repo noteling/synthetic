@@ -186,18 +186,16 @@ class Meeting:
         self.attempt = None
         self.confirmed = None
 
-    def _bind_speech(self, run_id):
+    def _bind_speech(self, run_id, observe):
         from . import zoom_link
         from .floorzoom import BoundZoom
 
         self.listener = None
-        if self.speech_observer is None and self.mic_run is None:
-            return
         try:
             if (self.audio.entry_muted is not True or self.audio.can_leave is not True
-                    or not callable(self.speech_observer) or not callable(self.mic_run)):
+                    or not callable(observe) or not callable(self.mic_run)):
                 raise ValueError("unverified speech entry")
-            evidence = self.speech_observer(self.audio)
+            evidence = observe(self.audio)
             mic = self.audio.bind_speech(evidence, self.mic_run)
             if not isinstance(mic, BoundZoom) or self.audio.speech_mic is not mic:
                 raise ValueError("invalid speech binding")
@@ -351,7 +349,8 @@ def guarded_join(home, run_id: str, meeting_ref: str, start: str, number: str,
     if not meeting.lock.acquire(blocking=False):
         return "refused"
     try:
-        if meeting.closed.is_set() or meeting.audio is not None or not callable(meeting.send):
+        if (meeting.closed.is_set() or meeting.audio is not None or not callable(meeting.send)
+                or not callable(meeting.speech_observer) or not callable(meeting.mic_run)):
             return "refused"
         return _join(home, run_id, meeting_ref, start, number, password, meeting)
     finally:
@@ -380,6 +379,11 @@ def _join(home, run_id, meeting_ref, start, number, password, meeting):
             audio = audio_session(number)
             if audio is None:
                 return "refused"
+            # Arm from this attempt's fresh baseline before claim and dispatch.
+            # Only the returned observer may attest the post-entry window.
+            observe = meeting.speech_observer(audio)
+            if not callable(observe) or not active():
+                return "refused"
         except Exception:
             return "refused"
         attempt = store.claim_join(run_id, meeting_ref, start, number)
@@ -397,7 +401,7 @@ def _join(home, run_id, meeting_ref, start, number, password, meeting):
             meeting.attach_done = threading.Event()
             meeting.attempt = attempt
             try:
-                meeting._bind_speech(run_id)
+                meeting._bind_speech(run_id, observe)
                 if meeting._attend(store, run_id, active):
                     # Dispatch is not settlement. Yield so Floor can attach.
                     return "dispatched"

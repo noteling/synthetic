@@ -42,7 +42,14 @@ class CalendarAudio(IsolatedAsyncioTestCase):
                 self.urls.append("wrong room")
             return True
 
-        self.controller.meeting = zoom.Meeting(send)
+        def arm(audio):
+            return lambda current: dict(before=0, after=1, own_launch=current is audio,
+                                        prompt=True, unique_new=True, continuous=True,
+                                        exclusive=True, session=BASE, number=NUMBER,
+                                        mode="verified number")
+
+        self.controller.meeting = zoom.Meeting(send, speech_observer=arm,
+                                               mic_run=lambda *args: None)
         self.binary = Path(self.store.home).resolve() / "fixture"
         self.binary.write_bytes(b"fake native")
         self.binary.chmod(0o700)
@@ -156,7 +163,7 @@ class CalendarAudio(IsolatedAsyncioTestCase):
                 raise failure
             return False
 
-        self.controller.meeting = zoom.Meeting(send)
+        self.controller.meeting.send = send
         self.assertEqual((await self.join())["status"], "uncertain")
         self.controller.meeting.shutdown()
         self.store.recover_runs()
@@ -365,7 +372,7 @@ class CalendarAudio(IsolatedAsyncioTestCase):
             return report, dict(launch, unique=True)
 
         meeting = self.controller.meeting
-        with patch.object(meeting, "speech_observer", lambda audio: launch), patch.object(meeting, "mic_run", native):
+        with patch.object(meeting, "speech_observer", lambda audio: lambda current: launch), patch.object(meeting, "mic_run", native):
             self.assertEqual(await self.join(), {"status": "dispatched"})
             room = self.room
             self.store.run_finish(self.first.run_id, "done")
