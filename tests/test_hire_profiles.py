@@ -185,7 +185,8 @@ class Requests(ProfileCase):
         def start(plan, stage):
             stage("doctor")
             calls.append(plan["executable"])
-            self.assertEqual(self.consume(self.fail)[0]["state"], "claimed")
+            with self.assertRaisesRegex(hire.HireError, "busy"):
+                self.consume(self.fail)
             return True
 
         self.assertEqual(self.consume(start)[0]["state"], "started")
@@ -202,7 +203,32 @@ class Requests(ProfileCase):
         with self.assertRaises(KeyboardInterrupt):
             self.consume(die)
         self.assertEqual(self.consume(self.fail), [
-            dict(employee=self.employee, state="claimed", step="worker")])
+            dict(employee=self.employee, state="uncertain", step="worker")])
+        self.assertEqual(self.consume(self.fail)[0]["state"], "blocked")
+        with Store(self.manager) as store:
+            messages = [e for e in store.event_pending() if e["source"] == "hire-runner"]
+            self.assertEqual(len(messages), 1)
+            self.assertIn("uncertain", messages[0]["body"])
+
+    def test_ack_stopped(self):
+        from synthetics import hire_runner
+        self.request()
+        self.consume(lambda *_: False)
+        with patch.dict(os.environ, self.env(), clear=True):
+            with self.assertRaises(hire.HireError):
+                hire_runner.reconcile(self.manager, self.ids["ada"], self.ids["bob"])
+            self.assertEqual(self.consume(self.fail)[0]["state"], "blocked")
+            hire_runner.reconcile(self.manager, self.ids["ada"], self.employee)
+            with self.assertRaises(hire.HireError):
+                hire_runner.reconcile(self.manager, self.ids["ada"], self.employee)
+        self.assertEqual(self.consume(self.fail), [])
+
+    def test_cleanup_uncertain(self):
+        self.request()
+
+        def failed(plan, stage):
+            raise hire.HireError("hire_cleanup", "private")
+        self.assertEqual(self.consume(failed)[0]["state"], "uncertain")
 
     def test_stop_and_report(self):
         self.request()
@@ -212,7 +238,7 @@ class Requests(ProfileCase):
             raise RuntimeError("private detail")
 
         self.assertEqual(self.consume(broken)[0]["state"], "stopped")
-        self.assertEqual(self.consume(self.fail), [])
+        self.assertEqual(self.consume(self.fail)[0]["state"], "blocked")
         with Store(self.manager) as s:
             messages = [e for e in s.event_pending() if e["source"] == "hire-runner"]
         self.assertEqual(len(messages), 1)
@@ -223,7 +249,7 @@ class Requests(ProfileCase):
         self.request()
         self.exe.write_text("changed")
         self.assertEqual(self.consume(self.fail)[0]["step"], "executor")
-        self.assertEqual(self.consume(self.fail), [])
+        self.assertEqual(self.consume(self.fail)[0]["state"], "blocked")
 
     def test_inherited_gui(self):
         from synthetics import hire_runner
@@ -413,7 +439,7 @@ class Provision(ProfileCase):
         self.ctl.bootout.assert_called_once()
 
     def test_worker_replaced(self):
-        with self.assertRaises(hire.HireError):
+        with self.assertRaisesRegex(hire.HireError, "cleanup"):
             self.launch("foreign")
         self.assertEqual(self.plist.read_bytes(), b"replacement")
         self.ctl.bootout.assert_not_called()
