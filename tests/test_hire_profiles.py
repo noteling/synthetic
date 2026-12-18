@@ -247,3 +247,84 @@ class Requests(HireCase):
         self.assertEqual(self.consume(self.fail)[0]["state"], "started")
         with Store(self.manager) as s:
             self.assertEqual(len([e for e in s.event_pending() if e["source"] == "hire-runner"]), 1)
+
+
+class Provision(HireCase):
+    setUp = Requests.setUp
+    request = Requests.request
+    save = Requests.save
+    check = Requests.check
+
+    def fixture(self):
+        self.request()
+        self.plan = self.check()
+        self.routes = self.root / "routes.json"
+        self.undo = self.root / "undo"
+        edges = []
+        for name, other in (("ada", "bob"), ("bob", "ada")):
+            with Store(self.homes[name]) as s:
+                s.channel_register("fieldpost", "a"*64, ["fieldpost"], "alex", [other])
+            edges.append(dict(sender_id=self.ids[name], sender_home=str(self.homes[name]),
+                              recipient_id=self.ids[other], recipient_home=str(self.homes[other])))
+        self.data = dict(routes=edges, aliases=dict(self.ids, elsewhere="other"),
+                         credential_file=str(self.root / "key"))
+        self.routes.write_text(json.dumps(self.data))
+        self.before = self.routes.read_bytes()
+        self.undo.mkdir()
+        from synthetics import hire_setup
+        self.setup = hire_setup
+
+    def prepare(self):
+        with patch.dict(os.environ, self.env(), clear=True):
+            return self.setup.prepare(self.plan, self.manager, self.root / "agents",
+                                      self.routes, self.root / "key", "a"*64, self.undo)
+
+    def test_setup(self):
+        self.fixture()
+        humans = (self.target / "humans.json").read_bytes()
+        pending = self.prepare()
+        self.assertEqual(self.before, self.routes.read_bytes())
+        from synthetics import runtime
+        config = json.loads((self.target / runtime.CONFIG_FILE).read_bytes())
+        self.assertEqual(config["limit_notify"], self.ids["ada"])
+        self.assertEqual(config["daily_limit"], 0)
+        self.assertEqual(json.loads(Path(config["brain_config"]).read_bytes())["executor"]["executable"],
+                         str(self.exe))
+        with Store(self.target) as s:
+            self.assertEqual(s.channel_list()[0]["routes"], sorted([*self.ids, *self.ids.values()]))
+        with patch.dict(os.environ, self.env(), clear=True):
+            pending.publish()
+            pending.verify()
+        data = json.loads(self.routes.read_bytes())
+        self.assertEqual(len(data["routes"]), 6)
+        self.assertEqual(data["aliases"]["cleo"], self.employee)
+        self.assertEqual((self.target / "humans.json").read_bytes(), humans)
+        self.assertFalse(self.marker.exists())
+        with Store(self.manager) as s:
+            self.assertEqual(s.routed_by(self.employee), ["fieldpost"])
+
+    def test_route_conflicts(self):
+        self.fixture()
+        for key, value in [("aliases", dict(self.ids, cleo="other")),
+                           ("credential_file", "/other")]:
+            self.routes.write_text(json.dumps(dict(self.data, **{key: value})))
+            with self.assertRaisesRegex(hire.HireError, "routes"):
+                self.prepare()
+            self.check()
+
+    def test_peer_cas(self):
+        self.fixture()
+        pending = self.prepare()
+        with Store(self.manager) as s:
+            s.channel_register("fieldpost", "b"*64, ["fieldpost"], "alex", ["bob"])
+        with patch.dict(os.environ, self.env(), clear=True), self.assertRaisesRegex(ValueError, "changed"):
+            pending.publish()
+        self.assertEqual(self.routes.read_bytes(), self.before)
+
+    def test_recheck_before_publish(self):
+        self.fixture()
+        pending = self.prepare()
+        self.ok("ada", "authority", "preset", "revoke")
+        with patch.dict(os.environ, self.env(), clear=True), self.assertRaisesRegex(hire.HireError, "grant"):
+            pending.publish()
+        self.assertEqual(self.routes.read_bytes(), self.before)
