@@ -147,3 +147,48 @@ def consume(manager, actor, pin, *, agents, start):
                 break
         results.extend(_orphans(store.home.parent, actor, set(published)))
     return results
+
+
+def main(argv=None):
+    import argparse
+    from . import hire_control
+
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    commands = parser.add_subparsers(dest="command", required=True)
+    poll = commands.add_parser("poll")
+    ack = commands.add_parser("reconcile", help="after manual repair only; never retries")
+    for command in (poll, ack):
+        command.add_argument("manager", type=Path)
+        command.add_argument("actor")
+    ack.add_argument("employee")
+    poll.add_argument("manifest_sha256")
+    poll.add_argument("agents", type=Path)
+    poll.add_argument("routes", type=Path)
+    poll.add_argument("key_file", type=Path)
+    poll.add_argument("key_hash")
+    poll.add_argument("relay_plist", type=Path)
+    poll.add_argument("relay_sha256")
+    poll.add_argument("undo", type=Path)
+    args = parser.parse_args(argv)
+
+    def start(plan, stage):
+        return hire_control.start(plan, stage, args.manager, args.agents, args.routes,
+                                  args.key_file, args.key_hash, args.relay_plist,
+                                  args.relay_sha256, args.undo, hire_control.Control())
+
+    try:
+        if args.command == "reconcile":
+            reconcile(args.manager, args.actor, args.employee)
+            return 0
+        results = consume(args.manager, args.actor, args.manifest_sha256,
+                          agents=args.agents, start=start)
+    except Exception as exc:
+        print(json.dumps({"error": exc.code if isinstance(exc, hire.HireError) else "poll_failed"}))
+        return 2
+    if results:
+        print(json.dumps(results))
+    return int(any(r["state"] != "started" for r in results))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
