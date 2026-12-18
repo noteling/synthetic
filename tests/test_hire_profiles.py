@@ -429,3 +429,12 @@ class Provision(ProfileCase):
             self.launch("collision")
         self.assertEqual(self.plist.read_bytes(), b"other")
         self.ctl.bootstrap.assert_not_called()
+
+    def test_candidate_doctor(self):
+        from synthetics import hire_worker
+        self.fixture()
+        p = self.prepare()
+        with patch.dict(os.environ, dict(self.env(), HOME=str(self.root)), clear=True):
+            hire_worker.doctor(p, candidate=True)
+            p.publish()
+        self.assertFalse(self.marker.exists())
