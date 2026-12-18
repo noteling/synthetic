@@ -183,3 +183,33 @@ class History(unittest.TestCase):
         self.assertIs(self.history().get("compose", False), False)
         self.compose()
         self.assertIs(self.history().get("compose", False), True)
+
+    def test_receipts_follow_route_without_exposing_provider_detail(self):
+        key = self.keys["mail"]
+
+        def routes(addresses):
+            self.s.channel_register("mail", Store.credential_hash(key), ["chat:"], "test",
+                                    routes=addresses)
+
+        routes(["human"])
+        self.s.question_ask("human", "private question", key="q")
+        for outcome in ("failed", "uncertain", "delivered"):
+            msg = self.s.message_send("human", outcome, key=outcome)
+            self.s.channel_claim(key, msg["id"])
+            self.s.channel_ack(key, msg["id"], outcome, receipt="private receipt",
+                               detail={"private": "detail"})
+
+        def receipts():
+            before = self.s.db.total_changes
+            history = self.history()
+            self.assertEqual(before, self.s.db.total_changes)
+            self.assertNotIn("private", json.dumps(history))
+            return {row["text"]: row["receipt"] for rows in history["messages"].values()
+                    for row in rows}
+
+        active = dict(failed="failed", uncertain="pending", delivered="delivered")
+        self.assertEqual(receipts(), active)
+        routes([])
+        self.assertEqual(receipts(), dict.fromkeys(active, "unavailable"))
+        routes(["human"])
+        self.assertEqual(receipts(), active)

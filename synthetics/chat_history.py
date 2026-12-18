@@ -48,7 +48,7 @@ def _visible(store, employee, human, labels, routed):
             status = store.delivery_summary(item)
             if status == "uncertain":
                 status = "pending"
-            if status == "pending" and not routed:
+            if not routed:
                 status = "unavailable"
             yield item, None, "Outbox", "employee", status
 
