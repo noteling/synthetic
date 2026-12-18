@@ -124,3 +124,38 @@ class Requests(HireCase):
         hire._write_json(self.target / "hire.json", record)
         with self.assertRaisesRegex(hire.HireError, "request"):
             self.check()
+
+    def test_role_profile_bound_separately(self):
+        self.employee = self.hire({"profile": "developer", "executor_profile": "chat"})["employee"]
+        self.assertEqual(self.check()["employee"], self.employee)
+        (self.target / "profile.json").write_text("{}")
+        with self.assertRaisesRegex(hire.HireError, "fresh"):
+            self.check()
+
+    def test_no_published_request_after_interruption(self):
+        from synthetics import authority
+        with patch.object(authority, "recheck", wraps=authority.recheck) as recheck:
+            def interrupt(db, warrant, **kw):
+                if (self.target / "hire.json").exists():
+                    raise RuntimeError("interrupted")
+                return recheck._mock_wraps(db, warrant, **kw)
+            recheck.side_effect = interrupt
+            with self.assertRaisesRegex(RuntimeError, "interrupted"):
+                self.request()
+        self.employee = hire.read_record(self.target)["employee"]
+        with self.assertRaisesRegex(hire.HireError, "request"):
+            self.check()
+
+    def test_installed_or_replaced(self):
+        self.request()
+        plist = hire.worker_plist(self.employee, self.root / "agents")
+        plist.parent.mkdir()
+        plist.touch()
+        with self.assertRaisesRegex(hire.HireError, "fresh"):
+            self.check()
+        plist.unlink()
+        humans = self.target / "humans.json"
+        humans.unlink()
+        humans.symlink_to(self.manager / "humans.json")
+        with self.assertRaisesRegex(hire.HireError, "fresh"):
+            self.check()

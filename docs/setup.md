@@ -150,7 +150,7 @@ employees (`employee_hire`) and retire them (`employee_retire`; never itself or 
 deleted). A preset granted by an older version doesn't include the newer actions: `doctor` says `preset_outdated`,
 and `setup --preset super` asks again.
 
-**After a hire, you run one command.** The employee can't give a new hire a channel key or start its worker. It
+**After a manual hire (default), you run one command.** The employee can't give a new hire a channel key or start its worker. It
 tells you in chat that one command is needed and gives it to you, ready to paste. The command is this same setup,
 pointed at the new home, with your executor and model carried over:
 
@@ -187,3 +187,46 @@ python3 -m synthetics --home ~/.synthetics/ada setup --revoke-preset
 
 This retracts the preset and everything the employee passed on under it, and removes the company write grant the
 preset added.
+
+### Owner-profile hire requests (local only, request and preflight only)
+
+The manual command above remains the default. With an owner-installed profile,
+`employee_hire` can instead take `executor_profile` (an ID, separate from
+the shipped role `profile`). This requests **Codex CLI, ChatGPT login,
+host-account shell**, not configured Claude or filesystem isolation. The
+employee still needs an active single-owner super preset carrying
+`employee.hire`. No manager-selected executable, model, key or routes.
+
+The owner manifest is `company/hire-profiles.json` under the local roster root,
+a regular private file (0600, no links, max 64 KiB). Example shape only:
+
+```json
+{"chat":{"manager":"employee-…","peers":["employee-…"],
+ "release":"example","executable":"/opt/example/releases/example/bin/codex",
+ "sha256":"<64 lowercase hex digits>","expires":"2027-01-01T00:00:00Z"}}
+```
+
+Use exact active employee IDs, including the manager among the peers. Pin
+the entire manifest's SHA-256 separately in the owner installation. Expiry
+is mandatory even though the current super preset itself is revocable
+rather than timed. A changed manifest invalidates outstanding requests.
+
+A successful request writes a v2 requested record and publishes
+`authority.hire.request` in the manager audit last. Only that audit queues
+work. A partial home without publication needs manual inspection. There is
+no owner command, pending-setup warning or automatic fallback for v2.
+**This release does not start a runner.** Do not use this option for a live
+hire without one. No setup, postern, human routing, keys or services are
+installed; the ordinary hire's humans.json copy is unchanged.
+
+For review, `hire_profiles.preflight(manager, employee, pin, agents=...)`
+takes the owner-configured absolute manager home, requested employee ID,
+independent manifest digest and absolute LaunchAgents directory. It checks
+the original grant, roster, publication, untouched installation state,
+release directory and executable bytes without running it. Errors name the
+failed step. A plan is a snapshot, not a claim or proof of activation.
+An owner runner must independently bind these inputs, serialize and durably
+claim once, check existing relay routes and loaded services, revalidate before
+effects, and report the failed step to the manager without automatic replay.
+This assumes trusted same-account files and processes; it is not a boundary
+against another process running as the owner.
