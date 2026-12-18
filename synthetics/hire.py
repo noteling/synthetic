@@ -43,13 +43,16 @@ TOOLS = [{
     "description": "Hire a new employee: a new home in this company with your owner's humans.json, no delegations, "
                    "dream and hourly-check routines. Needs the owner's 'super' preset (employee.hire); audited in "
                    "your home and the new one. You cannot give it keys or start it: the result has one setup command "
-                   "the owner must run, and you must tell the owner in chat, in plain words, and give that command.",
+                   "the owner must run; tell them in chat and give that command. Exception: executor_profile requests "
+                   "an installed owner runner instead; requested does not mean running.",
     "inputSchema": {"type": "object", "additionalProperties": False, "required": ["name", "role"], "properties": {
         "name": {"type": "string", "description": "Display name (1-%d characters)." % NAME_MAX},
         "role": {"type": "string", "description": "Role (1-%d characters)." % ROLE_MAX},
         "purpose": {"type": "string", "description": "Purpose (at most %d characters)." % PURPOSE_MAX},
         "needs": {"type": "array", "items": {"type": "string", "enum": list(file_needs.NEEDS)},
                   "description": "Declare non-file requirements. Empty means files only. Cannot grant full."},
+        "executor_profile": {"type": "string", "description": "Optional owner-installed Codex profile ID. "
+                             "Requests host-account execution, not a boxed shell. No fallback to manual setup."},
         "profile": {"type": "string", "description": "Optional shipped role profile (e.g. developer, manager)."},
     }},
 }, {
@@ -168,6 +171,12 @@ def hire(store, run_id, arguments, env=None, agents=None):
     if warrant is None:
         raise HireError("not_a_session", "employee_hire runs inside an employee session")
 
+    delegated = "executor_profile" in arguments
+    if delegated:
+        from . import hire_profiles
+        key = arguments["executor_profile"]
+        digest, _ = hire_profiles.profile(home, warrant["actor"], key, roster.company_state_for_home(home))
+
     def body():
         target.mkdir(mode=0o700)
         shutil.copyfile(humans, target / "humans.json")
@@ -186,8 +195,6 @@ def hire(store, run_id, arguments, env=None, agents=None):
                                                "source": "hire by %s" % warrant["actor"], "certainty": "stated"}}],
                   author=warrant["actor"], run=warrant["run"], operator=True, warrant=warrant)
     owner = _default_human(target)
-    extra, not_inherited = inherited(home, warrant["actor"], agents)
-    command = owner_command(target, owner, extra)
     with Store(target) as s:
         if profile is not None:
             from . import profiles
@@ -196,6 +203,17 @@ def hire(store, run_id, arguments, env=None, agents=None):
         s.feed(owner, "Welcome, %s. Your role is %s. %s You were hired by %s. Read your identity and current "
                "situation and introduce yourself through the outbox." % (name, role, purpose, warrant["actor"]),
                kind="onboarding", source="provisioning", external_id="welcome")
+    if delegated:
+        record = dict(version=2, state="requested", hired_by=warrant["actor"], run=warrant["run"],
+                      delegation=warrant["delegation"], employee=hid, executor_profile=key,
+                      role_sha256=hashlib.sha256(profiles.path(target).read_bytes()).hexdigest() if profile else "",
+                      manifest_sha256=digest)
+        _write_json(target / HIRE_FILE, record)
+        hire_profiles.enqueue(store, warrant, target, record)
+        return dict(record, home=str(target), name=name, delegations=0,
+                    notice="Requested only. Wait for owner runner confirmation; do not start or retry.")
+    extra, not_inherited = inherited(home, warrant["actor"], agents)
+    command = owner_command(target, owner, extra)
     record = {"version": 1, "state": "pending", "hired_by": warrant["actor"], "run": warrant["run"],
               "delegation": warrant["delegation"], "employee": hid, "owner": owner, "command": command,
               "not_inherited": not_inherited}
