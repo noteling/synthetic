@@ -42,12 +42,20 @@ class Pages:
         if older is None:
             offset = 0
             if len(rows) > SIZE:
-                nonce = secrets.token_hex(16)
-                snapshot = tuple(row["id"] for row in rows), _digest(rows)
+                # Foreground clients poll every two seconds. Reuse an unchanged
+                # snapshot within its scope instead of evicting live cursors.
+                digest = _digest(rows)
+                owner = _digest([scope, path])
                 with self._lock:
-                    self._snapshots[nonce] = snapshot
-                    if len(self._snapshots) > CAPACITY:
-                        self._snapshots.popitem(last=False)
+                    for nonce, (_, saved, binding) in self._snapshots.items():
+                        if saved == digest and binding == owner:
+                            break
+                    else:
+                        nonce = secrets.token_hex(16)
+                        self._snapshots[nonce] = tuple(row["id"] for row in rows), digest, owner
+                        if len(self._snapshots) > CAPACITY:
+                            self._snapshots.popitem(last=False)
+                    self._snapshots.move_to_end(nonce)
         else:
             try:
                 nonce, start, _ = older.split("_")
@@ -60,7 +68,7 @@ class Pages:
                 snapshot = self._snapshots.get(nonce)
             if snapshot is None:
                 raise Restart
-            ids, digest = snapshot
+            ids, digest, _ = snapshot
             current = {row["id"]: row for row in rows}
             try:
                 rows = [current[key] for key in ids]

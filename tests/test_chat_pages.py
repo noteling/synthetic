@@ -51,7 +51,13 @@ class PagesTests(unittest.TestCase):
 
     def test_expired(self):
         token = self.get()["older"]
-        for _ in range(chat_pages.CAPACITY):
-            self.get()
+        for i in range(chat_pages.CAPACITY):
+            self.get(rows=[dict(id="latest", text=str(i))] + self.rows)
         with self.assertRaises(chat_pages.Restart):
             self.get(token)
+
+    def test_foreground_polling_preserves_older_cursor(self):
+        token = self.get()["older"]
+        for _ in range(chat_pages.CAPACITY):
+            self.get()
+        self.assertEqual(self.get(token)["rows"], self.rows[100:200])
