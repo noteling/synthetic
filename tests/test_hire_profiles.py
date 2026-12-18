@@ -540,3 +540,23 @@ class Provision(ProfileCase):
             run.return_value += "\tpath = /other\n"
             with self.assertRaises(hire.HireError):
                 ctl.pid(path)
+
+
+class OwnerCommand(ProfileCase):
+    def test_bound(self):
+        from synthetics import hire_runner, hire_control
+        self.request()
+        root = self.root
+        args = ["poll", str(self.manager), self.ids["ada"], self.pin, str(root/"agents"),
+                str(root/"routes"), str(root/"key"), "1"*64, str(root/"relay"), "2"*64, str(root)]
+        with patch.dict(os.environ, self.env(), clear=True), patch.object(hire_control, "start") as start:
+            start.return_value = False
+            with patch("builtins.print") as output:
+                self.assertEqual(hire_runner.main(args), 1)
+                self.assertIn("stopped", output.call_args.args[0])
+                self.assertEqual(hire_runner.main(args), 1)
+                self.assertEqual(hire_runner.main(["reconcile", *args[1:3], self.employee]), 0)
+                self.assertEqual(hire_runner.main(args), 0)
+            start.assert_called_once()
+            self.assertEqual(start.call_args.args[2:-1], (self.manager, root/"agents", root/"routes",
+                             root/"key", "1"*64, root/"relay", "2"*64, root))
