@@ -77,10 +77,26 @@ class Managed(unittest.TestCase):
         with Store(self.home) as db:
             self.assertEqual(db._all("join_attempts"), [])
 
+    def test_worker_checks_scope_again_at_join(self):
+        with Store(self.home) as db, patch.object(stand_transport.sys, "platform", "darwin"), \
+                patch.object(stand_transport, "_WINDOWS", (self.home / "cg", "a" * 64)), \
+                patch.object(stand_transport, "_RUNNER", (self.home.resolve(), db.identity()["id"])):
+            with patch.object(zoom, "audio_pinned", return_value=True):
+                worker = stand_transport.worker(db)
+            self.assertTrue(callable(worker.send))
+            with patch.object(Store, "identity", return_value={"id": "other"}):
+                self.assertEqual(self.join(worker), "refused")
+                zoom.audio_session.assert_not_called()
+            with patch.object(zoom, "audio_pinned", return_value=True), \
+                    patch.object(zoom, "pinned_binary", return_value=False) as pin:
+                self.assertEqual(self.join(worker), "refused")
+                pin.assert_called_once_with(*stand_transport._WINDOWS)
+            zoom.launch_zoom.assert_not_called()
+
     def test_default_off(self):
         with Store(self.home) as db, patch.object(zoom_link, "listen") as listen:
             self.assertIsNone(stand_transport._RUNNER)
-            worker = zoom.Meeting(send=stand_transport.transport(db))
+            worker = stand_transport.worker(db)
             self.assertEqual(self.join(worker), "refused")
             listen.assert_not_called()
             zoom.launch_zoom.assert_not_called()
@@ -145,10 +161,35 @@ class Managed(unittest.TestCase):
             self.exchange(None)
         self.assertIn("say_not_advertised", str(log.output))
 
-    def exchange(self, outcome):
+    def test_public_worker_exchange(self):
+        from synthetics import zoom_observer
+
+        def native(argv, **kwargs):
+            self.assertEqual(argv[0], "/fixture")
+            report, _ = self.native(argv[1:], kwargs["input"], None)
+            return Mock(returncode=0, stdout=json.dumps(report))
+
+        with Store(self.home) as db, patch.object(stand_transport.sys, "platform", "darwin"), \
+                patch.object(stand_transport, "_WINDOWS", (self.home / "cg", "a" * 64)), \
+                patch.object(stand_transport, "_RUNNER", (self.home.resolve(), db.identity()["id"])), \
+                patch.object(zoom, "audio_pinned", return_value=True), \
+                patch.object(zoom_observer, "subprocess") as child, \
+                patch.object(zoom_observer, "snapshot", side_effect=[[4, 567, 8]] +
+                             [[4, 567, 8, 10]] * 5) as windows:
+            child.run.side_effect = native
+            self.exchange("played", db)
+            self.assertEqual(windows.call_count, 6)
+            self.assertEqual(child.run.call_count, 2)
+
+    def exchange(self, outcome, db=None):
         tmp = tempfile.TemporaryDirectory(dir="/tmp")
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
+        if db is not None:
+            with patch.object(Path, "home", return_value=root):
+                worker = stand_transport.worker(db)
+            root = root / ".stand-ipc"
+            root.mkdir(mode=0o700)
         control = socket.socket(socket.AF_UNIX)
         self.addCleanup(control.close)
         path = str(root / "control.sock")
@@ -163,8 +204,9 @@ class Managed(unittest.TestCase):
             confirmed.set()
             return False
 
-        worker = zoom.Meeting(sender, speech_observer=self.arm, mic_run=self.native,
-                              room_ended=observe_room)
+        if db is None:
+            worker = zoom.Meeting(sender, speech_observer=self.arm, mic_run=self.native)
+        worker.room_ended = observe_room
         self.addCleanup(worker.shutdown)
         actions = []
         room = queue.Queue()
@@ -193,7 +235,8 @@ class Managed(unittest.TestCase):
         self.assertEqual(endpoint.stat().st_mode & 0o777, 0o700)
         self.assertTrue((endpoint / "s").is_socket())
         self.assertTrue(self.audio.entry_muted)
-        self.observe.assert_called_once_with(self.audio)
+        if db is None:
+            self.observe.assert_called_once_with(self.audio)
         # Stand advertises on the attach input, NOT the attend control frame.
         stand_in, floor_in = socket.socketpair()
         self.addCleanup(stand_in.close)

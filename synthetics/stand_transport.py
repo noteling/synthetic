@@ -8,16 +8,31 @@ import time
 from pathlib import Path
 
 _RUNNER = None  # Separate deployment review: (canonical home Path, employee id).
+_WINDOWS = None  # Separately reviewed (absolute helper Path, SHA256).
 _TIMEOUT = 2.0
 _OK = b"accepted\n"
 
 
-def transport(store):
-    if _RUNNER is not None and sys.platform == "darwin":
-        home, employee = _RUNNER
-        if store.home == home and store.identity()["id"] == employee:
-            return Sender(Path.home() / ".stand-ipc", str(home))
-    return None
+def worker(store):
+    """No partial activation. Check the reopened store again before native work."""
+    from functools import partial
+    from . import zoom_launch, zoom_observer
+
+    if _RUNNER is None or _WINDOWS is None or sys.platform != "darwin":
+        return zoom_launch.Meeting()
+    home, employee = _RUNNER
+
+    def allowed(current):
+        return (home == home.resolve(strict=True) == current.home.resolve(strict=True)
+                and employee and current.identity()["id"] == employee)
+
+    if not allowed(store):
+        return zoom_launch.Meeting()
+    observer = zoom_observer.Observer(partial(zoom_observer.snapshot, *_WINDOWS),
+                                      zoom_launch.audio_pinned)
+    return zoom_launch.Meeting(Sender(Path.home() / ".stand-ipc", str(home)),
+                               allowed=allowed, speech_observer=observer.arm,
+                               mic_run=observer.run)
 
 
 def _private(path, mode):

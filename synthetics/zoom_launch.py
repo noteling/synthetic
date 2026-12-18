@@ -174,7 +174,9 @@ class Meeting:
     No live transport until the Floor home/session can be verified. Never
     fall back to open(1): even End can launch an app or stop another room.
     """
-    def __init__(self, send=None, *, room_ended=None, speech_observer=None, mic_run=None):
+    def __init__(self, send=None, *, room_ended=None, speech_observer=None,
+                 mic_run=None, allowed=None):
+        self.allowed = allowed
         # Read-only fixture seam only. No live room-end detection exists yet.
         self.room_ended = room_ended
         # Worker-only ports. Never synthesize launch evidence from entry,
@@ -380,6 +382,8 @@ def _join(home, run_id, meeting_ref, start, number, password, meeting):
             return not meeting.closed.is_set() and store.run_get(run_id)["status"] == "running"
 
         try:
+            if meeting.allowed is not None and meeting.allowed(store) is not True:
+                return "refused"
             ready = readiness_rule(active)
             if not callable(ready):
                 return "refused"

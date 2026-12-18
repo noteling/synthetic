@@ -13,7 +13,7 @@ class Transport(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(dir="/tmp")
         self.addCleanup(tmp.cleanup)
-        self.directory = Path(tmp.name)
+        self.directory = Path(tmp.name).resolve()
         self.path = self.directory / "control.sock"
         self.request = dict(action="attend", home="/test/é",
                             meeting="stand-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
@@ -26,7 +26,7 @@ class Transport(unittest.TestCase):
 
     def test_off(self):
         with patch.object(Path, "home", side_effect=AssertionError):
-            self.assertIsNone(ipc.transport(Mock()))
+            self.assertIsNone(ipc.worker(Mock()).send)
 
     def test_controller_wiring(self):
         from synthetics.browser_session import BrowserSessions
@@ -40,7 +40,18 @@ class Transport(unittest.TestCase):
             store.home = self.directory / "copy"
             self.assertIsNone(BrowserSessions(store, None).meeting.send)
             store.home = self.directory
-            sender = BrowserSessions(store, None).meeting.send
+            with patch.object(ipc, "_WINDOWS", None):
+                self.assertIsNone(BrowserSessions(store, None).meeting.send)
+            with patch.object(ipc, "_WINDOWS", (self.directory / "cg", "a" * 64)):
+                alias = self.directory / "alias"
+                alias.symlink_to(self.directory)
+                with patch.object(ipc, "_RUNNER", (alias, "runner")):
+                    store.home = alias
+                    self.assertIsNone(BrowserSessions(store, None).meeting.send)
+                store.home = self.directory
+                worker = BrowserSessions(store, None).meeting
+                self.assertIs(worker.speech_observer.__self__, worker.mic_run.__self__)
+                sender = worker.send
             self.assertEqual(sender.home, str(store.home))
             self.assertEqual(sender.directory, self.directory / ".stand-ipc")
 
