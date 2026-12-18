@@ -82,6 +82,7 @@ def project(store, credential, human, send=None):
         return hmac.new(key, data, hashlib.sha256).hexdigest()
 
     threads, messages, seen, groups = {}, {}, {}, {}
+    desk_threads = {}
     for item, origin, label, direction, status in _visible(store, me["id"], human, trusted, routed):
         mid = opaque("row", item["id"])
         parent = seen.get(item.get("in_reply_to"))
@@ -90,11 +91,18 @@ def project(store, credential, human, send=None):
         # whole raw thread. A hidden or forward reference is never emitted.
         if parent:
             tid = parent[0]
+        elif origin is None and group[1] in desk_threads:
+            # A worker may preserve the thread without setting in_reply_to.
+            # Only join threads minted by Desk, never arbitrary connector IDs.
+            tid = desk_threads[group[1]]
         elif group[1]:
             tid = groups.setdefault(group, opaque("thread", *group))
         else:
             tid = opaque("root", item["id"])
-        seen[item["id"]] = tid, mid
+        desk_thread = item.get("thread") if origin == reader and "desk_request" in item else None
+        if desk_thread:
+            desk_threads[desk_thread] = tid
+        seen[item["id"]] = tid, mid, desk_thread
         image = item["kind"] == "image"
         row = dict(id=mid, direction=direction, channel=label, time=item["created_at"],
                    parent=parent[1] if parent else None, kind="attachment" if image else "message",
@@ -113,9 +121,9 @@ def project(store, credential, human, send=None):
             raise ChannelError("not_routed", "Compose disabled.")
         if target is None:
             return None
-        for raw, (tid, _) in seen.items():
+        for raw, (tid, _, desk_thread) in seen.items():
             if target == tid:
-                return raw  # oldest visible anchor; never pick a moving latest row
+                return raw, desk_thread  # oldest visible anchor; never pick a moving latest row
         raise ChannelError("unknown_message", "Unknown thread.")
     return dict(v=1, compose=compose, error=None, employee=me["id"], name=me["name"], human=human,
                 route="configured" if routed else "unavailable",

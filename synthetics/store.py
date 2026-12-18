@@ -2301,7 +2301,9 @@ class Store:
                 anchor = project_chat(self, credential, sender, (employee, target))
                 payload["desk_request"] = rid
                 if anchor:
-                    payload["in_reply_to"] = anchor
+                    payload["in_reply_to"], desk_thread = anchor
+                    if desk_thread:
+                        payload["thread"] = desk_thread
             try:
                 previous = self._once("feed:" + source, external_id, payload)
             except ValueError:

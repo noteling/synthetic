@@ -160,6 +160,20 @@ class History(unittest.TestCase):
         with self.assertRaises(ChannelError):
             self.send()
 
+    def test_worker_continuity(self):
+        self.compose()
+        tid = self.send(text="start")["thread"]
+        root, = self.s.event_pending()
+        self.s.message_send("human", "reply", key="reply", thread=root["thread"])
+        self.send(thread=tid, text="continue", request_id="de4728a9-7937-4518-8015-be2350338255")
+        follow, = [e for e in self.s.event_pending() if e["body"] == "continue"]
+        with self.subTest(view="worker"):
+            self.assertEqual([m["body"] for m in self.s.thread_history(follow["thread"])["items"]],
+                             ["start", "reply", "continue"])
+        with self.subTest(view="desk"):
+            self.assertEqual([m["text"] for m in self.history()["messages"][tid]],
+                             ["continue", "reply", "start"])
+
     def test_reply_retry(self):
         self.compose()
         self.incoming("root", "mail")
