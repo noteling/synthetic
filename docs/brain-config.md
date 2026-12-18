@@ -96,6 +96,41 @@ overrides excluded. Its model defaults to `claude-opus-5-5`. Login connections
 reject gateway/auth/header fields. Install and sign in to the chosen CLI before
 starting the worker; Synthetics does not perform login automatically.
 
+## Claude boxed shell (opt-in, macOS)
+
+In an owner-pinned brain config, use this executor with the Claude login above:
+
+```json
+{"adapter": "claude-cli", "executable": "claude", "sandbox": "boxed-shell"}
+```
+
+Omit the key to keep the normal host-account Claude tools. The box does not
+apply to Codex or direct `--brain claude` launches. Check Doctor's Access
+card for the selected mode; this is not a live test. Each boxed session
+checks the active run, a short sandbox command and MCP tool discovery before
+starting Claude. If startup fails, check the grants and whether this Mac
+supports `/usr/bin/sandbox-exec`. There is no native fallback.
+
+Claude launches from the trusted employee home, without Bash, native file
+tools or extra directories. Use MCP `boxed_shell` for file work: its
+`/bin/sh` runs in the workspace with a fresh environment, no network and
+a small set of /bin programs (see the tool description). For example:
+`mkdir notes && echo ready > notes/status && cat notes/status`. Commands
+have five seconds and 64 KiB of combined output; check the exit code.
+A timeout or output error does not undo writes.
+
+The shell can write the workspace. It checks active directory grants at
+each launch, not during a running command. Use existing canonical printable
+ASCII paths. Broad, sensitive or conflicting roots can block startup.
+Use **clean dedicated roots** including the workspace. Don't hard-link files
+into a grant: there is no confidentiality guarantee for files already linked
+in, and changes can affect the original. Keep executable code used by the
+host, configuration and secrets out of those roots.
+
+This restricts the shell, **not the employee or model process**. Other MCP
+tools, adapters, model traffic, automatic context and CLI output storage
+remain outside the box. Use a separate account or VM for stronger isolation.
+
 ## Codex shell sandbox
 
 ```json
@@ -106,10 +141,10 @@ starting the worker; Synthetics does not perform login automatically.
 }
 ```
 
-`executor.sandbox` is optional and only valid for `codex-cli`. `workspace-write` (the default when the key is
+For `codex-cli`, `executor.sandbox` is optional. `workspace-write` (the default when the key is
 absent) keeps the CLI's workspace-write sandbox with networking on. `host-account` runs the CLI with
-`--sandbox danger-full-access`: the same OS-account reach a Claude shell has. Any other value, or the key on
-`claude-cli`, fails when the file loads, so the worker does not start; the error names the key, the bad value and
+`--sandbox danger-full-access`: the same OS-account reach an unboxed Claude shell has. Any other Codex value
+fails when the file loads, so the worker does not start; the error names the key, the bad value and
 the allowed values, and doctor reports the same text as `brain_config_invalid`. The key is part of the pinned
 fingerprint, so changing it is an owner edit and a re-pin, the same as changing the executable. A file without the
 key keeps the fingerprint it had before this key existed.

@@ -74,9 +74,9 @@ class BrainConfig:
 
     @property
     def sandbox(self):
-        """The Codex shell sandbox in effect ("workspace-write" when the key is absent); None for claude-cli."""
+        """The Codex shell sandbox in effect ("workspace-write" when the key is absent); Claude defaults to None."""
         if self.adapter != "codex-cli":
-            return None
+            return self.executor.get("sandbox")
         return self.executor.get("sandbox", DEFAULT_SANDBOX)
 
     @property
@@ -216,8 +216,10 @@ def _connection(value, adapter):
 def _sandbox(value, adapter):
     """A2 h2: the refusal names the key, the bad value and the allowed values; doctor shows this same text."""
     if adapter != "codex-cli":
-        raise BrainConfigError("executor.sandbox is only for adapter codex-cli (this file has %s); remove the key."
-                               % adapter)
+        if value == "boxed-shell":
+            return value
+        raise BrainConfigError("executor.sandbox for claude-cli accepts only boxed-shell; "
+                               "workspace-write and host-account require codex-cli.")
     if not isinstance(value, str) or value not in SANDBOXES:
         shown = json.dumps(value, ensure_ascii=True)
         if len(shown) > 64:

@@ -1,4 +1,5 @@
 """Only synthetic files; never exercise a live employee's grants."""
+import json
 import os
 from pathlib import Path
 import socket
@@ -147,3 +148,97 @@ class Box(unittest.TestCase):
         result = boxed_shell.run(self.store, 'echo changed > alias')
         self.assertEqual(result.returncode, 0, result)
         self.assertEqual((self.other / 'fixture').read_text(), 'changed\n')
+
+    def brain(self, boxed=True):
+        from synthetics.configuredbrain import ConfiguredBrain
+        config = self.root / 'brain.json'
+        executor = dict(adapter='claude-cli', executable=sys.executable)
+        if boxed:
+            executor['sandbox'] = 'boxed-shell'
+        config.write_text(json.dumps(dict(version=1, executor=executor,
+                                          connection=dict(protocol='claude-login'))))
+        return ConfiguredBrain(self.store.home, config)
+
+    def test_full_argv(self):
+        brain = self.brain(False)
+        args = brain.delegate.command('run-test', self.store.access_list())
+        native = 'Read,Write,Edit,Grep,Glob,Bash,ToolSearch'
+        self.assertEqual(args[args.index('--tools')+1], native)
+        self.assertEqual(args[args.index('--allowedTools')+1], native + ',mcp__synthetics__*')
+        self.assertEqual(args[args.index('--add-dir')+1:args.index('--model')],
+                         [g['path'] for g in self.store.access_list()])
+        self.assertNotIn('--boxed-shell', args[args.index('--mcp-config')+1])
+        self.assertEqual(brain.capabilities['shell_sandbox'], 'host-account')
+
+    def test_boxed_argv_and_doctor(self):
+        from synthetics import doctor
+        brain = self.brain()
+        args = brain.delegate.command('run-test', self.store.access_list())
+        self.assertEqual(args[args.index('--tools')+1], 'ToolSearch')
+        self.assertEqual(args[args.index('--allowedTools')+1], 'ToolSearch,mcp__synthetics__*')
+        self.assertNotIn('--add-dir', args)
+        self.assertIn('--boxed-shell', args[args.index('--mcp-config')+1])
+        self.assertEqual(brain.capabilities['shell_sandbox'], 'boxed-shell')
+        report = doctor.diagnose(self.store.home, brain_config=brain.configuration.path)
+        self.assertEqual(report['access']['mode'], 'Boxed shell (Claude only)')
+        self.assertIn('denied', report['access']['network'])
+
+    def test_start_failure_never_launches_model(self):
+        from synthetics.brain import BrainError
+        brain = self.brain()
+        self.grant(self.root, 'write')
+        with patch.object(brain.delegate, '_run_stream') as launch:
+            with self.assertRaisesRegex(BrainError, 'boxed_shell'):
+                brain.run(dict(run=self.store.run_begin()))
+            launch.assert_not_called()
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'macOS sandbox')
+    def test_preflight_and_mcp(self):
+        from synthetics.mcp import Server
+        brain = self.brain()
+        run = self.store.run_begin()
+        rid = run['id']
+        with patch.object(brain.delegate, '_run_stream') as launch, patch.object(brain.delegate, '_result'):
+            brain.run(dict(run=run))
+            launch.assert_called_once()
+            self.assertNotEqual(Path(launch.call_args.args[1]).resolve(), self.ws)
+        for enabled in (False, True):
+            server = Server(self.store, rid, boxed=enabled)
+            self.assertEqual('boxed_shell' in {t['name'] for t in server.tools()}, enabled)
+            if not enabled:
+                with self.assertRaises(ValueError):
+                    server.call('boxed_shell', {'command': 'echo private-marker'})
+        command = 'echo private-marker > note && cat note'
+        self.assertEqual(server.call('boxed_shell', dict(command=command))['stdout'], 'private-marker\n')
+        self.assertNotIn('private-marker', (self.store.home / 'runs' / (rid+'.mcp.jsonl')).read_text())
+        server.meeting = 'meeting'
+        self.assertNotIn('boxed_shell', {t['name'] for t in server.tools()})
+        with self.assertRaises(ValueError):
+            server.call('boxed_shell', dict(command=':'))
+        server.meeting = None
+        self.store.run_finish(rid, 'done')
+        with self.assertRaises(ValueError):
+            server.call('boxed_shell', dict(command=':'))
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'macOS sandbox')
+    def test_configured_stdio_and_failed_discovery(self):
+        from synthetics.brain import BrainError
+        brain = self.brain()
+        run = self.store.run_begin()
+        args = brain.delegate.command(run['id'])
+        server = json.loads(args[args.index('--mcp-config')+1])['mcpServers']['synthetics']
+        request = dict(jsonrpc='2.0', id=1, method='tools/call',
+                       params=dict(name='boxed_shell', arguments=dict(command='cat fixture > copy && cat copy')))
+        result = subprocess.run([server['command'], *server['args']], cwd=self.store.home,
+                                env={**os.environ, **server['env']}, capture_output=True,
+                                input=json.dumps(request).encode()+b'\n', timeout=10, check=True)
+        response = json.loads(result.stdout)['result']
+        self.assertEqual(json.loads(response['content'][0]['text'])['stdout'], 'synthetic\n')
+        self.assertTrue((self.ws / 'copy').exists())
+        server['args'].remove('--boxed-shell')
+        args[args.index('--mcp-config')+1] = json.dumps(dict(mcpServers=dict(synthetics=server)))
+        with patch.object(brain.delegate, 'command', return_value=args), patch.object(
+                brain.delegate, '_run_stream') as launch:
+            with self.assertRaisesRegex(BrainError, 'boxed_shell'):
+                brain.run(dict(run=run))
+            launch.assert_not_called()

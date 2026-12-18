@@ -35,7 +35,7 @@ class ConfiguredBrain:
             self.delegate = CodexBrain(home, connection=config.to_dict()["connection"], sandbox=config.sandbox,
                                        **options)
         else:
-            self.delegate = ClaudeBrain(home, configured_login=True, **options)
+            self.delegate = ClaudeBrain(home, configured_login=True, sandbox=config.sandbox, **options)
 
     @property
     def capabilities(self):

@@ -350,8 +350,15 @@ SAY = tool("say", "Speak one lookup answer in this meeting. Never retry. Played 
            {"text": text_property("Short printable answer for the room.")}, ["text"])
 
 
+BOX = tool("boxed_shell", "Run /bin/sh in workspace with current grants; no network. "
+           "Available: cat chmod cp date echo expr ln ls mkdir mv pwd rm rmdir sleep test "
+           "and shell builtins. 5 seconds, 64 KiB combined. Check returncode.",
+           {"command": text_property("Shell command; never include credentials.")}, ["command"])
+
+
 class Server:
-    def __init__(self, store, run_id=None, supervised=False):
+    def __init__(self, store, run_id=None, supervised=False, boxed=False):
+        self.boxed = boxed and bool(run_id)
         self.supervised = supervised
         self.browser = None
         self.store = store
@@ -376,9 +383,26 @@ class Server:
         if self.meeting:
             tools = floortools.filter_tools(TOOLS + floortools.TOOLS)
             return tools + [SAY] if self.say_grant else tools
-        return offered(self.store.home)
+        return offered(self.store.home) + ([BOX] if self.boxed else [])
 
     def call(self, name, arguments):
+        if name == "boxed_shell":
+            try:
+                if not self.boxed or self.meeting:
+                    raise ValueError("Unknown tool: boxed_shell")
+                run = self.store.run_get(self.run_id)
+                if run["status"] != "running" or run.get("kind") == "meeting":
+                    raise ValueError("boxed_shell requires an active ordinary run")
+                validate_arguments(BOX, arguments)
+                from .boxed_shell import run as execute
+                result = execute(self.store, arguments["command"])
+                value = dict(returncode=result.returncode, stdout=result.stdout.decode(errors="replace"),
+                             stderr=result.stderr.decode(errors="replace"))
+            except Exception:
+                self.receipt(name, {}, success=False, error="Boxed shell call failed.")
+                raise
+            self.receipt(name, {}, success=True, value=value)
+            return value
         if name == "say":
             try:
                 if not self.say_grant:
@@ -613,11 +637,11 @@ class Server:
         return {"jsonrpc": "2.0", "id": identifier, "result": result}
 
 
-def serve(home, run_id=None, input_stream=None, output_stream=None, supervised=False):
+def serve(home, run_id=None, input_stream=None, output_stream=None, supervised=False, boxed=False):
     incoming = input_stream or sys.stdin
     outgoing = output_stream or sys.stdout
     store = Store(home, run_id=run_id)
-    server = Server(store, run_id=run_id, supervised=supervised)
+    server = Server(store, run_id=run_id, supervised=supervised, boxed=boxed)
     try:
         for line in incoming:
             try:
@@ -648,8 +672,9 @@ def main():
     parser.add_argument("--home", required=True)
     parser.add_argument("--run-id")
     parser.add_argument("--browser-worker", action="store_true")
+    parser.add_argument("--boxed-shell", action="store_true")
     args = parser.parse_args()
-    serve(args.home, args.run_id, supervised=args.browser_worker)
+    serve(args.home, args.run_id, supervised=args.browser_worker, boxed=args.boxed_shell)
 
 
 if __name__ == "__main__":

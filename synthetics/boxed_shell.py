@@ -109,3 +109,23 @@ def run(store, command, *args, timeout=5, limit=65536):
                 if proc.poll() is None:
                     raise
     return subprocess.CompletedProcess(argv, proc.returncode, out, err)
+
+
+def preflight(home, environment, server):
+    """Exercise the actual MCP launch and policy without recording a model tool call."""
+    from .store import Store
+    argv = server['args']
+    with Store(home) as store:
+        active = store.run_get(argv[argv.index('--run-id') + 1])
+        if active['status'] != 'running' or active.get('kind') == 'meeting':
+            raise ValueError('No active ordinary run')
+        probe = run(store, 'echo ready')
+        if probe.returncode or probe.stdout != b'ready\n':
+            raise ValueError('Sandbox startup failed')
+    request = dict(jsonrpc='2.0', id=1, method='tools/list')
+    result = subprocess.run([server['command'], *argv], cwd=home,
+                            input=json.dumps(request).encode() + b'\n',
+                            env={**environment, **server['env']}, capture_output=True,
+                            timeout=10, check=True)
+    if not any(t['name'] == 'boxed_shell' for t in json.loads(result.stdout)['result']['tools']):
+        raise ValueError('MCP missing boxed_shell')

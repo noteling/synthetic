@@ -257,7 +257,7 @@ the number of cuts among the newest 20 runs. See the same rolling count in
 Model usage may consume the host's subscription or API allocation.
 
 The model receives the employee context and an MCP server with memory, work,
-communication, and reminder operations. It also has Claude's Read, Write, Edit,
+communication, and reminder operations. By default Claude also has Read, Write, Edit,
 Grep, Glob, and Bash tools for local work. User/project Claude settings, skills,
 browser integration, and unrelated MCP servers are excluded. Authentication still
 uses the host's Claude installation.
@@ -358,7 +358,9 @@ python3 -m synthetics --home .synthetics/internal-maintainer access list
 ```
 
 `access grant` and `access revoke` manage intended scope. These declarations guide
-the employee and Claude's directory setup; they do not implement an OS sandbox.
+the employee and Claude's directory setup. They do not isolate the employee.
+The opt-in [Claude boxed shell](docs/brain-config.md#claude-boxed-shell-opt-in-macos)
+checks them for shell commands only.
 
 ## License
 

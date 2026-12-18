@@ -317,12 +317,14 @@ class Brain(Protocol):
 
 def executor_capabilities(backend="claude", sandbox=None):
     """Execution guarantees, not claims about the model's judgment or OS isolation. ``sandbox`` (A2) is the owner-set
-    Codex shell sandbox in effect; None means the default."""
+    shell sandbox in effect; None means the default."""
     if backend not in ("claude", "codex"):
         raise ValueError("Unknown brain backend: %s" % backend)
     claude = backend == "claude"
     if claude:
-        shell = "host-account"
+        if sandbox not in (None, "boxed-shell"):
+            raise ValueError("Unknown Claude sandbox")
+        shell = sandbox or "host-account"
     else:
         from .brainconfig import DEFAULT_SANDBOX, SANDBOXES
         shell = DEFAULT_SANDBOX if sandbox is None else sandbox
@@ -390,7 +392,9 @@ class ClaudeBrain:
         return executor_capabilities(self.backend, sandbox=getattr(self, "sandbox", None))
 
     def __init__(self, home, executable="claude", model="claude-opus-5-5", timeout=300, budget=100.0,
-                 stream_output=True, configured_login=False):
+                 stream_output=True, configured_login=False, sandbox=None):
+        executor_capabilities("claude", sandbox)  # validate before launch
+        self.sandbox = sandbox
         self.home = Path(home).expanduser().resolve()
         # E4 (Ledgerline): read the session as stream-json and keep display facts in runs/<run>.stream.jsonl.
         # False restores the pre-E4 `--output-format json` path exactly (runtime.json stream_output, Codex C1).
@@ -428,19 +432,25 @@ class ClaudeBrain:
             if supervised(self.home):
                 server["mcpServers"]["synthetics"]["args"].append("--browser-worker")
         system = system_prompt(self.home, profile)
+        native = "Read,Write,Edit,Grep,Glob,Bash,ToolSearch"
+        if self.sandbox == "boxed-shell":
+            native = "ToolSearch"
+            server["mcpServers"]["synthetics"]["args"].append("--boxed-shell")
+            system += ("\nUse boxed_shell for files and commands. Its cwd is the employee workspace. "
+                       "No native file tools or shell network. Report refusals; do not bypass them.\n")
         output_format = ["stream-json", "--verbose"] if self.stream_output else ["json"]
         command = [
             self.executable, "--print", "--output-format"] + output_format + [
             "--system-prompt", system,
-            "--tools", "Read,Write,Edit,Grep,Glob,Bash,ToolSearch",
-            "--allowedTools", "Read,Write,Edit,Grep,Glob,Bash,ToolSearch,mcp__synthetics__*",
+            "--tools", native,
+            "--allowedTools", native + ",mcp__synthetics__*",
             "--permission-mode", "dontAsk",
             "--setting-sources", "", "--strict-mcp-config",
             "--mcp-config", json.dumps(server),
             "--disable-slash-commands", "--no-chrome",
             "--no-session-persistence", "--max-budget-usd", str(self.budget),
         ]
-        directories = self._granted_directories(grants or [])
+        directories = [] if self.sandbox else self._granted_directories(grants or [])
         if directories:
             command.extend(["--add-dir"] + directories)
         if self.model:
@@ -586,6 +596,17 @@ class ClaudeBrain:
         ))
         profile = recorded_profile(run)
         command = self.command(run.get("id"), context.get("access_grants"), profile)
+        if self.sandbox:
+            # Do not discover project settings, Python modules or instructions
+            # from a workspace writable by the boxed shell.
+            from .boxed_shell import preflight
+            workspace = self.home
+            server = json.loads(command[command.index("--mcp-config") + 1])["mcpServers"]["synthetics"]
+            try:
+                preflight(workspace, environment, server)
+            except Exception as exc:
+                raise BrainError("boxed_shell startup failed; check active run, macOS sandbox-exec, "
+                                 "MCP and directory grants. No native fallback.") from exc
         before = self._clock_reading()  # #142 R2: just before spawning the CLI
         if self.stream_output:
             process = self._run_stream(command, workspace, environment, user_message, output_path, error_path,
