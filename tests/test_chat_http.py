@@ -122,3 +122,32 @@ class ChatHTTP(DeskBase):
         self.policy.unlink()
         self.get(self.send, 404)
         self.post(fields, 404)
+
+    def test_send_contract(self):
+        data = self.enable()
+        scope = dict(employee=self.employee, human="david", compose=True)
+        with mock.patch.object(answer_desk, "contract", return_value=dict(scope, compose="true")) as call:
+            self.get(self.send, 403)
+            call.return_value = scope
+            fields = dict(data, **self.get(self.send))
+            other = self.send.replace(self.employee, "other")
+            self.post(dict(fields, token=answer_desk.csrf(self.cookie, other, fields["nonce"])), 403)
+            call.reset_mock()
+            self.post(dict(fields, extra="bad"), 400)
+            self.post(dict(fields, thread=[]), 400)
+            self.post(dict(fields, text=True), 400)
+            call.assert_not_called()
+            accepted = dict(thread="a"*64, id="b"*64, receipt="accepted")
+            for invalid in (dict(accepted, thread=["private"]), dict(accepted, id="private"),
+                            dict(accepted, receipt="queued"), dict(error=dict(code="timeout"))):
+                with self.subTest(invalid=invalid):
+                    call.side_effect = [scope, invalid]
+                    self.assertNotIn("private", str(self.post(fields, 503)))
+
+    def test_duplicate_employee(self):
+        result = dict(employee=self.employee, human="david", compose=True, threads=[])
+        self.enable()
+        with mock.patch.object(answer_desk.Scope, "homes", return_value=[self.home]*2), \
+                mock.patch.object(answer_desk, "contract", return_value=result):
+            self.get(self.send, 503)
+            self.get(self.path, 503)

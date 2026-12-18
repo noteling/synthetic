@@ -808,7 +808,9 @@ def make_handler(root, key_file, *, sources=(desk_feed.local,)):
                 code = result["error"].get("code")
                 raise Refused({"conflict": 409, "bad_line": 400, "not_routed": 403,
                                "unknown_message": 404}.get(code, 503), "Not confirmed.")
-            if result.get("receipt") != "accepted" or not result.get("thread") or not result.get("id"):
+            if (result.get("receipt") != "accepted"
+                    or not all(isinstance(result.get(k), str) and re.fullmatch("[0-9a-f]{64}", result[k])
+                               for k in ("thread", "id"))):
                 raise Refused(503, "Not confirmed.")
             return self._json(200, {k: result[k] for k in ("thread", "id", "receipt")})
 
