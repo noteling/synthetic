@@ -159,6 +159,33 @@ class Box(unittest.TestCase):
                                           connection=dict(protocol='claude-login'))))
         return ConfiguredBrain(self.store.home, config)
 
+    def test_local_doctor_explains_first_refusal(self):
+        from synthetics import doctor
+        self.brain()
+        config = self.root / 'brain.json'
+
+        def diagnose():
+            with patch.object(Path, 'home', return_value=self.root), \
+                    patch.object(subprocess, 'Popen', side_effect=AssertionError):
+                return doctor.diagnose(self.store.home, brain_config=config)
+
+        for path, reason in ((self.root / 'Library' / 'example', '~/Library'),
+                             (self.root / 'missing', 'existing directory'),
+                             (self.ro, 'conflicts'),
+                             (Path('/'), 'too broad'),
+                             (self.store.home, 'employee home')):
+            with self.subTest(path=path):
+                grant = self.grant(path, 'write')
+                report = diagnose()
+                self.assertIn('boxed_root_rejected', {f['code'] for f in report['findings']})
+                problem = report['access']['box_refusal']
+                self.assertIn(json.dumps(str(path)), problem)
+                self.assertIn(reason, problem)
+                self.assertIn('whole box', problem)
+                self.assertIn(problem, doctor.render(report))
+                self.store.access_revoke(grant['id'], 'fixture')
+                self.assertNotIn('box_refusal', diagnose()['access'])
+
     def test_full_argv(self):
         brain = self.brain(False)
         args = brain.delegate.command('run-test', self.store.access_list())
