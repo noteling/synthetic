@@ -32,7 +32,7 @@ def worker(store):
                                       zoom_launch.audio_pinned)
     return zoom_launch.Meeting(Sender(Path.home() / ".stand-ipc", str(home)),
                                allowed=allowed, speech_observer=observer.arm,
-                               mic_run=observer.run)
+                               mic_run=observer.run, recover=zoom_launch.recover)
 
 
 def _private(path, mode):

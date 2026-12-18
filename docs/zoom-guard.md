@@ -124,13 +124,26 @@ also stops on Join Audio exit 13 `no_readback`: the provider sets a boolean.
 Settlement adds “Join with Computer Audio may be showing” to the same
 urgent message, never the provider output. A crash before settlement
 leaves only the generic recovery warning. No confirmation,
-retry or leave in that case. These stops can leave the meeting open;
+retry or bound leave in that case. These stops can leave the meeting open;
 check the mic manually.
 
 Only Join Audio exit 12 `state_changed` with no press and prior state
 `not_joined` indicates an autonomous change. Any other exit 12 or
-`app_ambiguous` stops all further actions, including leave.
+`app_ambiguous` stops all further bound actions, including bound leave.
 The receipt has no new mic state, so read audio once more without pressing.
 Only a verified joined state with mic readback can complete this step.
 Other uncertain outcomes after attempting Join Audio permit one bound
 leave attempt, never a retry of the join or mute.
+
+**Independent Leave (disabled public-test runner only).** If dispatch
+is uncertain or cleanup cannot verify a bound leave, the scoped worker
+can ask pinned Noteling once for `--ensure recover` with a fresh token,
+no baseline and no meeting number. This is not another bound action:
+Noteling must independently enforce eligibility and check user activity.
+Never enable on a shared desktop. The worker requires exit zero, success,
+a press and a left receipt within 15 seconds. Even that receipt is not
+an independent window-clear check. The worker records the cleanup result
+in `join.cleanup` even before Floor confirmation; it does not clear an
+uncertain ledger entry or authorize a retry. A late OS dispatch, worker
+crash or native refusal can still leave a meeting open. Keep an independent
+supervisor and verify window clearance before live activation.

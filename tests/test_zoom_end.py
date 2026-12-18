@@ -61,6 +61,7 @@ class ZoomEnd(IsolatedAsyncioTestCase):
         await self.setup_audio(READ, joined("muted"), receipt(pressed=True, state_after="left"))
         self.assertEqual(await self.join(), {"status": "dispatched"})
         meeting = self.controller.meeting
+        meeting.recover = Mock(return_value=True)
         with meeting.lock:
             self.store.run_finish(self.first.run_id, "done")
             token = self.store.meeting_attach(self.room)["token"]
@@ -74,6 +75,10 @@ class ZoomEnd(IsolatedAsyncioTestCase):
         self.assertEqual(self.urls, ["attend", "end"])
         self.assertEqual(self.ops.count("left"), 1)
         self.assertEqual(self.store._all("join_attempts")[0]["status"], "uncertain")
+
+        meeting.recover.assert_not_called()
+        data, = self.store.db.execute("SELECT data FROM audit WHERE action='join.cleanup'")
+        self.assertEqual(json.loads(data["data"])["leave"], "verified")
 
     async def test_finished_run_before_hold_release(self):
         await self.confirmed()
@@ -188,3 +193,46 @@ class ZoomEnd(IsolatedAsyncioTestCase):
             await self.confirmed()
         self.ended.set()
         await self.check_end("room")
+
+    async def test_recover_after_bound_leave_failure(self):
+        await self.confirmed()
+        self.audio.leave = Mock(return_value=False)
+        self.meeting.recover = Mock(return_value=True)
+        self.store.run_finish(self.run_id, "done")
+        await self.check_end(leave="recovered", left=0)
+        self.meeting.recover.assert_called_once_with()
+        self.audio.leave.assert_called_once_with()
+
+    async def test_recover_after_uncertain_entry(self):
+        from synthetics import zoom_launch as zoom
+        await self.setup_audio(receipt(pressed=True, state_after="left"))
+        self.controller.meeting.recover = zoom.recover
+        zoom.readiness_rule.return_value = lambda audio: False
+        result = await self.join()
+        self.assertEqual(result["status"], "uncertain")
+        self.assertEqual(result["effect"], "unknown")
+        self.assertEqual(self.ops, ["baseline", "claimed", "recover"])
+        self.assertEqual(self.urls, [])
+        attempt, = self.store._all("join_attempts")
+        self.assertEqual(attempt["status"], "uncertain")
+        row, = self.store.db.execute("SELECT record_id,data FROM audit WHERE action='join.cleanup'")
+        self.assertEqual(row["record_id"], attempt["id"])
+        self.assertEqual(json.loads(row["data"]), dict(reason="entry_failed",
+                         end="not_requested", leave="recovered"))
+
+    async def test_recover_pin_and_receipt(self):
+        import subprocess
+        from synthetics import zoom_launch as zoom
+        await self.setup_audio(receipt(pressed=False, state_after="left"),
+                               receipt(13, pressed=True, state_after="left"),
+                               receipt(pressed=True, state_after="unknown"))
+        for _ in range(3):
+            self.assertFalse(zoom.recover())
+            args, kw = subprocess.run.call_args
+            self.assertEqual(args[0][1:-1], ["--ensure", "recover", "--profile", "zoom",
+                                              "--json", "--token"])
+            self.assertEqual(kw["input"], b"")
+            self.assertLessEqual(kw["timeout"], 15)
+        self.binary.write_bytes(b"changed")
+        self.assertFalse(zoom.recover())
+        self.assertEqual(self.ops, ["recover"] * 3)

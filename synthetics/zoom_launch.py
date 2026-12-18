@@ -136,7 +136,28 @@ def audio_session(number: str):
     return noteling_audio.prepare(number, str(_BINARY), enabled=True)
 
 
-def _enter(audio, number, password, active, ready):
+def recover():
+    """Independent public-test Leave. Native recovery owns eligibility."""
+    import json
+    import secrets
+    try:
+        if not audio_pinned(str(_BINARY)):
+            return False
+        result = subprocess.run([str(_BINARY), "--ensure", "recover", "--profile", "zoom",
+                                 "--json", "--token", secrets.token_hex(32)],
+                                input=b"", stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                timeout=15, check=False)
+        report = json.loads(result.stdout)
+        return (result.returncode == 0 and type(report) is dict
+                and type(report.get("exit")) is int and report["exit"] == 0
+                and report.get("ok") is True and report.get("pressed") is True
+                and report.get("state_after") == "left"
+                and report.get("reason") is None and report.get("error") is None)
+    except (OSError, ValueError, subprocess.SubprocessError, RecursionError):
+        return False
+
+
+def _enter(audio, number, password, active, ready, cleanup=None):
     try:
         outcome = launch_zoom(number, password)
         if outcome == "refused":
@@ -157,7 +178,7 @@ def _enter(audio, number, password, active, ready):
     # A timeout can mean the OS accepted dispatch. Attempt bound cleanup
     # even after turn end; the ledger alerts regardless of cleanup success.
     try:
-        audio.leave()
+        (cleanup or audio.leave)()
     except Exception:
         pass
     return "uncertain"
@@ -175,7 +196,8 @@ class Meeting:
     fall back to open(1): even End can launch an app or stop another room.
     """
     def __init__(self, send=None, *, room_ended=None, speech_observer=None,
-                 mic_run=None, allowed=None):
+                 mic_run=None, allowed=None, recover=None):
+        self.recover = recover
         self.allowed = allowed
         # Read-only fixture seam only. No live room-end detection exists yet.
         self.room_ended = room_ended
@@ -219,6 +241,25 @@ class Meeting:
         except Exception:
             return False
 
+    def _leave(self, audio, confirmed=False):
+        leave = "unconfirmed"
+        try:
+            if confirmed and audio.can_leave is not True:
+                leave = "ineligible"
+            elif audio.leave() is True:
+                return "verified"
+        except Exception:
+            pass
+        if self.recover is not None:
+            try:
+                if self.recover() is True:
+                    return "recovered"
+            except Exception:
+                pass
+            logging.getLogger(__name__).warning("Zoom recovery unconfirmed; check meeting")
+            return "recovery_failed"
+        return leave
+
     def _finish(self, reason):
         """Caller holds lock. Consume ownership before either uncertain effect."""
         from .store import Store
@@ -226,23 +267,17 @@ class Meeting:
         confirmed, self.confirmed = self.confirmed, None
         self.attach_done.set()
         ended = self._request("end")
-        leave = "unconfirmed"
-        try:
-            if confirmed and audio.can_leave is not True:
-                leave = "ineligible"
-            elif audio.leave() is True:
-                leave = "verified"
-        except Exception:
-            pass
+        leave = self._leave(audio, confirmed)
         with Store(self.home) as store:
-            if confirmed:
-                # Cleanup is not another dispatch settlement or permission to retry.
-                store.audit_note("join.cleanup", confirmed, dict(
-                    reason=reason, end="accepted" if ended else "unconfirmed", leave=leave))
-            elif self.attempt:
+            record = confirmed or self.attempt
+            if not confirmed and self.attempt:
                 store.settle_join(self.attempt, "uncertain")
                 self.attempt = None
-        return ended and leave == "verified"
+            if record:
+                # Cleanup is not another dispatch settlement or permission to retry.
+                store.audit_note("join.cleanup", record, dict(
+                    reason=reason, end="accepted" if ended else "unconfirmed", leave=leave))
+        return ended and leave in ("verified", "recovered")
 
     def shutdown(self):
         self.closed.set()
@@ -403,7 +438,13 @@ def _join(home, run_id, meeting_ref, start, number, password, meeting):
 
         if meeting.closed.is_set():
             return store.settle_join(attempt, "refused")
-        status = _enter(audio, number, password, active, ready)
+        leave = "unconfirmed"
+
+        def cleanup():
+            nonlocal leave
+            leave = meeting._leave(audio)
+
+        status = _enter(audio, number, password, active, ready, cleanup)
         if status == "dispatched":
             meeting.speech_failed.clear()
             meeting.audio = audio
@@ -422,4 +463,8 @@ def _join(home, run_id, meeting_ref, start, number, password, meeting):
             return "uncertain"
         if meeting.speech_observer is not None or meeting.mic_run is not None:
             logging.getLogger(__name__).warning("speech worker: entry_unverified")
-        return store.settle_join(attempt, status, dialog=getattr(audio, "dialog", False))
+        settled = store.settle_join(attempt, status, dialog=getattr(audio, "dialog", False))
+        if status == "uncertain":
+            store.audit_note("join.cleanup", attempt, dict(
+                reason="entry_failed", end="not_requested", leave=leave))
+        return settled
