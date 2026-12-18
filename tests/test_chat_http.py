@@ -67,3 +67,13 @@ class ChatHTTP(DeskBase):
             _, self.cookie = self.paired()
             self.get(path + query, 404)
             self.get(self.path + "/wrong", 404)
+
+    def test_json_lines_are_delimited_only_by_lf(self):
+        from synthetics.store import Store
+
+        text = "one\u2028two\u0085three\u2029four"
+        with Store(self.home) as store:
+            store.message_send("david", text, key="unicode")
+        thread, = self.get(self.path)["rows"]
+        row, = self.get(self.path + "/" + thread["id"])["rows"]
+        self.assertEqual(row["text"], text)

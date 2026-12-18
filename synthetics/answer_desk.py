@@ -337,7 +337,8 @@ def contract(home, key_file, command, *args, lines=None):
     except subprocess.TimeoutExpired:
         return dict(result="rejected", error=dict(code="no_response", message="the contract call timed out"))
     rows = []
-    for text in out.stdout.splitlines():
+    # JSON strings may contain literal Unicode line separators.
+    for text in out.stdout.split("\n"):
         try:
             rows.append(json.loads(text))
         except ValueError:
