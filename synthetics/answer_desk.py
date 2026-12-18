@@ -791,9 +791,15 @@ def make_handler(root, key_file, *, sources=(desk_feed.local,)):
             split = urlsplit(self.path)
             return [unquote(p) for p in split.path.split("/") if p], parse_qs(split.query)
 
+        def _recheck_chat(self, cookie):
+            # Body reads and keyed history checks can outlast the pairing.
+            if _principal(root, cookie) != self.scope.human:
+                raise Refused(401, "Not paired; please pair again.")
+
         def _compose(self, path, employee, cookie, post, head_only):
             if not post:
                 self.scope.compose_home(employee)
+                self._recheck_chat(cookie)
                 nonce = secrets.token_hex(16)
                 return self._json(200, dict(nonce=nonce, token=csrf(cookie, path, nonce)), head_only)
             fields = self._check_post(native=True, chat=True)
@@ -802,6 +808,7 @@ def make_handler(root, key_file, *, sources=(desk_feed.local,)):
                     or not hmac.compare_digest(csrf(cookie, path, nonce), token)):
                 raise Refused(403, "Bad token.")
             home = self.scope.compose_home(employee)
+            self._recheck_chat(cookie)
             result = contract(home, key_file, "chat-send", "--human", self.scope.human,
                               lines=[dict(fields, v=1, employee=employee)])
             if result.get("error"):
@@ -830,6 +837,7 @@ def make_handler(root, key_file, *, sources=(desk_feed.local,)):
                     raise Refused(404, "Unknown route.")
                 older = split.query[6:] or None
                 rows = self.scope.chat_rows(parts[1:])
+                self._recheck_chat(cookie)
                 try:
                     data = pages.page([_sha(cookie), self.scope.human], path, rows, older)
                 except chat_pages.NotFound:

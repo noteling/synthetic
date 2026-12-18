@@ -20,7 +20,7 @@ class ChatHTTP(DeskBase):
 
     def get(self, path, status=200):
         code, headers, raw = self.request("GET", path, cookie=self.cookie)
-        self.assertEqual(code, status, raw)
+        self.assertEqual(code, status)
         self.assertEqual(headers["Cache-Control"], "no-store")
         return json.loads(raw)
 
@@ -87,7 +87,7 @@ class ChatHTTP(DeskBase):
     def post(self, fields, status=200, **headers):
         code, _, raw = self.request("POST", self.send, raw=json.dumps(fields).encode(), cookie=self.cookie,
                                     headers={"Content-Type": "application/json", **headers})
-        self.assertEqual(code, status, raw)
+        self.assertEqual(code, status)
         return json.loads(raw)
 
     def test_send_real(self):
@@ -151,3 +151,23 @@ class ChatHTTP(DeskBase):
                 mock.patch.object(answer_desk, "contract", return_value=result):
             self.get(self.send, 503)
             self.get(self.path, 503)
+
+    def test_logout_during_history_check(self):
+        data = self.enable()
+        for action in ("threads", "authorize", "send"):
+            with self.subTest(action=action):
+                _, self.cookie = self.paired()
+                fields = dict(data, **self.get(self.send))
+                real = answer_desk.contract
+
+                def revoke(*args, **kwargs):
+                    history = real(*args, **kwargs)
+                    answer_desk.logout_all(self.root)
+                    return history
+
+                with mock.patch.object(answer_desk, "contract", side_effect=revoke) as call:
+                    if action == "send":
+                        self.post(fields, 401)
+                    else:
+                        self.get(self.path if action == "threads" else self.send, 401)
+                    self.assertEqual(call.call_count, 1)  # no write after logout
