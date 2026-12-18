@@ -507,6 +507,9 @@ class Provision(ProfileCase):
             with self.assertRaises(hire.HireError):
                 ctl.pid(self.root / "other.plist")
             run.return_value += "\tpid = 42\n"
+            with self.assertRaises(hire.HireError):
+                ctl.pid(path)
+            run.return_value = run.return_value.replace("waiting", "running")
             self.assertEqual(ctl.pid(path), 42)
             run.return_value += "\tpath = /other\n"
             with self.assertRaises(hire.HireError):

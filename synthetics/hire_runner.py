@@ -37,7 +37,7 @@ def _run(store, employee, pin, agents, start):
 
     def stage(name):
         nonlocal step
-        if name not in ("config", "routes", "worker", "doctor", "verify"):
+        if name not in ("relay", "config", "routes", "worker", "doctor", "verify"):
             raise ValueError("unknown runner step")
         step = name
         _record(store, STEP, employee, step=step)
