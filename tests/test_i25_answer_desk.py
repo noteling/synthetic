@@ -433,6 +433,30 @@ class LookoutLinkTests(DeskBase):
 
 
 class NativeDeskTests(DeskBase):
+    def test_malformed_export_rows_do_not_hide_valid_neighbors(self):
+        _, cookie = self.paired()
+        for section, bad in [
+            ("items", {"question_id": "missing-summary"}),
+            ("works", {"id": "missing-title", "status": "waiting"}),
+            ("questions_open", {"to": "unknown"}),
+            ("items", {"question_id": "bad", "summary": 42}),
+            ("works", {"id": "bad", "status": "waiting", "title": "Bad", "waiting_question_ids": [[]]}),
+            ("items", None),
+        ]:
+            with self.subTest(section=section, bad=bad):
+                status = sharedstatus.read(self.home)
+                rows = status["docket"]["items"] if section == "items" else status[section]
+                rows.insert(0, bad)
+                sharedstatus.path(self.home).write_text(json.dumps(status))
+                code, _, raw = self.request("GET", "/api/v1/inbox", cookie=cookie)
+                rows.pop(0)
+                sharedstatus.path(self.home).write_text(json.dumps(status))
+                self.assertEqual(code, 200)
+                data = json.loads(raw)
+                self.assertEqual([r["ref"]["id"] for r in data["needs_you"]], [self.question["id"]])
+                blocker, = data["blockers"]
+                self.assertEqual(blocker["on_whom"], ["david"])
+
     def test_paired_inbox_answer_and_replay(self):
         _, cookie = self.paired()
         inbox = "/api/v1/inbox"
