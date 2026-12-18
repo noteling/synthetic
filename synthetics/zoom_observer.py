@@ -38,7 +38,7 @@ def snapshot(path, digest, timeout):
 class Observer:
     """Serialized under Meeting.lock. One armed generation, consumed on bind.
 
-    snapshot(timeout) reads [pid, process start ms, *normal CG window IDs]
+    snapshot(timeout) reads [pid, launchDate marker, *normal CG window IDs]
     for exactly one Zoom copy. pinned(path) checks the configured executable.
     Noteling baseline success excludes an existing meeting, not other UI.
     Require only one new normal window, even if that rejects a helper dialog.
@@ -62,10 +62,13 @@ class Observer:
         _require(self.pinned(audio.executable) is True)
         baseline = audio.baseline
         parts = baseline.split(".")
-        pid = int(parts[2].split("_")[0])
+        # prepare requires a successful baseline with exactly one copy.
+        # Its kernel start digits are NOT AppKit launchDate. Use the latter
+        # only to detect changes between our own independent CG snapshots.
+        pid, started = parts[2].split("_")
         old = {int(v) for v in parts[3].split(",") if v}
         origin, prior = self._windows(time.monotonic() + OUTER_SECONDS)
-        _require(pid == origin[0] and prior <= old)
+        _require(pid == str(origin[0]) and prior <= old)
         marker = self.armed = object()
 
         def observe(current):
@@ -76,12 +79,12 @@ class Observer:
             process, windows = self._windows(time.monotonic() + OUTER_SECONDS)
             new = windows - old
             _require(process == origin and len(new) == 1)
-            generation = (*origin, new.pop())
+            generation = (origin[0], started, new.pop())
             for report in audio.entry_ids:
                 self._match(report, generation)
             identity = dict(session=baseline, number=audio.number.decode("ascii"),
                             mode="verified number", continuous=True, exclusive=True)
-            self.bound = audio.executable, identity, generation, old
+            self.bound = audio.executable, identity, generation, old, origin
             _LOG.info("speech worker: public test mic deadline native=2s outer=%ss",
                       OUTER_SECONDS)
             return dict(identity, before=0, after=1, unique_new=True,
@@ -90,13 +93,13 @@ class Observer:
         return observe
 
     def run(self, args, digits, deadline):
-        executable, identity, generation, old = self.bound
+        executable, identity, generation, old, origin = self.bound
         _require(self.pinned(executable) is True and digits == identity["number"].encode()
                  and args[args.index("--baseline") + 1] == identity["session"])
 
         def check():
             process, windows = self._windows(deadline)
-            _require(process == generation[:2] and windows - old == {generation[2]})
+            _require(process == origin and windows - old == {generation[2]})
 
         check()
         # Synchronous run kills and waits on timeout before releasing ownership.
@@ -117,5 +120,5 @@ class Observer:
     def _match(self, report, generation):
         if self.require_identity or any(k in report for k in _ID):
             self.require_identity = True
-            _require(all(type(report.get(k)) is int and report[k] == value
+            _require(all(type(report.get(k)) is int and str(report[k]) == str(value)
                          for k, value in zip(_ID, generation)))

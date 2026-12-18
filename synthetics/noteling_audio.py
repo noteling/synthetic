@@ -21,6 +21,8 @@ def prepare(number: str, executable: str, *, enabled: bool = False):
             or type(number) is not str or not re.fullmatch("[0-9]{9,11}", number)):
         return None
     audio = _Audio(number, executable)
+    # Native tokens allow zero or several copies. This rollout requires
+    # exactly one already-running Zoom to track from before dispatch.
     baseline = audio._call("baseline").get("baseline")
     if not isinstance(baseline, str) or not re.fullmatch(
             r"b1\.[0-9]+\.[0-9]+_[0-9]+\.(?:[0-9]+(?:,[0-9]+)*)?\.[a-f0-9]{64}", baseline):
@@ -85,10 +87,11 @@ class _Audio:
                 or report["exit"] != code or report.get("ok") is not (code == 0)
                 or (op != "baseline" and report.get("binding") != "verified number")):
             return {}
+        if op in ("audio", "audio_joined", "muted"):
+            # Include the initial read and any state_changed/re-read pair.
+            self.entry_ids.append({k: report[k] for k in
+                                   ("pid", "pid_started", "window_id") if k in report})
         if code == 0 and not report.get("reason") and not report.get("error"):
-            if op in ("audio_joined", "muted"):
-                self.entry_ids.append({k: report[k] for k in
-                                       ("pid", "pid_started", "window_id") if k in report})
             return report
         if op == "audio_joined" and (code, report.get("reason")) in (
                 (12, "state_changed"), (13, "no_readback")):

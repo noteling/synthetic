@@ -21,3 +21,10 @@ are emitted. The worker checks for one new normal window relative to the
 Noteling baseline and checks continuity around each mic action. This alone
 cannot identify a meeting: Noteling must still verify the meeting number,
 binding and mic state. An extra normal dialog can cause refusal.
+
+Stage 1 requires a successful Noteling baseline (no meeting, prompt or
+preflight; no "seen" counts on success) and exactly one already-running
+copy. Empty and multi-copy tokens are valid native formats but ineligible
+here. Exclude **all** baseline IDs, not just layer zero. Compare AppKit
+launchDate only between helper snapshots. Compare native pid_started
+against the token's kernel start digits, never against launchDate.

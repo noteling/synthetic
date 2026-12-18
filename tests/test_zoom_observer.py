@@ -145,3 +145,31 @@ class Observation(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     snapshot(path, digest, 1)
             self.run.assert_called_once()
+
+    def test_launch_date_is_not_native_start(self):
+        self.audio.baseline = BASE.replace("_567", "_890")
+        mic = self.bind()
+        self.run.return_value = self.answer(pid=4, pid_started=890, window_id=10)
+        self.assertTrue(mic("unmute"))
+
+    def test_reject_launch_date_as_native_start(self):
+        self.audio.baseline = BASE.replace("_567", "_890")
+        mic = self.bind()
+        self.run.return_value = self.answer(pid=4, pid_started=567, window_id=10)
+        self.assertFalse(mic("unmute"))
+
+    def test_mismatched_initial_read(self):
+        self.run.side_effect = [receipt(pressed=False, audio_state="not_joined",
+                                        pid=4, pid_started=567, window_id=8), joined("muted")]
+        with self.assertRaises(ValueError):
+            self.bind()
+
+    def test_public_stage_requires_exactly_one_running_copy(self):
+        for copies in ("", "4_567,5_678"):
+            self.run.side_effect = [receipt(baseline=BASE.replace("4_567", copies))]
+            self.assertIsNone(noteling_audio.prepare(NUMBER, EXE, enabled=True))
+
+    def test_baseline_ids_include_non_normal_windows(self):
+        self.audio.baseline = BASE.replace("8,9", "8,9,10")
+        with self.assertRaises(ValueError):
+            self.bind()
