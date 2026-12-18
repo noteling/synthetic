@@ -87,13 +87,15 @@ def enqueue(store, warrant, target, record):
     authority.fenced(warrant, publish)
 
 
-def _fresh(target, employee, agents, request):
+def _fresh(target, employee, agents, request, staged):
     role_hash = request["role_sha256"]
     meta = target.stat()
     _check(meta.st_uid == os.getuid() and not meta.st_mode & 0o077, "fresh")
     allowed = {"state.sqlite3", "state.sqlite3-shm", "state.sqlite3-wal", "humans.json", "hire.json"}
     if role_hash:
         allowed.add(profiles.FILE)
+    files, channels = staged or ({}, [])
+    allowed.update(files)
     workspace = target / "workspace"
     _check(not os.path.lexists(hire.worker_plist(employee, agents)) and workspace.is_dir()
            and not workspace.is_symlink() and not any(workspace.iterdir()), "fresh")
@@ -101,6 +103,8 @@ def _fresh(target, employee, agents, request):
         if file != workspace:
             meta = file.lstat()
             _check(file.name in allowed and stat.S_ISREG(meta.st_mode) and meta.st_nlink == 1, "fresh")
+    for name, raw in files.items():
+        _check((target / name).read_bytes() == raw, "fresh")
     if role_hash:
         _check(hashlib.sha256(profiles.path(target).read_bytes()).hexdigest() == role_hash, "fresh")
     _check(authority.home_identity(target) == employee, "fresh")
@@ -112,11 +116,12 @@ def _fresh(target, employee, agents, request):
         expected = dict(actor=request["hired_by"], run=request["run"], delegation=request["delegation"],
                         target=employee, home=str(target), action=hire.HIRE)
         _check(isinstance(receipt, dict) and all(receipt.get(k) == v for k, v in expected.items()), "fresh")
-        for table in ("runs", "channels", "runtime_requests", "launch_ops"):
+        _check([json.loads(r[0]) for r in db.execute("SELECT data FROM channels")] == channels, "fresh")
+        for table in ("runs", "runtime_requests", "launch_ops"):
             _check(not db.execute("SELECT 1 FROM " + table + " LIMIT 1").fetchone(), "fresh")
 
 
-def preflight(manager, employee, pin, *, agents):
+def preflight(manager, employee, pin, *, agents, staged=None):
     """Read-only plan, NOT a claim or authorization to retry. No process invocation."""
     _check(authority.SESSION_ENV not in os.environ, "session")
     _check(agents and Path(agents).is_absolute(), "fresh")
@@ -156,7 +161,7 @@ def preflight(manager, employee, pin, *, agents):
         _check(sha.hexdigest() == p["sha256"], step)
         step = "fresh"
         _check(target.resolve() == target and target.is_dir(), step)
-        _fresh(target, employee, agents, request)
+        _fresh(target, employee, agents, request, staged)
         _check(authority.humans_now(target)[0] == source["humans_sha256"], step)
         step = "request"
         record = hire.read_record(target)

@@ -326,3 +326,30 @@ class Provision(ProfileCase):
         with patch.dict(os.environ, self.env(), clear=True), self.assertRaisesRegex(hire.HireError, "grant"):
             pending.publish()
         self.assertEqual(self.routes.read_bytes(), self.before)
+
+    def test_human_alias_not_copied(self):
+        self.fixture()
+        self.data["aliases"]["alex"] = self.ids["bob"]
+        self.routes.write_text(json.dumps(self.data))
+        with self.assertRaisesRegex(hire.HireError, "routes"):
+            self.prepare()
+        self.check()
+
+    def test_stage_drift(self):
+        self.fixture()
+        pending = self.prepare()
+        cfg = Path(pending.expected["brain_config"])
+        cfg.write_text("{}")
+        with patch.dict(os.environ, self.env(), clear=True), self.assertRaisesRegex(hire.HireError, "fresh"):
+            pending.publish()
+        self.assertEqual(self.routes.read_bytes(), self.before)
+
+    def test_concurrent_route_edit(self):
+        self.fixture()
+        pending = self.prepare()
+        self.routes.write_bytes(self.before + b" ")
+        with patch.dict(os.environ, self.env(), clear=True), self.assertRaisesRegex(hire.HireError, "routes"):
+            pending.publish()
+        self.assertEqual(self.routes.read_bytes(), self.before + b" ")
+        with Store(self.manager) as s:
+            self.assertEqual(s.routed_by(self.employee), [])
