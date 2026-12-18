@@ -670,3 +670,24 @@ body return a null reply. Indexes alone may shift when another reply arrives.
 This read does not route, claim, acknowledge,
 or deliver anything; the response is not evidence of delivery or work completion. Do not publish
 its private body through a shared status export.
+
+### Opt-in direct history (feature `chat-history`)
+
+`channel chat-history --human NAME --key-file FILE` returns one v1 object
+with employee ID (`employee`), name, human, route (configured or unavailable),
+newest-first threads, and messages keyed by opaque thread ID (newest first).
+The adapter pages these fresh projections, not raw records. No claim or ack.
+The operator must place a private `desk-chat.json` in the employee home:
+
+    {"employee":"employee-…","human":"alice","reader":"answer-desk",
+     "connectors":{"answer-desk":"Desk","mail":"Mail"}}
+
+Pin the actual employee ID, default human, and registered reader channel.
+Connectors maps trusted channel IDs to public display labels. Enable only
+connectors that can attest direct conversations via inbound.direct_chat.
+Removing an entry hides its incoming messages; removing the file disables
+history. Changing the reader key changes opaque handles. Prior unmarked
+incoming records stay hidden. Addressing must be personal: enable only if
+the default human's address is never a shared alias. Ordinary employee
+messages addressed solely to this human appear as Outbox (a destination
+route need not exist); images are placeholders. Questions stay in the inbox.

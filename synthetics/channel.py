@@ -15,6 +15,7 @@ import sys
 
 from . import __version__
 from .capture import humans
+from .chat_history import chat_history
 from .store import EMPLOYEE_ID, SESSION_ENV, ChannelError, Store, read_credential_file, timestamp
 
 VERSION = 1
@@ -32,7 +33,7 @@ INBOUND_FIELDS = ("external_id", "occurred_at", "sender", "body", "source", "thr
 # Team ask T2 (Codex t1 R-a, 12-10): `asks-out`, `ask-leg`, `ask-in` for the asker's relay client; `team_ask` on an
 # inbound line, `team_pass` rows in the pending view and `leg-handled` for a member's.
 FEATURES = ("inbound.provider", "identity", "inbound.level", "hop", "ack.routed_to", "reconcile.routed_to", "image",
-            "reconcile.final", "team_ask", "request_claim", "ask_leg_claim", "inbound.direct_chat")
+            "reconcile.final", "team_ask", "request_claim", "ask_leg_claim", "inbound.direct_chat", "chat-history")
 LEVELS = ("urgent", "normal", "background")
 PROVIDER_MAX_BYTES = 256
 PROVIDER_MAX_KEYS = 8
@@ -377,6 +378,8 @@ def run(args, home, stdin=None, stdout=None):
                                                              external_id=args.external_id))
                 elif command == "event-reply":
                     _emit(stdout, store.channel_event_reply(credential, args.event, args.index, args.offset, args.cursor))
+                elif command == "chat-history":
+                    _emit(stdout, chat_history(store, credential, args.human))
                 elif command == "question":
                     _emit(stdout, store.channel_question(credential, args.id))
                 elif command == "asks-out":
@@ -448,6 +451,8 @@ def add_parsers(channel_sub):
     reply.add_argument("--index", type=int, default=0)
     reply.add_argument("--offset", type=int, default=0)
     reply.add_argument("--cursor")
+    history = keyed("chat-history", "opt-in direct history for this home's human")
+    history.add_argument("--human", required=True)
     question = keyed("question", "full text of one open question addressed to this home's default_human "
                      "(read-only, audited; #25 answer desk)")
     question.add_argument("--id", required=True)
