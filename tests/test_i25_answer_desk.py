@@ -467,6 +467,7 @@ class NativeDeskTests(DeskBase):
         self.assertEqual(json.loads(submit()[2]), receipt)
         self.assertEqual(self.stored(), ("answered", "ready", 1))
         self.assertEqual(submit(answer="different")[0], 409)
+        self.assertFalse(json.loads(self.request("GET", inbox, cookie=cookie)[2])["needs_you"])
         with Store(self.home) as store:
             event = store._get("events", receipt["event_id"])
             self.assertEqual(event["body"], ANSWER)
@@ -503,6 +504,30 @@ class NativeDeskTests(DeskBase):
         self.assertEqual(blocker["on_whom"], ["david"])
         self.assertIsNone(blocker["since"])
         self.assertEqual(sorted(r["title"] for r in data["worth_noticing"]), ["Published", "Shipped"])
+
+    def test_source_composition_and_token_scope(self):
+        def extra(root):
+            yield "worth_noticing", dict(id="external:1", title="Report", timestamp=None,
+                                         employee="Team", home="", ref=dict(kind="notice", id="external:1"))
+
+        self.server.RequestHandlerClass = answer_desk.make_handler(
+            self.root, self.key, sources=(answer_desk.desk_feed.local, extra, extra))
+        _, cookie = self.paired()
+        data = json.loads(self.request("GET", "/api/v1/inbox", cookie=cookie)[2])
+        self.assertEqual([r["id"] for r in data["worth_noticing"]], ["external:1"])
+        path = "/api/v1/q/rowan/" + self.question["id"]
+        detail = json.loads(self.request("GET", path, cookie=cookie)[2])
+        fields = dict(answer="yes", token=detail["token"], nonce=detail["nonce"])
+        for target, changes, code in [
+            (path.replace("rowan", "another"), {}, 403),
+            (path, {"token": "é"}, 403),
+            (path, {"answer": True}, 400),
+            (path, {"answer": " "}, 400),
+        ]:
+            self.assertEqual(self.request("POST", target, cookie=cookie,
+                                          raw=json.dumps(dict(fields, **changes)).encode(),
+                                          headers={"Content-Type": "application/json"})[0], code)
+        self.assertEqual(self.stored(), ("open", "waiting", 0))
 
     def test_native_never_approves(self):
         _, cookie = self.paired()
