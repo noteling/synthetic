@@ -166,7 +166,7 @@ class _Audio:
         the *outer* deadline (including startup), wait for quiescence and
         return (authenticated JSON object, independent readback binding).
         Never treat a generic helper receipt as proof of continuity.
-        No live implementation yet.
+        The public-test observer is not enabled by default.
         """
         from .floorzoom import BoundZoom
         number = self.number.decode("ascii")
@@ -217,6 +217,8 @@ class _Audio:
             return dict(binding, verified=True, state=BoundZoom.targets[action])
 
         self.speech_mic = BoundZoom.from_launch(number, launch, ensure)
+        from .zoom_observer import OUTER_SECONDS
+        self.speech_mic.budget = OUTER_SECONDS
         return self.speech_mic
 
     def leave(self):

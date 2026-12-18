@@ -17,6 +17,7 @@ import struct
 import time
 
 from .floorzoom import speech_turn
+from .zoom_observer import OUTER_SECONDS
 
 
 _LOG = logging.getLogger(__name__)
@@ -118,7 +119,7 @@ class Remote:
             if action == "unmute" and not self.open:
                 self.receipt = False
                 self.stream.send(b"S")
-                code = self.stream.read(5)
+                code = self.stream.read(OUTER_SECONDS + 1)
                 self.open = code == b"P"
                 self.receipt = code == b"M"
                 if not self.open:
@@ -129,7 +130,7 @@ class Remote:
                 if self.open:
                     self.open = False
                     self.stream.send(b"D" if action == "mute" else b"F")
-                    muted = self.stream.read(3) == b"M"
+                    muted = self.stream.read(OUTER_SECONDS + 1) == b"M"
                     if not muted:
                         _LOG.warning("speech floor: mute_unconfirmed")
                     return muted
@@ -164,7 +165,7 @@ def serve(peer, store, meeting, room, audio, yielding):
 
     def live():
         nonlocal opened
-        valid = lease_valid() and stream.current(4 if opened else .5)
+        valid = lease_valid() and stream.current(OUTER_SECONDS if opened else .5)
 
         opened = True
         return valid

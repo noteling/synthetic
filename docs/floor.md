@@ -136,9 +136,14 @@ A `begin` line with `goal` (the human's brief for this meeting) runs the meeting
   control throughout and a continuous process/window identity. Prefer a verified meeting number.
   Token-only binding requires an explicitly unreadable number, never a mismatch. Recheck the binding
   before each action and on readback; no silent downgrade. These are fixture checks, not live AX proof.
-  Managed entry requires verified muted audio before calling the worker-only launch observer
-  and binding the synchronous mic port. It requires a verified number. Both ports default to
-  absent; the Stand sender remains disabled. Do not enable without independent continuity and
+  Managed entry requires both ports before dispatch: arm the observer from Noteling's clear
+  baseline before claiming the launch, then bind only after verified muted entry by number.
+  The public-test observer compares the Zoom process and exactly one new normal window
+  against the prior set, including before and after each successful mic action. Native
+  identity fields, when present, must match as a complete triple. The provisional 4 s
+  mic budget includes startup and observation; Noteling gets --deadline 2 internally.
+  Floor waits up to 5 s per receipt. These checks do not establish uninterrupted ownership
+  between samples or permission to use real meetings. Both ports default to absent; the Stand sender remains disabled. Do not enable without independent continuity and
   readback evidence and a bounded guarantee that no native action remains outstanding.
   The worker listens before sending attend. Stand advertises speech **to Floor** on begin,
   not on the attend/end control socket. Missing advertisement on a yielded session leaves
