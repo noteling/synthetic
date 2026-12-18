@@ -38,16 +38,24 @@ class Box(unittest.TestCase):
     @unittest.skipUnless(sys.platform == 'darwin', 'macOS sandbox')
     def test_workspace_cd(self):
         office = self.ws / 'Office'
-        nested = office / 'in progress'
+        child = office / 'in progress'
+        nested = child / 'nested'
         nested.mkdir(parents=True)
-        result = boxed_shell.run(self.store, """
-            cd Office && cd "$1" && pwd && echo ready > note &&
-            cd .. && cat "$1/note" && cd "$HOME" && pwd
-        """, nested.name)
+        args = (child.name, '', '-P', 'a "quote" $x; *', 'two\nlines')
+        result = boxed_shell.run(self.store, r"""
+            mark() { pwd && echo "$1" > note && cat note; }
+            cd Office && mark first && cd "$1" && mark child &&
+            cd nested && mark nested && cd ../.. && mark back &&
+            cd "$HOME" && pwd && printf '%s\0' "$0" "$@"
+        """, *args)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.decode().splitlines(), [str(nested), 'ready', str(self.ws)])
         self.assertEqual(result.stderr, b'')
-        self.assertEqual((nested / 'note').read_text(), 'ready\n')
+        paths = [(office, 'first'), (child, 'child'), (nested, 'nested'), (office, 'back')]
+        expected = ''.join(f'{path}\n{label}\n' for path, label in paths)
+        expected += f'{self.ws}\n' + ''.join(arg + '\0' for arg in ('boxed-shell', *args))
+        self.assertEqual(result.stdout, expected.encode())
+        for path, label in paths[1:]:
+            self.assertEqual((path / 'note').read_text(), label + '\n')
 
     @unittest.skipUnless(sys.platform == 'darwin', 'macOS sandbox')
     def test_parent_cd(self):
@@ -57,13 +65,24 @@ class Box(unittest.TestCase):
                 result = boxed_shell.run(self.store, 'cd "$1"', path)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(b'cd:', result.stderr)
-        # A shell function is not the boundary. Even a direct builtin
-        # change of directory must not give access to the parent's files.
-        for command in ('cat fixture', 'ls .', 'echo bad > forbidden'):
-            result = boxed_shell.run(self.store, 'command cd -P .. && ' + command)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertNotIn(b'synthetic', result.stdout)
-        self.assertFalse((self.store.home / 'forbidden').exists())
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'macOS sandbox')
+    def test_parent_files(self):
+        (self.ws / 'back').symlink_to(self.store.home)
+        # Bypass the convenience function for physical traversal. Require
+        # proof of a successful cd before counting a file denial.
+        for path in ('..', str(self.store.home), 'back'):
+            for traverse in (False, True):
+                prefix = 'command cd -P "$1" && echo entered && ' if traverse else ''
+                target = '.' if traverse else '"$1"'
+                for op in ('ls {}/', 'cat {}/fixture', 'echo bad > {}/forbidden'):
+                    with self.subTest(path=path, traverse=traverse, op=op):
+                        result = boxed_shell.run(self.store, prefix + op.format(target), path)
+                        self.assertNotEqual(result.returncode, 0, result)
+                        self.assertEqual(result.stdout, b'entered\n' if traverse else b'', result)
+                        self.assertIn(b'Operation not permitted', result.stderr)
+                        self.assertFalse((self.store.home / 'forbidden').exists())
+                        self.assertFalse((self.ws / 'forbidden').exists())
 
     def test_invalid_roots(self):
         for path in (self.store.home, self.root, self.root / 'missing',
