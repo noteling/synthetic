@@ -194,6 +194,24 @@ class BrainConfigSetupTests(SetupCase):
         self.assertIn("--brain-config-dir", result["steps"][-1]["detail"])
         self.assertEqual(sha(self.brain() / "brain-config.json"), before)
 
+    def test_configured_hire_refuses_protected_grant_before_channel(self):
+        from synthetics.store import Store
+        with Store(self.home) as store:
+            store.initialize("New", "Helper", non_file_needs=[])
+            (self.home / "humans.json").write_text(json.dumps({"default_human": "alex", "senders": ["alex"],
+                                                               "channel_prefixes": ["postern:"]}))
+            folder = self.tmp / "Library" / "private"
+            folder.mkdir(parents=True)
+            store.access_grant(folder, "read", "fixture", "alex")
+        args = ("--configured-claude", "default", "--brain-config-dir", str(self.brain()))
+        _, result = self.run_setup(*args, new=False, env={"HOME": str(self.tmp)})
+        self.assertIn("~/Library", result["steps"][-1]["detail"])
+        self.assertIn("full", result["steps"][-1]["detail"])
+        self.assertFalse(self.keys.exists())
+        _, result = self.run_setup(*args, "--configured-claude", "full", new=False, env={"HOME": str(self.tmp)})
+        self.assertEqual(self.states(result)["worker"], "done", result)
+        self.assertEqual(json.loads(Path(result["brain_config"]).read_text())["executor"]["sandbox"], "full")
+
     def test_claude_model_keeps_the_runtime_path_and_writes_no_brain_config(self):
         done, result = self.run_setup("--model", "claude-sonnet-9", "--brain-config-dir", str(self.brain()))
         argv = self.plist(install.worker_label(self.identity()))["ProgramArguments"]

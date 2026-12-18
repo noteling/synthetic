@@ -282,6 +282,19 @@ class OwnerCommandTests(HireCase):
         self.assertEqual(out["not_inherited"], [])
         self.assertNotIn("--preset", argv)  # the hire never gets the preset; no prompt to answer
 
+    def test_configured_claude_hire_does_not_fall_back_to_direct_for_default_model(self):
+        self.grant()
+        cfg = self.root / "brain-config.json"
+        cfg.write_text(json.dumps({"version": 1, "executor": {"adapter": "claude-cli", "executable": "/opt/x",
+                                                              "sandbox": "full"},
+                                   "connection": {"protocol": "claude-login"}}))
+        self.worker_plist(["python", "--brain-config", str(cfg)])
+        out = self.hire(agents=self.agents)
+        argv = self.argv(out)
+        self.assertIn("--configured-claude", argv)
+        self.assertNotIn("full", argv)
+        self.assertIn("boxed-shell", out["configured_claude"])
+
     def test_a_runtime_json_hirer_passes_claude_and_model(self):
         self.grant()
         (self.homes["ada"] / "runtime.json").write_text(json.dumps({"claude": "/usr/local/bin/claude",
