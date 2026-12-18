@@ -5,12 +5,11 @@ to an employee workspace and explicit grants? Require successful permitted
 operations as well as refusals, including symlinks. Otherwise omit native
 file tools. Neither check enables a mode or changes a running worker.
 
-* From the repo root, with a clean environment and Python dependencies installed:
-  `env -i PATH=/usr/bin:/bin PYTHONPATH=. "$(which python3)" tests/manual/access_shell.py`
-  creates a temporary Store and tests nested sh before and after revocation.
-  Expect 18 checks per phase. Revocation applies to a **new** process/profile.
-  A pre-existing hard link in a writable folder can modify a shared inode.
-  This checks path restrictions, not confidentiality, IPC or a production policy.
+* The shell check now lives in `python3 -m unittest tests.test_boxed_shell`.
+  It exercises the maintained policy with a temporary Store. Use clean,
+  dedicated roots: don't hard-link files into a grant. A file already
+  linked there can be read or changed through its allowed name. Revocation
+  applies to the next invocation, not a command already running.
 * With permission to run a local fake Messages endpoint, installed native
   Claude CLI, Python and cc: `python3 tests/manual/access_fixture.py`.
   The fixture process owns the ephemeral listener. Each trial first checks
