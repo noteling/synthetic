@@ -188,7 +188,7 @@ python3 -m synthetics --home ~/.synthetics/ada setup --revoke-preset
 This retracts the preset and everything the employee passed on under it, and removes the company write grant the
 preset added.
 
-### Owner-profile hire requests (local only, request and preflight only)
+### Owner-profile hire requests (local only, opt-in owner runner)
 
 The manual command above remains the default. With an owner-installed profile,
 `employee_hire` can instead take `executor_profile` (an ID, separate from
@@ -215,18 +215,52 @@ A successful request writes a v2 requested record and publishes
 `authority.hire.request` in the manager audit last. Only that audit queues
 work. A partial home without publication needs manual inspection. There is
 no owner command, pending-setup warning or automatic fallback for v2.
-**This release does not start a runner.** Do not use this option for a live
-hire without one. No setup, postern, human routing, keys or services are
-installed; the ordinary hire's humans.json copy is unchanged.
+The ordinary hire's humans.json copy is unchanged. No new human route,
+postern configuration or channel key is installed.
 
-For review, `hire_profiles.preflight(manager, employee, pin, agents=...)`
-takes the owner-configured absolute manager home, requested employee ID,
-independent manifest digest and absolute LaunchAgents directory. It checks
-the original grant, roster, publication, untouched installation state,
-release directory and executable bytes without running it. Errors name the
-failed step. A plan is a snapshot, not a claim or proof of activation.
-An owner runner must independently bind these inputs, serialize and durably
-claim once, check existing relay routes and loaded services, revalidate before
-effects, and report the failed step to the manager without automatic replay.
-This assumes trusted same-account files and processes; it is not a boundary
-against another process running as the owner.
+#### Optional owner poll (macOS)
+
+Run one manager per local roster and one writer per Fieldpost configuration.
+Do not enable this during relay edits, manual hires, upgrades or retirement.
+Use a trusted checkout and the logged-in owner's GUI session; this is not
+a boundary against processes running as that account. A periodic LaunchAgent
+can invoke this command once per minute (not KeepAlive):
+
+```sh
+python3 -EsBu -m synthetics.hire_runner poll "$manager_home" "$manager_id" \
+  "$manifest_sha256" "$agents_dir" "$routes" "$key_file" "$key_hash" \
+  "$relay_plist" "$relay_sha256" "$undo_dir"
+```
+
+Use absolute physical paths, the manager's canonical employee ID, SHA-256
+of exact manifest and relay plist bytes, the existing Fieldpost channel
+credential hash (never key contents), and a dedicated private 0700 undo
+directory. Require a running local Fieldpost LaunchAgent using that routes
+file and key, and active peers already on that relay. No employee session
+or home environment variables. Review pending manager audit requests
+before enabling: the very first poll can start workers and restart the
+shared relay. Do not grant this for an untrusted executor or account.
+
+Each request is claimed once in manager audit. The runner rechecks the
+profile, grant and fresh home, stages runtime files and Fieldpost channels,
+runs Doctor, extends peer routes, restarts the relay, verifies a new PID,
+and starts the worker. A started inbox result means runtime readback and
+Doctor passed, **not** that a first reply arrived. Check the actual reply
+before accepting. Poll exit 0 means no exceptions or adverse results,
+1 includes blocked or unpublished records, 2 indicates a poll error.
+An unpublished directory may still be in creation; inspect if it persists.
+
+A stopped or uncertain hire blocks later starts. Only reporting is retried.
+Pause scheduling and inspect worker and relay state, manager audit and
+`undo_dir/<employee-id>/{routes.before,routes.after,peers.json}` where
+present. Partial writes can remain. Preserve evidence, resolve ownership
+before stopping anything, and compare current routes and channels before
+repair; never overwrite subsequent changes with a stale backup. After
+manual repair and delivery of the failure notice, the owner may acknowledge:
+
+```sh
+python3 -EsBu -m synthetics.hire_runner reconcile "$manager_home" "$manager_id" "$employee_id"
+```
+
+This unblocks subsequent polls; it does not resume the failed hire.
+Removing the poll agent does not stop previously installed workers.
