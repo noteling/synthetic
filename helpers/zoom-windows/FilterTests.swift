@@ -12,7 +12,11 @@ import AppKit
             [owner: NSNumber(value: 4), layer: 0, number: NSNumber(value: 8)],
             [owner: NSNumber(value: 4), layer: 0, number: 9],
         ]
-        precondition(normalWindows(rows, 4) == [8, 9])
+        // Both new IDs count even when only one is on layer zero.
+        guard normalWindows(rows, 4) == [77, 8, 9] else {
+            print("missing Zoom window across layers")
+            exit(1)
+        }
         precondition(normalWindows(rows, 6) == [])
         precondition(normalWindows(rows, 5) == nil)
         precondition(normalWindows([], 4) == nil)

@@ -162,12 +162,21 @@ class Managed(unittest.TestCase):
         self.assertIn("say_not_advertised", str(log.output))
 
     def test_public_worker_exchange(self):
+        self.public_exchange("played")
+
+    def test_end_during_say(self):
+        self.public_exchange("cancelled")
+
+    def public_exchange(self, outcome):
         from synthetics import zoom_observer
+        identity = dict(pid=4, pid_started=567, window_id=10)
+        # _call is stubbed; supply the initial read and joined identities.
+        self.audio.entry_ids = [identity, identity]
 
         def native(argv, **kwargs):
             self.assertEqual(argv[0], "/fixture")
             report, _ = self.native(argv[1:], kwargs["input"], None)
-            return Mock(returncode=0, stdout=json.dumps(report))
+            return Mock(returncode=0, stdout=json.dumps(dict(report, **identity)))
 
         with Store(self.home) as db, patch.object(stand_transport.sys, "platform", "darwin"), \
                 patch.object(stand_transport, "_WINDOWS", (self.home / "cg", "a" * 64)), \
@@ -177,7 +186,7 @@ class Managed(unittest.TestCase):
                 patch.object(zoom_observer, "snapshot", side_effect=[[4, 567, 8]] +
                              [[4, 567, 8, 10]] * 5) as windows:
             child.run.side_effect = native
-            self.exchange("played", db)
+            self.exchange(outcome, db)
             self.assertEqual(windows.call_count, 6)
             self.assertEqual(child.run.call_count, 2)
 
@@ -287,7 +296,9 @@ class Managed(unittest.TestCase):
                 frame = frames.get(timeout=4)
                 self.assertEqual(frame["type"], "say")
                 self.assertEqual(self.trace, ["entry", "unmuted"])
-                if outcome != "timeout":
+                if outcome == "cancelled":
+                    send(type="end")
+                elif outcome != "timeout":
                     extra = dict(played_s=.2) if outcome == "played" else dict(reason="fixture")
                     if outcome == "cut":
                         extra["cut_at"] = .1
@@ -297,13 +308,14 @@ class Managed(unittest.TestCase):
                         if self.fail_mute else dict(outcome=outcome, mic="muted"))
             self.assertEqual(result, [expected])
             self.assertIsNone(bridge.ticket)
-            if not self.fail_mute and outcome != "timeout":
+            if not self.fail_mute and outcome not in ("timeout", "cancelled"):
                 self.assertTrue(bridge.issue())  # unused grant must be revoked on End
         else:
             self.assertIsNone(bridge)
         if self.fail_mute or outcome == "timeout":
             self.assertEqual(room.get(timeout=4), name)  # watcher must initiate cleanup
-        send(type="end")
+        if outcome != "cancelled":
+            send(type="end")
         stand_in.shutdown(socket.SHUT_WR)
         session.join(5)
         reader.join(2)

@@ -1,4 +1,5 @@
 """Synthetic window generations and subprocess receipts only."""
+import json
 import subprocess
 import time
 import unittest
@@ -8,16 +9,29 @@ from synthetics import noteling_audio, zoom_launch
 from tests.test_noteling_audio import BASE, EXE, NUMBER, READ, joined, receipt
 
 
+IDENTITY = dict(pid=4, pid_started=567, window_id=10)
+
+
+def identified(result, **fields):
+    result.stdout = json.dumps(dict(json.loads(result.stdout), **fields)).encode()
+    return result
+
+
 class Observation(unittest.TestCase):
     def setUp(self):
         native = patch.object(subprocess, "run")
         self.run = native.start()
         self.addCleanup(native.stop)
-        self.run.side_effect = [receipt(baseline=BASE), READ, joined("muted")]
+        self.run.side_effect = [receipt(baseline=BASE), *self.entry()]
         self.audio = noteling_audio.prepare(NUMBER, EXE, enabled=True)
         self.snapshot = Mock(return_value=[4, 567, 8, 9])
         from synthetics.zoom_observer import Observer
         self.port = Observer(self.snapshot, lambda path: path == EXE)
+
+    def entry(self, started=567):
+        fields = dict(IDENTITY, pid_started=started)
+        return [receipt(pressed=False, audio_state="not_joined", **fields),
+                identified(joined("muted"), **fields)]
 
     def bind(self, window=None):
         observe = self.port.arm(self.audio)
@@ -33,10 +47,10 @@ class Observation(unittest.TestCase):
     def answer(self, **fields):
         return receipt(pressed=True, state_before="muted", state_after="unmuted", **fields)
 
-    def test_old_and_new_receipts(self):
+    def test_matching_receipts(self):
         mic = self.bind()
         self.assertEqual(mic.budget, 4)
-        self.run.return_value = self.answer()
+        self.run.return_value = self.answer(**IDENTITY)
         self.assertTrue(mic("unmute"))
         self.assertLessEqual(self.run.call_args.kwargs["timeout"], 4)
         self.assertIn("--mic-only", self.run.call_args.args[0])
@@ -58,7 +72,8 @@ class Observation(unittest.TestCase):
 
     def test_two_new_windows(self):
         with self.assertRaises(ValueError):
-            self.bind([4, 567, 10, 11])
+            self.bind([4, 567, 8, 10, 11])
+        self.assertIsNone(self.port.bound)
 
     def test_no_press_on_changed_generation(self):
         mic = self.bind()
@@ -98,26 +113,44 @@ class Observation(unittest.TestCase):
         self.run.assert_not_called()
 
     def test_entry_generation_checked(self):
-        import json
-        for fields in [dict(window_id=10), dict(pid=4, pid_started=567, window_id=11)]:
-            result = joined("muted")
-            result.stdout = json.dumps(dict(json.loads(result.stdout), **fields)).encode()
-            self.run.side_effect = [READ, result]
+        for fields in [{}, dict(window_id=10), dict(IDENTITY, window_id=11)]:
+            self.run.side_effect = [self.entry()[0], identified(joined("muted"), **fields)]
             self.snapshot.return_value = [4, 567, 8, 9]
             with self.assertRaises(ValueError):
                 self.bind()
             self.assertIsNone(self.port.bound)
             self.audio.next_step = "audio"
+            self.audio.entry_ids.clear()
 
-    def test_entry_requires_identity_thereafter(self):
-        import json
-        result = joined("muted")
-        result.stdout = json.dumps(dict(json.loads(result.stdout), pid=4, pid_started=567,
-                                        window_id=10)).encode()
-        self.run.side_effect = [READ, result]
-        mic = self.bind()
-        self.run.return_value = self.answer()
-        self.assertFalse(mic("unmute"))
+    def test_unrelated_normal(self):
+        # Legacy helper sees only unrelated layer-zero 10, not meeting 11.
+        self.snapshot.return_value = [4, 567, 8]
+        self.run.side_effect = [READ, joined("muted")]
+        with self.assertRaises(ValueError):
+            self.bind([4, 567, 8, 10])
+        self.assertIsNone(self.port.bound)
+
+    def test_no_identity_on_first_read(self):
+        self.run.side_effect = [READ, self.entry()[1]]
+        with self.assertRaises(ValueError):
+            self.bind()
+        self.assertIsNone(self.port.bound)
+
+    def test_missing_entry_history(self):
+        def snapshot(timeout):
+            self.audio.entry_ids.clear()
+            return self.snapshot.return_value
+        self.snapshot.side_effect = snapshot
+        with self.assertRaises(ValueError):
+            self.bind()
+        self.assertIsNone(self.port.bound)
+
+    def test_no_baseline_value(self):
+        self.bind()
+        for args in [[], ["--baseline"], ["--baseline", ""]]:
+            with self.assertRaisesRegex(ValueError, "baseline"):
+                self.port.run(args, NUMBER.encode(), time.monotonic() + 4)
+        self.run.assert_not_called()
 
     def test_arm_checks_pin(self):
         self.port.pinned = lambda path: False
@@ -148,19 +181,21 @@ class Observation(unittest.TestCase):
 
     def test_launch_date_is_not_native_start(self):
         self.audio.baseline = BASE.replace("_567", "_890")
+        self.run.side_effect = self.entry(890)
         mic = self.bind()
         self.run.return_value = self.answer(pid=4, pid_started=890, window_id=10)
         self.assertTrue(mic("unmute"))
 
     def test_reject_launch_date_as_native_start(self):
         self.audio.baseline = BASE.replace("_567", "_890")
+        self.run.side_effect = self.entry(890)
         mic = self.bind()
         self.run.return_value = self.answer(pid=4, pid_started=567, window_id=10)
         self.assertFalse(mic("unmute"))
 
     def test_mismatched_initial_read(self):
         self.run.side_effect = [receipt(pressed=False, audio_state="not_joined",
-                                        pid=4, pid_started=567, window_id=8), joined("muted")]
+                                        pid=4, pid_started=567, window_id=8), self.entry()[1]]
         with self.assertRaises(ValueError):
             self.bind()
 
