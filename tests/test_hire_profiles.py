@@ -159,3 +159,75 @@ class Requests(HireCase):
         humans.symlink_to(self.manager / "humans.json")
         with self.assertRaisesRegex(hire.HireError, "fresh"):
             self.check()
+
+    def consume(self, start):
+        from synthetics import hire_runner
+        with patch.dict(os.environ, self.env(), clear=True):
+            return hire_runner.consume(self.manager, self.ids["ada"], self.pin,
+                                       agents=self.root / "agents", start=start)
+
+    def test_warning(self):
+        self.assertIn("fails if no owner profile is installed", hire.TOOLS[0]["description"])
+
+    def test_unpublished(self):
+        from synthetics import hire_profiles
+        with patch.object(hire_profiles, "enqueue", side_effect=OSError):
+            with self.assertRaises(OSError):
+                self.request()
+        self.assertEqual(self.consume(self.fail), [{"directory": "cleo", "state": "unpublished"}])
+
+    def test_claim_reentrant(self):
+        self.request()
+        calls = []
+
+        def start(plan, stage):
+            stage("doctor")
+            calls.append(plan["executable"])
+            self.assertEqual(self.consume(self.fail)[0]["state"], "claimed")
+            return True
+
+        self.assertEqual(self.consume(start)[0]["state"], "started")
+        self.assertEqual(calls, [str(self.exe)])
+        self.assertEqual(self.consume(self.fail), [])
+
+    def test_crash(self):
+        self.request()
+
+        def die(plan, stage):
+            stage("worker")
+            raise KeyboardInterrupt
+
+        with self.assertRaises(KeyboardInterrupt):
+            self.consume(die)
+        self.assertEqual(self.consume(self.fail), [
+            dict(employee=self.employee, state="claimed", step="worker")])
+
+    def test_stop_and_report(self):
+        self.request()
+
+        def broken(plan, stage):
+            stage("doctor")
+            raise RuntimeError("private detail")
+
+        self.assertEqual(self.consume(broken)[0]["state"], "stopped")
+        self.assertEqual(self.consume(self.fail), [])
+        with Store(self.manager) as s:
+            messages = [e for e in s.event_pending() if e["source"] == "hire-runner"]
+        self.assertEqual(len(messages), 1)
+        self.assertIn("doctor", messages[0]["body"])
+        self.assertNotIn("private detail", str(messages))
+
+    def test_changed_before_claim(self):
+        self.request()
+        self.exe.write_text("changed")
+        self.assertEqual(self.consume(self.fail)[0]["step"], "executor")
+        self.assertEqual(self.consume(self.fail), [])
+
+    def test_inherited_gui(self):
+        from synthetics import hire_runner
+        self.request()
+        for name in ("SYNTHETICS_HOME", "SYNTHETICS_SESSION_RUN"):
+            with patch.dict(os.environ, {name: ""}, clear=True), self.assertRaisesRegex(hire.HireError, "session"):
+                hire_runner.consume(self.manager, self.ids["ada"], self.pin,
+                                    agents=self.root / "agents", start=self.fail)
+        self.assertEqual(self.consume(lambda *_: False)[0]["state"], "stopped")
