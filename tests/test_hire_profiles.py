@@ -253,7 +253,7 @@ class Requests(ProfileCase):
 
 class Provision(ProfileCase):
 
-    def fixture(self):
+    def fixture(self, digest="a"*64):
         self.request()
         self.plan = self.check()
         self.routes = self.root / "routes.json"
@@ -261,7 +261,7 @@ class Provision(ProfileCase):
         edges = []
         for name, other in (("ada", "bob"), ("bob", "ada")):
             with Store(self.homes[name]) as s:
-                s.channel_register("fieldpost", "a"*64, ["fieldpost"], "alex", [other])
+                s.channel_register("fieldpost", digest, ["fieldpost"], "alex", [other])
             edges.append(dict(sender_id=self.ids[name], sender_home=str(self.homes[name]),
                               recipient_id=self.ids[other], recipient_home=str(self.homes[other])))
         self.data = dict(routes=edges, aliases=dict(self.ids, elsewhere="other"),
@@ -438,3 +438,76 @@ class Provision(ProfileCase):
             hire_worker.doctor(p, candidate=True)
             p.publish()
         self.assertFalse(self.marker.exists())
+
+    def relay(self, fault=""):
+        import plistlib
+        from unittest.mock import Mock
+        from synthetics import hire_control as control
+        secret = b"offline fixture key"
+        digest = Store.credential_hash(secret)
+        self.fixture(digest)
+        agents = self.root / "agents"
+        agents.mkdir()
+        key = self.root / "key"
+        key.write_bytes(secret)
+        key.chmod(0o600)
+        path = agents / "relay.plist"
+        args = ["python", "-u", "-m", "fieldpost", "relay", "--config", str(self.routes)]
+        path.write_bytes(plistlib.dumps(dict(Label="relay", ProgramArguments=args)))
+        pin = hashlib.sha256(path.read_bytes()).hexdigest()
+        ctl = self.ctl = Mock()
+        ctl.pid.return_value = 42
+
+        def restart(label):
+            self.assertEqual(label, "relay")
+            self.assertNotEqual(self.routes.read_bytes(), self.before)
+            if fault != "stuck":
+                ctl.pid.return_value = 43
+
+        ctl.restart.side_effect = restart
+        if fault == "key":
+            key.write_bytes(secret + b"!")
+        if fault == "plist":
+            pin = "0"*64
+        self.steps = []
+        with patch.dict(os.environ, dict(self.env(), HOME=str(self.root)), clear=True), \
+                patch.object(control.time, "sleep"), patch.object(control.hire_worker, "launch") as launch:
+            launch.side_effect = lambda p, c, verify, stage: verify() is None
+            return control.start(self.plan, self.steps.append, self.manager, agents, self.routes,
+                                 key, digest, path, pin, self.undo, ctl)
+
+    def test_restart(self):
+        self.assertTrue(self.relay())
+        self.ctl.restart.assert_called_once()
+        self.assertEqual(self.steps, ["relay", "config", "doctor", "routes", "relay"])
+
+    def test_wrong_key(self):
+        with self.assertRaises(hire.HireError):
+            self.relay("key")
+        self.assertEqual(self.before, self.routes.read_bytes())
+        self.ctl.restart.assert_not_called()
+
+    def test_wrong_plist(self):
+        with self.assertRaises(hire.HireError):
+            self.relay("plist")
+        self.ctl.restart.assert_not_called()
+
+    def test_stuck(self):
+        with self.assertRaises(hire.HireError):
+            self.relay("stuck")
+        self.ctl.restart.assert_called_once()
+
+    def test_loaded_path(self):
+        from synthetics import hire_control as control
+        ctl = control.Control()
+        path = self.root / "worker.plist"
+        with patch.object(ctl, "_call") as run:
+            run.return_value = "\tpath = %s\n\tstate = waiting\n" % path
+            self.assertIsNone(ctl.pid(path))
+            with self.assertRaises(hire.HireError):
+                ctl.pid(self.root / "other.plist")
+            run.return_value += "\tpid = 42\n"
+            self.assertEqual(ctl.pid(path), 42)
+            run.return_value += "\tpath = /other\n"
+            with self.assertRaises(hire.HireError):
+                ctl.pid(path)
