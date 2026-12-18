@@ -113,12 +113,30 @@ def _collect(proc, timeout, limit):
     return bytes(out), bytes(err)
 
 
+# macOS sh's logical cd checks metadata for every ancestor, including
+# directories deliberately outside the profile. Check the destination
+# instead and use physical cd. This is convenience, not enforcement:
+# child shells and "command cd" still rely on sandbox-exec for file access.
+_CD = r"""
+cd() {
+    case ${1-} in -P|--) shift ;; esac
+    if [ "$#" -eq 0 ]; then set -- "$HOME"; fi
+    if [ "$#" -eq 1 ] && [ "$1" = - ]; then set -- "${OLDPWD-}"; fi
+    if [ "$#" -ne 1 ] || [ ! -d "$1" ] || [ "$1" -ef / ]; then
+        echo 'cd: expected one accessible directory' >&2
+        return 1
+    fi
+    CDPATH= command cd -P -- "$1"
+}
+"""
+
+
 def run(store, command, *args, timeout=5, limit=65536):
     if sys.platform != 'darwin':
         raise ValueError("Boxed shell requires macOS")
     ws = str(store.workspace)
     argv = ['/usr/bin/sandbox-exec', '-p', profile(store),
-            '/bin/sh', '-c', command, 'boxed-shell', *args]
+            '/bin/sh', '-c', _CD + command, 'boxed-shell', *args]
     with subprocess.Popen(argv, env=dict(PATH='/bin', HOME=ws, TMPDIR=ws, LC_ALL='C'),
                           cwd=ws, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE, start_new_session=True) as proc:

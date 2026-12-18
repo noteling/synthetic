@@ -123,6 +123,13 @@ a small set of /bin programs (see the tool description). For example:
 have five seconds and 64 KiB of combined output; check the exit code.
 A timeout or output error does not undo writes.
 
+Use `cd notes && cat status` within a command. Each call starts back in
+the workspace. The top-level shell supplies a physical `cd` (follows
+symlinks, ignores CDPATH) for accessible directories. Normal `cd ..`
+from the workspace is refused. This helper isn't a security boundary:
+a child shell or direct builtin may change directory outside the workspace,
+but the same file access rules still apply.
+
 The shell can write the workspace. It checks active directory grants at
 each launch, not during a running command. Use existing canonical printable
 ASCII paths. Broad, sensitive or conflicting roots can block startup.
