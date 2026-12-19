@@ -5,7 +5,7 @@ import json
 import re
 
 from .capture import default_human
-from .store import ChannelError
+from .store import ChannelError, timestamp
 
 
 def _grant(store, reader, human, employee):
@@ -88,7 +88,7 @@ def chat_history(store, credential, human):
         return project(store, credential, human)
 
 
-def project(store, credential, human, send=None):
+def project(store, credential, human, send=None, display=None):
     """Caller holds the transaction. Raw anchors never leave the engine."""
     channel = store._channel_by_key(credential)
     reader = channel["id"]
@@ -109,6 +109,9 @@ def project(store, credential, human, send=None):
 
     threads, messages, seen, groups = {}, {}, {}, {}
     desk_threads = {}
+    roots = {}
+    if display is not None and (display["employee"] != me["id"] or not compose):
+        raise ChannelError("not_routed", "Display disabled.")
     pending = {}
     visible = _visible(store, me["id"], human, trusted, routed)
     for item, origin, label, direction, status, pending_seq in visible:
@@ -132,6 +135,10 @@ def project(store, credential, human, send=None):
         desk_thread = item.get("thread") if origin == reader and "desk_request" in item else None
         if desk_thread:
             desk_threads[desk_thread] = tid
+            # A continuation of a provider conversation isn't a Desk root.
+            if (item.get("source") == "lookout:chat" and not item.get("in_reply_to")
+                    and desk_thread == item.get("external_id")):
+                roots[desk_thread] = tid
         seen[item["id"]] = tid, mid, desk_thread
         image = item["kind"] == "image"
         row = dict(id=mid, direction=direction, channel=label, time=item["created_at"],
@@ -139,10 +146,23 @@ def project(store, credential, human, send=None):
                    text="Attachment not shown" if image else item["body"], receipt=status)
         if origin == reader and "desk_request" in item:
             row["request_id"] = item["desk_request"]
+        if (compose and direction == "employee" and not image and not item.get("question_id")
+                and roots.get(item.get("thread")) == tid
+                and not any(state["state"] in ("claimed", "uncertain")
+                            for state in (item.get("channel_states") or {}).values())):
+            outcome = store.delivery_summary(item)
+            if outcome == "pending":
+                row.update(display_ack=True, receipt="pending")
+            elif outcome == "delivered":
+                row["receipt"] = "delivered"
+            if display is not None and mid == display["id"] and outcome in ("pending", "delivered"):
+                return item
         messages.setdefault(tid, []).append(row)
         thread = threads.pop(tid, dict(id=tid, channel=label, title="Conversation"))
         thread["latest"] = row["time"]
         threads[tid] = thread
+    if display is not None:
+        raise ChannelError("unknown_message", "Unknown reply.")
     for rows in messages.values():
         rows.reverse()
     if send is not None:
@@ -158,6 +178,26 @@ def project(store, credential, human, send=None):
     return dict(v=1, compose=compose, error=None, employee=me["id"], name=me["name"], human=human,
                 processing=_processing(store, pending), route="configured" if routed else "unavailable",
                 threads=list(reversed(threads.values())), messages=messages)
+
+
+def chat_display(store, credential, human, request):
+    """One client delivery, not a read receipt or a general route to the owner."""
+    if store.run_id is not None:
+        raise ChannelError("in_session", "Adapter operation only.")
+    store._refuse_sealed()
+    if (not isinstance(request, dict) or set(request) != {"employee", "id"}
+            or not isinstance(request["id"], str) or not re.fullmatch("[0-9a-f]{64}", request["id"])):
+        raise ChannelError("bad_line", "Expected one reply ID.")
+    with store._tx():
+        item = project(store, credential, human, display=request)
+        if store.delivery_summary(item) == "pending":
+            reader = store._channel_by_key(credential)["id"]
+            now = timestamp()
+            store._chan_state(item, reader).update(state="delivered", updated_at=now, receipt="desk-display")
+            item.setdefault("deliveries", []).append(dict(channel=reader, status="delivered",
+                                                          receipt="desk-display", detail={}, at=now))
+            store._save("messages", item, "message.delivery_recorded")
+        return dict(v=1, error=None, id=request["id"], receipt="delivered")
 
 
 def chat_send(store, credential, human, request):

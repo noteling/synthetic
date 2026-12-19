@@ -15,7 +15,7 @@ import sys
 
 from . import __version__
 from .capture import humans
-from .chat_history import chat_history, chat_send
+from .chat_history import chat_display, chat_history, chat_send
 from .store import EMPLOYEE_ID, SESSION_ENV, ChannelError, Store, read_credential_file, timestamp
 
 VERSION = 1
@@ -33,7 +33,7 @@ INBOUND_FIELDS = ("external_id", "occurred_at", "sender", "body", "source", "thr
 # Team ask T2 (Codex t1 R-a, 12-10): `asks-out`, `ask-leg`, `ask-in` for the asker's relay client; `team_ask` on an
 # inbound line, `team_pass` rows in the pending view and `leg-handled` for a member's.
 FEATURES = ("inbound.provider", "identity", "inbound.level", "hop", "ack.routed_to", "reconcile.routed_to", "image",
-            "reconcile.final", "team_ask", "request_claim", "ask_leg_claim", "inbound.direct_chat", "chat-history", "chat-send")
+            "reconcile.final", "team_ask", "request_claim", "ask_leg_claim", "inbound.direct_chat", "chat-history", "chat-send", "chat-display")
 LEVELS = ("urgent", "normal", "background")
 PROVIDER_MAX_BYTES = 256
 PROVIDER_MAX_KEYS = 8
@@ -378,12 +378,13 @@ def run(args, home, stdin=None, stdout=None):
                                                              external_id=args.external_id))
                 elif command == "event-reply":
                     _emit(stdout, store.channel_event_reply(credential, args.event, args.index, args.offset, args.cursor))
-                elif command == "chat-send":
+                elif command in ("chat-send", "chat-display"):
                     lines = list(_lines(stdin))
                     if len(lines) != 1 or lines[0][1]:
                         raise ChannelError("bad_line", "Expected one request.")
                     lines[0][0].pop("v")
-                    _emit(stdout, chat_send(store, credential, args.human, lines[0][0]))
+                    submit = chat_send if command == "chat-send" else chat_display
+                    _emit(stdout, submit(store, credential, args.human, lines[0][0]))
                 elif command == "chat-history":
                     _emit(stdout, chat_history(store, credential, args.human))
                 elif command == "question":
@@ -457,6 +458,7 @@ def add_parsers(channel_sub):
     reply.add_argument("--index", type=int, default=0)
     reply.add_argument("--offset", type=int, default=0)
     reply.add_argument("--cursor")
+    keyed("chat-display", "confirm a displayed reply").add_argument("--human", required=True)
     keyed("chat-send", "submit one direct chat").add_argument("--human", required=True)
     history = keyed("chat-history", "opt-in direct history for this home's human")
     history.add_argument("--human", required=True)
