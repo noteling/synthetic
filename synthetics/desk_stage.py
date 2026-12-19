@@ -1,4 +1,4 @@
-"""Private Desk upload lifecycle. No wire authority: callers validate the file and
+"""Private Desk upload lifecycle. No wire authority: callers
 derive scope from the authenticated session before entering this module.
 """
 import hashlib
@@ -7,7 +7,7 @@ import os
 import secrets
 from time import time as _now
 
-from . import desk_blob
+from . import desk_blob, desk_content
 
 QUOTA = 256 << 20
 SCHEMA = """
@@ -58,6 +58,7 @@ def stage(store, authorize, scope, upload, name, mime, data):
     if not 0 < len(data) <= desk_blob.MAX_BYTES:
         raise ValueError("Invalid attachment size.")
     authorize()
+    desk_content.validate(name, mime, data)
     collect(store)
     with store._tx():
         authorize()

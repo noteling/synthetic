@@ -147,11 +147,14 @@ def download(store, credential, human, *, binding, session, handle):
 
 
 def _attachment(store, item, image, uploads, token, fetch):
-    from . import desk_blob, imagefile
+    from . import desk_blob, desk_content, imagefile
     info = item["image"] if image else uploads[item["id"]]
     mime = "image/" + info["type"] if image else info["mime"]
     if fetch is None:
-        return dict(handle=token, mime=mime, size=info["size"], name=info["name"], sha256=info["sha256"])
+        name = info["name"]
+        if not desk_content.safe_name(name):
+            name = "attachment." + desk_content.SUFFIX.get(mime, "bin")
+        return dict(handle=token, mime=mime, size=info["size"], name=name, sha256=info["sha256"])
     try:
         if image:
             return mime, imagefile.load(store.home, info)

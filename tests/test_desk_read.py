@@ -80,3 +80,11 @@ class Read(unittest.TestCase):
         self.assertEqual(self.read(meta["handle"]), ("image/png", data))
         imagefile.snapshot_path(self.s.home, sent["image"]).unlink()
         self.missing(meta["handle"])
+
+    def test_unsafe_outgoing_name(self):
+        from tests.test_desk_content import PNG
+        file = self.s.workspace / "picture\u202e.png"
+        file.write_bytes(PNG)
+        self.s.message_send("human", "caption", image=str(file), key="a")
+        meta, = self.row()["attachments"]
+        self.assertEqual(meta["name"], "attachment.png")
