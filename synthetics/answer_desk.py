@@ -393,6 +393,17 @@ class Scope:
             seen.add(target)
             yield home, result
 
+    def link_pins(self, cards):
+        # Finish the whole employee scan before linking: a later home may
+        # make an earlier identity ambiguous. Questions stand on their own.
+        try:
+            employees = {home.name: h["employee"] for home, h in self.histories()}
+        except Refused:
+            return
+        for card in cards:
+            if card["ref"]["kind"] == "question" and card["home"] in employees:
+                card["employee_id"] = employees[card["home"]]
+
     def compose_home(self, employee):
         matches = list(self.histories(employee))
         if not matches:
@@ -853,6 +864,9 @@ def make_handler(root, key_file, *, sources=(desk_feed.local,)):
                           if self.scope.owns(e) and e.get("state") == "accepted" and e.get("kind") in ("answer", *APPROVAL_KINDS)}
                 for group in ("needs_you", "you_could"):
                     data[group] = [r for r in data[group] if (r["home"], r["ref"]["id"]) not in closed]
+                if data["needs_you"]:
+                    self.scope.link_pins(data["needs_you"])
+                    self._recheck_chat(cookie)
                 return self._json(200, data, head_only)
             if not (len(parts) == 3 and parts[0] == "q" and SLUG.fullmatch(parts[1])
                     and QID.fullmatch(parts[2])):
