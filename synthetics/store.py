@@ -194,7 +194,7 @@ FINAL_STATES = ("delivered", "failed")
 # #172 A1 (Codex event-48705181): channel names whose auth stamp only the engine itself writes. `floor-import` is the
 # stamp of an imported meeting transcript's wrap event (floorimport.py); no adapter or channel ingest may produce
 # it: channel_register refuses the name and a channel record with it (registered before this rule) stamps nothing.
-RESERVED_CHANNELS = frozenset({"floor-import", "board"})   # engine-only auth stamps: floor_import_wrap, board_feed
+RESERVED_CHANNELS = frozenset({"floor-import", "board", "desk-owner-v1"})   # engine-only auth stamps: floor_import_wrap, board_feed
 IMPORT_CHANNEL = "floor-import"
 
 SESSION_ENV = "SYNTHETICS_SESSION_RUN"
@@ -2292,18 +2292,25 @@ class Store:
             payload["project"] = _text(project, "project")
             payload["project_by"] = project_by
         with self._tx():
-            channel = self._channel_for(credential, source) if credential is not None else None
             if direct_chat:
                 payload["direct_chat"] = True
             if desk_send is not None:
-                from .chat_history import project as project_chat
-                employee, target, rid = desk_send
-                anchor = project_chat(self, credential, sender, (employee, target))
+                from .chat_history import _envelope, project as project_chat
+                if (not direct_chat or source != "lookout:chat" or kind != "message"
+                        or any(v is not None for v in (recipient_work_id, project, provider, in_reply_to,
+                                                        occurred_at)) or level != "normal" or self.run_id is not None):
+                    raise ChannelError("bad_line", "Expected only a direct chat message.")
+                employee, target, rid, binding = desk_send
+                if (rid, external_id, thread) != _envelope(employee, sender, target, body, rid):
+                    raise ChannelError("bad_line", "Invalid direct chat envelope.")
+                channel, anchor = project_chat(self, credential, sender, (employee, target), binding=binding)
                 payload["desk_request"] = rid
                 if anchor:
                     payload["in_reply_to"], desk_thread = anchor
                     if desk_thread:
                         payload["thread"] = desk_thread
+            else:
+                channel = self._channel_for(credential, source) if credential is not None else None
             try:
                 previous = self._once("feed:" + source, external_id, payload)
             except ValueError:
@@ -2360,6 +2367,8 @@ class Store:
             if upgraded:
                 stamped.update(level="urgent", level_sent=sent)
             event = self._event(stamped)
+            if desk_send is not None and binding is not None:
+                self._desk_activity(sender, event)
             if upgraded:
                 self._audit("event.level_upgraded", event["id"], {"from": sent, "to": "urgent", "reason": reason,
                                                                   "question": answered})
@@ -2629,6 +2638,8 @@ class Store:
         with self._tx():
             if expected_channels is not None and self.channel_list() != expected_channels:
                 raise ValueError("channels changed during registration")
+            from .chat_history import check_registration
+            check_registration(self, key_sha256)
             row = self.db.execute("SELECT data FROM channels WHERE id=?", (name,)).fetchone()
             old = json.loads(row["data"]) if row else None
             if routes is None:
@@ -3527,9 +3538,39 @@ class Store:
         rows = self.db.execute("SELECT data FROM events WHERE processed_run IS NULL ORDER BY seq LIMIT ?", (limit,))
         return [json.loads(row["data"]) for row in rows]
 
-    def admission_held(self, event):
+    def _desk_batch(self, human):
+        if not self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='desk_batches'").fetchone():
+            return None
+        return self.db.execute("SELECT * FROM desk_batches WHERE human=?", (human,)).fetchone()
+
+    def _desk_activity(self, human, event=None):
+        """In the send or typing transaction. One pending window per owner in this employee home.
+        A signal never opens a window. A captured batch (including overflow) never re-enters it."""
+        batch = self._desk_batch(human)
+        now = event["created_at"] if event else timestamp()
+        moment = datetime.fromisoformat(now.replace("Z", "+00:00"))
+        # Only a new send can reset a due but not yet captured batch.
+        if not event and (not batch or now >= batch["due"]):
+            return
+        if not batch or now >= batch["cap"]:
+            self.db.execute("CREATE TABLE IF NOT EXISTS desk_batches (human TEXT PRIMARY KEY, "
+                            "first_seq INTEGER NOT NULL, cap TEXT NOT NULL, due TEXT NOT NULL)")
+            first, cap = event["seq"], timestamp(moment + timedelta(seconds=120))
+        else:
+            first, cap = batch["first_seq"], batch["cap"]
+        due = min(cap, timestamp(moment + timedelta(seconds=10)))
+        self.db.execute("INSERT OR REPLACE INTO desk_batches VALUES (?,?,?,?)", (human, first, cap, due))
+
+    @staticmethod
+    def _enrolled_send(event):
+        return event.get("desk_request") and (event.get("auth") or {}).get("channel") == "desk-owner-v1"
+
+    def admission_held(self, event, *, at=None):
         """RTN F1: a work_due input for a routine that is quarantined or no longer ready never starts a session.
         It stays pending (processed_run NULL) as evidence; only routine_rearm consumes it."""
+        if self._enrolled_send(event):
+            batch = self._desk_batch(event["sender"])
+            return bool(batch and event["seq"] >= batch["first_seq"] and (at or timestamp()) < batch["due"])
         if isinstance(event.get("team_ask"), dict):
             from . import asks  # Team ask T1: a member input runs only while this home holds a live claim
             return asks.held(self, event)
@@ -3562,16 +3603,17 @@ class Store:
         return self.event_pending_select(lambda e: not self.admission_held(e) and self.event_wakes(e, now),
                                          limit=limit)
 
-    def event_capture(self, limit=50):
+    def event_capture(self, limit=50, *, at=None):
         """#170 (Codex C1): the inputs a new session captures: admissible pending events, urgent first, then
         normal, then background, each in seq order, at most ``limit``. So background inputs ride along with any
         session but can never push a waking input out of the batch."""
+        at = at or timestamp()
         found = []
         for level in LEVELS:
             if len(found) >= limit:
                 break
             found += self.event_pending_select(
-                lambda e, level=level: not self.admission_held(e) and event_level(e) == level, limit=limit - len(found))
+                lambda e, level=level: not self.admission_held(e, at=at) and event_level(e) == level, limit=limit - len(found))
         return found
 
     def background_pending(self):
@@ -4932,7 +4974,7 @@ class Store:
                                                          run=self.run_id))
             return dict(record, accepted=dict(meeting=meeting, cid=cid, line=number, confirmed_by=confirmed_by))
 
-    def run_begin(self, event_ids=None, executor=None, executor_config=None, hard_cap_s=None):
+    def run_begin(self, event_ids=None, executor=None, executor_config=None, hard_cap_s=None, *, require_wake=False):
         """Start a run. event_ids, when given, restricts the captured inputs to those pending events."""
         if executor is not None and executor not in ("claude", "codex", "configured"):
             raise ValueError("Unknown run executor.")
@@ -4959,7 +5001,7 @@ class Store:
                                  % (pending["meeting"], pending["expires_at"]))
             now = timestamp()
             if event_ids is None:
-                events = self.event_capture()
+                events = self.event_capture(at=now)
             else:
                 # Exactly the named events that are still pending, in seq order, wherever they sit in the queue
                 # (issue #6: not only those inside the default 50-event window).
@@ -4971,8 +5013,15 @@ class Store:
                         "SELECT seq, data FROM events WHERE processed_run IS NULL AND id IN (%s)"
                         % ",".join("?" * len(chunk)), chunk).fetchall())
                 events = [json.loads(row["data"]) for row in sorted(events, key=lambda row: row["seq"])]
-                events = [e for e in events if not self.admission_held(e)]
+                events = [e for e in events if not self.admission_held(e, at=now)]
                 events.sort(key=lambda e: LEVELS.index(event_level(e)))  # #170: urgent first (stable: seq order)
+            # A send/typing transaction may have moved the deadline after the engine's idle check.
+            if require_wake and not any(self.event_wakes(e) for e in events) and (
+                    event_ids is not None or not self.runnable_work()):
+                raise WorkerHeld("No longer a waking input.")
+            for e in events:
+                if self._enrolled_send(e) and self._desk_batch(e["sender"]):
+                    self.db.execute("DELETE FROM desk_batches WHERE human=? AND first_seq<=?", (e["sender"], e["seq"]))
             history_sequence = self.db.execute("SELECT COALESCE(MAX(seq),0) AS seq FROM audit").fetchone()["seq"]
             record = dict(id="run-" + uuid.uuid4().hex, status="running", started_at=now, created_at=now,
                           event_ids=[e["id"] for e in events], events=events, history_sequence=history_sequence,

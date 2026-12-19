@@ -60,7 +60,7 @@ class ChatHTTP(DeskBase):
     def test_empty_enabled_then_revoked(self):
         self.assertEqual(self.request("GET", self.index)[0], 401)
         row, = self.get(self.index)["rows"]
-        self.assertEqual(row, dict(id=self.employee, name="Rowan", route="unavailable", processing=None))
+        self.assertEqual(row, dict(id=self.employee, name="Rowan", route="unavailable", processing=None, latest_reply_id=None))
         self.assertEqual(self.get(self.path), dict(rows=[], path=self.path, older=None, cursor=None))
         self.policy.unlink()
         self.assertEqual(self.get(self.index)["rows"], [])
@@ -122,6 +122,19 @@ class ChatHTTP(DeskBase):
                                     headers={"Content-Type": "application/json", **headers})
         self.assertEqual(code, status)
         return json.loads(raw)
+
+    def test_latest_visible_employee_reply(self):
+        from synthetics.store import Store
+        data = self.enable()
+        with Store(self.home) as store:
+            store.message_send("david", "older", key="older", thread="a")
+            store.message_send("david", "newer", key="newer", thread="b")
+            store.message_send("other", "private", key="hidden", thread="b")
+        self.post(dict(data, **self.get(self.send)))
+        _, latest, older = self.get(self.path[:-7] + "timeline")["rows"]
+        self.assertEqual(latest["text"], "newer")
+        row, = self.get(self.index)["rows"]
+        self.assertEqual(row.get("latest_reply_id"), latest["id"])
 
     def test_processing_receipt(self):
         data = self.enable()
@@ -232,3 +245,7 @@ class ChatHTTP(DeskBase):
         for _ in range(2):
             self.assertEqual(self.post(fields), dict(id=row["id"], receipt="delivered"))
         self.assertEqual(self.get(path)["rows"][0]["receipt"], "delivered")
+
+    def test_no_legacy_typing(self):
+        self.enable()
+        self.get(self.index + "/" + self.employee + "/typing", 404)

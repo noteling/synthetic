@@ -288,7 +288,10 @@ the client never receives a channel key or a home path.
 
 Under `/api/v1/chat/`, GET:
 
-- `employees`: enabled employees (id, name, route), even without messages.
+- `employees`: enabled employees (id, name, route, processing, latest_reply_id),
+  even without messages. latest_reply_id is the opaque ID of the newest
+  visible employee row in audit order, or null. It is not a read receipt.
+  Reset the comparison baseline after pairing or key rotation.
 - `{employee}/timeline`: the same direct message rows and IDs across all
   visible threads, newest audit entry first. To send from this view, use
   thread null for the first message in a batch, then its accepted Desk
@@ -341,3 +344,23 @@ even without a general route. Never acknowledge prefetches, polling results,
 background notifications or hidden rows. Refresh on 404; a repeated confirmation
 of the same visible reply is safe with fresh authorization. Never resend chat
 text to recover from a failed confirmation.
+
+### Typing in an enrolled Desk
+
+Only on a manifest-pinned server, GET
+`/api/v1/chat/employees/{employee}/typing` for a fresh nonce and token per
+signal. POST to that same path with the send cookie and Origin rules,
+`X-Desk-Nonce` and `X-Desk-Token` headers (one each), and application/json
+body containing only `{"typing":true}` or `{"typing":false}`. A 204 has no
+body. This requires current compose permission. Never send draft text.
+Send true on first edit and refresh at most every two seconds on edits;
+send false on submit, switch or three seconds idle. Best effort only:
+don't retry old signals or block sending on them.
+
+The employee waits ten seconds from the latest new enrolled send or true
+signal, capped at two minutes from the first pending send for that owner.
+False neither extends nor bypasses this window. Retries of accepted sends
+don't extend it. There is no event or wake from typing alone. These are
+admission delays, not response-time guarantees: other work, run limits and
+an active session can delay processing further. A run already started does
+not absorb later sends. Telegram and other inputs keep their own timing.
