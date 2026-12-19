@@ -299,7 +299,7 @@ Under `/api/v1/chat/`, GET:
 - `{employee}/threads`: visible conversations (id, channel, title, latest).
 - `{employee}/threads/{thread}`: visible messages (id, direction, channel,
   time, parent, kind, text, receipt; optional request_id on Desk human rows).
-  A parent is a visible message ID or null. Attachments are placeholders.
+  A parent is a visible message ID or null. Outside enrolled Desk, images are placeholders.
 
 Treat all IDs as opaque. Render text as plain data. Threads and messages are
 newest first. Each collection returns path, cursor, older and up to 100 rows.
@@ -364,3 +364,48 @@ don't extend it. There is no event or wake from typing alone. These are
 admission delays, not response-time guarantees: other work, run limits and
 an active session can delay processing further. A run already started does
 not absorb later sends. Telegram and other inputs keep their own timing.
+
+### Attachments in an enrolled Desk
+
+On a manifest-pinned server only, under `/api/v1/chat/{employee}/`:
+
+1. GET `attachments` for nonce and token. POST raw bytes there with the
+   same cookie and Origin rules as send, a single positive Content-Length
+   (up to 10 MiB), exact Content-Type, X-Desk-Nonce, X-Desk-Token and
+   X-Desk-Upload-ID (new UUID). No transfer or content coding. Optional
+   X-Desk-Name is unpadded base64url of a UTF-8 basename up to 160 bytes,
+   without slash, backslash, colon or control/format characters.
+2. A 200 returns handle, name, mime, size and sha256. Staging alone does
+   not contact the employee. Retry the same upload ID with identical
+   bytes, name and type in this pairing only. Changed metadata or content
+   conflicts (409); 413 includes quota refusal, 415 unsupported content.
+3. Use the regular send flow with one extra JSON field, attachment_handle,
+   set to the returned handle. Text may now be empty. Consumption and
+   message storage commit together. Keep the identical handle on explicit
+   send retry; reconcile an uncertain outcome by request_id first.
+4. Visible attachment rows have kind attachment, caption in text, and
+   attachments containing one metadata object as above with a **different**
+   handle. GET `attachments/{handle}` for raw bytes with that read handle.
+   Both handle types are opaque 64-character lowercase hex; never log
+   them or reuse across sessions. Refresh history after pairing. Verify
+   size and digest before use. Keep the caption if download fails. Neither
+   download nor preview is a delivery acknowledgment.
+
+Accept UTF-8 text/plain, text/markdown and text/csv without unsafe controls,
+application/pdf (header and EOF check only), image/png and image/jpeg
+(single macOS ImageIO decode; width + height ≤ 10000, aspect ratio ≤ 20).
+Treat names and content as untrusted data. Never auto-open documents or
+use the supplied name as a path. Employee images use the existing outgoing
+snapshot rather than reopening the original workspace file.
+
+The employee run gets verified non-image copies in workspace/inbox-media.
+Codex ChatGPT login and streaming Claude receive up to four images per run
+(≤ 3 MiB each, longest side ≤ 8000). An unavailable input image produces
+a chat notice. Supplying CLI input does not guarantee provider acceptance.
+Uploaded material may reach the employee's model provider.
+
+Each home charges inbound snapshots and staging against 256 MiB. Unused
+reservations expire after an hour, reclaimed on subsequent upload. Bound
+snapshots persist with history; workspace copies use additional space.
+No owner deletion or usage display yet. Review retention and deletion
+before broad rollout; deletion cannot recall provider input or copies.

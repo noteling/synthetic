@@ -223,3 +223,33 @@ with open("count", "w") as f:
         Engine(self.s.home, ConfiguredBrain(self.s.home, config))._step()
         self.assertEqual(json.loads((self.workspace / "count").read_text()), [4, [1, 2, 3, 4, None]])
         self.assertEqual(len(self.s.outbox_list()), 1)
+
+    def test_missing_stamp(self):
+        from synthetics import desk_stage
+        self.send()
+        event, = self.s.event_pending()
+        for changes in (dict(auth=None), dict(desk_request=None)):
+            self.assertEqual(desk_stage.run_files(self.s, [dict(event, **changes)], None), ([], []))
+        self.assertFalse(self.folder.exists())
+
+    def test_image_dimension_limit(self):
+        from unittest.mock import patch
+        self.image()
+        with patch("synthetics.imagefile.sniff", return_value=dict(type="png", width=8001, height=1000)):
+            _, prompt, images = self.launch(codex=True)
+        self.assertFalse(images)
+        self.assertIn("notified", prompt)
+
+    def test_image_byte_limit(self):
+        import hashlib
+        from tests.test_desk_content import PNG
+        event = self.image()
+        key, = self.s.db.execute("SELECT storage FROM desk_upload WHERE event=?", (event["id"],)).fetchone()
+        data = PNG + bytes((3 << 20) + 1 - len(PNG))
+        (self.s.home / "desk-media" / key).write_bytes(data)
+        with self.s._tx():
+            self.s.db.execute("UPDATE desk_upload SET size=?,sha256=? WHERE storage=?",
+                              (len(data), hashlib.sha256(data).hexdigest(), key))
+        _, prompt, images = self.launch(codex=True)
+        self.assertEqual(len(images), 0)
+        self.assertIn("notified", prompt)
