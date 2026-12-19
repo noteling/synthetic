@@ -43,7 +43,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
-from . import capture, chat_pages, desk_blob, desk_content, desk_enrollment, desk_feed, lookout, sharedstatus
+from . import capture, chat_pages, desk_blob, desk_content, desk_enrollment, desk_feed, desk_policy, lookout, sharedstatus
 from .store import SESSION_ENV
 
 BIND = "127.0.0.1"
@@ -155,25 +155,31 @@ def _owner(home):
         return None
 
 
+def _resolve_owner(root, human, manifest):
+    try:
+        scope = desk_enrollment.load(root, manifest)
+    except (OSError, TypeError, ValueError):
+        raise SystemExit("Desk enrollment unavailable.") from None
+    if scope:
+        if human != scope.human or any(_owner(m.home) != human for m in scope.members):
+            raise SystemExit("Enrollment owner mismatch.")
+    else:
+        owners = {_owner(home) for home in lookout.homes(root)}
+        owners.discard(None)
+        if human is None and len(owners) > 1:
+            raise SystemExit("Different home owners; specify --human ID.")
+        if human is None and owners:
+            human, = owners
+        if human not in owners:
+            raise SystemExit("No matching default_human for this pairing.")
+    return human
+
+
 def pair(root, now=None, *, human=None, manifest=None):
     """Issue a one-time code under the launcher's exact scope, or legacy owner discovery."""
+    desk_policy.require_legacy()
     with _locked(root):
-        try:
-            scope = desk_enrollment.load(root, manifest)
-        except (OSError, TypeError, ValueError):
-            raise SystemExit("Desk enrollment unavailable.") from None
-        if scope:
-            if human != scope.human or any(_owner(m.home) != human for m in scope.members):
-                raise SystemExit("Enrollment owner mismatch.")
-        else:
-            owners = {_owner(home) for home in lookout.homes(root)}
-            owners.discard(None)
-            if human is None and len(owners) > 1:
-                raise SystemExit("Different home owners; specify --human ID.")
-            if human is None and owners:
-                human, = owners
-            if human not in owners:
-                raise SystemExit("No matching default_human for this pairing.")
+        human = _resolve_owner(root, human, manifest)
         now = time.time() if now is None else now
         code = new_code()
         salt = secrets.token_hex(16)
@@ -190,6 +196,8 @@ def _normal(code):
 def redeem(root, code, now=None, *, manifest=None):
     """Check a typed code. Success: a new session cookie value (the pairing is used up). Failure: None; the
     fifth wrong try, an expired pairing or no pairing leaves no pairing, so a new `pair` is needed."""
+    if not desk_policy.legacy():
+        return None
     with _locked(root):
         return _redeem_locked(root, code, now, manifest)
 
@@ -244,6 +252,8 @@ def _sessions(root, now):
 
 def _principal(root, cookie, now=None, *, manifest=None):
     """Return None for absent/expired, empty string for a live but unbound legacy session."""
+    if not desk_policy.legacy():
+        return None
     now = time.time() if now is None else now
     if cookie and re.fullmatch(r"[0-9a-f]{64}", cookie):
         digest = _sha(cookie)
@@ -264,6 +274,7 @@ def valid_session(root, cookie, now=None, *, manifest=None):
 
 
 def logout_all(root):
+    desk_policy.require_legacy()
     with _locked(root):
         for name in ("sessions.json", "pairing.json"):
             (state_dir(root) / name).unlink(missing_ok=True)
@@ -1340,6 +1351,10 @@ def make_handler(root, key_file, *, manifest=None, sources=(desk_feed.local,)):
             try:
                 parts, query = self._parts()
                 native = parts[:2] == ["api", "v1"]
+                if not desk_policy.legacy():
+                    if native:
+                        return self._json(403, {"error": "forbidden", "message": desk_policy.REFUSAL}, *args)
+                    return self._send(403, page("Refused", desk_policy.REFUSAL), head_only=self.command == "HEAD")
                 if native:
                     return self._native(parts[2:], *args)
                 fn(parts, query, *args)
@@ -1377,6 +1392,7 @@ def make_handler(root, key_file, *, manifest=None, sources=(desk_feed.local,)):
 
 
 def serve(root, key_file, port=DEFAULT_PORT, ready=None, *, manifest=None, sources=(desk_feed.local,)):
+    desk_policy.require_legacy()
     key_file = Path(key_file).expanduser().resolve()
     mode = key_file.stat().st_mode
     if mode & 0o077:
