@@ -41,7 +41,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
-from . import capture, chat_pages, desk_feed, lookout, sharedstatus
+from . import capture, chat_pages, desk_enrollment, desk_feed, lookout, sharedstatus
 from .store import SESSION_ENV
 
 BIND = "127.0.0.1"
@@ -88,6 +88,8 @@ def refuse_in_session(command):
 
 def state_dir(root):
     path = Path(root) / "answer-desk"
+    if path.is_symlink():
+        raise ValueError("Unsafe desk state directory.")
     path.mkdir(mode=0o700, exist_ok=True)
     os.chmod(path, 0o700)
     return path
@@ -151,22 +153,31 @@ def _owner(home):
         return None
 
 
-def pair(root, now=None, *, human=None):
-    """Start a pairing: returns the one-time code for the human's terminal. Only its salted hash is stored."""
-    now = time.time() if now is None else now
-    owners = {_owner(home) for home in lookout.homes(root)}
-    owners.discard(None)
-    if human is None and len(owners) > 1:
-        raise SystemExit("Different home owners; specify --human ID.")
-    if human is None and owners:
-        human, = owners
-    if human not in owners:
-        raise SystemExit("No matching default_human for this pairing.")
-    code = new_code()
-    salt = secrets.token_hex(16)
+def pair(root, now=None, *, human=None, manifest=None):
+    """Issue a one-time code under the launcher's exact scope, or legacy owner discovery."""
     with _locked(root):
+        try:
+            scope = desk_enrollment.load(root, manifest)
+        except (OSError, TypeError, ValueError):
+            raise SystemExit("Desk enrollment unavailable.") from None
+        if scope:
+            if human != scope.human or any(_owner(m.home) != human for m in scope.members):
+                raise SystemExit("Enrollment owner mismatch.")
+        else:
+            owners = {_owner(home) for home in lookout.homes(root)}
+            owners.discard(None)
+            if human is None and len(owners) > 1:
+                raise SystemExit("Different home owners; specify --human ID.")
+            if human is None and owners:
+                human, = owners
+            if human not in owners:
+                raise SystemExit("No matching default_human for this pairing.")
+        now = time.time() if now is None else now
+        code = new_code()
+        salt = secrets.token_hex(16)
         _write_private(state_dir(root) / "pairing.json",
-                       dict(human=human, salt=salt, hash=_sha(salt + code), expires=now + PAIR_SECONDS, tries=0))
+                       dict(human=human, manifest=manifest, salt=salt, hash=_sha(salt + code),
+                            expires=now + PAIR_SECONDS, tries=0))
     return code
 
 
@@ -174,20 +185,30 @@ def _normal(code):
     return re.sub(r"[^a-z0-9]", "", str(code or "").lower())
 
 
-def redeem(root, code, now=None):
+def redeem(root, code, now=None, *, manifest=None):
     """Check a typed code. Success: a new session cookie value (the pairing is used up). Failure: None; the
     fifth wrong try, an expired pairing or no pairing leaves no pairing, so a new `pair` is needed."""
-    now = time.time() if now is None else now
     with _locked(root):
-        return _redeem_locked(root, code, now)
+        return _redeem_locked(root, code, now, manifest)
 
 
-def _redeem_locked(root, code, now):
+def _matches(root, manifest, human):
+    try:
+        scope = desk_enrollment.load(root, manifest)
+    except (OSError, TypeError, ValueError):
+        return False
+    return scope is None or scope.human == human
+
+
+def _redeem_locked(root, code, now, manifest):
     path = state_dir(root) / "pairing.json"
     pairing = _read_private(path)
     if not pairing or not pairing.get("human"):
         return None
-    if now > float(pairing.get("expires") or 0):
+    if pairing.get("manifest") != manifest or not _matches(root, manifest, pairing["human"]):
+        return None
+    now = time.time() if now is None else now
+    if now >= float(pairing.get("expires") or 0):
         path.unlink(missing_ok=True)
         return None
     typed = _normal(code)
@@ -197,7 +218,7 @@ def _redeem_locked(root, code, now):
         path.unlink(missing_ok=True)
         cookie = secrets.token_hex(32)
         sessions = _sessions(root, now)
-        sessions[_sha(cookie)] = dict(expires=now + SESSION_SECONDS, human=pairing["human"])
+        sessions[_sha(cookie)] = dict(expires=now + SESSION_SECONDS, human=pairing["human"], manifest=manifest)
         _write_private(state_dir(root) / "sessions.json", dict(sessions=sessions))
         return cookie
     pairing["tries"] = int(pairing.get("tries") or 0) + 1
@@ -219,7 +240,7 @@ def _sessions(root, now):
     return active
 
 
-def _principal(root, cookie, now=None):
+def _principal(root, cookie, now=None, *, manifest=None):
     """Return None for absent/expired, empty string for a live but unbound legacy session."""
     now = time.time() if now is None else now
     if cookie and re.fullmatch(r"[0-9a-f]{64}", cookie):
@@ -227,14 +248,17 @@ def _principal(root, cookie, now=None):
         for known, record in _sessions(root, now).items():
             if hmac.compare_digest(digest, known):
                 human = record.get("human") if isinstance(record, dict) else None
+                pinned = record.get("manifest") if isinstance(record, dict) else None
+                if pinned != manifest or not _matches(root, manifest, human):
+                    return None
                 if isinstance(human, str) and human:
                     return human
                 return ""
     return None
 
 
-def valid_session(root, cookie, now=None):
-    return bool(_principal(root, cookie, now))
+def valid_session(root, cookie, now=None, *, manifest=None):
+    return bool(_principal(root, cookie, now, manifest=manifest))
 
 
 def logout_all(root):
