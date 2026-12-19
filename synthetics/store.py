@@ -263,6 +263,8 @@ class Store:
             );
         """)
         self.db.executescript(capture.SCHEMA)
+        from . import desk_stage
+        self.db.executescript(desk_stage.SCHEMA)
         self.db.executescript(ROSTER_SCHEMA)
         self._migrate()
         self.path.chmod(0o600)
