@@ -20,6 +20,14 @@ CREATE TABLE IF NOT EXISTS desk_upload (
 """
 
 
+class Conflict(ValueError):
+    pass
+
+
+class Quota(ValueError):
+    pass
+
+
 def scope(binding, human, session):
     generation, member = binding
     fields = [str(member.home), member.employee, human, generation, member.slot, session]
@@ -65,10 +73,10 @@ def stage(store, authorize, scope, upload, name, mime, data):
         row = store.db.execute("SELECT * FROM desk_upload WHERE scope=? AND upload=?", (scope, upload)).fetchone()
         if row:
             if any(row[k] != v for k, v in meta.items()) or row["state"] not in ("ready", "bound"):
-                raise ValueError("Upload conflict.")
+                raise Conflict("Upload conflict.")
             return dict(meta, handle=row["handle"])
         if used(store) + len(data) > QUOTA:
-            raise ValueError("Attachment quota exceeded.")
+            raise Quota("Attachment quota exceeded.")
         key, handle = secrets.token_hex(32), secrets.token_hex(32)
         store.db.execute("""INSERT INTO desk_upload
                          (storage,scope,upload,handle,name,mime,size,sha256,expires,state)
