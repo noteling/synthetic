@@ -263,6 +263,8 @@ class Store:
             );
         """)
         self.db.executescript(capture.SCHEMA)
+        from . import desk_stage
+        self.db.executescript(desk_stage.SCHEMA)
         self.db.executescript(ROSTER_SCHEMA)
         self._migrate()
         self.path.chmod(0o600)
@@ -2237,7 +2239,8 @@ class Store:
 
     def feed(self, sender, body, kind="message", thread=None, reply_to=None, source="manual", external_id=None, occurred_at=None,
              in_reply_to=None, credential=None, recipient_work_id=None, project=None, project_by="feeder",
-             route=None, provider=None, level=None, late_answer=None, team_leg=None, direct_chat=False, desk_send=None):
+             route=None, provider=None, level=None, late_answer=None, team_leg=None, direct_chat=False, desk_send=None,
+             desk_attachment=None):
         """team_leg (team ask T2, channel feature team_ask): {project, ask, asker} of a leg a remote asker's relay
         client sent this home; stored on the event (inside the idempotency payload, present only when given).
         route: the routed_by label of a relayed answer (channel C1). The question_routed stamp is then
@@ -2249,11 +2252,16 @@ class Store:
         Store.late_reply_target confirms it (a closed question this sender was asked), else it is ignored."""
         self._refuse_sealed()
         original_body = body
-        sender, body, source = _text(sender, "sender"), _text(body, "body"), _text(source, "source")
+        sender, source = _text(sender, "sender"), _text(source, "source")
+        if desk_attachment is None:
+            body = _text(body, "body")
+        elif (desk_send is None or not isinstance(desk_attachment, tuple) or len(desk_attachment) != 2
+              or not all(isinstance(v, str) and re.fullmatch("[0-9a-f]{64}", v) for v in desk_attachment)):
+            raise ChannelError("bad_line", "Invalid attachment.")
         if direct_chat:
             if credential is None or reply_to is not None or team_leg is not None or late_answer is not None:
                 raise ValueError("direct_chat requires a keyed message, not an answer or team ask.")
-            body = original_body  # exact display text and idempotency, after nonblank validation
+            body = original_body  # exact display text and idempotency, Desk envelope separately validates attachment captions
         if route is not None:
             route = _text(route, "route")
             if not reply_to:
@@ -2301,7 +2309,10 @@ class Store:
                                                         occurred_at)) or level != "normal" or self.run_id is not None):
                     raise ChannelError("bad_line", "Expected only a direct chat message.")
                 employee, target, rid, binding = desk_send
-                if (rid, external_id, thread) != _envelope(employee, sender, target, body, rid):
+                if desk_attachment is not None and binding is None:
+                    raise ChannelError("bad_line", "Enrollment required.")
+                if (rid, external_id, thread) != _envelope(employee, sender, target, body, rid,
+                                                           attached=desk_attachment is not None):
                     raise ChannelError("bad_line", "Invalid direct chat envelope.")
                 channel, anchor = project_chat(self, credential, sender, (employee, target), binding=binding)
                 payload["desk_request"] = rid
@@ -2311,8 +2322,15 @@ class Store:
                         payload["thread"] = desk_thread
             else:
                 channel = self._channel_for(credential, source) if credential is not None else None
+            # Keep the attachment comparison private, never stamp it on the event.
+            comparison = payload
+            if desk_attachment is not None:
+                from . import desk_stage
+                handle, session = desk_attachment
+                scope = desk_stage.scope(binding, sender, session)
+                comparison = dict(payload, attachment=hashlib.sha256((scope + handle).encode()).hexdigest())
             try:
-                previous = self._once("feed:" + source, external_id, payload)
+                previous = self._once("feed:" + source, external_id, comparison)
             except ValueError:
                 if desk_send is not None:
                     raise ChannelError("conflict", "Chat request conflict.")
@@ -2367,6 +2385,11 @@ class Store:
             if upgraded:
                 stamped.update(level="urgent", level_sent=sent)
             event = self._event(stamped)
+            if desk_attachment is not None:
+                try:
+                    desk_stage.bind(self, scope, handle, event["id"])
+                except (ValueError, OSError):
+                    raise ChannelError("unknown_message", "Unavailable attachment.") from None
             if desk_send is not None and binding is not None:
                 self._desk_activity(sender, event)
             if upgraded:
@@ -2384,7 +2407,7 @@ class Store:
             if ref is not None:
                 event["work_ref"] = self._work_ref(ref, event, channel)
                 self.db.execute("UPDATE events SET data=? WHERE id=?", (_json(event), event["id"]))
-            self._key("feed:" + source, external_id, payload, event["id"])
+            self._key("feed:" + source, external_id, comparison, event["id"])
             # M21: project bindings decide capture; the outbox row commits with the event.
             tag = {"project": tag_project, "by": tag_by} if tag_project is not None else None
             captured = capture.enqueue(self, event, "in", tag)

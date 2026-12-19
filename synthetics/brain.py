@@ -588,6 +588,8 @@ class ClaudeBrain:
         # M22: marks every process in the session; the CLI refuses credential
         # and channel operations when it is set (defense in depth, not a boundary).
         environment["SYNTHETICS_SESSION_RUN"] = record_id
+        context = dict(context)
+        images = context.pop("_desk_images", ())
         user_message = render_context(context, preamble=(
             "Continue your work as the employee described in this snapshot. "
             "Use your durable tools to investigate remembered context, retain learning, "
@@ -596,6 +598,14 @@ class ClaudeBrain:
         ))
         profile = recorded_profile(run)
         command = self.command(run.get("id"), context.get("access_grants"), profile)
+        if images:
+            import base64
+            command.extend(["--input-format", "stream-json"])
+            content = [{"type": "text", "text": user_message}]
+            for mime, data in images:
+                content.append({"type": "image", "source": {
+                    "type": "base64", "media_type": mime, "data": base64.b64encode(data).decode("ascii")}})
+            user_message = json.dumps({"type": "user", "message": {"role": "user", "content": content}}) + "\n"
         if self.sandbox:
             # Do not discover project settings, Python modules or instructions
             # from a workspace writable by the boxed shell.

@@ -127,15 +127,43 @@ def _processing(store, pending):
     return dict(state="queued", started_at=None, message_id=mid)
 
 
-def chat_history(store, credential, human, *, binding=None):
+def chat_history(store, credential, human, *, binding=None, session=None):
     if store.run_id is not None:
         raise ChannelError("in_session", "Adapter operation only.")
     store._refuse_sealed()
     with store._tx():
-        return project(store, credential, human, binding=binding)
+        return project(store, credential, human, binding=binding, session=session)
 
 
-def project(store, credential, human, send=None, display=None, binding=None):
+def download(store, credential, human, *, binding, session, handle):
+    """Resolve only through the currently authorized timeline, never by digest."""
+    if store.run_id is not None:
+        raise ChannelError("in_session", "Adapter operation only.")
+    store._refuse_sealed()
+    if not isinstance(handle, str) or not re.fullmatch("[0-9a-f]{64}", handle):
+        raise ChannelError("unknown_message", "Unavailable attachment.")
+    with store._tx():
+        return project(store, credential, human, binding=binding, session=session, fetch=handle)
+
+
+def _attachment(store, item, image, uploads, token, fetch):
+    from . import desk_blob, desk_content, imagefile
+    info = item["image"] if image else uploads[item["id"]]
+    mime = "image/" + info["type"] if image else info["mime"]
+    if fetch is None:
+        name = info["name"]
+        if not desk_content.safe_name(name):
+            name = "attachment." + desk_content.SUFFIX.get(mime, "bin")
+        return dict(handle=token, mime=mime, size=info["size"], name=name, sha256=info["sha256"])
+    try:
+        if image:
+            return mime, imagefile.load(store.home, info)
+        return mime, desk_blob.read(store.home, info["storage"], info["size"], info["sha256"])
+    except (ValueError, OSError):
+        raise ChannelError("unknown_message", "Unavailable attachment.") from None
+
+
+def project(store, credential, human, send=None, display=None, binding=None, *, session=None, fetch=None):
     """Caller holds the transaction. Raw anchors never leave the engine."""
     me = store.identity()
     policy, channel = _grant(store, credential, human, me["id"], binding)
@@ -162,6 +190,14 @@ def project(store, credential, human, send=None, display=None, binding=None):
         raise ChannelError("not_routed", "Display disabled.")
     pending = {}
     latest_reply_id = None
+    media = session is not None and binding is not None
+    if media:
+        from . import desk_stage
+        if not isinstance(session, str) or not re.fullmatch("[0-9a-f]{64}", session):
+            raise ChannelError("bad_line", "Invalid attachment session.")
+        scope = desk_stage.scope(binding, human, session)
+        uploads = {r["event"]: r for r in store.db.execute(
+            "SELECT event,storage,size,sha256,name,mime FROM desk_upload WHERE state='bound'")}
     visible = _visible(store, me["id"], human, trusted, routed)
     for item, origin, label, direction, status, pending_seq in visible:
         mid = opaque("row", item["id"])
@@ -195,6 +231,13 @@ def project(store, credential, human, send=None, display=None, binding=None):
         row = dict(id=mid, direction=direction, channel=label, time=item["created_at"],
                    parent=parent[1] if parent else None, kind="attachment" if image else "message",
                    text="Attachment not shown" if image else item["body"], receipt=status)
+        if media and (image or item["id"] in uploads):
+            token = opaque("attachment", scope, item["id"])
+            if fetch is None:
+                meta = _attachment(store, item, image, uploads, token, fetch)
+                row.update(kind="attachment", text=item["body"], attachments=[meta])
+            elif hmac.compare_digest(token, fetch):
+                return _attachment(store, item, image, uploads, token, fetch)
         if origin == reader and "desk_request" in item:
             row["request_id"] = item["desk_request"]
         if (compose and direction == "employee" and not image and not item.get("question_id")
@@ -212,6 +255,8 @@ def project(store, credential, human, send=None, display=None, binding=None):
         thread = threads.pop(tid, dict(id=tid, channel=label, title="Conversation"))
         thread["latest"] = row["time"]
         threads[tid] = thread
+    if fetch is not None:
+        raise ChannelError("unknown_message", "Unavailable attachment.")
     if display is not None:
         raise ChannelError("unknown_message", "Unknown reply.")
     for rows in messages.values():
@@ -252,8 +297,8 @@ def chat_display(store, credential, human, request, *, binding=None):
         return dict(v=1, error=None, id=request["id"], receipt="delivered")
 
 
-def _envelope(employee, human, target, text, rid):
-    if (not isinstance(text, str) or not text.strip() or "\0" in text
+def _envelope(employee, human, target, text, rid, *, attached=False):
+    if (not isinstance(text, str) or (not attached and not text.strip()) or "\0" in text
             or len(text.encode("utf8", "surrogatepass")) > 8192 or re.search(r"[\ud800-\udfff]", text)
             or not isinstance(rid, str)
             or not re.fullmatch(r"[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}", rid)):
@@ -267,13 +312,18 @@ def _envelope(employee, human, target, text, rid):
 def chat_send(store, credential, human, request, *, binding=None):
     if store.run_id is not None:
         raise ChannelError("in_session", "Adapter operation only.")
-    if not isinstance(request, dict) or set(request) != {"employee", "thread", "text", "request_id"}:
+    fields = {"employee", "thread", "text", "request_id"}
+    attachment = None
+    if (binding is not None and isinstance(request, dict)
+            and set(request) == fields | {"attachment_handle", "attachment_session"}):
+        attachment = request["attachment_handle"], request["attachment_session"]
+    elif not isinstance(request, dict) or set(request) != fields:
         raise ChannelError("bad_line", "Expected one chat request.")
     text, rid = request["text"], request["request_id"]
     employee, target = request["employee"], request["thread"]
-    rid, external, thread = _envelope(employee, human, target, text, rid)
+    rid, external, thread = _envelope(employee, human, target, text, rid, attached=attachment is not None)
     event = store.feed(human, text, source="lookout:chat", credential=credential,
-                       thread=thread,
+                       thread=thread, desk_attachment=attachment,
                        external_id=external, direct_chat=True, desk_send=(employee, target, rid, binding))
     # Reproject before returning any handles. If permission changed after commit,
     # caller can retry with the same UUID when access is restored.

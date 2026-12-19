@@ -1,17 +1,43 @@
 """One enrolled chat operation per subprocess. No generic channel dispatch."""
 import json
 import os
+import re
 import stat
 import sys
 from pathlib import Path
 
-from . import chat_history, desk_enrollment
+from . import chat_history, desk_enrollment, desk_blob, desk_content, desk_stage
 from .store import SESSION_ENV, ChannelError, Store, read_credential_file
 
 
-def execute(data):
+def _media(store, key, human, binding, session, action, request, payload):
+    if action == "download":
+        if payload or set(request) != {"handle"}:
+            raise ValueError
+        return chat_history.download(store, key, human, binding=binding,
+                                     session=session, handle=request["handle"])
+    if (set(request) != {"upload", "name", "mime"} or not isinstance(request["upload"], str)
+            or not re.fullmatch(r"[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}", request["upload"])):
+        raise ValueError
+
+    def authorize():
+        # Enrolled readers have a fixed channel and source prefix (_grant).
+        policy, channel = chat_history._grant(store, key, human, store.identity()["id"], binding)
+        if policy.get("compose") is not True or channel["id"] not in policy["connectors"]:
+            raise ChannelError("not_routed", "Compose not enabled.")
+
+    scope = desk_stage.scope(binding, human, session)
+    return desk_stage.stage(store, authorize, scope, request["upload"].lower(),
+                            request["name"], request["mime"], payload)
+
+
+def execute(data, payload=None):
     if os.environ.get(SESSION_ENV):
         raise ChannelError("in_session", "Adapter operation only.")
+    data = dict(data)
+    session = data.pop("scope", None)
+    if session is not None and (not isinstance(session, str) or not re.fullmatch("[0-9a-f]{64}", session)):
+        raise ValueError
     if set(data) != {"root", "pin", "employee", "human", "action", "request"}:
         raise ValueError
     root = Path(data["root"]).resolve(strict=True)
@@ -21,20 +47,33 @@ def execute(data):
         raise ValueError
     member, = (m for m in enrollment.members if m.employee == data["employee"])
     action, request = data["action"], data["request"]
-    submit = {
-        "history": chat_history.chat_history,
-        "send": chat_history.chat_send,
-        "display": chat_history.chat_display,
-        "typing": chat_history.chat_typing,
-    }[action]
-    if action == "history":
-        if request is not None:
+    kwargs = {}
+    if payload is not None:
+        if (session is None or action not in ("stage", "download")
+                or not isinstance(request, dict) or len(payload) > desk_blob.MAX_BYTES):
             raise ValueError
-        args = ()
     else:
-        if not isinstance(request, dict) or request.get("employee") != member.employee:
-            raise ValueError
-        args = (request,)
+        submit = {
+            "history": chat_history.chat_history,
+            "send": chat_history.chat_send,
+            "display": chat_history.chat_display,
+            "typing": chat_history.chat_typing,
+        }[action]
+        if action == "history":
+            if request is not None:
+                raise ValueError
+            args = ()
+            kwargs["session"] = session
+        else:
+            if not isinstance(request, dict) or request.get("employee") != member.employee:
+                raise ValueError
+            if "attachment_session" in request:
+                raise ValueError
+            if action == "send" and "attachment_handle" in request:
+                if session is None:
+                    raise ValueError
+                request = dict(request, attachment_session=session)
+            args = (request,)
 
     path = root / "answer-desk" / member.slot
     info = path.lstat()
@@ -48,14 +87,36 @@ def execute(data):
         raise ValueError
     with Store(member.home) as store:
         store._refuse_sealed()
-        return submit(store, key, human, *args, binding=(enrollment.generation, member))
+        binding = enrollment.generation, member
+        if payload is not None:
+            return _media(store, key, human, binding, session, action, request, payload)
+        return submit(store, key, human, *args, binding=binding, **kwargs)
 
 
 if __name__ == "__main__":
+    body = b""
     try:
-        result = execute(json.load(sys.stdin, object_pairs_hook=desk_enrollment._unique))
+        if sys.argv[1:] == ["--media"]:
+            # One bounded JSON header and the remaining raw bytes, delimited by EOF.
+            header = sys.stdin.buffer.readline(8192)
+            if not header.endswith(b"\n"):
+                raise ValueError
+            data = json.loads(header.decode(), object_pairs_hook=desk_enrollment._unique)
+            result = execute(data, sys.stdin.buffer.read(desk_blob.MAX_BYTES + 1))
+            if isinstance(result, tuple):
+                mime, body = result
+                result = dict(mime=mime)
+        else:
+            result = execute(json.load(sys.stdin, object_pairs_hook=desk_enrollment._unique))
     except ChannelError as exc:
         result = dict(error=dict(code=exc.code))
+    except desk_content.Unsupported:
+        result = dict(error=dict(code="unsupported"))
+    except desk_stage.Conflict:
+        result = dict(error=dict(code="upload_conflict"))
+    except desk_stage.Quota:
+        result = dict(error=dict(code="quota"))
     except (OSError, TypeError, ValueError, KeyError):
         result = dict(error=dict(code="not_routed"))
-    print(json.dumps(result))
+    sys.stdout.buffer.write(json.dumps(result).encode() + b"\n")
+    sys.stdout.buffer.write(body)

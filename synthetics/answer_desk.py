@@ -23,6 +23,7 @@ The desk never logs, caches or writes a question body, an answer, the key, a coo
 
 from __future__ import annotations
 
+import base64
 import fcntl
 import hashlib
 import hmac
@@ -42,7 +43,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
-from . import capture, chat_pages, desk_enrollment, desk_feed, lookout, sharedstatus
+from . import capture, chat_pages, desk_blob, desk_content, desk_enrollment, desk_feed, lookout, sharedstatus
 from .store import SESSION_ENV
 
 BIND = "127.0.0.1"
@@ -390,7 +391,7 @@ class ChatBinding:
     human: str
     manifest: str = None
 
-    def call(self, key_file, action, request=None):
+    def call(self, key_file, action, request=None, *, session=None, payload=None):
         if self.manifest is None:
             args = {} if request is None else dict(lines=[dict(request, v=1)])
             return contract(self.home, key_file, "chat-" + action, "--human", self.human, **args)
@@ -398,16 +399,24 @@ class ChatBinding:
         # The pinned manifest + unique employee bind generation, home and slot.
         # Child re-resolves that exact tuple, never a key supplied by the client.
         data = dict(root=str(self.home.parent), pin=self.manifest, human=self.human,
-                    employee=self.employee, action=action, request=request)
+                    employee=self.employee, action=action, request=request, scope=session)
         env = dict(os.environ)
         env["PYTHONPATH"] = PACKAGE_ROOT + os.pathsep + env.get("PYTHONPATH", "")
         try:
-            out = subprocess.run([sys.executable, "-m", "synthetics.desk_contract"],
-                                 input=json.dumps(data), capture_output=True, text=True,
+            cmd = [sys.executable, "-m", "synthetics.desk_contract"]
+            raw = json.dumps(data).encode()
+            if payload is not None:
+                cmd.append("--media")
+                raw += b"\n" + payload
+            out = subprocess.run(cmd, input=raw, capture_output=True,
                                  env=env, timeout=CONTRACT_TIMEOUT, check=True)
-            result = json.loads(out.stdout)
+            header, _, body = out.stdout.partition(b"\n")
+            result = json.loads(header)
             if isinstance(result, dict):
-                return result
+                if payload is not None and len(body) <= desk_blob.MAX_BYTES:
+                    return result, body
+                if payload is None and not body:
+                    return result
         except (OSError, ValueError, subprocess.SubprocessError):
             pass
         raise Refused(503, "Chat unavailable.")
@@ -418,6 +427,7 @@ class Scope:
 
     def __init__(self, root, key_file, human, manifest=None):
         self.manifest = manifest
+        self.session = None
         self.members = None
         if manifest is not None:
             try:
@@ -459,7 +469,7 @@ class Scope:
             if self.members is not None and target != self.members[home.name].employee:
                 continue
             binding = ChatBinding(home, target, self.human, self.manifest)
-            result = binding.call(self.key_file, "history")
+            result = binding.call(self.key_file, "history", session=self.session)
             if result.get("error"):
                 if result["error"].get("code") == "not_routed":
                     continue
@@ -798,15 +808,17 @@ def make_handler(root, key_file, *, manifest=None, sources=(desk_feed.local,)):
     if manifest is not None:
         sources = (desk_feed.questions,)
     pages = chat_pages.Pages()
+    transfers = threading.BoundedSemaphore(2)
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "AnswerDesk/1"
         timeout = 15  # idle clients must not hold shutdown open indefinitely
 
         def _send(self, code, body, extra=(), head_only=False, mime="text/html"):
-            data = body.encode("utf-8")
+            binary = isinstance(body, bytes)
+            data = body if binary else body.encode("utf-8")
             self.send_response(code)
-            self.send_header("Content-Type", mime + "; charset=utf-8")
+            self.send_header("Content-Type", mime if binary else mime + "; charset=utf-8")
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
@@ -841,13 +853,16 @@ def make_handler(root, key_file, *, manifest=None, sources=(desk_feed.local,)):
             if self.headers.get("Host") != self._host():
                 raise Refused(403, "Wrong Host.")
 
-        def _check_post(self, native=False, chat=False):
+        def _origin(self):
             self._check_host()
             if self.headers.get("Origin") != "http://" + self._host():
                 raise Refused(403, "Cross-origin or missing Origin.")
             site = self.headers.get("Sec-Fetch-Site")
             if site is not None and site != "same-origin":
                 raise Refused(403, "Not same-origin.")
+
+        def _check_post(self, native=False, chat=False):
+            self._origin()
             ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
             if ctype != ("application/json" if native else "application/x-www-form-urlencoded"):
                 raise Refused(400, "Wrong content type.")
@@ -878,8 +893,13 @@ def make_handler(root, key_file, *, manifest=None, sources=(desk_feed.local,)):
                             raise ValueError
                         return fields
                     if chat:
+                        allowed = {"nonce", "token", "request_id", "thread", "text"}
+                        if (manifest and isinstance(fields, dict) and "attachment_handle" in fields):
+                            allowed.add("attachment_handle")
+                            if not re.fullmatch("[0-9a-f]{64}", str(fields["attachment_handle"])):
+                                raise ValueError
                         if (not isinstance(fields, dict)
-                                or set(fields) != {"nonce", "token", "request_id", "thread", "text"}
+                                or set(fields) != allowed
                                 or not all(isinstance(fields[k], str) for k in fields if k != "thread")
                                 or fields["thread"] is not None and not isinstance(fields["thread"], str)):
                             raise ValueError
@@ -902,6 +922,7 @@ def make_handler(root, key_file, *, manifest=None, sources=(desk_feed.local,)):
                     return None
                 raise Refused(401, "Not paired; please pair again.")
             self.scope = Scope(root, key_file, human, manifest)
+            self.scope.session = _sha(cookie)
             return cookie
 
         def _parts(self):
@@ -927,7 +948,7 @@ def make_handler(root, key_file, *, manifest=None, sources=(desk_feed.local,)):
                 raise Refused(403, "Bad token.")
             binding = self.scope.compose_binding(employee)
             self._recheck_chat(cookie)
-            result = binding.call(key_file, action, dict(fields, employee=employee))
+            result = binding.call(key_file, action, dict(fields, employee=employee), session=self.scope.session)
             if result.get("error"):
                 code = result["error"].get("code")
                 raise Refused({"conflict": 409, "bad_line": 400, "not_routed": 403,
@@ -948,6 +969,93 @@ def make_handler(root, key_file, *, manifest=None, sources=(desk_feed.local,)):
                 raise Refused(503, "Not confirmed.")
             return self._json(200, {k: result[k] for k in ("thread", "id", "receipt")})
 
+        def _upload_info(self, path, cookie):
+            self._origin()
+            if ("Transfer-Encoding" in self.headers or "Content-Encoding" in self.headers
+                    or any(len(self.headers.get_all(k)) != 1 for k in self.headers)):
+                raise Refused(400, "Invalid framing.")
+            nonce = self.headers.get("X-Desk-Nonce", "")
+            token = self.headers.get("X-Desk-Token", "")
+            if (not NONCE.fullmatch(nonce) or not token.isascii()
+                    or not hmac.compare_digest(csrf(cookie, path, nonce), token)):
+                raise Refused(403, "Bad token.")
+            raw = self.headers.get("Content-Length", "")
+            if not re.fullmatch("[1-9][0-9]*", raw):
+                raise Refused(400, "Invalid size.")
+            if len(raw) > 8 or int(raw) > desk_blob.MAX_BYTES:
+                raise Refused(413, "Too large.")
+            mime = self.headers.get("Content-Type")
+            if mime not in desk_content.SUFFIX:
+                raise Refused(415, "Unsupported.")
+            upload = self.headers.get("X-Desk-Upload-ID", "")
+            if not re.fullmatch(r"[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}", upload):
+                raise Refused(400, "Invalid ID.")
+            name = "attachment." + desk_content.SUFFIX[mime]
+            encoded = self.headers.get("X-Desk-Name")
+            if encoded is not None:
+                try:
+                    if not re.fullmatch("[a-zA-Z0-9_-]{1,214}", encoded):
+                        raise ValueError
+                    name = base64.urlsafe_b64decode(encoded + "===").decode()
+                    if (not desk_content.safe_name(name)
+                            or base64.urlsafe_b64encode(name.encode()).rstrip(b"=").decode() != encoded):
+                        raise ValueError
+                except ValueError:
+                    raise Refused(400, "Invalid name.") from None
+            return int(raw), dict(upload=upload, name=name, mime=mime)
+
+        def _read_upload(self, size):
+            deadline = time.monotonic() + 15
+            body = bytearray()
+            try:
+                while len(body) < size:
+                    left = deadline - time.monotonic()
+                    if left <= 0:
+                        raise ValueError
+                    self.connection.settimeout(left)
+                    chunk = self.rfile.read1(size - len(body))
+                    if not chunk:
+                        raise ValueError
+                    body.extend(chunk)
+                return bytes(body)
+            except (OSError, ValueError):
+                raise Refused(400, "Incomplete upload.") from None
+            finally:
+                self.connection.settimeout(self.timeout)
+
+        def _transfer(self, path, parts, cookie, post, head_only):
+            if not transfers.acquire(blocking=False):
+                raise Refused(503, "Busy.")
+            try:
+                if post:
+                    size, request = self._upload_info(path, cookie)
+                    binding = self.scope.compose_binding(parts[1])
+                    self._recheck_chat(cookie)
+                    payload = self._read_upload(size)
+                else:
+                    matches = list(self.scope.histories(parts[1]))
+                    if not matches:
+                        raise Refused(404, "Unavailable.")
+                    binding, _ = matches[0]
+                    request = dict(handle=parts[3])
+                    payload = b""
+                self._recheck_chat(cookie)
+                result, body = binding.call(key_file, "stage" if post else "download", request,
+                                            session=self.scope.session, payload=payload)
+                self._recheck_chat(cookie)
+                if result.get("error"):
+                    code = result["error"].get("code")
+                    status = {"unsupported": 415, "upload_conflict": 409, "quota": 413,
+                              "unknown_message": 404, "not_routed": 404}.get(code, 503)
+                    raise Refused(status, "Unavailable.")
+                if post:
+                    return self._json(200, result)
+                if not body or result.get("mime") not in desk_content.SUFFIX:
+                    raise Refused(503, "Unavailable.")
+                return self._send(200, body, [("Content-Disposition", "attachment")], head_only, result["mime"])
+            finally:
+                transfers.release()
+
         def _native(self, parts, head_only=False):
             self._check_host()
             cookie = self._authed()
@@ -958,6 +1066,13 @@ def make_handler(root, key_file, *, manifest=None, sources=(desk_feed.local,)):
                 if (split.path != path or not all(re.fullmatch(r"[a-zA-Z0-9_-]{1,256}", p) for p in parts)
                         or split.query and not re.fullmatch(r"older=[a-zA-Z0-9_-]{1,256}", split.query)):
                     raise Refused(404, "Unknown collection.")
+                if manifest and not split.query and parts[2:3] == ["attachments"]:
+                    if len(parts) == 3 and not post:
+                        return self._compose(path, parts[1], cookie, False, head_only)
+                    if ((len(parts) == 3 and post) or
+                            (len(parts) == 4 and not post and re.fullmatch("[a-f0-9]{64}", parts[3]))):
+                        return self._transfer(path, parts, cookie, post, head_only)
+                    raise Refused(404, "Unknown attachment.")
                 if (manifest is not None and len(parts) == 4 and parts[1] == "employees"
                         and parts[3] == "typing" and not split.query):
                     return self._compose(path, parts[2], cookie, post, head_only)
