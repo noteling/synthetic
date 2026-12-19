@@ -123,3 +123,27 @@ class Channel(DeskBase):
         self.store.channel_register("mixed", self.store.credential_hash(secret), ["lookout:", "other:"], "test")
         with self.denied():
             self.store.feed("david", "answer", source="other:reply", credential=secret)
+
+    def test_broad_prefix(self):
+        secret = "b" * 64
+        self.store.channel_register("broad", self.store.credential_hash(secret), ["look"], "test")
+        with self.denied():
+            self.store._channel_by_key(secret)
+
+    def test_disjoint_question(self):
+        secret = "a" * 64
+        self.store.channel_register("alternate", self.store.credential_hash(secret), ["relay:"], "test")
+        with self.denied():
+            self.store.channel_question(secret, self.question["id"])
+
+    def test_absent_marker(self):
+        import synthetics
+        del synthetics.DESK_RUNTIME
+        self.addCleanup(setattr, synthetics, "DESK_RUNTIME", "protected")
+        with self.denied():
+            self.store._channel_by_key(self.secret)
+
+    def test_cli_pair(self):
+        from synthetics.cli import main
+        with patch("builtins.print"), self.assertRaisesRegex(SystemExit, "Use protected Desk"):
+            main(["--home", str(self.home), "answer-desk", "pair", "--root", str(self.root)])

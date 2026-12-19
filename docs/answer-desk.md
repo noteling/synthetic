@@ -434,3 +434,9 @@ This is a compatibility guard, **not isolation**. A writable Python package,
 old binary, home, or local auth stamp is not a trust anchor. A future protected
 installation needs an independently provisioned runtime, scope and consumer;
 loss of its service must leave Desk disconnected, never restore legacy pairing.
+
+The guard stops new ingress, not work already accepted. Pending local sends
+can still reach a worker, including attachment delivery and image failure
+notices. Before switching installations, stop old writers and explicitly
+drain or quarantine their queues; do not import local stamps as trusted
+history or let the new consumer act on them.
