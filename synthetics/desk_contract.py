@@ -6,6 +6,7 @@ import stat
 import sys
 from pathlib import Path
 
+from . import desk_policy
 from . import chat_history, desk_enrollment, desk_blob, desk_content, desk_stage
 from .store import SESSION_ENV, ChannelError, Store, read_credential_file
 
@@ -32,6 +33,7 @@ def _media(store, key, human, binding, session, action, request, payload):
 
 
 def execute(data, payload=None):
+    desk_policy.require_adapter()
     if os.environ.get(SESSION_ENV):
         raise ChannelError("in_session", "Adapter operation only.")
     data = dict(data)

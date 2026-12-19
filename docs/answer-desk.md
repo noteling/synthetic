@@ -413,3 +413,24 @@ before broad rollout; deletion cannot recall provider input or copies.
 Satchel leaves Desk upload bytes and bindings on the original machine. A
 restored home retains chat text, not the attached files; resend files needed
 for pending work. An archive is not a backup of Desk media.
+
+### Legacy protocol boundary (preparation only)
+
+This distribution still ships the legacy protocol described above. There is no
+protected pairing service or supported runtime toggle. The package must identify
+itself explicitly as legacy; missing or unknown build markers refuse legacy Desk.
+The marker is independent of employee homes, environment and pairing state.
+
+For a nonlegacy build, existing cookies and codes do not work. In addition to
+HTTP and CLI refusal, the engine blocks enrolled contracts, Desk chat grants,
+channel question reads, and feeds in the lookout: namespace. The entire
+lookout-desk credential and any channel with source prefixes overlapping
+lookout: are retired for authentication, including backfill and mixed-use keys.
+Move unrelated traffic to dedicated credentials and disjoint prefixes before
+any future migration. Other channels still operate; their local events do not
+become protected owner actions.
+
+This is a compatibility guard, **not isolation**. A writable Python package,
+old binary, home, or local auth stamp is not a trust anchor. A future protected
+installation needs an independently provisioned runtime, scope and consumer;
+loss of its service must leave Desk disconnected, never restore legacy pairing.

@@ -6,6 +6,7 @@ import re
 import os
 import stat
 
+from . import desk_policy
 from .desk_enrollment import _unique
 
 from .capture import default_human
@@ -40,6 +41,7 @@ def check_registration(store, digest):
 
 
 def _grant(store, credential, human, employee, binding):
+    desk_policy.require_adapter()
     try:
         policy = _policy(store)
         if binding is None:

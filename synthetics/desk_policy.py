@@ -18,3 +18,16 @@ def legacy():
 def require_legacy():
     if not legacy():
         raise SystemExit(REFUSAL)
+
+
+def require_adapter():
+    if not legacy():
+        from .store import ChannelError
+        raise ChannelError("auth_failed", REFUSAL)
+
+
+def check_channel(channel):
+    """Retire the entire credential, including mixed and broad-prefix keys."""
+    if not legacy() and (channel["id"] == "lookout-desk" or any(
+            p.startswith("lookout:") or "lookout:".startswith(p) for p in channel["source_prefixes"])):
+        require_adapter()

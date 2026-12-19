@@ -14,6 +14,7 @@ from contextlib import contextmanager, nullcontext
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from . import desk_policy
 from . import board
 from . import capture
 from . import imagefile
@@ -2253,6 +2254,8 @@ class Store:
         self._refuse_sealed()
         original_body = body
         sender, source = _text(sender, "sender"), _text(source, "source")
+        if source.startswith("lookout:") or desk_send is not None:
+            desk_policy.require_adapter()
         if desk_attachment is None:
             body = _text(body, "body")
         elif (desk_send is None or not isinstance(desk_attachment, tuple) or len(desk_attachment) != 2
@@ -2701,6 +2704,7 @@ class Store:
                     raise ValueError("Channel %s has a reserved name and may not stamp events (#172)." % channel["id"])
                 if not any(source.startswith(prefix) for prefix in channel["source_prefixes"]):
                     raise ValueError("Channel %s may not write source %s." % (channel["id"], source))
+                desk_policy.check_channel(channel)
                 return channel
         raise ValueError("The credential does not match a registered channel.")
 
@@ -2742,6 +2746,7 @@ class Store:
             raise ChannelError("auth_failed", "The credential does not match a registered channel.")
         if channel["id"] in RESERVED_CHANNELS:
             raise ChannelError("auth_failed", "Channel %s has a reserved name (#172)." % channel["id"])
+        desk_policy.check_channel(channel)
         return channel
 
     def _routed_message(self, channel, message_id):
@@ -3320,6 +3325,7 @@ class Store:
         whether the question exists."""
         if self.run_id is not None:
             raise ChannelError("in_session", "Channel commands are adapter/operator operations, not model tools.")
+        desk_policy.require_adapter()
         channel = self._channel_by_key(credential)
         if not isinstance(question_id, str) or not question_id.strip():
             raise ChannelError("bad_line", "--id is required")
