@@ -44,6 +44,7 @@ synthetics/costwhy.py
 synthetics/countersign.py
 synthetics/desk_blob.py
 synthetics/desk_content.py
+synthetics/desk_policy.py
 synthetics/desk_stage.py
 synthetics/deskhand.py
 synthetics/docket.py
