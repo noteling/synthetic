@@ -33,6 +33,51 @@ class History(unittest.TestCase):
         return self.s.feed(**dict(dict(sender="human", body=body, thread="secret7", source="chat:1",
                                       credential=self.keys[name], direct_chat=True), **changes))
 
+    def test_processing_batch(self):
+        self.incoming("one")
+        self.incoming("two", "mail")
+        self.incoming("hidden", direct_chat=False)
+        history = self.history()
+        latest = history["messages"][history["threads"][0]["id"]][0]["id"]
+        self.assertEqual(history.get("processing"), dict(state="queued", started_at=None, message_id=latest))
+        run = self.s.run_begin()
+        self.assertEqual(self.history().get("processing"),
+                         dict(state="running", started_at=run["started_at"], message_id=latest))
+        self.enable(connectors={"desk": "Desk"})
+        history = self.history()
+        old = history["messages"][history["threads"][0]["id"]][0]["id"]
+        self.assertEqual(history["processing"]["message_id"], old)
+        self.assertNotIn(latest, json.dumps(history))
+        self.enable(connectors={})
+        self.assertIsNone(self.history()["processing"])
+        self.s.run_finish(run["id"], "done")
+        self.enable()
+        self.assertIsNone(self.history()["processing"])
+
+    def test_processing_failure_and_retry(self):
+        event = self.incoming("retry")
+        run = self.s.run_begin()
+        self.assertEqual((self.history().get("processing") or {}).get("state"), "running")
+        self.s.run_fail(run["id"], "failure")
+        self.assertIsNone(self.history()["processing"])
+        unrelated = self.s.run_begin(event_ids=[])
+        self.assertIsNone(self.history()["processing"])
+        self.s.run_finish(unrelated["id"], "done")
+        retry = self.s.run_begin(event_ids=[event["id"]])
+        self.assertEqual(self.history()["processing"]["started_at"], retry["started_at"])
+
+    def test_processing_arrival_during_run(self):
+        self.incoming("active")
+        run = self.s.run_begin()
+        self.incoming("later")
+        history = self.history()
+        later, active = next(iter(history["messages"].values()))
+        self.assertEqual(history.get("processing"),
+                         dict(state="running", started_at=run["started_at"], message_id=active["id"]))
+        self.s.run_finish(run["id"], "ok")
+        self.assertEqual(self.history()["processing"],
+                         dict(state="queued", started_at=None, message_id=later["id"]))
+
     def test_missing(self):
         self.path.unlink()
         with self.assertRaises(ChannelError):

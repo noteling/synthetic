@@ -404,7 +404,8 @@ class Scope:
 
     def chat_rows(self, parts):
         if parts == ["employees"]:
-            return sorted((dict(id=h["employee"], name=h["name"], route=h["route"])
+            return sorted((dict(id=h["employee"], name=h["name"], route=h["route"],
+                                processing=h.get("processing"))
                            for _, h in self.histories()), key=lambda r: r["id"])
         if len(parts) in (2, 3) and parts[1] == "threads":
             for _, history in list(self.histories(parts[0])):

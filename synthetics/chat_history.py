@@ -26,10 +26,10 @@ def _visible(store, employee, human, labels, routed):
     # Audit order establishes causality even for identical timestamps. Never import
     # historical transcripts or infer authorization from thread or provider fields.
     records = store.db.execute("""
-        SELECT a.seq, 1 AS inbound, e.data FROM audit a JOIN events e ON e.id=a.record_id
+        SELECT a.seq, 1 AS inbound, e.data, e.processed_run FROM audit a JOIN events e ON e.id=a.record_id
           WHERE a.action='event.received'
         UNION ALL
-        SELECT a.seq, 0 AS inbound, m.data FROM audit a JOIN messages m ON m.id=a.record_id
+        SELECT a.seq, 0 AS inbound, m.data, NULL FROM audit a JOIN messages m ON m.id=a.record_id
           WHERE a.action='outbox.queued'
         ORDER BY 1
     """)
@@ -40,7 +40,8 @@ def _visible(store, employee, human, labels, routed):
             if (item.get("direct_chat") is not True or item["sender"] != human
                     or origin not in labels):
                 continue
-            yield item, origin, labels[origin], "human", "accepted"
+            pending_seq = record["seq"] if record["processed_run"] is None else None
+            yield item, origin, labels[origin], "human", "accepted", pending_seq
         else:
             if (item.get("sender") != employee or item.get("to") != human
                     or item.get("kind") not in ("message", "image")
@@ -51,7 +52,32 @@ def _visible(store, employee, human, labels, routed):
                 status = "pending"
             if not routed:
                 status = "unavailable"
-            yield item, None, "Outbox", "employee", status
+            yield item, None, "Outbox", "employee", status, None
+
+
+def _processing(store, pending):
+    """Only unprocessed, visible inbound events, in audit order. No queued run row exists."""
+    if not pending:
+        return None
+    # A failed run leaves its inputs unprocessed. Don't call those queued
+    # indefinitely; a retry appears as a newer run. Only one run can be active.
+    earliest = next(iter(pending.values()))[0]
+    runs = store.db.execute("""
+        SELECT r.data FROM audit a JOIN runs r ON r.id=a.record_id
+        WHERE a.seq>? AND a.action='run.started' ORDER BY a.seq DESC
+    """, (earliest,))
+    for row in runs:
+        run = json.loads(row["data"])
+        captured = pending.keys() & run["event_ids"]
+        if captured and run["status"] == "running":
+            _, mid = max(pending[event] for event in captured)
+            return dict(state="running", started_at=run["started_at"], message_id=mid)
+        for event in captured:
+            del pending[event]
+        if not pending:
+            return None
+    _, mid = next(reversed(pending.values()))
+    return dict(state="queued", started_at=None, message_id=mid)
 
 
 def chat_history(store, credential, human):
@@ -83,8 +109,12 @@ def project(store, credential, human, send=None):
 
     threads, messages, seen, groups = {}, {}, {}, {}
     desk_threads = {}
-    for item, origin, label, direction, status in _visible(store, me["id"], human, trusted, routed):
+    pending = {}
+    visible = _visible(store, me["id"], human, trusted, routed)
+    for item, origin, label, direction, status, pending_seq in visible:
         mid = opaque("row", item["id"])
+        if pending_seq is not None:
+            pending[item["id"]] = pending_seq, mid
         parent = seen.get(item.get("in_reply_to"))
         group = (origin, item.get("thread"))
         # A cross-connector explicit link joins this row, not the connector's
@@ -126,7 +156,7 @@ def project(store, credential, human, send=None):
                 return raw, desk_thread  # oldest visible anchor; never pick a moving latest row
         raise ChannelError("unknown_message", "Unknown thread.")
     return dict(v=1, compose=compose, error=None, employee=me["id"], name=me["name"], human=human,
-                route="configured" if routed else "unavailable",
+                processing=_processing(store, pending), route="configured" if routed else "unavailable",
                 threads=list(reversed(threads.values())), messages=messages)
 
 
