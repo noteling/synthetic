@@ -8,6 +8,18 @@ from synthetics.store import ChannelError, Store
 
 
 class History(unittest.TestCase):
+    def test_timeline_ties_across_connectors(self):
+        from unittest.mock import patch
+        with patch("synthetics.store.timestamp", return_value="2026-12-01T00:00:00.000000Z"):
+            self.incoming("one")
+            self.incoming("two", name="mail")
+            self.incoming("private", direct_chat=False)
+            self.incoming("three")
+        history = self.history()
+        rows = {row["id"]: row for group in history["messages"].values() for row in group}
+        self.assertEqual([rows[mid]["text"] for mid in history.get("timeline", [])],
+                         ["three", "two", "one"])
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

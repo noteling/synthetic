@@ -7,6 +7,39 @@ from tests.test_i25_answer_desk import DeskBase
 
 
 class ChatHTTP(DeskBase):
+    def test_timeline_older_engine(self):
+        result = dict(employee=self.employee, human="david", messages={}, threads=[])
+        with mock.patch.object(answer_desk, "contract", return_value=result):
+            self.get(self.path[:-7] + "timeline", 503)
+
+    def test_timeline_receipt_and_scope(self):
+        path = self.path[:-7] + "timeline"
+        data = self.enable()
+        result = self.post(dict(data, **self.get(self.send)))
+        row, = self.get(path)["rows"]
+        self.assertEqual((row["id"], row["request_id"]), (result["id"], data["request_id"]))
+        self.assertEqual(self.get(self.path + "/" + result["thread"])["rows"], [row])
+        self.get(path + "/extra", 404)
+        self.policy.unlink()
+        self.get(path, 404)
+
+    def test_timeline_pages(self):
+        from synthetics.store import Store
+        path = self.path[:-7] + "timeline"
+        with Store(self.home) as store:
+            for n in range(101):
+                store.message_send("david", str(n), key=str(n), thread=str(n % 2))
+            store.message_send("other", "private", key="hidden")
+        page = self.get(path)
+        self.assertEqual([r["text"] for r in page["rows"]], list(map(str, range(100, 0, -1))))
+        query = "?older=" + page["older"]
+        self.get(self.path + query, 404)
+        with Store(self.home) as store:
+            store.message_send("david", "later", key="later")
+        self.assertEqual([r["text"] for r in self.get(path + query)["rows"]], ["0"])
+        self.policy.unlink()
+        self.get(path + query, 404)
+
     index = "/api/v1/chat/employees"
 
     def setUp(self):
