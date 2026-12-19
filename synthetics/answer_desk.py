@@ -860,6 +860,17 @@ def make_handler(root, key_file, *, manifest=None, sources=(desk_feed.local,)):
             raw = self.rfile.read(length)
             if native:
                 try:
+                    if chat == "typing":
+                        fields = json.loads(raw.decode("utf-8"), object_pairs_hook=desk_enrollment._unique)
+                        if (not isinstance(fields, dict) or set(fields) != {"typing"}
+                                or type(fields["typing"]) is not bool):
+                            raise ValueError
+                        for name in ("nonce", "token"):
+                            values = self.headers.get_all("X-Desk-" + name, [])
+                            if len(values) != 1:
+                                raise Refused(403, "Bad token.")
+                            fields[name] = values[0]
+                        return fields
                     fields = json.loads(raw.decode("utf-8"))
                     if chat == "display":
                         if (not isinstance(fields, dict) or set(fields) != {"nonce", "token", "id"}
@@ -921,6 +932,12 @@ def make_handler(root, key_file, *, manifest=None, sources=(desk_feed.local,)):
                 code = result["error"].get("code")
                 raise Refused({"conflict": 409, "bad_line": 400, "not_routed": 403,
                                "unknown_message": 404}.get(code, 503), "Not confirmed.")
+            if action == "typing":
+                if result.get("receipt") != "accepted":
+                    raise Refused(503, "Not confirmed.")
+                self.send_response(204)
+                self.send_header("Cache-Control", "no-store")
+                return self.end_headers()
             if action == "display":
                 if result.get("receipt") != "delivered" or result.get("id") != fields["id"]:
                     raise Refused(503, "Not confirmed.")
@@ -941,6 +958,9 @@ def make_handler(root, key_file, *, manifest=None, sources=(desk_feed.local,)):
                 if (split.path != path or not all(re.fullmatch(r"[a-zA-Z0-9_-]{1,256}", p) for p in parts)
                         or split.query and not re.fullmatch(r"older=[a-zA-Z0-9_-]{1,256}", split.query)):
                     raise Refused(404, "Unknown collection.")
+                if (manifest is not None and len(parts) == 4 and parts[1] == "employees"
+                        and parts[3] == "typing" and not split.query):
+                    return self._compose(path, parts[2], cookie, post, head_only)
                 if len(parts) == 3 and parts[2] in ("send", "display") and not split.query:
                     return self._compose(path, parts[1], cookie, post, head_only)
                 if post:

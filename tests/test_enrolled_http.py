@@ -169,3 +169,41 @@ class EnrolledHTTP(DeskBase):
             desk.serve(self.root, self.key, 0, ready=refuse,
                        manifest=hashlib.sha256(self.manifest.read_bytes()).hexdigest())
         self.assertEqual(published[0].fileno(), -1)
+
+    def test_typing(self):
+        path = self.index + "/" + self.members[0]["employee"] + "/typing"
+        self.api(self.index + "/" + self.excluded + "/typing", status=404)
+        auth = self.api(path)
+        headers = {"Content-Type": "application/json", "X-Desk-Nonce": auth["nonce"], "X-Desk-Token": auth["token"]}
+
+        def post(status, body='{"typing":true}', **changes):
+            code, response, raw = self.request("POST", path, cookie=self.cookie, raw=body.encode(),
+                                               headers=dict(headers, **changes))
+            self.assertEqual(code, status)
+            if status == 204:
+                self.assertEqual(raw, "")
+                self.assertNotIn("Content-Length", response)
+
+        for bad in ('{"typing":true,"typing":false}', '{"typing":1}', '{"typing":"true"}',
+                    '{"typing":true,"text":"draft"}', json.dumps(dict(auth, typing=True))):
+            post(400, bad)
+        post(403, Origin="null")
+        for name in ("X-Desk-Nonce", "X-Desk-Token"):
+            post(403, **{name: None})
+            post(403, **{name.lower(): headers[name]})
+        send = self.api(self.send)
+        post(403, **{"X-Desk-Nonce": send["nonce"], "X-Desk-Token": send["token"]})
+        post(204)
+        with Store(self.home) as store:
+            self.assertFalse(store.event_pending())
+        self.api(self.send, dict(send, text="hi", thread=None, request_id="de4728a9-7937-4518-8015-be2350338255"))
+        with Store(self.home) as store:
+            due = store._desk_batch("david")["due"]
+            post(204, '{"typing":false}')
+            self.assertEqual(store._desk_batch("david")["due"], due)
+            post(204)
+            self.assertGreater(store._desk_batch("david")["due"], due)
+        policy = self.home / "desk-chat.json"
+        desk._write_private(policy, dict(json.loads(policy.read_text()), compose=False))
+        post(403)
+        self.api(path, status=403)

@@ -122,3 +122,8 @@ class EnrolledContract(unittest.TestCase):
             target = db.rename(self.root / "db")
             db.symlink_to(target)
             denied()
+
+    def test_typing(self):
+        signal = dict(employee=self.employee, typing=True)
+        self.assertEqual(self.invoke(action="typing", request=signal).get("receipt"), "accepted")
+        self.assertTrue(self.invoke(action="typing", request=dict(signal, text="draft"))["error"])

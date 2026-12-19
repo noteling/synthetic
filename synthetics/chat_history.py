@@ -296,3 +296,4 @@ def chat_typing(store, credential, human, request, *, binding=None):
         project(store, credential, human, (request["employee"], None), binding=binding)
         if request["typing"]:
             store._desk_activity(human)
+    return dict(v=1, error=None, receipt="accepted")

@@ -5,7 +5,7 @@ import stat
 import sys
 from pathlib import Path
 
-from . import channel, desk_enrollment
+from . import chat_history, desk_enrollment
 from .store import SESSION_ENV, ChannelError, Store, read_credential_file
 
 
@@ -21,7 +21,12 @@ def execute(data):
         raise ValueError
     member, = (m for m in enrollment.members if m.employee == data["employee"])
     action, request = data["action"], data["request"]
-    submit = {"history": channel.chat_history, "send": channel.chat_send, "display": channel.chat_display}[action]
+    submit = {
+        "history": chat_history.chat_history,
+        "send": chat_history.chat_send,
+        "display": chat_history.chat_display,
+        "typing": chat_history.chat_typing,
+    }[action]
     if action == "history":
         if request is not None:
             raise ValueError

@@ -234,3 +234,51 @@ class Dedicated(unittest.TestCase):
             brain.run.assert_not_called()
         self.assertEqual(self.s._all("runs"), [])
         self.assertEqual(self.s.event_pending_count(), 3)
+
+    def test_next_batch(self):
+        self.clock()
+        self.send()
+        self.seconds = 119
+        run = self.s.run_begin()
+        self.send(2)
+        self.s.run_finish(run["id"], "done")
+        self.seconds = 120
+        self.assertFalse(self.s.event_waking())
+        self.seconds = 129
+        self.assertTrue(self.s.event_waking())
+
+    def test_same_thread_snapshot(self):
+        self.clock()
+        self.send()
+        held, = self.s.event_pending()
+        tg = self.s.feed("peer", "urgent", thread=held["thread"], level="urgent")
+        run = self.s.run_begin()
+        context = self.s.context(run["id"])
+        self.assertEqual([e["id"] for e in context["events"]], [tg["id"]])
+        self.assertNotIn(held["id"], json.dumps(context["threads"]))
+
+    def test_limit_race(self):
+        from synthetics.engine import Engine
+        from unittest.mock import Mock, patch
+        self.clock()
+        capture.write_humans(self.s.home, dict(default_human="human", senders=["human"],
+                             limit_bypass=dict(channel_prefixes=["lookout:"], senders=["human"])))
+        self.send()
+        self.seconds = 10
+        original = Store.run_begin
+        selected = []
+
+        def reset(store, **kw):
+            selected.extend(kw["event_ids"])
+            self.send(2)
+            return original(store, **kw)
+
+        brain = Mock(spec=["run"])
+        brain.run.side_effect = AssertionError("unexpected limit bypass after deadline reset")
+        engine = Engine(self.s.home, brain, limit_allow=["human"])
+        with patch.object(Store, "run_begin", reset), patch.object(
+                engine, "pause_state", return_value=dict(reason="daily_limit")):
+            engine._step()
+        self.assertEqual(len(selected), 1)
+        self.assertEqual(self.s._all("runs"), [])
+        brain.run.assert_not_called()

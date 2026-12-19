@@ -245,3 +245,7 @@ class ChatHTTP(DeskBase):
         for _ in range(2):
             self.assertEqual(self.post(fields), dict(id=row["id"], receipt="delivered"))
         self.assertEqual(self.get(path)["rows"][0]["receipt"], "delivered")
+
+    def test_no_legacy_typing(self):
+        self.enable()
+        self.get(self.index + "/" + self.employee + "/typing", 404)
