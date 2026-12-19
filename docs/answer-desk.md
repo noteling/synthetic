@@ -272,3 +272,48 @@ Counts and character positions make omissions explicit when there are multiple r
 result is not a promise that no reply will arrive, and an unavailable read is not an empty result.
 A recorded reply does not establish delivery or completion. Reading never claims, routes or
 acknowledges a message. Lookout's shared status and the body-free `event-status` remain unchanged.
+
+## Paired direct chat v1
+
+Pairing alone does not grant history or compose. Enable each home separately
+as described in [the keyed channel contract](channel-contract.md) under
+`chat-history` and `chat-send`. The employee ID in shared status must match
+the employee returned by the keyed contract. Answer Desk runs those commands;
+the client never receives a channel key or a home path.
+
+Under `/api/v1/chat/`, GET:
+
+- `employees`: enabled employees (id, name, route), even without messages.
+- `{employee}/threads`: visible conversations (id, channel, title, latest).
+- `{employee}/threads/{thread}`: visible messages (id, direction, channel,
+  time, parent, kind, text, receipt; optional request_id on Desk human rows).
+  A parent is a visible message ID or null. Attachments are placeholders.
+
+Treat all IDs as opaque. Render text as plain data. Threads and messages are
+newest first. Each collection returns path, cursor, older and up to 100 rows.
+Use the same path with `?older={older}` until older is null. Cursors belong
+to one session and collection; restart on 409 (changed or evicted snapshot).
+Refresh the index and active conversation every two seconds in foreground;
+restart pagination on changes. Discard stale responses. Clear cached history
+on disconnect, 401 (pair again), 403 (disabled) or 404 (unknown or out of
+scope); 503 isn't an empty history.
+
+An employee's route describes delivery **to the human**, not compose.
+With no configured route, outgoing receipts show unavailable. Otherwise
+they reflect the stored outcome: pending (including uncertain), failed or
+delivered. Delivered isn't read. Viewing history never claims or acknowledges
+delivery, and does not create a local route.
+
+For each send attempt GET `{employee}/send` for nonce and token, then POST
+JSON to the same URL with the exact loopback Origin and session cookie:
+
+    {"nonce":"…","token":"…","thread":null,"text":"Hello","request_id":"d5467782-925c-4fd0-80c4-b8d1d36a7ba9"}
+
+Use null for a new thread or its visible ID for a reply. Text must be
+nonblank, at most 8192 UTF-8 bytes and contain no NUL. A 200 with thread,
+id and receipt "accepted" confirms storage only. Refresh immediately.
+After a lost response, malformed success or 5xx, show unconfirmed; reconcile
+by request_id. Retry only explicitly with fresh authorization, identical
+payload and UUID in the same pairing. A changed payload conflicts (409).
+A later refusal doesn't disprove a previous write. Use the question inbox
+and web approval flow for tracked decisions, not chat.

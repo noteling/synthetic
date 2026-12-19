@@ -15,12 +15,14 @@ import sys
 
 from . import __version__
 from .capture import humans
+from .chat_history import chat_history, chat_send
 from .store import EMPLOYEE_ID, SESSION_ENV, ChannelError, Store, read_credential_file, timestamp
 
 VERSION = 1
 SUPPORTED = (1,)
 INBOUND_FIELDS = ("external_id", "occurred_at", "sender", "body", "source", "thread", "reply_to", "in_reply_to",
-                  "question_id", "recipient_work_id", "project", "kind", "routed", "provider", "level", "team_ask")
+                  "question_id", "recipient_work_id", "project", "kind", "routed", "provider", "level", "team_ask",
+                  "direct_chat")
 # v1 additive features (#100 P1). An adapter sends `provider` or calls `identity` only when `channel version` lists
 # the feature, so it keeps working unchanged against an older Synthetics.
 # Relay R3 (synthetics-relay P0-r3.1 G1/G2/G4): `level` on inbound lines, `channel hop`, `routed_to` on a delivered
@@ -31,7 +33,7 @@ INBOUND_FIELDS = ("external_id", "occurred_at", "sender", "body", "source", "thr
 # Team ask T2 (Codex t1 R-a, 12-10): `asks-out`, `ask-leg`, `ask-in` for the asker's relay client; `team_ask` on an
 # inbound line, `team_pass` rows in the pending view and `leg-handled` for a member's.
 FEATURES = ("inbound.provider", "identity", "inbound.level", "hop", "ack.routed_to", "reconcile.routed_to", "image",
-            "reconcile.final", "team_ask", "request_claim", "ask_leg_claim")
+            "reconcile.final", "team_ask", "request_claim", "ask_leg_claim", "inbound.direct_chat", "chat-history", "chat-send")
 LEVELS = ("urgent", "normal", "background")
 PROVIDER_MAX_BYTES = 256
 PROVIDER_MAX_KEYS = 8
@@ -139,6 +141,9 @@ def _inbound_one(store, channel, credential, item):
         _opt_text(item, field)
     provider = _provider(item)
     team_leg = _team_leg(item)
+    direct_chat = item.get("direct_chat", False)
+    if "direct_chat" in item and direct_chat is not True:
+        raise ChannelError("bad_line", "direct_chat must be true or absent")
     level = item.get("level")
     if level is not None and level not in LEVELS:
         # Relay R3 G1: the sender's level (#170). Unknown values are refused, never read as normal.
@@ -180,7 +185,8 @@ def _inbound_one(store, channel, credential, item):
                            source=item["source"], external_id=item["external_id"],
                            occurred_at=item.get("occurred_at"), in_reply_to=in_reply_to, credential=credential,
                            recipient_work_id=item.get("recipient_work_id"), project=item.get("project"),
-                           route=route, provider=provider, level=level, team_leg=team_leg)
+                           route=route, provider=provider, level=level, team_leg=team_leg,
+                           direct_chat=direct_chat)
     except ChannelError:
         raise
     except ValueError as exc:
@@ -372,6 +378,14 @@ def run(args, home, stdin=None, stdout=None):
                                                              external_id=args.external_id))
                 elif command == "event-reply":
                     _emit(stdout, store.channel_event_reply(credential, args.event, args.index, args.offset, args.cursor))
+                elif command == "chat-send":
+                    lines = list(_lines(stdin))
+                    if len(lines) != 1 or lines[0][1]:
+                        raise ChannelError("bad_line", "Expected one request.")
+                    lines[0][0].pop("v")
+                    _emit(stdout, chat_send(store, credential, args.human, lines[0][0]))
+                elif command == "chat-history":
+                    _emit(stdout, chat_history(store, credential, args.human))
                 elif command == "question":
                     _emit(stdout, store.channel_question(credential, args.id))
                 elif command == "asks-out":
@@ -443,6 +457,9 @@ def add_parsers(channel_sub):
     reply.add_argument("--index", type=int, default=0)
     reply.add_argument("--offset", type=int, default=0)
     reply.add_argument("--cursor")
+    keyed("chat-send", "submit one direct chat").add_argument("--human", required=True)
+    history = keyed("chat-history", "opt-in direct history for this home's human")
+    history.add_argument("--human", required=True)
     question = keyed("question", "full text of one open question addressed to this home's default_human "
                      "(read-only, audited; #25 answer desk)")
     question.add_argument("--id", required=True)

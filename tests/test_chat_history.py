@@ -1,0 +1,252 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from synthetics import capture, channel
+from synthetics.store import ChannelError, Store
+
+
+class History(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.s = Store(Path(tmp.name) / "home")
+        self.addCleanup(self.s.close)
+        self.s.initialize("Fern", "maintainer")
+        self.keys = {"desk": b"d"*64, "mail": b"m"*64}
+        for name, key in self.keys.items():
+            self.s.channel_register(name, Store.credential_hash(key), ["chat:"], "test")
+        capture.write_humans(self.s.home, dict(default_human="human", senders=["human"]))
+        self.policy = dict(employee=self.s.identity()["id"], human="human", reader="desk",
+                           connectors={"desk": "Desk", "mail": "Mail"})
+        self.path = self.s.home / "desk-chat.json"
+        self.enable()
+
+    def enable(self, **changes):
+        self.path.write_text(json.dumps(dict(self.policy, **changes)))
+
+    def history(self, key="desk", human="human"):
+        return channel.chat_history(self.s, self.keys[key], human)
+
+    def incoming(self, body, name="desk", **changes):
+        return self.s.feed(**dict(dict(sender="human", body=body, thread="secret7", source="chat:1",
+                                      credential=self.keys[name], direct_chat=True), **changes))
+
+    def test_missing(self):
+        self.path.unlink()
+        with self.assertRaises(ChannelError):
+            self.history()
+
+    def test_reader(self):
+        with self.assertRaises(ChannelError):
+            self.history("mail")
+
+    def test_owner(self):
+        with self.assertRaises(ChannelError):
+            self.history(human="other")
+
+    def test_identity(self):
+        self.enable(employee="other")
+        with self.assertRaises(ChannelError):
+            self.history()
+
+    def test_policy_human(self):
+        self.enable(human="other")
+        with self.assertRaises(ChannelError):
+            self.history()
+
+    def test_default(self):
+        capture.write_humans(self.s.home, dict(default_human="other", senders=["other"]))
+        with self.assertRaises(ChannelError):
+            self.history()
+
+    def test_session(self):
+        self.s.run_id = "run-test"
+        with self.assertRaises(ChannelError):
+            self.history()
+
+    def test_filter_before_grouping(self):
+        self.incoming("ok")
+        before = self.history()
+        self.incoming("group", direct_chat=False)
+        self.incoming("other", sender="other")
+        self.s.message_send("other", "peer", key="p", thread="secret7")
+        self.s.feed("human", "unverified", thread="secret7")
+        self.assertEqual(self.history(), before)
+        self.assertNotIn("secret7", json.dumps(before))
+
+    def test_connector_revoke(self):
+        self.incoming("ok", "mail")
+        self.enable(connectors={"desk": "Desk"})
+        self.assertEqual(self.history()["threads"], [])
+
+    def test_collision_and_link(self):
+        root = self.incoming("ok")
+        self.incoming("different", "mail")
+        self.s.message_send("human", "reply", key="r", thread="secret7", in_reply_to=root["id"])
+        result = self.history()
+        self.assertEqual(len(result["threads"]), 2)
+        rows = result["messages"][result["threads"][0]["id"]]
+        self.assertEqual([m["text"] for m in rows], ["reply", "ok"])
+        self.assertEqual(rows[0]["parent"], rows[1]["id"])
+        self.assertEqual(rows[0]["receipt"], "unavailable")
+        self.assertEqual(rows[1]["receipt"], "accepted")
+
+    def test_outbox_hold_and_drop(self):
+        mid = self.s.message_send("human", "withheld", key="hold")["id"]
+        visible = self.history()
+        self.assertTrue(visible["threads"])
+        self.assertEqual(self.s.outbox_hold_unfinished("restore"), [mid])
+        with self.subTest(state="held"):
+            self.assertEqual(self.history()["threads"], [])
+        self.s.outbox_release(mid, "operator")
+        self.assertEqual(self.history(), visible)
+        self.s.outbox_drop(mid, "operator", "never send")
+        with self.subTest(state="dropped"):
+            self.assertEqual(self.history()["threads"], [])
+
+    def test_claim_controls_projection(self):
+        for state in ("awaiting_claim", "cancelled"):
+            with self.subTest(state=state):
+                mid = self.s.message_send("human", "withheld", key=state)["id"]
+                with self.s._tx():
+                    message = self.s._get("messages", mid)
+                    message[state] = {"by": "claim"}
+                    self.s._save("messages", message, "message.claim_" + state)
+                self.assertEqual(self.history()["threads"], [])
+
+    def test_no_thread(self):
+        self.incoming("a", thread=None)
+        self.incoming("b", thread=None)
+        self.assertEqual(len(self.history()["threads"]), 2)
+
+    def test_hidden_parent(self):
+        hidden = self.incoming("hidden", sender="other")
+        self.incoming("ok", in_reply_to=hidden["id"])
+        result = self.history()
+        self.assertIsNone(next(iter(result["messages"].values()))[0]["parent"])
+        self.assertNotIn(hidden["id"], json.dumps(result))
+
+    def test_route(self):
+        msg = self.s.message_send("human", "pending", key="m")
+        self.s.channel_register("mail", Store.credential_hash(self.keys["mail"]), ["chat:"], "test",
+                                routes=["human"])
+        self.assertEqual(self.history()["route"], "configured")
+        self.assertEqual(next(iter(self.history()["messages"].values()))[0]["receipt"], "pending")
+        self.s.delivery_record(msg["id"], self.keys["mail"])
+        self.assertEqual(next(iter(self.history()["messages"].values()))[0]["receipt"], "delivered")
+
+    def compose(self, **changes):
+        self.enable(compose=True, **changes)
+        self.s.channel_register("desk", Store.credential_hash(self.keys["desk"]), ["lookout:", "chat:"], "test")
+
+    def send(self, **changes):
+        request = dict(employee=self.policy["employee"], thread=None, text=" yes ",
+                       request_id="d5467782-925c-4fd0-80c4-b8d1d36a7ba9")
+        request.update(changes)
+        return channel.chat_send(self.s, self.keys["desk"], "human", request)
+
+    def test_send(self):
+        self.compose()
+        result = self.send()
+        self.assertEqual(result, self.send())
+        row, = self.history()["messages"][result["thread"]]
+        self.assertEqual(row["id"], result["id"])
+        self.assertEqual(row["text"], " yes ")
+        self.assertEqual(row["request_id"], "d5467782-925c-4fd0-80c4-b8d1d36a7ba9")
+        self.assertEqual(result["receipt"], "accepted")
+        self.enable()
+        with self.assertRaises(ChannelError):
+            self.send()
+
+    def test_worker_continuity(self):
+        self.compose()
+        tid = self.send(text="start")["thread"]
+        root, = self.s.event_pending()
+        self.s.message_send("human", "reply", key="reply", thread=root["thread"])
+        self.send(thread=tid, text="continue", request_id="de4728a9-7937-4518-8015-be2350338255")
+        follow, = [e for e in self.s.event_pending() if e["body"] == "continue"]
+        with self.subTest(view="worker"):
+            self.assertEqual([m["body"] for m in self.s.thread_history(follow["thread"])["items"]],
+                             ["start", "reply", "continue"])
+        with self.subTest(view="desk"):
+            self.assertEqual([m["text"] for m in self.history()["messages"][tid]],
+                             ["continue", "reply", "start"])
+
+    def test_reply_retry(self):
+        self.compose()
+        self.incoming("root", "mail")
+        tid = self.history()["threads"][0]["id"]
+        result = self.send(thread=tid)
+        self.assertEqual(result["thread"], tid)
+        self.incoming("new", "mail")
+        self.assertEqual(result, self.send(thread=tid))
+        with self.assertRaisesRegex(ChannelError, "conflict"):
+            self.send(thread=tid, text="yes")
+        with self.assertRaisesRegex(ChannelError, "conflict"):
+            self.send()
+        self.enable(compose=True, connectors={"desk": "Desk"})
+        with self.assertRaises(ChannelError):
+            self.send(thread=tid)
+
+    def test_invalid(self):
+        self.compose()
+        for change in [dict(text=" "), dict(text="é"*4097), dict(text="a\0"), dict(text=3), dict(text="\ud800"),
+                       dict(request_id=4), dict(request_id="bad"), dict(thread="hidden"), dict(employee="other"), dict(extra=1)]:
+            with self.subTest(change=list(change)), self.assertRaises(ChannelError):
+                self.send(**change)
+        self.assertEqual(self.history()["threads"], [])
+
+    def test_no_compose(self):
+        self.compose()
+        for opts in [{}, dict(compose=1), dict(compose=True, connectors={})]:
+            self.enable(**opts)
+            with self.assertRaises(ChannelError):
+                self.send()
+        self.assertEqual(self.history()["threads"], [])
+
+        self.assertEqual(self.s.db.execute("SELECT COUNT(*) FROM events").fetchone()[0], 0)
+
+    def test_send_session(self):
+        self.compose()
+        self.s.run_id = "run-test"
+        with self.assertRaises(ChannelError) as err:
+            self.send()
+        self.assertEqual(err.exception.code, "in_session")
+
+    def test_compose_requires_source_permission(self):
+        self.enable(compose=True)
+        self.assertIs(self.history().get("compose", False), False)
+        self.compose()
+        self.assertIs(self.history().get("compose", False), True)
+
+    def test_receipts_follow_route_without_exposing_provider_detail(self):
+        key = self.keys["mail"]
+
+        def routes(addresses):
+            self.s.channel_register("mail", Store.credential_hash(key), ["chat:"], "test",
+                                    routes=addresses)
+
+        routes(["human"])
+        self.s.question_ask("human", "private question", key="q")
+        for outcome in ("failed", "uncertain", "delivered"):
+            msg = self.s.message_send("human", outcome, key=outcome)
+            self.s.channel_claim(key, msg["id"])
+            self.s.channel_ack(key, msg["id"], outcome, receipt="private receipt",
+                               detail={"private": "detail"})
+
+        def receipts():
+            before = self.s.db.total_changes
+            history = self.history()
+            self.assertEqual(before, self.s.db.total_changes)
+            self.assertNotIn("private", json.dumps(history))
+            return {row["text"]: row["receipt"] for rows in history["messages"].values()
+                    for row in rows}
+
+        active = dict(failed="failed", uncertain="pending", delivered="delivered")
+        self.assertEqual(receipts(), active)
+        routes([])
+        self.assertEqual(receipts(), dict.fromkeys(active, "unavailable"))
+        routes(["human"])
+        self.assertEqual(receipts(), active)
