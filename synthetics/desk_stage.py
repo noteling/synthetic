@@ -109,11 +109,24 @@ def bind(store, scope, handle, event):
         raise ValueError("Unavailable attachment.")
 
 
-def run_files(store, events):
+def _vision(brain):
+    from .brain import ClaudeBrain
+    from .codexbrain import CodexBrain
+    from .configuredbrain import ConfiguredBrain
+
+    if type(brain) is ConfiguredBrain:
+        brain = brain.delegate
+    if type(brain) is CodexBrain:
+        # No vision assumption for arbitrary gateway models. Avoid CLI path splitting.
+        return brain.connection["protocol"] == "chatgpt-login" and "," not in str(brain.home)
+    return type(brain) is ClaudeBrain and brain.stream_output
+
+
+def run_files(store, events, brain):
     """Only the run's admitted Desk inputs; do not enrich durable events or history.
     Workspace copies are ordinary employee files, never used to serve downloads.
     """
-    files = []
+    files, images = [], []
     workspace = store.home / "workspace"
     for event in events:
         if not store._enrolled_send(event):
@@ -126,6 +139,19 @@ def run_files(store, events):
                     size=row["size"], sha256=row["sha256"])
         files.append(item)
         if row["mime"].startswith("image/"):
+            # Conservative shared envelope: at most four, 3 MiB each before
+            # base64, only PNG/JPEG within the single-image dimension limit.
+            if _vision(brain) and len(images) < 4 and row["size"] <= 3 << 20:
+                from .imagefile import sniff
+                try:
+                    data = desk_blob.read(store.home, row["storage"], row["size"], row["sha256"])
+                    info = sniff(data)
+                    if row["mime"] == "image/" + info["type"] and max(info["width"], info["height"]) <= 8000:
+                        images.append((row["mime"], data))
+                        item["image_index"] = len(images)  # one-based, in prompt attachment order
+                        continue
+                except (OSError, ValueError):
+                    pass
             store.message_send(event["sender"],
                                "I could not see this image. Please describe it in text.",
                                key="desk-image-unavailable:" + event["id"],
@@ -144,4 +170,4 @@ def run_files(store, events):
             item["path"] = str(workspace / "inbox-media" / key)
         except (OSError, ValueError):
             item["error"] = "Attachment unavailable. Tell the sender in chat."
-    return files
+    return files, images

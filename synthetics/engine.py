@@ -739,10 +739,13 @@ class Engine:
                 if isinstance(capabilities, dict):
                     context["executor"] = capabilities
                 from .desk_stage import run_files
-                files = run_files(store, events)
+                files, images = run_files(store, events, self.brain)
                 if files:
                     context["desk_files"] = files
                 context = self._context_budget(store, run["id"], context)  # #164 P1: off | measure | enforce
+                if images:
+                    # Private transport, never rendered, budgeted as text, or persisted.
+                    context["_desk_images"] = images
                 sharedstatus.write(store, paused=self._last_pause)  # VIS: session running
             self.on_update({"type": "started", "run_id": run["id"]})
             result = self._run_yieldable(run["id"], context, yielded, measured)
