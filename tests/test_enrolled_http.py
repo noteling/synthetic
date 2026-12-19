@@ -1,0 +1,111 @@
+import hashlib
+import json
+import os
+from unittest.mock import patch
+
+from synthetics import answer_desk as desk, capture, sharedstatus
+from synthetics.store import SESSION_ENV, Store
+from tests.test_i25_answer_desk import DeskBase
+
+
+class EnrolledHTTP(DeskBase):
+    index = "/api/v1/chat/employees"
+
+    def setUp(self):
+        super().setUp()
+        state = desk.state_dir(self.root)
+        self.members = []
+        generation = "b"*32
+        for i, home in enumerate([self.home, self.root / "fern", self.root / "excluded"], 1):
+            if i > 1:
+                home.mkdir()
+                capture.write_humans(home, dict(default_human="david", senders=["david"]))
+                with Store(home) as store:
+                    store.initialize(home.name, "developer")
+                    sharedstatus.write(store)
+            employee = sharedstatus.read(home)["employee"]
+            if i == 3:
+                self.excluded = employee
+                break
+            slot = str(i)*32
+            key = state / slot
+            key.write_bytes(str(i).encode()*64)
+            key.chmod(0o600)
+            digest = Store.credential_hash(key.read_bytes())
+            self.members.append(dict(employee=employee, home=home.name, slot=slot, digest=digest))
+            desk._write_private(home / "desk-chat.json", dict(
+                employee=employee, human="david", reader="desk-owner-v1", compose=True,
+                connectors={"desk-owner-v1": "Desk"}, enrollment=dict(slot=slot, generation=generation, digest=digest)))
+        self.manifest = state / "enrollment.json"
+        desk._write_private(self.manifest, dict(v=1, generation=generation, human="david", homes=self.members))
+        pin = hashlib.sha256(self.manifest.read_bytes()).hexdigest()
+        code = desk.pair(self.root, human="david", manifest=pin)
+        self.server.RequestHandlerClass = desk.make_handler(self.root, self.key, manifest=pin)
+        status, headers, _ = self.request("POST", "/pair", {"code": code})
+        self.assertEqual(status, 303)
+        self.cookie = headers["Set-Cookie"].split(";")[0].split("=")[1]
+        self.send = "/api/v1/chat/" + self.members[0]["employee"] + "/send"
+
+    def api(self, path, data=None, status=200):
+        kwargs = {} if data is None else dict(raw=json.dumps(data).encode(), headers={"Content-Type": "application/json"})
+        code, _, raw = self.request("GET" if data is None else "POST", path, cookie=self.cookie, **kwargs)
+        self.assertEqual(code, status)
+        return json.loads(raw)
+
+    def test_scope(self):
+        with patch.object(desk.lookout, "homes", side_effect=AssertionError), patch.object(
+                desk, "home_of", wraps=desk.home_of) as lookup:
+            self.assertEqual({r["id"] for r in self.api(self.index)["rows"]}, {m["employee"] for m in self.members})
+            self.api("/api/v1/chat/" + self.excluded + "/send", status=404)
+            self.api("/api/v1/q/excluded/" + self.question["id"], status=404)
+            card, = self.api("/api/v1/inbox")["needs_you"]
+            self.assertEqual(card["employee_id"], self.members[0]["employee"])
+            self.assertNotIn("excluded", [c.args[1] for c in lookup.call_args_list])
+
+    def test_send(self):
+        for m in self.members:
+            path = "/api/v1/chat/" + m["employee"] + "/send"
+            data = dict(self.api(path), text=m["home"], thread=None, request_id="de4728a9-7937-4518-8015-be2350338255")
+            receipt = self.api(path, data)
+            self.assertEqual(self.api(path, data), receipt)
+            row, = self.api(path[:-4]+"timeline")["rows"]
+            self.assertEqual(row["text"], m["home"])
+        self.assertEqual(self.stored()[0], "open")
+
+    def test_display(self):
+        with Store(self.home) as store:
+            store.message_send("david", "hello", key="reply")
+        row, = self.api(self.send[:-4]+"timeline")["rows"]
+        path = self.send[:-4]+"display"
+        self.api(path, dict(self.api(path), id=row["id"]), 404)
+
+    def test_drift(self):
+        data = dict(self.api(self.send), text="test", thread=None, request_id="de4728a9-7937-4518-8015-be2350338255")
+        with patch.dict(os.environ, {SESSION_ENV: "run"}):
+            self.api(self.send, data, 503)
+        key = self.manifest.parent / self.members[0]["slot"]
+        key.write_bytes(b"2"*64)
+        self.api(self.send, data, 404)
+        key.write_bytes(b"1"*64)
+        capture.write_humans(self.home, dict(default_human="other", senders=["other"]))
+        self.api(self.send, data, 404)
+        self.manifest.unlink()
+        self.api(self.send, data, 401)
+        with Store(self.home) as store:
+            self.assertFalse(store.event_pending())
+
+    def test_scope_guards(self):
+        pin = hashlib.sha256(self.manifest.read_bytes()).hexdigest()
+        with self.assertRaises(desk.Refused):
+            desk.Scope(self.root, self.key, "other", pin)
+        scope = desk.Scope(self.root, self.key, "david", pin)
+        with patch.object(sharedstatus, "read", return_value={"employee": self.excluded}):
+            self.assertIsNone(scope.home("rowan"))
+        with patch.object(scope, "homes", return_value=[self.home]), patch.object(
+                sharedstatus, "read", return_value={"employee": self.excluded}), patch.object(
+                desk.ChatBinding, "call") as call:
+            self.assertEqual(list(scope.histories()), [])
+            call.assert_not_called()
+        with patch.object(desk, "home_of") as lookup:
+            self.assertIsNone(scope.home("excluded"))
+            lookup.assert_not_called()

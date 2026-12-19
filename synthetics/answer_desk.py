@@ -37,6 +37,7 @@ import tempfile
 import threading
 import time
 from contextlib import contextmanager
+from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlsplit
@@ -382,17 +383,67 @@ def page(title, body):
             "</style></head><body><h1>%s</h1>%s</body></html>" % (E(title), E(title), body))
 
 
+@dataclass(frozen=True)
+class ChatBinding:
+    home: Path
+    employee: str
+    human: str
+    manifest: str = None
+
+    def call(self, key_file, action, request=None):
+        if self.manifest is None:
+            args = {} if request is None else dict(lines=[dict(request, v=1)])
+            return contract(self.home, key_file, "chat-" + action, "--human", self.human, **args)
+
+        # The pinned manifest + unique employee bind generation, home and slot.
+        # Child re-resolves that exact tuple, never a key supplied by the client.
+        data = dict(root=str(self.home.parent), pin=self.manifest, human=self.human,
+                    employee=self.employee, action=action, request=request)
+        env = dict(os.environ)
+        env["PYTHONPATH"] = PACKAGE_ROOT + os.pathsep + env.get("PYTHONPATH", "")
+        try:
+            out = subprocess.run([sys.executable, "-m", "synthetics.desk_contract"],
+                                 input=json.dumps(data), capture_output=True, text=True,
+                                 env=env, timeout=CONTRACT_TIMEOUT, check=True)
+            result = json.loads(out.stdout)
+            if isinstance(result, dict):
+                return result
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
+        raise Refused(503, "Chat unavailable.")
+
+
 class Scope:
     """One authenticated request. Recheck ownership before using a home or a journal entry."""
 
-    def __init__(self, root, key_file, human):
+    def __init__(self, root, key_file, human, manifest=None):
+        self.manifest = manifest
+        self.members = None
+        if manifest is not None:
+            try:
+                enrollment = desk_enrollment.load(root, manifest)
+                if enrollment.human != human:
+                    raise ValueError
+                self.members = {m.home.name: m for m in enrollment.members}
+            except (OSError, TypeError, ValueError):
+                raise Refused(401, "Not paired; please pair again.") from None
         self.root, self.key_file, self.human = root, key_file, human
 
     def home(self, slug):
+        if self.members is not None:
+            member = self.members.get(slug)
+            if not member or (sharedstatus.read(member.home) or {}).get("employee") != member.employee:
+                return None
         home = home_of(self.root, slug)
         return home if home and _owner(home) == self.human else None
 
     def homes(self):
+        if self.members is not None:
+            for slug in self.members:
+                home = self.home(slug)
+                if home:
+                    yield home
+            return
         for home in lookout.homes(self.root):
             if self.home(home.name):
                 yield home
@@ -405,7 +456,10 @@ class Scope:
             target = (sharedstatus.read(home) or {}).get("employee")
             if not target or (employee is not None and target != employee):
                 continue
-            result = contract(home, self.key_file, "chat-history", "--human", self.human)
+            if self.members is not None and target != self.members[home.name].employee:
+                continue
+            binding = ChatBinding(home, target, self.human, self.manifest)
+            result = binding.call(self.key_file, "history")
             if result.get("error"):
                 if result["error"].get("code") == "not_routed":
                     continue
@@ -415,27 +469,27 @@ class Scope:
             if target in seen:
                 raise Refused(503, "Ambiguous identity.")
             seen.add(target)
-            yield home, result
+            yield binding, result
 
     def link_pins(self, cards):
         # Finish the whole employee scan before linking: a later home may
         # make an earlier identity ambiguous. Questions stand on their own.
         try:
-            employees = {home.name: h["employee"] for home, h in self.histories()}
+            employees = {binding.home.name: h["employee"] for binding, h in self.histories()}
         except Refused:
             return
         for card in cards:
             if card["ref"]["kind"] == "question" and card["home"] in employees:
                 card["employee_id"] = employees[card["home"]]
 
-    def compose_home(self, employee):
+    def compose_binding(self, employee):
         matches = list(self.histories(employee))
         if not matches:
             raise Refused(404, "Unknown employee.")
-        home, history = matches[0]
+        binding, history = matches[0]
         if history.get("compose") is not True:
             raise Refused(403, "Compose disabled.")
-        return home
+        return binding
 
     def chat_rows(self, parts):
         if parts == ["employees"]:
@@ -738,9 +792,11 @@ def status_page(root, slug, event_id, event_status, replies=None):
 # ---------------------------------------------------------------- HTTP
 
 
-def make_handler(root, key_file, *, sources=(desk_feed.local,)):
+def make_handler(root, key_file, *, manifest=None, sources=(desk_feed.local,)):
     root = str(root)
 
+    if manifest is not None:
+        sources = (desk_feed.questions,)
     pages = chat_pages.Pages()
 
     class Handler(BaseHTTPRequestHandler):
@@ -828,12 +884,12 @@ def make_handler(root, key_file, *, sources=(desk_feed.local,)):
 
         def _authed(self, redirect=False):
             cookie = self._cookie()
-            human = _principal(root, cookie)
+            human = _principal(root, cookie, manifest=manifest)
             if not human:
                 if redirect and human is None:
                     return None
                 raise Refused(401, "Not paired; please pair again.")
-            self.scope = Scope(root, key_file, human)
+            self.scope = Scope(root, key_file, human, manifest)
             return cookie
 
         def _parts(self):
@@ -842,12 +898,12 @@ def make_handler(root, key_file, *, sources=(desk_feed.local,)):
 
         def _recheck_chat(self, cookie):
             # Body reads and keyed history checks can outlast the pairing.
-            if _principal(root, cookie) != self.scope.human:
+            if _principal(root, cookie, manifest=manifest) != self.scope.human:
                 raise Refused(401, "Not paired; please pair again.")
 
         def _compose(self, path, employee, cookie, post, head_only):
             if not post:
-                self.scope.compose_home(employee)
+                self.scope.compose_binding(employee)
                 self._recheck_chat(cookie)
                 nonce = secrets.token_hex(16)
                 return self._json(200, dict(nonce=nonce, token=csrf(cookie, path, nonce)), head_only)
@@ -857,10 +913,9 @@ def make_handler(root, key_file, *, sources=(desk_feed.local,)):
             if (not NONCE.fullmatch(nonce) or not token.isascii()
                     or not hmac.compare_digest(csrf(cookie, path, nonce), token)):
                 raise Refused(403, "Bad token.")
-            home = self.scope.compose_home(employee)
+            binding = self.scope.compose_binding(employee)
             self._recheck_chat(cookie)
-            result = contract(home, key_file, "chat-" + action, "--human", self.scope.human,
-                              lines=[dict(fields, v=1, employee=employee)])
+            result = binding.call(key_file, action, dict(fields, employee=employee))
             if result.get("error"):
                 code = result["error"].get("code")
                 raise Refused({"conflict": 409, "bad_line": 400, "not_routed": 403,
@@ -971,7 +1026,7 @@ def make_handler(root, key_file, *, sources=(desk_feed.local,)):
         def _post(self, parts, _query):
             fields = self._check_post()
             if parts == ["pair"]:
-                cookie = redeem(root, fields.get("code"))
+                cookie = redeem(root, fields.get("code"), manifest=manifest)
                 if cookie is None:
                     return self._send(401, pair_page("That code was not accepted. After 5 wrong tries, or 5 "
                                                      "minutes, run pair again."))
@@ -1185,14 +1240,14 @@ def make_handler(root, key_file, *, sources=(desk_feed.local,)):
     return Handler
 
 
-def serve(root, key_file, port=DEFAULT_PORT, ready=None, *, sources=(desk_feed.local,)):
+def serve(root, key_file, port=DEFAULT_PORT, ready=None, *, manifest=None, sources=(desk_feed.local,)):
     key_file = Path(key_file).expanduser().resolve()
     mode = key_file.stat().st_mode
     if mode & 0o077:
         raise ValueError("Key file %s must not be readable by group or others (chmod 600)." % key_file)
     root = Path(root).resolve()
     state_dir(root)
-    server = ThreadingHTTPServer((BIND, port), make_handler(root, key_file, sources=sources))
+    server = ThreadingHTTPServer((BIND, port), make_handler(root, key_file, manifest=manifest, sources=sources))
     if ready is not None:
         ready(server)
     try:
