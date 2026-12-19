@@ -288,7 +288,10 @@ the client never receives a channel key or a home path.
 
 Under `/api/v1/chat/`, GET:
 
-- `employees`: enabled employees (id, name, route), even without messages.
+- `employees`: enabled employees (id, name, route, processing, latest_reply_id),
+  even without messages. latest_reply_id is the opaque ID of the newest
+  visible employee row in audit order, or null. It is not a read receipt.
+  Reset the comparison baseline after pairing or key rotation.
 - `{employee}/timeline`: the same direct message rows and IDs across all
   visible threads, newest audit entry first. To send from this view, use
   thread null for the first message in a batch, then its accepted Desk

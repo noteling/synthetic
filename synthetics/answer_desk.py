@@ -416,7 +416,7 @@ class Scope:
     def chat_rows(self, parts):
         if parts == ["employees"]:
             return sorted((dict(id=h["employee"], name=h["name"], route=h["route"],
-                                processing=h.get("processing"))
+                                latest_reply_id=h.get("latest_reply_id"), processing=h.get("processing"))
                            for _, h in self.histories()), key=lambda r: r["id"])
         if len(parts) == 2 and parts[1] == "timeline":
             for _, history in list(self.histories(parts[0])):

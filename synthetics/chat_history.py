@@ -113,9 +113,12 @@ def project(store, credential, human, send=None, display=None):
     if display is not None and (display["employee"] != me["id"] or not compose):
         raise ChannelError("not_routed", "Display disabled.")
     pending = {}
+    latest_reply_id = None
     visible = _visible(store, me["id"], human, trusted, routed)
     for item, origin, label, direction, status, pending_seq in visible:
         mid = opaque("row", item["id"])
+        if direction == "employee":
+            latest_reply_id = mid
         if pending_seq is not None:
             pending[item["id"]] = pending_seq, mid
         parent = seen.get(item.get("in_reply_to"))
@@ -176,7 +179,7 @@ def project(store, credential, human, send=None, display=None):
                 return raw, desk_thread  # oldest visible anchor; never pick a moving latest row
         raise ChannelError("unknown_message", "Unknown thread.")
     timeline = [mid for _, mid, _ in reversed(seen.values())]
-    return dict(timeline=timeline,
+    return dict(timeline=timeline, latest_reply_id=latest_reply_id,
                 v=1, compose=compose, error=None, employee=me["id"], name=me["name"], human=human,
                 processing=_processing(store, pending), route="configured" if routed else "unavailable",
                 threads=list(reversed(threads.values())), messages=messages)
