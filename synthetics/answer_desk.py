@@ -418,6 +418,13 @@ class Scope:
             return sorted((dict(id=h["employee"], name=h["name"], route=h["route"],
                                 processing=h.get("processing"))
                            for _, h in self.histories()), key=lambda r: r["id"])
+        if len(parts) == 2 and parts[1] == "timeline":
+            for _, history in list(self.histories(parts[0])):
+                try:
+                    rows = {row["id"]: row for group in history["messages"].values() for row in group}
+                    return [rows[mid] for mid in history["timeline"]]
+                except (KeyError, TypeError, AttributeError):
+                    raise Refused(503, "History unavailable.") from None
         if len(parts) in (2, 3) and parts[1] == "threads":
             for _, history in list(self.histories(parts[0])):
                 if len(parts) == 2:

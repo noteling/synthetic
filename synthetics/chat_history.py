@@ -175,7 +175,9 @@ def project(store, credential, human, send=None, display=None):
             if target == tid:
                 return raw, desk_thread  # oldest visible anchor; never pick a moving latest row
         raise ChannelError("unknown_message", "Unknown thread.")
-    return dict(v=1, compose=compose, error=None, employee=me["id"], name=me["name"], human=human,
+    timeline = [mid for _, mid, _ in reversed(seen.values())]
+    return dict(timeline=timeline,
+                v=1, compose=compose, error=None, employee=me["id"], name=me["name"], human=human,
                 processing=_processing(store, pending), route="configured" if routed else "unavailable",
                 threads=list(reversed(threads.values())), messages=messages)
 
