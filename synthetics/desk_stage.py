@@ -107,3 +107,34 @@ def bind(store, scope, handle, event):
                             WHERE storage=? AND expires>? AND event IS NULL""",
                             (event, row["storage"], _now())).rowcount:
         raise ValueError("Unavailable attachment.")
+
+
+def run_files(store, events):
+    """Only the run's admitted Desk inputs; do not enrich durable events or history.
+    Workspace copies are ordinary employee files, never used to serve downloads.
+    """
+    files = []
+    workspace = store.home / "workspace"
+    for event in events:
+        if not store._enrolled_send(event):
+            continue
+        row = store.db.execute("""SELECT storage,name,mime,size,sha256 FROM desk_upload
+                                WHERE event=? AND state='bound'""", (event["id"],)).fetchone()
+        if row is None or row["mime"].startswith("image/"):
+            continue
+        item = dict(event=event["id"], name=row["name"], mime=row["mime"],
+                    size=row["size"], sha256=row["sha256"])
+        files.append(item)
+        try:
+            data = desk_blob.read(store.home, row["storage"], row["size"], row["sha256"])
+            workspace.mkdir(mode=0o700, exist_ok=True)
+            key = hashlib.sha256(event["id"].encode()).hexdigest()
+            try:
+                desk_blob.write(workspace, key, data, inbox=True)
+            except FileExistsError:
+                pass  # retried run: never replace a workspace file
+            desk_blob.read(workspace, key, row["size"], row["sha256"], inbox=True)
+            item["path"] = str(workspace / "inbox-media" / key)
+        except (OSError, ValueError):
+            item["error"] = "Attachment unavailable. Tell the sender in chat."
+    return files

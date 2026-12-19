@@ -738,6 +738,10 @@ class Engine:
                 capabilities = getattr(self.brain, "capabilities", None)
                 if isinstance(capabilities, dict):
                     context["executor"] = capabilities
+                from .desk_stage import run_files
+                files = run_files(store, events)
+                if files:
+                    context["desk_files"] = files
                 context = self._context_budget(store, run["id"], context)  # #164 P1: off | measure | enforce
                 sharedstatus.write(store, paused=self._last_pause)  # VIS: session running
             self.on_update({"type": "started", "run_id": run["id"]})

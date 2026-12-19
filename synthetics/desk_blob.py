@@ -16,7 +16,8 @@ _DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 
 
 @contextmanager
-def _directory(home, key, size, *, create=False):
+def _directory(home, key, size, *, create=False, inbox=False):
+    folder = "inbox-media" if inbox else _FOLDER
     if not re.fullmatch("[0-9a-f]{64}", key):
         raise ValueError("Invalid storage ID.")
     if not 0 < size <= MAX_BYTES:
@@ -25,11 +26,11 @@ def _directory(home, key, size, *, create=False):
     try:
         if create:
             try:
-                os.mkdir(_FOLDER, 0o700, dir_fd=root)
+                os.mkdir(folder, 0o700, dir_fd=root)
             except FileExistsError:
                 pass
             os.fsync(root)
-        directory = os.open(_FOLDER, _DIR, dir_fd=root)
+        directory = os.open(folder, _DIR, dir_fd=root)
     finally:
         os.close(root)
     try:
@@ -44,9 +45,9 @@ def _private(info):
         raise PermissionError("Unsafe attachment permissions.")
 
 
-def write(home, key, data):
+def write(home, key, data, *, inbox=False):
     """Create exclusively and sync before the caller publishes a reference."""
-    with _directory(home, key, len(data), create=True) as directory:
+    with _directory(home, key, len(data), create=True, inbox=inbox) as directory:
         fd = os.open(key, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory)
         try:
             try:
@@ -65,9 +66,9 @@ def write(home, key, data):
             raise
 
 
-def read(home, key, size, sha256):
+def read(home, key, size, sha256, *, inbox=False):
     """Verify the actual opened bytes, never return a path to reopen."""
-    with _directory(home, key, size) as directory:
+    with _directory(home, key, size, inbox=inbox) as directory:
         fd = os.open(key, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
         try:
             info = os.fstat(fd)
