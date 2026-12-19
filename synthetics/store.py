@@ -3549,9 +3549,10 @@ class Store:
         batch = self._desk_batch(human)
         now = event["created_at"] if event else timestamp()
         moment = datetime.fromisoformat(now.replace("Z", "+00:00"))
+        # Only a new send can reset a due but not yet captured batch.
+        if not event and (not batch or now >= batch["due"]):
+            return
         if not batch or now >= batch["cap"]:
-            if not event:
-                return
             self.db.execute("CREATE TABLE IF NOT EXISTS desk_batches (human TEXT PRIMARY KEY, "
                             "first_seq INTEGER NOT NULL, cap TEXT NOT NULL, due TEXT NOT NULL)")
             first, cap = event["seq"], timestamp(moment + timedelta(seconds=120))

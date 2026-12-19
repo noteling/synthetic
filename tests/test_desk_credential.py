@@ -214,6 +214,30 @@ class Dedicated(unittest.TestCase):
         with self.assertRaises(ChannelError):
             self.signal()
 
+    def test_batch_due_typing(self):
+        self.clock()
+        self.send()
+        self.seconds = 10
+        ready = self.s.event_waking()
+        self.assertEqual(len(ready), 1)
+        self.signal()
+        self.assertEqual(self.s.event_capture(), ready)
+
+    def test_batch_overdue_typing_after_reopen(self):
+        self.clock()
+        self.send()
+        self.seconds = 7
+        self.signal()
+        self.s.close()
+        self.s = Store(self.member.home)
+        self.addCleanup(self.s.close)
+        self.args = (self.s, self.key, "human")
+        self.seconds = 18
+        ready = self.s.event_waking()
+        self.assertEqual(len(ready), 1)
+        self.signal()
+        self.assertEqual(self.s.event_capture(), ready)
+
     def test_batch_race(self):
         from synthetics.engine import Engine
         from unittest.mock import Mock, patch
