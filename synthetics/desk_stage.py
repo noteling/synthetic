@@ -120,11 +120,18 @@ def run_files(store, events):
             continue
         row = store.db.execute("""SELECT storage,name,mime,size,sha256 FROM desk_upload
                                 WHERE event=? AND state='bound'""", (event["id"],)).fetchone()
-        if row is None or row["mime"].startswith("image/"):
+        if row is None:
             continue
         item = dict(event=event["id"], name=row["name"], mime=row["mime"],
                     size=row["size"], sha256=row["sha256"])
         files.append(item)
+        if row["mime"].startswith("image/"):
+            store.message_send(event["sender"],
+                               "I could not see this image. Please describe it in text.",
+                               key="desk-image-unavailable:" + event["id"],
+                               thread=event["thread"], in_reply_to=event["id"], project="")
+            item["error"] = "Image unavailable. Sender notified in chat."
+            continue
         try:
             data = desk_blob.read(store.home, row["storage"], row["size"], row["sha256"])
             workspace.mkdir(mode=0o700, exist_ok=True)

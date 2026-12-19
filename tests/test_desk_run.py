@@ -99,3 +99,37 @@ class Files(unittest.TestCase):
         path.chmod(0o600)
         self.unavailable()
         self.assertEqual(path.read_bytes(), b"other")
+
+    def image(self):
+        import sys
+        if sys.platform != "darwin":
+            self.skipTest("Desk image intake requires macOS")
+        from synthetics import desk_stage
+        from tests.test_desk_content import PNG
+        scope = desk_stage.scope(self.binding, "human", self.session)
+        handle = desk_stage.stage(self.s, lambda: None, scope, "pic", "pic.png", "image/png", PNG)["handle"]
+        self.send(attachment_handle=handle, text="")
+        return self.s.event_pending()[0]
+
+    def test_unsupported_image(self):
+        event = self.image()
+        context = self.execute()
+        notice, = self.s.outbox_list()
+        self.assertEqual(notice["to"], "human")
+        self.assertEqual(notice["thread"], event["thread"])
+        self.assertIn("could not see", notice["body"])
+        history = channel.chat_history(*self.args, binding=self.binding)
+        self.assertIn(notice["body"], json.dumps(history))
+        record, = context["desk_files"]
+        self.assertIn("notified", record["error"])
+        self.assertNotIn("path", record)
+        self.assertFalse(self.folder.exists())
+        json.dumps(context)
+
+    def test_corrupt_image(self):
+        self.image()
+        for path in (self.s.home / "desk-media").iterdir():
+            path.write_bytes(b"wrong")
+        self.execute()
+        notice, = self.s.outbox_list()
+        self.assertIn("could not see", notice["body"])
