@@ -72,6 +72,24 @@ class Upload(unittest.TestCase):
         (self.home / "desk-chat.json").unlink()
         self.assertEqual(read(handle)[0], 404)
 
+    def test_satchel_bound_upload(self):
+        from pathlib import Path
+        from synthetics import satchel
+        data = b"private-file-contents"
+        meta = self.upload(body=data)
+        fields = dict(self.get("send"), text="", thread=None, request_id=self.uid, attachment_handle=meta["handle"])
+        self.assertEqual(self.request("POST", self.base+"send", raw=json.dumps(fields), cookie=self.cookie,
+                                      headers={"Content-Type": "application/json"})[0], 200)
+        made = satchel.extract(self.home, self.root)
+        self.assertTrue(satchel.verify(made["archive"])["ok"])
+        archive = Path(made["archive"]).read_bytes()
+        for marker in (b"config/desk-chat.json", b"desk_batches", b"desk_upload", data, meta["handle"].encode()):
+            self.assertNotIn(marker, archive)
+        row, = self.get("timeline")["rows"]
+        handle = row["attachments"][0]["handle"]
+        status, _, body = self.request("GET", self.path + "/" + handle, cookie=self.cookie)
+        self.assertEqual((status, body), (200, data.decode()))
+
     def test_token(self):
         self.upload(403, Origin=None)
         self.upload(403, **{"X-Desk-Token": self.get("send")["token"]})
