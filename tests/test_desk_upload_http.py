@@ -81,7 +81,7 @@ class Upload(unittest.TestCase):
                      ("X-Desk-Name", "Li4"), ("Content-Length", "+7"),
                      ("X-Desk-Upload-ID", "oops"), ("x-desk-name", "eA")]:
             with self.subTest(k=k):
-                self.upload(400, **{k: v})
+                self.upload(400, **{"Content-Length": "7", k: v})
         self.upload(413, **{"Content-Length": "10485761"})
         self.upload(400, b"")
 
