@@ -1,3 +1,4 @@
+import hashlib
 import json
 import tempfile
 import unittest
@@ -89,3 +90,30 @@ class Dedicated(unittest.TestCase):
             with self.assertRaises(ValueError):
                 op()
         self.assertEqual(before, list(s.db.iterdump()))
+
+    def test_envelope(self):
+        employee = self.member.employee
+        scope = hashlib.sha256(json.dumps([employee, "human"]).encode()).hexdigest()
+        valid = self.request["request_id"]
+        before = list(self.s.db.iterdump())
+        for i, case in enumerate(("external", "thread", "uuid", "size", "nul")):
+            rid = "not-uuid" if case == "uuid" else valid[:-1] + str(i)
+            external = "desk:" + scope + ":" + rid
+            body = {"size": "a"*8193, "nul": "a\0"}.get(case, "hello")
+            with self.subTest(case=case), self.assertRaises(ChannelError):
+                self.s.feed("human", body, source="lookout:chat", credential=self.key,
+                            thread="foreign" if case == "thread" else external,
+                            external_id="foreign" if case == "external" else external,
+                            direct_chat=True, desk_send=(employee, None, rid, self.binding))
+        self.assertEqual(before, list(self.s.db.iterdump()))
+
+    def test_generic_inbound(self):
+        q = self.s.question_ask("human", "private", key="q")["id"]
+        before = list(self.s.db.iterdump())
+        reader = dict(id="desk-owner-v1", source_prefixes=["lookout:chat"])
+        for question in (None, q):
+            item = dict(external_id="id", sender="human", body="yes",
+                        source="lookout:chat", question_id=question)
+            with self.assertRaises(ChannelError):
+                channel._inbound_one(self.s, reader, self.key, item)
+        self.assertEqual(before, list(self.s.db.iterdump()))

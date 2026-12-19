@@ -252,23 +252,28 @@ def chat_display(store, credential, human, request, *, binding=None):
         return dict(v=1, error=None, id=request["id"], receipt="delivered")
 
 
-def chat_send(store, credential, human, request, *, binding=None):
-    if store.run_id is not None:
-        raise ChannelError("in_session", "Adapter operation only.")
-    if not isinstance(request, dict) or set(request) != {"employee", "thread", "text", "request_id"}:
-        raise ChannelError("bad_line", "Expected one chat request.")
-    text, rid = request["text"], request["request_id"]
+def _envelope(employee, human, target, text, rid):
     if (not isinstance(text, str) or not text.strip() or "\0" in text
             or len(text.encode("utf8", "surrogatepass")) > 8192 or re.search(r"[\ud800-\udfff]", text)
             or not isinstance(rid, str)
             or not re.fullmatch(r"[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}", rid)):
         raise ChannelError("bad_line", "Invalid chat text or request ID.")
     rid = rid.lower()
-    employee, target = request["employee"], request["thread"]
     scope = hashlib.sha256(json.dumps([employee, human]).encode()).hexdigest()
     external = "desk:" + scope + ":" + rid
+    return rid, external, external if target is None else "desk:" + str(target)
+
+
+def chat_send(store, credential, human, request, *, binding=None):
+    if store.run_id is not None:
+        raise ChannelError("in_session", "Adapter operation only.")
+    if not isinstance(request, dict) or set(request) != {"employee", "thread", "text", "request_id"}:
+        raise ChannelError("bad_line", "Expected one chat request.")
+    text, rid = request["text"], request["request_id"]
+    employee, target = request["employee"], request["thread"]
+    rid, external, thread = _envelope(employee, human, target, text, rid)
     event = store.feed(human, text, source="lookout:chat", credential=credential,
-                       thread=external if target is None else "desk:" + str(target),
+                       thread=thread,
                        external_id=external, direct_chat=True, desk_send=(employee, target, rid, binding))
     # Reproject before returning any handles. If permission changed after commit,
     # caller can retry with the same UUID when access is restored.

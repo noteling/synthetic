@@ -2295,12 +2295,14 @@ class Store:
             if direct_chat:
                 payload["direct_chat"] = True
             if desk_send is not None:
-                from .chat_history import project as project_chat
+                from .chat_history import _envelope, project as project_chat
                 if (not direct_chat or source != "lookout:chat" or kind != "message"
                         or any(v is not None for v in (recipient_work_id, project, provider, in_reply_to,
                                                         occurred_at)) or level != "normal" or self.run_id is not None):
                     raise ChannelError("bad_line", "Expected only a direct chat message.")
                 employee, target, rid, binding = desk_send
+                if (rid, external_id, thread) != _envelope(employee, sender, target, body, rid):
+                    raise ChannelError("bad_line", "Invalid direct chat envelope.")
                 channel, anchor = project_chat(self, credential, sender, (employee, target), binding=binding)
                 payload["desk_request"] = rid
                 if anchor:
