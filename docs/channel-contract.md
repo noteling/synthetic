@@ -693,6 +693,15 @@ messages addressed solely to this human appear as Outbox (a destination
 route need not exist); images are placeholders. Omit held, dropped,
 cancelled and claim-pending messages. Questions stay in the inbox.
 
+History and each Answer Desk GET /api/v1/chat/employees row include
+`processing` (absent on older engines). Null means idle for this audience.
+Otherwise `state` is `running` with UTC ISO 8601 `started_at`, or `queued`
+with null `started_at`. The opaque `message_id` identifies the newest visible
+human input captured by the active run, preferring that batch over later
+arrivals. Otherwise show the newest visible unprocessed input not yet
+captured. Failed attempts clear until retry. This reports work on a direct
+message, not keystrokes or a promise of a reply.
+
 ### Opt-in direct compose (feature `chat-send`)
 
 Set `"compose":true` in the same policy, list the reader under connectors
