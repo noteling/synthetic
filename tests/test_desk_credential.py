@@ -117,3 +117,120 @@ class Dedicated(unittest.TestCase):
             with self.assertRaises(ChannelError):
                 channel._inbound_one(self.s, reader, self.key, item)
         self.assertEqual(before, list(self.s.db.iterdump()))
+
+    def clock(self):
+        from datetime import datetime, timezone, timedelta
+        from unittest.mock import patch
+        from synthetics.store import timestamp
+        base = datetime.now(timezone.utc)
+        self.seconds = 0
+        clock = patch("synthetics.store.timestamp", side_effect=lambda value=None:
+                      timestamp(base + timedelta(seconds=self.seconds) if value is None else value))
+        clock.start()
+        self.addCleanup(clock.stop)
+
+    def send(self, i=1):
+        request = dict(self.request, request_id=self.request["request_id"][:-3] + "%03d" % i)
+        return channel.chat_send(*self.args, request, binding=self.binding)
+
+    def signal(self, value=True):
+        from synthetics.chat_history import chat_typing
+        chat_typing(*self.args, dict(employee=self.member.employee, typing=value), binding=self.binding)
+
+    def test_batch_retry(self):
+        self.clock()
+        self.send()
+        self.seconds = 9
+        self.send()
+        self.assertFalse(self.s.event_waking())
+        self.seconds = 10
+        self.assertEqual(len(self.s.event_waking()), 1)
+
+    def test_batch_mixed(self):
+        self.clock()
+        self.send()
+        self.seconds = 9
+        self.send(2)
+        self.seconds = 11
+        self.assertFalse(self.s.event_admissible())
+        tg = self.s.feed("human", "urgent", source="telegram", level="urgent")
+        self.assertEqual(self.s.event_waking(), [tg])
+        run = self.s.run_begin()
+        self.assertEqual(run["events"], [tg])
+        self.s.run_finish(run["id"], "telegram")
+        self.seconds = 19
+        run = self.s.run_begin()
+        self.assertEqual(len(run["events"]), 2)
+        self.seconds = 20
+        self.send(3)
+        self.s.run_finish(run["id"], "desk")
+        self.assertFalse(self.s.event_waking())
+        self.seconds = 30
+        self.assertEqual(len(self.s.event_capture()), 1)
+
+    def test_batch_limit(self):
+        self.clock()
+        for i in range(51):
+            self.send(i)
+        tg = self.s.feed("human", "now", source="telegram")
+        ids = [e["id"] for e in self.s.event_pending(limit=100)]
+        self.assertEqual(self.s.run_begin(event_ids=ids)["events"], [tg])
+        self.seconds = 10
+        self.assertEqual(len(self.s.event_capture()), 50)
+
+    def test_batch_cap_and_idle(self):
+        self.clock()
+        self.send()
+        for t in range(8, 120, 8):
+            self.seconds = t
+            self.signal()
+        self.seconds = 119
+        self.assertFalse(self.s.event_waking())
+        self.seconds = 120
+        self.signal()
+        self.assertTrue(self.s.event_waking())
+        run = self.s.run_begin()
+        self.s.run_finish(run["id"], "done")
+        before = list(self.s.db.iterdump())
+        self.signal()
+        self.assertEqual(before, list(self.s.db.iterdump()))
+
+    def test_batch_false(self):
+        self.clock()
+        self.send()
+        self.seconds = 7
+        self.signal()
+        self.seconds = 10
+        self.signal(False)
+        self.assertFalse(self.s.event_capture())
+        self.seconds = 17
+        self.assertTrue(self.s.event_capture())
+
+    def test_signal_denied(self):
+        for bad in (1, None, "true"):
+            with self.assertRaises(ChannelError):
+                self.signal(bad)
+        self.enable(compose=False)
+        with self.assertRaises(ChannelError):
+            self.signal()
+
+    def test_batch_race(self):
+        from synthetics.engine import Engine
+        from unittest.mock import Mock, patch
+        self.clock()
+        self.send()
+        self.s.feed("peer", "later", level="background")
+        self.seconds = 10
+        original = Store.run_begin
+
+        def reset(store, **kw):
+            self.send(2)
+            return original(store, **kw)
+
+        with patch.object(Store, "run_begin", reset):
+            brain = Mock(spec=["run"])
+            brain.run.side_effect = AssertionError("unexpected run after deadline reset")
+            Engine(self.s.home, brain)._step()
+            brain.run.assert_not_called()
+        self.assertEqual(self.s._all("runs"), [])
+        self.assertEqual(self.s.event_pending_count(), 3)

@@ -285,3 +285,14 @@ def chat_send(store, credential, human, request, *, binding=None):
         if any(row["id"] == mid for row in rows):
             return dict(v=1, error=None, thread=tid, id=mid, receipt="accepted")
     raise ChannelError("invalid_state", "Receipt unavailable.")
+
+
+def chat_typing(store, credential, human, request, *, binding=None):
+    """Best effort only: no draft content, event, or independent wake."""
+    if (store.run_id is not None or binding is None or not isinstance(request, dict)
+            or set(request) != {"employee", "typing"} or type(request["typing"]) is not bool):
+        raise ChannelError("bad_line", "Expected enrolled typing signal.")
+    with store._tx():
+        project(store, credential, human, (request["employee"], None), binding=binding)
+        if request["typing"]:
+            store._desk_activity(human)

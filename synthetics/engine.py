@@ -687,7 +687,7 @@ class Engine:
                     sharedstatus.write(store, paused=None)  # VIS: the pause ended
                 self._last_pause = None
                 try:
-                    run = store.run_begin(**self._run_executor())
+                    run = store.run_begin(require_wake=True, **self._run_executor())
                 except WorkerHeld:
                     asks.release(store, claimed)
                     return None
@@ -708,7 +708,7 @@ class Engine:
                 if not allowed:
                     return PROVIDER_IDLE if pause["reason"] in PROVIDER_REASONS else None
                 try:
-                    run = store.run_begin(event_ids=allowed, **self._run_executor())
+                    run = store.run_begin(require_wake=True, event_ids=allowed, **self._run_executor())
                 except WorkerHeld:
                     return None
             self._retire_stop_notices(store, run["id"])

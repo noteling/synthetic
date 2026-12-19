@@ -2367,6 +2367,8 @@ class Store:
             if upgraded:
                 stamped.update(level="urgent", level_sent=sent)
             event = self._event(stamped)
+            if desk_send is not None and binding is not None:
+                self._desk_activity(sender, event)
             if upgraded:
                 self._audit("event.level_upgraded", event["id"], {"from": sent, "to": "urgent", "reason": reason,
                                                                   "question": answered})
@@ -3536,9 +3538,38 @@ class Store:
         rows = self.db.execute("SELECT data FROM events WHERE processed_run IS NULL ORDER BY seq LIMIT ?", (limit,))
         return [json.loads(row["data"]) for row in rows]
 
-    def admission_held(self, event):
+    def _desk_batch(self, human):
+        if not self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='desk_batches'").fetchone():
+            return None
+        return self.db.execute("SELECT * FROM desk_batches WHERE human=?", (human,)).fetchone()
+
+    def _desk_activity(self, human, event=None):
+        """In the send or typing transaction. One pending window per owner in this employee home.
+        A signal never opens a window. A captured batch (including overflow) never re-enters it."""
+        batch = self._desk_batch(human)
+        now = event["created_at"] if event else timestamp()
+        moment = datetime.fromisoformat(now.replace("Z", "+00:00"))
+        if not batch or now >= batch["cap"]:
+            if not event:
+                return
+            self.db.execute("CREATE TABLE IF NOT EXISTS desk_batches (human TEXT PRIMARY KEY, "
+                            "first_seq INTEGER NOT NULL, cap TEXT NOT NULL, due TEXT NOT NULL)")
+            first, cap = event["seq"], timestamp(moment + timedelta(seconds=120))
+        else:
+            first, cap = batch["first_seq"], batch["cap"]
+        due = min(cap, timestamp(moment + timedelta(seconds=10)))
+        self.db.execute("INSERT OR REPLACE INTO desk_batches VALUES (?,?,?,?)", (human, first, cap, due))
+
+    @staticmethod
+    def _enrolled_send(event):
+        return event.get("desk_request") and (event.get("auth") or {}).get("channel") == "desk-owner-v1"
+
+    def admission_held(self, event, *, at=None):
         """RTN F1: a work_due input for a routine that is quarantined or no longer ready never starts a session.
         It stays pending (processed_run NULL) as evidence; only routine_rearm consumes it."""
+        if self._enrolled_send(event):
+            batch = self._desk_batch(event["sender"])
+            return bool(batch and event["seq"] >= batch["first_seq"] and (at or timestamp()) < batch["due"])
         if isinstance(event.get("team_ask"), dict):
             from . import asks  # Team ask T1: a member input runs only while this home holds a live claim
             return asks.held(self, event)
@@ -3571,16 +3602,17 @@ class Store:
         return self.event_pending_select(lambda e: not self.admission_held(e) and self.event_wakes(e, now),
                                          limit=limit)
 
-    def event_capture(self, limit=50):
+    def event_capture(self, limit=50, *, at=None):
         """#170 (Codex C1): the inputs a new session captures: admissible pending events, urgent first, then
         normal, then background, each in seq order, at most ``limit``. So background inputs ride along with any
         session but can never push a waking input out of the batch."""
+        at = at or timestamp()
         found = []
         for level in LEVELS:
             if len(found) >= limit:
                 break
             found += self.event_pending_select(
-                lambda e, level=level: not self.admission_held(e) and event_level(e) == level, limit=limit - len(found))
+                lambda e, level=level: not self.admission_held(e, at=at) and event_level(e) == level, limit=limit - len(found))
         return found
 
     def background_pending(self):
@@ -4941,7 +4973,7 @@ class Store:
                                                          run=self.run_id))
             return dict(record, accepted=dict(meeting=meeting, cid=cid, line=number, confirmed_by=confirmed_by))
 
-    def run_begin(self, event_ids=None, executor=None, executor_config=None, hard_cap_s=None):
+    def run_begin(self, event_ids=None, executor=None, executor_config=None, hard_cap_s=None, *, require_wake=False):
         """Start a run. event_ids, when given, restricts the captured inputs to those pending events."""
         if executor is not None and executor not in ("claude", "codex", "configured"):
             raise ValueError("Unknown run executor.")
@@ -4968,7 +5000,7 @@ class Store:
                                  % (pending["meeting"], pending["expires_at"]))
             now = timestamp()
             if event_ids is None:
-                events = self.event_capture()
+                events = self.event_capture(at=now)
             else:
                 # Exactly the named events that are still pending, in seq order, wherever they sit in the queue
                 # (issue #6: not only those inside the default 50-event window).
@@ -4980,8 +5012,15 @@ class Store:
                         "SELECT seq, data FROM events WHERE processed_run IS NULL AND id IN (%s)"
                         % ",".join("?" * len(chunk)), chunk).fetchall())
                 events = [json.loads(row["data"]) for row in sorted(events, key=lambda row: row["seq"])]
-                events = [e for e in events if not self.admission_held(e)]
+                events = [e for e in events if not self.admission_held(e, at=now)]
                 events.sort(key=lambda e: LEVELS.index(event_level(e)))  # #170: urgent first (stable: seq order)
+            # A send/typing transaction may have moved the deadline after the engine's idle check.
+            if require_wake and not any(self.event_wakes(e) for e in events) and (
+                    event_ids is not None or not self.runnable_work()):
+                raise WorkerHeld("No longer a waking input.")
+            for e in events:
+                if self._enrolled_send(e) and self._desk_batch(e["sender"]):
+                    self.db.execute("DELETE FROM desk_batches WHERE human=? AND first_seq<=?", (e["sender"], e["seq"]))
             history_sequence = self.db.execute("SELECT COALESCE(MAX(seq),0) AS seq FROM audit").fetchone()["seq"]
             record = dict(id="run-" + uuid.uuid4().hex, status="running", started_at=now, created_at=now,
                           event_ids=[e["id"] for e in events], events=events, history_sequence=history_sequence,
