@@ -67,7 +67,7 @@ class OpenPins(DeskBase):
         with mock.patch.object(answer_desk, "_principal", side_effect=["david", None]):
             code, _, raw = self.request("GET", "/api/v1/inbox", cookie=self.cookie)
         self.assertEqual(code, 401)
-        self.assertNotIn(self.employee.encode(), raw)
+        self.assertNotIn(self.employee, raw)
 
     def test_history_scan_only_once_and_only_with_pins(self):
         with Store(self.home) as store:
