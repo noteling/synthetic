@@ -3,20 +3,67 @@ import hashlib
 import hmac
 import json
 import re
+import os
+import stat
+
+from .desk_enrollment import _unique
 
 from .capture import default_human
 from .store import ChannelError, timestamp
 
 
-def _grant(store, reader, human, employee):
+def _policy(store):
+    path = store.home / "desk-chat.json"
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError
+    policy = json.loads(path.read_text(encoding="utf8"), object_pairs_hook=_unique)
+    if not isinstance(policy, dict):
+        raise ValueError
+    if "enrollment" in policy and (info.st_nlink != 1 or info.st_uid != os.getuid()
+                                   or stat.S_IMODE(info.st_mode) != 0o600):
+        raise ValueError
+    return policy
+
+
+def check_registration(store, digest):
+    """Only provisioning consults this file. Generic authentication never does."""
     try:
-        policy = json.loads((store.home / "desk-chat.json").read_text(encoding="utf8"))
+        policy = _policy(store)
+    except FileNotFoundError:
+        return
+    if "enrollment" in policy:
+        record = policy["enrollment"]
+        if (not isinstance(record, dict) or not isinstance(record.get("digest"), str)
+                or not re.fullmatch("[0-9a-f]{64}", record["digest"]) or record["digest"] == digest):
+            raise ValueError("Cannot register key with current Desk enrollment.")
+
+
+def _grant(store, credential, human, employee, binding):
+    try:
+        policy = _policy(store)
+        if binding is None:
+            if "enrollment" in policy:
+                raise ValueError
+            channel = store._channel_by_key(credential)
+        else:
+            generation, member = binding
+            digest = store.credential_hash(credential)
+            reader = "desk-owner-v1"
+            if (member.home != store.home or member.employee != employee or member.digest != digest
+                    or policy["enrollment"] != dict(generation=generation, slot=member.slot, digest=digest)
+                    or any(c["id"] == reader or c["key_sha256"] == digest for c in store.channel_list())):
+                raise ValueError
+            channel = dict(id=reader, source_prefixes=["lookout:chat"])
+        reader = channel["id"]
         labels = policy["connectors"]
         if (human and human == default_human(store) == policy["human"]
                 and employee == policy["employee"] and reader == policy["reader"]
                 and isinstance(labels, dict)
                 and all(isinstance(label, str) and label.strip() for label in labels.values())):
-            return policy
+            return policy, channel
+    except ChannelError:
+        raise
     except (OSError, KeyError, TypeError, ValueError):
         pass
     raise ChannelError("not_routed", "Direct history not enabled for this audience.")
@@ -80,22 +127,23 @@ def _processing(store, pending):
     return dict(state="queued", started_at=None, message_id=mid)
 
 
-def chat_history(store, credential, human):
+def chat_history(store, credential, human, *, binding=None):
     if store.run_id is not None:
         raise ChannelError("in_session", "Adapter operation only.")
     store._refuse_sealed()
     with store._tx():
-        return project(store, credential, human)
+        return project(store, credential, human, binding=binding)
 
 
-def project(store, credential, human, send=None, display=None):
+def project(store, credential, human, send=None, display=None, binding=None):
     """Caller holds the transaction. Raw anchors never leave the engine."""
-    channel = store._channel_by_key(credential)
-    reader = channel["id"]
     me = store.identity()
-    policy = _grant(store, reader, human, me["id"])
+    policy, channel = _grant(store, credential, human, me["id"], binding)
+    reader = channel["id"]
     labels = policy["connectors"]
     trusted = {c["id"]: labels[c["id"]] for c in store.channel_list() if c["id"] in labels}
+    if binding is not None and reader in labels:
+        trusted[reader] = labels[reader]
     compose = (policy.get("compose") is True and reader in trusted
                and any("lookout:chat".startswith(p) for p in channel["source_prefixes"]))
     routed = bool(store.routed_by(human))
@@ -159,7 +207,7 @@ def project(store, credential, human, send=None, display=None):
             elif outcome == "delivered":
                 row["receipt"] = "delivered"
             if display is not None and mid == display["id"] and outcome in ("pending", "delivered"):
-                return item
+                return item, reader
         messages.setdefault(tid, []).append(row)
         thread = threads.pop(tid, dict(id=tid, channel=label, title="Conversation"))
         thread["latest"] = row["time"]
@@ -173,10 +221,10 @@ def project(store, credential, human, send=None, display=None):
         if employee != me["id"] or not compose:
             raise ChannelError("not_routed", "Compose disabled.")
         if target is None:
-            return None
+            return channel, None
         for raw, (tid, _, desk_thread) in seen.items():
             if target == tid:
-                return raw, desk_thread  # oldest visible anchor; never pick a moving latest row
+                return channel, (raw, desk_thread)  # oldest visible anchor; never pick a moving latest row
         raise ChannelError("unknown_message", "Unknown thread.")
     timeline = [mid for _, mid, _ in reversed(seen.values())]
     return dict(timeline=timeline, latest_reply_id=latest_reply_id,
@@ -185,7 +233,7 @@ def project(store, credential, human, send=None, display=None):
                 threads=list(reversed(threads.values())), messages=messages)
 
 
-def chat_display(store, credential, human, request):
+def chat_display(store, credential, human, request, *, binding=None):
     """One client delivery, not a read receipt or a general route to the owner."""
     if store.run_id is not None:
         raise ChannelError("in_session", "Adapter operation only.")
@@ -194,9 +242,8 @@ def chat_display(store, credential, human, request):
             or not isinstance(request["id"], str) or not re.fullmatch("[0-9a-f]{64}", request["id"])):
         raise ChannelError("bad_line", "Expected one reply ID.")
     with store._tx():
-        item = project(store, credential, human, display=request)
+        item, reader = project(store, credential, human, display=request, binding=binding)
         if store.delivery_summary(item) == "pending":
-            reader = store._channel_by_key(credential)["id"]
             now = timestamp()
             store._chan_state(item, reader).update(state="delivered", updated_at=now, receipt="desk-display")
             item.setdefault("deliveries", []).append(dict(channel=reader, status="delivered",
@@ -205,7 +252,7 @@ def chat_display(store, credential, human, request):
         return dict(v=1, error=None, id=request["id"], receipt="delivered")
 
 
-def chat_send(store, credential, human, request):
+def chat_send(store, credential, human, request, *, binding=None):
     if store.run_id is not None:
         raise ChannelError("in_session", "Adapter operation only.")
     if not isinstance(request, dict) or set(request) != {"employee", "thread", "text", "request_id"}:
@@ -222,10 +269,10 @@ def chat_send(store, credential, human, request):
     external = "desk:" + scope + ":" + rid
     event = store.feed(human, text, source="lookout:chat", credential=credential,
                        thread=external if target is None else "desk:" + str(target),
-                       external_id=external, direct_chat=True, desk_send=(employee, target, rid))
+                       external_id=external, direct_chat=True, desk_send=(employee, target, rid, binding))
     # Reproject before returning any handles. If permission changed after commit,
     # caller can retry with the same UUID when access is restored.
-    history = chat_history(store, credential, human)
+    history = chat_history(store, credential, human, binding=binding)
     key = credential.strip()
     data = json.dumps([employee, human, "row", event["id"]]).encode()
     mid = hmac.new(key.encode() if isinstance(key, str) else key, data, hashlib.sha256).hexdigest()

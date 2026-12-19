@@ -194,7 +194,7 @@ FINAL_STATES = ("delivered", "failed")
 # #172 A1 (Codex event-48705181): channel names whose auth stamp only the engine itself writes. `floor-import` is the
 # stamp of an imported meeting transcript's wrap event (floorimport.py); no adapter or channel ingest may produce
 # it: channel_register refuses the name and a channel record with it (registered before this rule) stamps nothing.
-RESERVED_CHANNELS = frozenset({"floor-import", "board"})   # engine-only auth stamps: floor_import_wrap, board_feed
+RESERVED_CHANNELS = frozenset({"floor-import", "board", "desk-owner-v1"})   # engine-only auth stamps: floor_import_wrap, board_feed
 IMPORT_CHANNEL = "floor-import"
 
 SESSION_ENV = "SYNTHETICS_SESSION_RUN"
@@ -2292,18 +2292,23 @@ class Store:
             payload["project"] = _text(project, "project")
             payload["project_by"] = project_by
         with self._tx():
-            channel = self._channel_for(credential, source) if credential is not None else None
             if direct_chat:
                 payload["direct_chat"] = True
             if desk_send is not None:
                 from .chat_history import project as project_chat
-                employee, target, rid = desk_send
-                anchor = project_chat(self, credential, sender, (employee, target))
+                if (not direct_chat or source != "lookout:chat" or kind != "message"
+                        or any(v is not None for v in (recipient_work_id, project, provider, in_reply_to,
+                                                        occurred_at)) or level != "normal" or self.run_id is not None):
+                    raise ChannelError("bad_line", "Expected only a direct chat message.")
+                employee, target, rid, binding = desk_send
+                channel, anchor = project_chat(self, credential, sender, (employee, target), binding=binding)
                 payload["desk_request"] = rid
                 if anchor:
                     payload["in_reply_to"], desk_thread = anchor
                     if desk_thread:
                         payload["thread"] = desk_thread
+            else:
+                channel = self._channel_for(credential, source) if credential is not None else None
             try:
                 previous = self._once("feed:" + source, external_id, payload)
             except ValueError:
@@ -2629,6 +2634,8 @@ class Store:
         with self._tx():
             if expected_channels is not None and self.channel_list() != expected_channels:
                 raise ValueError("channels changed during registration")
+            from .chat_history import check_registration
+            check_registration(self, key_sha256)
             row = self.db.execute("SELECT data FROM channels WHERE id=?", (name,)).fetchone()
             old = json.loads(row["data"]) if row else None
             if routes is None:
