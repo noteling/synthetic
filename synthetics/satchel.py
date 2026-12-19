@@ -53,6 +53,7 @@ CONFIG_JSON = ("profile.json", "attribution.json", "appearance.json", "humans.js
                "hire.json")  # D2c-3 C9: who hired this employee and the owner's pending setup step
 CONFIG_TEXT = ("prompt.local.md",)
 EXCLUDED_FILES = {
+    "desk-chat.json": "local Desk policy and enrollment",
     "state.sqlite3": "archived as a masked snapshot",
     "state.sqlite3-wal": "SQLite side file (the snapshot includes committed WAL content)",
     "state.sqlite3-shm": "SQLite side file (WAL index, no persistent state)",
@@ -656,6 +657,7 @@ def extract(home, out, timeout=DEFAULT_TIMEOUT, temp_base=None, now=None, kind="
             conn.execute("PRAGMA secure_delete=ON")
             conn.execute("BEGIN")
             conn.execute("DROP TABLE IF EXISTS weekly_state")  # local consent never moves
+            conn.execute("DROP TABLE IF EXISTS desk_batches")  # transient typing timers stay local
             conn.execute("DROP TABLE IF EXISTS join_key")  # retain blocks, never export the home HMAC key
             conn.execute("DROP TABLE IF EXISTS desk_upload")  # private media and session bindings stay local
             conn.execute("DELETE FROM channels")

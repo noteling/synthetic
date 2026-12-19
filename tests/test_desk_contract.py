@@ -50,6 +50,26 @@ class EnrolledContract(unittest.TestCase):
         self.assertEqual(out.stderr, "")
         return json.loads(out.stdout)
 
+    def test_satchel_after_chat(self):
+        from synthetics import satchel
+        policy = self.home / "desk-chat.json"
+        original = policy.read_bytes()
+        request = dict(employee=self.employee, text="hello", thread=None,
+                       request_id="de4728a9-7937-4518-8015-be2350338255")
+        self.assertEqual(self.invoke(action="send", request=request)["receipt"], "accepted")
+        signal = dict(employee=self.employee, typing=True)
+        self.assertEqual(self.invoke(action="typing", request=signal)["receipt"], "accepted")
+        made = satchel.extract(self.home, self.root)
+        self.assertTrue(satchel.verify(made["archive"])["ok"])
+        self.assertIn("desk-chat.json", made["excluded"])
+        data = Path(made["archive"]).read_bytes()
+        for marker in (b"config/desk-chat.json", b"desk_batches", self.key.read_bytes(),
+                       Store.credential_hash(self.key.read_bytes()).encode()):
+            self.assertNotIn(marker, data)
+        self.assertEqual(policy.read_bytes(), original)
+        with Store(self.home) as store:
+            self.assertEqual(store.db.execute("SELECT human FROM desk_batches").fetchone()[0], "human")
+
     def test_roundtrip(self):
         self.assertTrue(self.invoke()["compose"])
         request = dict(employee=self.employee, text="hello", thread=None,
