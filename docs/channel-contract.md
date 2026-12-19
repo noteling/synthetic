@@ -705,3 +705,19 @@ Recheck history permission on retries. Repeat the exact UUID, thread and
 text after an uncertain write; a changed payload conflicts. Desk human rows
 include request_id for reconciliation. An explicit reply uses the oldest
 visible thread anchor. This never answers a question or approval.
+
+### Client delivery (feature `chat-display`)
+
+With the same reader, owner and compose authorization, submit one v1 line
+with employee and opaque message id to
+`channel chat-display --human NAME --key-file FILE`. Only submit after
+actual display of a row advertising `display_ack:true`. No generic route
+is required or created. The engine reprojects under transaction: explicit
+thread of an earlier visible Desk-created root only, employee text to
+that owner, no outstanding claims or uncertain outcomes. Neither a thread
+prefix alone nor in_reply_to alone suffices. Questions and images excluded.
+
+Pending becomes delivered (audited under the reader); this final message
+outcome prevents subsequent adapter claims on the reply. Already delivered
+is idempotent. Returns v1 id and receipt "delivered"; unknown_message for
+ineligible or hidden rows. Never infer human read or a decision.

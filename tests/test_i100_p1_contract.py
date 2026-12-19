@@ -59,7 +59,7 @@ class P1ContractTests(unittest.TestCase):
         version = json.loads(out.stdout)
         self.assertEqual(version["supported"], [1])
         self.assertEqual(sorted(version["features"]), [
-            "ack.routed_to", "ask_leg_claim", "chat-history", "chat-send", "hop", "identity", "image",
+            "ack.routed_to", "ask_leg_claim", "chat-display", "chat-history", "chat-send", "hop", "identity", "image",
             "inbound.direct_chat", "inbound.level", "inbound.provider", "reconcile.final",
             "reconcile.routed_to", "request_claim", "team_ask",
         ])

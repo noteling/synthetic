@@ -299,9 +299,9 @@ on disconnect, 401 (pair again), 403 (disabled) or 404 (unknown or out of
 scope); 503 isn't an empty history.
 
 An employee's route describes delivery **to the human**, not compose.
-With no configured route, outgoing receipts show unavailable. Otherwise
+With no configured route, ordinary outgoing receipts show unavailable. Otherwise
 they reflect the stored outcome: pending (including uncertain), failed or
-delivered. Delivered isn't read. Viewing history never claims or acknowledges
+delivered. Delivered isn't read. Fetching history never claims or acknowledges
 delivery, and does not create a local route.
 
 For each send attempt GET `{employee}/send` for nonce and token, then POST
@@ -317,3 +317,18 @@ by request_id. Retry only explicitly with fresh authorization, identical
 payload and UUID in the same pairing. A changed payload conflicts (409).
 A later refusal doesn't disprove a previous write. Use the question inbox
 and web approval flow for tracked decisions, not chat.
+
+### Confirm display of a Desk reply
+
+Only after rendering a row with optional `display_ack:true` in the active
+conversation, GET `{employee}/display` for nonce and token. POST to that same
+path using the send cookie and Origin rules:
+
+    {"nonce":"…","token":"…","id":"opaque message ID"}
+
+A 200 returns id and receipt "delivered". This is client delivery, not proof
+of human attention. Explicit replies to Desk roots may show pending or delivered
+even without a general route. Never acknowledge prefetches, polling results,
+background notifications or hidden rows. Refresh on 404; a repeated confirmation
+of the same visible reply is safe with fresh authorization. Never resend chat
+text to recover from a failed confirmation.

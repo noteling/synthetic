@@ -761,6 +761,11 @@ def make_handler(root, key_file, *, sources=(desk_feed.local,)):
             if native:
                 try:
                     fields = json.loads(raw.decode("utf-8"))
+                    if chat == "display":
+                        if (not isinstance(fields, dict) or set(fields) != {"nonce", "token", "id"}
+                                or not all(isinstance(v, str) for v in fields.values())):
+                            raise ValueError
+                        return fields
                     if chat:
                         if (not isinstance(fields, dict)
                                 or set(fields) != {"nonce", "token", "request_id", "thread", "text"}
@@ -803,19 +808,24 @@ def make_handler(root, key_file, *, sources=(desk_feed.local,)):
                 self._recheck_chat(cookie)
                 nonce = secrets.token_hex(16)
                 return self._json(200, dict(nonce=nonce, token=csrf(cookie, path, nonce)), head_only)
-            fields = self._check_post(native=True, chat=True)
+            action = path.rsplit("/", 1)[1]
+            fields = self._check_post(native=True, chat=action)
             nonce, token = fields.pop("nonce"), fields.pop("token")
             if (not NONCE.fullmatch(nonce) or not token.isascii()
                     or not hmac.compare_digest(csrf(cookie, path, nonce), token)):
                 raise Refused(403, "Bad token.")
             home = self.scope.compose_home(employee)
             self._recheck_chat(cookie)
-            result = contract(home, key_file, "chat-send", "--human", self.scope.human,
+            result = contract(home, key_file, "chat-" + action, "--human", self.scope.human,
                               lines=[dict(fields, v=1, employee=employee)])
             if result.get("error"):
                 code = result["error"].get("code")
                 raise Refused({"conflict": 409, "bad_line": 400, "not_routed": 403,
                                "unknown_message": 404}.get(code, 503), "Not confirmed.")
+            if action == "display":
+                if result.get("receipt") != "delivered" or result.get("id") != fields["id"]:
+                    raise Refused(503, "Not confirmed.")
+                return self._json(200, dict(id=result["id"], receipt="delivered"))
             if (result.get("receipt") != "accepted"
                     or not all(isinstance(result.get(k), str) and re.fullmatch("[0-9a-f]{64}", result[k])
                                for k in ("thread", "id"))):
@@ -832,7 +842,7 @@ def make_handler(root, key_file, *, sources=(desk_feed.local,)):
                 if (split.path != path or not all(re.fullmatch(r"[a-zA-Z0-9_-]{1,256}", p) for p in parts)
                         or split.query and not re.fullmatch(r"older=[a-zA-Z0-9_-]{1,256}", split.query)):
                     raise Refused(404, "Unknown collection.")
-                if len(parts) == 3 and parts[2] == "send" and not split.query:
+                if len(parts) == 3 and parts[2] in ("send", "display") and not split.query:
                     return self._compose(path, parts[1], cookie, post, head_only)
                 if post:
                     raise Refused(404, "Unknown route.")

@@ -554,7 +554,7 @@ def _delegated_adapter(home, args):
     return install.delegated_adapter(home, args, res["warrant"], refuse)
 
 
-CONTRACT_COMMANDS = ("version", "inbound", "event-status", "event-reply", "chat-history", "chat-send", "question", "identity", "pending", "claim", "ack", "hop", "reconcile", "uncertain",
+CONTRACT_COMMANDS = ("version", "inbound", "event-status", "event-reply", "chat-history", "chat-send", "chat-display", "question", "identity", "pending", "claim", "ack", "hop", "reconcile", "uncertain",
                      "asks-out", "ask-leg", "ask-in", "leg-handled",
                      "claims-via", "claims-out", "claim-in", "claim-result", "ask-claim-in")
 

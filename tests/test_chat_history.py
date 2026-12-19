@@ -250,3 +250,72 @@ class History(unittest.TestCase):
         self.assertEqual(receipts(), dict.fromkeys(active, "unavailable"))
         routes(["human"])
         self.assertEqual(receipts(), active)
+
+    def display_fixture(self):
+        self.compose()
+        self.send()
+        root, = self.s.event_pending()
+        msg = self.s.message_send("human", "desk", key="desk", thread=root["thread"])
+        return root, msg
+
+    def display_rows(self):
+        return {r["text"]: r for rows in self.history()["messages"].values() for r in rows}
+
+    def display(self, row, **changes):
+        request = dict(employee=self.policy["employee"], id=row["id"])
+        request.update(changes)
+        return channel.chat_display(self.s, self.keys["desk"], "human", request)
+
+    def test_display_only_explicit_verified_threads(self):
+        root, msg = self.display_fixture()
+        self.incoming("mail", "mail", thread="desk:fake")
+        self.s.message_send("human", "implicit", key="i", in_reply_to=root["id"])
+        self.s.message_send("human", "fake", key="f", thread="desk:fake")
+        self.s.question_ask("human", "question", key="q", thread=root["thread"])
+        before = self.s.db.total_changes
+        rows = self.display_rows()
+        self.assertEqual(self.s.db.total_changes, before)
+        self.assertEqual([k for k, v in rows.items() if v.get("display_ack")], ["desk"])
+        for text in ("implicit", "fake", "mail", " yes "):
+            with self.assertRaises(ChannelError):
+                self.display(rows[text])
+        self.assertEqual(self.s.delivery_summary(self.s._get("messages", msg["id"])), "pending")
+
+    def test_display_idempotent_no_generic_route(self):
+        _, msg = self.display_fixture()
+        row = self.display_rows()["desk"]
+        self.assertTrue(row.get("display_ack"))
+        for _ in range(2):
+            self.assertEqual(self.display(row)["receipt"], "delivered")
+        saved = self.s._get("messages", msg["id"])
+        self.assertEqual(self.s.delivery_summary(saved), "delivered")
+        self.assertEqual(len(saved["deliveries"]), 1)
+        self.assertFalse(self.s.routed_by("human"))
+        new = self.display_rows()["desk"]
+        self.assertFalse(new.get("display_ack"))
+        self.assertEqual(new["receipt"], "delivered")
+
+    def test_display_rechecks_claims(self):
+        _, msg = self.display_fixture()
+        key = self.keys["mail"]
+        self.s.channel_register("mail", Store.credential_hash(key), ["chat:"], "test", routes=["human"])
+        row = self.display_rows()["desk"]
+        self.assertTrue(row.get("display_ack"))
+        self.s.channel_claim(key, msg["id"])
+        for state in ("claimed", "uncertain"):
+            if state == "uncertain":
+                self.s.channel_ack(key, msg["id"], state)
+            self.assertFalse(self.display_rows()["desk"].get("display_ack"))
+            with self.assertRaises(ChannelError):
+                self.display(row)
+            self.assertEqual(self.s._get("messages", msg["id"])["channel_states"]["mail"]["state"], state)
+
+    def test_display_rechecks_scope(self):
+        self.display_fixture()
+        row = self.display_rows()["desk"]
+        self.assertTrue(row.get("display_ack"))
+        with self.assertRaises(ChannelError):
+            self.display(row, employee="other")
+        self.enable()
+        with self.assertRaises(ChannelError):
+            self.display(row)

@@ -171,3 +171,25 @@ class ChatHTTP(DeskBase):
                     else:
                         self.get(self.path if action == "threads" else self.send, 401)
                     self.assertEqual(call.call_count, 1)  # no write after logout
+
+    def test_display_real(self):
+        from synthetics.store import Store
+
+        data = self.enable()
+        send_auth = self.get(self.send)
+        result = self.post(dict(data, **send_auth))
+        with Store(self.home) as store:
+            root, = [e for e in store.event_pending() if e.get("desk_request")]
+            store.message_send("david", "reply", key="r", thread=root["thread"])
+        path = self.path + "/" + result["thread"]
+        row = self.get(path)["rows"][0]
+        self.send = self.path[:-7] + "display"
+        auth = self.get(self.send)
+        fields = dict(auth, id=row["id"])
+        self.post(dict(fields, **send_auth), 403)
+        self.post(dict(fields, extra=True), 400)
+        self.post(dict(fields, id=result["id"]), 404)
+        self.assertTrue(self.get(path)["rows"][0].get("display_ack"))
+        for _ in range(2):
+            self.assertEqual(self.post(fields), dict(id=row["id"], receipt="delivered"))
+        self.assertEqual(self.get(path)["rows"][0]["receipt"], "delivered")
