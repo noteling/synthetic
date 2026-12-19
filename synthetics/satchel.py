@@ -71,6 +71,7 @@ EXCLUDED_FILES = {
 }
 EXCLUDED_PATTERNS = ((re.compile(r"source_manifest_[0-9a-f]+\.json\Z"), "regenerated source manifest"),)
 EXCLUDED_DIRS = {
+    "desk-media": "private inbound Desk files; upload bindings and bytes stay local",
     "runs": "exported through Ledgerline as runs.jsonl (raw side files never archived)",
     "workspace": "scratch and clones; repos live in their remotes (F2)",
     "shared": "regenerated status", "services": "logs", "roster": "regenerated renders",
@@ -656,6 +657,7 @@ def extract(home, out, timeout=DEFAULT_TIMEOUT, temp_base=None, now=None, kind="
             conn.execute("BEGIN")
             conn.execute("DROP TABLE IF EXISTS weekly_state")  # local consent never moves
             conn.execute("DROP TABLE IF EXISTS join_key")  # retain blocks, never export the home HMAC key
+            conn.execute("DROP TABLE IF EXISTS desk_upload")  # private media and session bindings stay local
             conn.execute("DELETE FROM channels")
             counts = mask_database(conn, masker)
             counts["channels"] = 0

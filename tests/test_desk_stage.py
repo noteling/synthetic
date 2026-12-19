@@ -164,3 +164,14 @@ class Staging(unittest.TestCase):
             self.save()
         with self.assertRaises(ValueError):
             self.save()
+
+    def test_satchel_leaves_private_uploads_local(self):
+        from synthetics import satchel
+        self.s.initialize("Agent", "tester")
+        handle = self.save(data=b"private-desk-bytes", name="private-upload-name")
+        self.bind(handle)
+        archive = Path(satchel.extract(self.s.home, self.s.home.parent)["archive"]).read_bytes()
+        for marker in (b"private-desk-bytes", b"private-upload-name", handle.encode(), b"desk_upload"):
+            self.assertNotIn(marker, archive)
+        self.assertEqual(stage.used(self.s), len(b"private-desk-bytes"))
+        self.assertEqual(next(self.folder.iterdir()).read_bytes(), b"private-desk-bytes")

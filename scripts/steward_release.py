@@ -42,6 +42,9 @@ synthetics/contextbudget.py
 synthetics/costdefaults.py
 synthetics/costwhy.py
 synthetics/countersign.py
+synthetics/desk_blob.py
+synthetics/desk_content.py
+synthetics/desk_stage.py
 synthetics/deskhand.py
 synthetics/docket.py
 synthetics/doctor.py

@@ -409,3 +409,7 @@ reservations expire after an hour, reclaimed on subsequent upload. Bound
 snapshots persist with history; workspace copies use additional space.
 No owner deletion or usage display yet. Review retention and deletion
 before broad rollout; deletion cannot recall provider input or copies.
+
+Satchel leaves Desk upload bytes and bindings on the original machine. A
+restored home retains chat text, not the attached files; resend files needed
+for pending work. An archive is not a backup of Desk media.
