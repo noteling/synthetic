@@ -44,7 +44,7 @@ TOOLS = [{
                    "dream and hourly-check routines. Needs the owner's 'super' preset (employee.hire); audited in "
                    "your home and the new one. You cannot give it keys or start it: the result has one setup command "
                    "the owner must run; tell them in chat and give that command. Exception: executor_profile requests "
-                   "an installed owner runner instead; requested does not mean running.",
+                   "an installed owner runner instead; fails if no owner profile is installed. Requested does not mean running.",
     "inputSchema": {"type": "object", "additionalProperties": False, "required": ["name", "role"], "properties": {
         "name": {"type": "string", "description": "Display name (1-%d characters)." % NAME_MAX},
         "role": {"type": "string", "description": "Role (1-%d characters)." % ROLE_MAX},

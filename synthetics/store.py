@@ -2608,7 +2608,7 @@ class Store:
             raise ValueError("A channel credential must be at least 16 bytes.")
         return hashlib.sha256(credential.strip()).hexdigest()
 
-    def channel_register(self, name, key_sha256, source_prefixes, registered_by, routes=None):
+    def channel_register(self, name, key_sha256, source_prefixes, registered_by, routes=None, *, expected_channels=None):
         """Operator only: register (or rotate) a channel's key hash, source prefixes and routes.
 
         routes (M25 §2) lists the recipient addresses this channel delivers from this
@@ -2627,6 +2627,8 @@ class Store:
         if routes is not None:
             routes = sorted({_text(r, "route") for r in routes})
         with self._tx():
+            if expected_channels is not None and self.channel_list() != expected_channels:
+                raise ValueError("channels changed during registration")
             row = self.db.execute("SELECT data FROM channels WHERE id=?", (name,)).fetchone()
             old = json.loads(row["data"]) if row else None
             if routes is None:
