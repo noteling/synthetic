@@ -109,3 +109,63 @@ class EnrolledHTTP(DeskBase):
         with patch.object(desk, "home_of") as lookup:
             self.assertIsNone(scope.home("excluded"))
             lookup.assert_not_called()
+
+    def test_maintenance_blocks_startup(self):
+        (self.manifest.parent / "maintenance").touch()
+        for pin in (None, hashlib.sha256(self.manifest.read_bytes()).hexdigest()):
+            with self.subTest(legacy=pin is None), self.assertRaises(ValueError):
+                desk.serve(self.root, self.key, 0, ready=lambda _: self.fail("published"), manifest=pin)
+
+    def test_shutdown_drains_accepted_requests(self):
+        import queue
+        import threading
+        from concurrent.futures import ThreadPoolExecutor, TimeoutError
+
+        pin = hashlib.sha256(self.manifest.read_bytes()).hexdigest()
+        ready = queue.Queue()
+        entered, release, closing = threading.Event(), threading.Event(), threading.Event()
+        original = desk.ChatBinding.call
+
+        def paused(*args, **kwargs):
+            entered.set()
+            if not release.wait(10):
+                raise AssertionError("drain timed out")
+            return original(*args, **kwargs)
+
+        with patch.object(desk.ChatBinding, "call", paused), ThreadPoolExecutor(2) as pool:
+            running = pool.submit(desk.serve, self.root, self.key, 0, ready.put, manifest=pin)
+            server = ready.get(timeout=5)
+            self.port = server.server_port
+            close = server.server_close
+
+            def signal_close():
+                closing.set()
+                close()
+
+            server.server_close = signal_close
+            request = pool.submit(self.api, self.index)
+            try:
+                self.assertTrue(entered.wait(5))
+            finally:
+                server.shutdown()
+            try:
+                self.assertTrue(closing.wait(5))
+                with self.assertRaises(TimeoutError):
+                    running.result(timeout=0.2)
+            finally:
+                release.set()
+            self.assertEqual(len(request.result(timeout=10)["rows"]), 2)
+            running.result(timeout=5)
+
+    def test_ready_failure_closes_listener(self):
+        published = []
+
+        def refuse(server):
+            published.append(server)
+            self.addCleanup(server.server_close)
+            raise RuntimeError
+
+        with self.assertRaises(RuntimeError):
+            desk.serve(self.root, self.key, 0, ready=refuse,
+                       manifest=hashlib.sha256(self.manifest.read_bytes()).hexdigest())
+        self.assertEqual(published[0].fileno(), -1)

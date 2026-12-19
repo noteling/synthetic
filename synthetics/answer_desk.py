@@ -801,6 +801,7 @@ def make_handler(root, key_file, *, manifest=None, sources=(desk_feed.local,)):
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "AnswerDesk/1"
+        timeout = 15  # idle clients must not hold shutdown open indefinitely
 
         def _send(self, code, body, extra=(), head_only=False, mime="text/html"):
             data = body.encode("utf-8")
@@ -1247,10 +1248,14 @@ def serve(root, key_file, port=DEFAULT_PORT, ready=None, *, manifest=None, sourc
         raise ValueError("Key file %s must not be readable by group or others (chmod 600)." % key_file)
     root = Path(root).resolve()
     state_dir(root)
+    desk_enrollment.load(root, manifest)  # never announce readiness during recovery
     server = ThreadingHTTPServer((BIND, port), make_handler(root, key_file, manifest=manifest, sources=sources))
-    if ready is not None:
-        ready(server)
+    # shutdown() stops admission. The launcher must wait for serve() to
+    # return: server_close() joins non-daemon workers, including keyed calls.
+    server.daemon_threads = False
     try:
+        if ready is not None:
+            ready(server)
         server.serve_forever()
     finally:
         server.server_close()
