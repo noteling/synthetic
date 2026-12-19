@@ -2,6 +2,7 @@
 derive scope from the authenticated session before entering this module.
 """
 import hashlib
+import json
 import os
 import secrets
 from time import time as _now
@@ -17,6 +18,12 @@ CREATE TABLE IF NOT EXISTS desk_upload (
     state TEXT NOT NULL, event TEXT UNIQUE, UNIQUE(scope,upload)
 );
 """
+
+
+def scope(binding, human, session):
+    generation, member = binding
+    fields = [str(member.home), member.employee, human, generation, member.slot, session]
+    return hashlib.sha256(json.dumps(fields).encode()).hexdigest()
 
 
 def used(store):
