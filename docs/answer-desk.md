@@ -90,7 +90,12 @@ boundary against malicious processes running as that user. Lookout remains keyle
   Each list contains `{id,employee,home,title,timestamp,ref:{kind,id,project?}}`;
   UTC timestamps may be null; home can be empty for nonlocal authors.
   Docket IDs are checked via keyed `channel question`. First-line summaries
-  (kind `question`) go to Needs you. A leading literal `[suggest] ` moves a
+  (kind `question`) go to Needs you. These rows may also carry `employee_id`,
+  the chat employee ID for that exact home in the paired employee index.
+  If unavailable or ambiguous, keep the question without a chat link.
+  Never match by display name or infer closure from an absent link. Use
+  `home` and `ref.id` for answers, not the chat send endpoint.
+  A leading literal `[suggest] ` moves a
   direct, open, non-approval question to You could. Worth noticing is the latest
   50 published done work projections and non-redacted `[notice] ` Board topics
   (not replies), newest first. The author's matching home and a current post
