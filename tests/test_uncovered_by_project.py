@@ -55,6 +55,51 @@ class UncoveredByProjectTest(unittest.TestCase):
         with self.ps("delta") as ps:
             ps.append([{"kind": "considered", "body": {"source": sid, "reason": "seen"}}], author=self.me)
 
+    def page(self, **args):
+        from synthetics.mcp import Server
+        return Server(self.store).call("project_uncovered", args)
+
+    def test_page_across_projects_while_first_page_still_pending(self):
+        self.build()
+        first = self.page(limit=1)
+        self.assertEqual(first["project"][0]["project"], "alpha")
+        self.assertIsNotNone(first["next_cursor"])
+        second = self.page(limit=1, cursor=first["next_cursor"])
+        self.assertEqual(second["project"][0]["project"], "beta")
+        self.assertIsNotNone(second["next_cursor"])
+        third = self.page(limit=1, cursor=second["next_cursor"])
+        self.assertIsNone(third["next_cursor"])
+        self.assertEqual(second["project"] + third["project"], self.page(project="beta")["project"])
+        self.assertEqual(third["project_total"], 3)
+        self.assertEqual(first, self.page(limit=1))
+
+    def test_scoped_sequence_and_resume_after_coverage(self):
+        self.build()
+        first, last = self.page(project="beta")["project"]
+        self.assertEqual(self.page(project="beta", cursor=first["seq"])["project"], [last])
+        token = self.page(limit=2)["next_cursor"]
+        with self.ps("beta") as ps:
+            ps.append([{"kind": "considered", "body": {"source": first["id"], "reason": "seen"}}], author=OTHER)
+        self.assertEqual(self.page(cursor=token)["project"], [last])
+        with self.ps("beta") as ps:
+            ps.revoke(self.me, by="op")
+        resumed = self.page(cursor=token)
+        self.assertEqual(resumed["project"], [])
+        self.assertEqual(resumed["project_total"], 1)
+        self.assertIsNone(resumed["next_cursor"])
+
+    def test_mixed_streams_finish_independently(self):
+        self.build()
+        ids = [self.store.feed("david", str(i), source="codex-desktop:x", thread=T)["id"] for i in range(4)]
+        for scope in ({}, {"project": "alpha"}):
+            expected = self.page(**scope)["project"]
+            pages = [self.page(limit=1, **scope)]
+            for _ in range(3):
+                pages.append(self.page(limit=1, cursor=pages[-1]["next_cursor"], **scope))
+            self.assertEqual([r for p in pages for r in p["project"]], expected)
+            self.assertEqual([r["event_id"] for p in pages for r in p["private"]], ids)
+            self.assertIsNone(pages[-1]["next_cursor"])
+
     def test_snapshot_breaks_count_down_per_project_and_keeps_total(self):
         self.build()
         got = self.store.context()["project_uncovered"]
@@ -80,6 +125,13 @@ class UncoveredByProjectTest(unittest.TestCase):
         for i in range(60):
             self.source("alpha", self.me, "alpha %d" % i)
         got = self.store.context()["project_uncovered"]
+        self.assertFalse(got["private_more"])
+        first = self.page(limit=50)
+        self.assertIsNotNone(first["next_cursor"])
+        tail = self.page(limit=50, cursor=first["next_cursor"])
+        self.assertEqual(len(tail["project"]), 10)
+        self.assertGreater(tail["project"][0]["seq"], first["project"][-1]["seq"])
+        self.assertIsNone(tail["next_cursor"])
         self.assertEqual((got["project"], got["by_project"]), (60, {"alpha": 60}))
 
     def test_no_uncovered_project_keeps_the_old_shape(self):
