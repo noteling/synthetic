@@ -100,6 +100,24 @@ class UncoveredByProjectTest(unittest.TestCase):
             self.assertEqual([r["event_id"] for p in pages for r in p["private"]], ids)
             self.assertIsNone(pages[-1]["next_cursor"])
 
+    def test_private_ends_first_and_project_sequences_overlap(self):
+        self.build()
+        self.source("alpha", self.me, "alpha two")
+        self.store.feed("david", "private", source="codex-desktop:x", thread=T)
+        first = self.page(limit=2)
+        self.assertEqual(len(first["private"]), 1)
+        second = self.page(limit=2, cursor=first["next_cursor"])
+        self.assertEqual(second["private"], [])
+        self.assertEqual(second["project"], self.page(project="beta")["project"])
+        self.assertEqual(first["project"][0]["seq"], second["project"][0]["seq"])
+        self.assertIsNone(second["next_cursor"])
+
+    def test_malformed_cursor_rejected(self):
+        token = {"project": "alpha", "seq": 1, "private": 0}
+        for bad in (True, -1, {}, dict(token, seq=False), dict(token, private=2**63), dict(token, extra=0)):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                self.page(cursor=bad)
+
     def test_snapshot_breaks_count_down_per_project_and_keeps_total(self):
         self.build()
         got = self.store.context()["project_uncovered"]

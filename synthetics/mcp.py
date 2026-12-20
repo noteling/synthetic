@@ -297,6 +297,13 @@ def validate_arguments(specification, arguments):
 
 
 def validate_value(name, field, value):
+    if "anyOf" in field:
+        for choice in field["anyOf"]:
+            try:
+                return validate_value(name, choice, value)
+            except ValueError:
+                continue
+        raise ValueError("Invalid value for %s." % name)
     expected = field["type"]
     correct_type = (
         (expected == "string" and isinstance(value, str))
