@@ -107,3 +107,96 @@ class Upload(unittest.TestCase):
         self.upload(415, b"\xff")
         self.upload(415, **{"Content-Type": "image/gif"})
         self.assertEqual(self.upload(**{"X-Desk-Name": None})["name"], "attachment.txt")
+
+    def sent_file(self, text=""):
+        self.stage_handle = self.upload()["handle"]
+        fields = dict(self.get("send"), text=text, thread=None, request_id=self.uid,
+                      attachment_handle=self.stage_handle)
+        self.assertEqual(self.request("POST", self.base+"send", raw=json.dumps(fields), cookie=self.cookie,
+                                      headers={"Content-Type": "application/json"})[0], 200)
+        row, = self.get("timeline")["rows"]
+        self.handle = row["attachments"][0]["handle"]
+        return row
+
+    def remove(self, expected=200, handle=None, token_path="remove"):
+        fields = dict(self.get(token_path), handle=handle or self.handle)
+        status, _, body = self.request("POST", self.base+"remove", raw=json.dumps(fields), cookie=self.cookie,
+                                       headers={"Content-Type": "application/json"})
+        self.assertEqual(status, expected)
+        if status == 200:
+            self.assertEqual(json.loads(body), {"receipt": "removed"})
+
+    def test_remove(self):
+        from pathlib import Path
+        from synthetics import desk_stage
+        before = self.sent_file()
+        with Store(self.home) as store:
+            events = store.event_pending()
+            files, _ = desk_stage.run_files(store, events, None)
+            copy = Path(files[0]["path"])
+            self.assertTrue(copy.exists())
+        self.remove()
+        self.assertEqual(self.request("GET", self.path + "/" + self.handle, cookie=self.cookie)[0], 404)
+        self.assertFalse(copy.exists())
+        self.assertFalse(list((self.home / "desk-media").iterdir()))
+        with Store(self.home) as store:
+            self.assertEqual(desk_stage.used(store), 0)
+            self.assertIsNone(store.db.execute("SELECT 1 FROM desk_upload WHERE handle=?",
+                                              (self.stage_handle,)).fetchone())
+            self.assertEqual(desk_stage.run_files(store, events, None), ([], []))
+        after, = self.get("timeline")["rows"]
+        self.assertEqual((after["id"], after["text"], after["kind"]), (before["id"], "file removed", "message"))
+        self.assertNotIn("attachments", after)
+        self.remove(404)
+
+    def test_remove_wrong_sender(self):
+        self.sent_file()
+        with Store(self.home) as store:
+            event, = store.event_pending()
+            event["sender"] = "another-owner"
+            store.db.execute("UPDATE events SET data=? WHERE id=?", (json.dumps(event), event["id"]))
+        self.remove(404)
+        self.assertTrue(list((self.home / "desk-media").iterdir()))
+
+    def test_remove_employee_session(self):
+        self.sent_file()
+        # Same request with and without the employee session guard.
+        args = dict(action="remove", scope=desk._sha(self.cookie),
+                    request=dict(employee=self.employee, handle=self.handle))
+        invoke = fixture.EnrolledContract.invoke
+        self.assertEqual(invoke(self, session=True, **args).get("error", {}).get("code"), "in_session")
+        self.assertEqual(invoke(self, **args).get("receipt"), "removed")
+
+    def test_remove_wrong_token(self):
+        self.sent_file("caption")
+        self.remove(403, token_path="send")
+        self.remove(404, handle=self.stage_handle)
+        self.remove()
+        self.assertEqual(self.get("timeline")["rows"][0]["text"], "caption\nfile removed")
+
+    def test_upload_size_hint(self):
+        result = self.upload(413, **{"Content-Length": "10485761"})
+        self.assertIn("10 MiB", result.get("message", ""))
+
+    def test_upload_type_hint(self):
+        for result in [self.upload(415, b"\xff"), self.upload(415, **{"Content-Type": "image/gif"})]:
+            self.assertIn("PNG", result.get("message", ""))
+
+    def test_upload_cap_hint(self):
+        from synthetics import desk_stage
+        self.upload()
+        with Store(self.home) as store:
+            store.db.execute("UPDATE desk_upload SET size=?", (desk_stage.QUOTA,))
+        result = self.upload(413, **{"X-Desk-Upload-ID": "00000000" + self.uid[8:]})
+        self.assertIn("remove", result.get("message", ""))
+
+    def test_remove_outgoing_image(self):
+        from synthetics import imagefile
+        from tests.test_desk_content import PNG
+        with Store(self.home) as store:
+            path = store.workspace / "image.png"
+            path.write_bytes(PNG)
+            sent = store.message_send("human", "caption", image=str(path), key="test")
+        row, = self.get("timeline")["rows"]
+        self.remove(404, handle=row["attachments"][0]["handle"])
+        self.assertEqual(imagefile.snapshot_path(self.home, sent["image"]).read_bytes(), PNG)

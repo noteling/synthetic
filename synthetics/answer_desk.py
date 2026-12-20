@@ -76,6 +76,11 @@ CSP = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-
 E = html.escape
 
 
+UPLOAD_TYPE = "Desk couldn’t read this file; choose a valid PNG, JPEG, PDF, or UTF-8 TXT, Markdown or CSV file."
+UPLOAD_SIZE = "This file is too large; choose a file of 10 MiB or less."
+UPLOAD_CAP = "There isn’t enough attachment space in this chat; remove an older file or try a smaller one."
+
+
 class Refused(Exception):
     def __init__(self, status, text):
         super().__init__(text)
@@ -897,6 +902,13 @@ def make_handler(root, key_file, *, manifest=None, sources=(desk_feed.local,)):
                                 raise Refused(403, "Bad token.")
                             fields[name] = values[0]
                         return fields
+                    if chat == "remove":
+                        fields = json.loads(raw.decode("utf-8"), object_pairs_hook=desk_enrollment._unique)
+                        if (not isinstance(fields, dict) or set(fields) != {"nonce", "token", "handle"}
+                                or not all(isinstance(v, str) for v in fields.values())
+                                or not re.fullmatch("[0-9a-f]{64}", fields["handle"])):
+                            raise ValueError
+                        return fields
                     fields = json.loads(raw.decode("utf-8"))
                     if chat == "display":
                         if (not isinstance(fields, dict) or set(fields) != {"nonce", "token", "id"}
@@ -964,6 +976,10 @@ def make_handler(root, key_file, *, manifest=None, sources=(desk_feed.local,)):
                 code = result["error"].get("code")
                 raise Refused({"conflict": 409, "bad_line": 400, "not_routed": 403,
                                "unknown_message": 404}.get(code, 503), "Not confirmed.")
+            if action == "remove":
+                if result != {"receipt": "removed"}:
+                    raise Refused(503, "Not confirmed.")
+                return self._json(200, result)
             if action == "typing":
                 if result.get("receipt") != "accepted":
                     raise Refused(503, "Not confirmed.")
@@ -994,10 +1010,10 @@ def make_handler(root, key_file, *, manifest=None, sources=(desk_feed.local,)):
             if not re.fullmatch("[1-9][0-9]*", raw):
                 raise Refused(400, "Invalid size.")
             if len(raw) > 8 or int(raw) > desk_blob.MAX_BYTES:
-                raise Refused(413, "Too large.")
+                raise Refused(413, UPLOAD_SIZE)
             mime = self.headers.get("Content-Type")
             if mime not in desk_content.SUFFIX:
-                raise Refused(415, "Unsupported.")
+                raise Refused(415, UPLOAD_TYPE)
             upload = self.headers.get("X-Desk-Upload-ID", "")
             if not re.fullmatch(r"[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}", upload):
                 raise Refused(400, "Invalid ID.")
@@ -1058,7 +1074,7 @@ def make_handler(root, key_file, *, manifest=None, sources=(desk_feed.local,)):
                     code = result["error"].get("code")
                     status = {"unsupported": 415, "upload_conflict": 409, "quota": 413,
                               "unknown_message": 404, "not_routed": 404}.get(code, 503)
-                    raise Refused(status, "Unavailable.")
+                    raise Refused(status, {"unsupported": UPLOAD_TYPE, "quota": UPLOAD_CAP}.get(code, "Unavailable."))
                 if post:
                     return self._json(200, result)
                 if not body or result.get("mime") not in desk_content.SUFFIX:
@@ -1087,6 +1103,8 @@ def make_handler(root, key_file, *, manifest=None, sources=(desk_feed.local,)):
                 if (manifest is not None and len(parts) == 4 and parts[1] == "employees"
                         and parts[3] == "typing" and not split.query):
                     return self._compose(path, parts[2], cookie, post, head_only)
+                if manifest and len(parts) == 3 and parts[2] == "remove" and not split.query:
+                    return self._compose(path, parts[1], cookie, post, head_only)
                 if len(parts) == 3 and parts[2] in ("send", "display") and not split.query:
                     return self._compose(path, parts[1], cookie, post, head_only)
                 if post:
@@ -1363,7 +1381,7 @@ def make_handler(root, key_file, *, manifest=None, sources=(desk_feed.local,)):
                     code = {400: "invalid", 401: "not_paired", 403: "forbidden", 404: "not_open",
                             409: "not_open", 503: "not_confirmed"}.get(exc.status, "error")
                     error = {"error": code}
-                    if exc.status == 401:
+                    if exc.status in (401, 413, 415):
                         error["message"] = str(exc)
                     return self._json(exc.status, error, *args)
                 self._send(exc.status, page("Refused", "<p>%s</p>" % E(str(exc))))

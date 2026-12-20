@@ -109,6 +109,40 @@ def bind(store, scope, handle, event):
         raise ValueError("Unavailable attachment.")
 
 
+def remove(store, row):
+    """Same immediate transaction as visibility and delivery. Unlink before commit;
+    retry after interruption tolerates absent files. Preserve upload replay fence.
+    """
+    if not store.db.in_transaction or row["state"] != "bound":
+        raise ValueError("Unavailable attachment.")
+    if not row["mime"].startswith("image/"):
+        workspace = store.home / "workspace"
+        key = hashlib.sha256(row["event"].encode()).hexdigest()
+        try:
+            # Never unlink employee edits or a substituted workspace entry.
+            desk_blob.read(workspace, key, row["size"], row["sha256"], inbox=True)
+        except (FileNotFoundError, ValueError):
+            pass
+        else:
+            _unlink(workspace, key, row["size"], inbox=True)
+    _unlink(store.home, row["storage"], row["size"])
+    store.db.execute("""UPDATE desk_upload SET state='removed', size=0, name='', mime='', sha256='',
+                     storage=?, handle=? WHERE storage=? AND state='bound'""",
+                     (secrets.token_hex(32), secrets.token_hex(32), row["storage"]))
+
+
+def _unlink(home, key, size, *, inbox=False):
+    try:
+        with desk_blob._directory(home, key, size, inbox=inbox) as directory:
+            try:
+                os.unlink(key, dir_fd=directory)
+            except FileNotFoundError:
+                pass
+            os.fsync(directory)
+    except FileNotFoundError:
+        pass
+
+
 def _vision(brain):
     from .brain import ClaudeBrain
     from .codexbrain import CodexBrain
@@ -159,15 +193,17 @@ def run_files(store, events, brain):
             item["error"] = "Image unavailable. Sender notified in chat."
             continue
         try:
-            data = desk_blob.read(store.home, row["storage"], row["size"], row["sha256"])
-            workspace.mkdir(mode=0o700, exist_ok=True)
-            key = hashlib.sha256(event["id"].encode()).hexdigest()
-            try:
-                desk_blob.write(workspace, key, data, inbox=True)
-            except FileExistsError:
-                pass  # retried run: never replace a workspace file
-            desk_blob.read(workspace, key, row["size"], row["sha256"], inbox=True)
-            item["path"] = str(workspace / "inbox-media" / key)
+            # Never recreate a workspace copy after removal commits.
+            with store._tx():
+                data = desk_blob.read(store.home, row["storage"], row["size"], row["sha256"])
+                workspace.mkdir(mode=0o700, exist_ok=True)
+                key = hashlib.sha256(event["id"].encode()).hexdigest()
+                try:
+                    desk_blob.write(workspace, key, data, inbox=True)
+                except FileExistsError:
+                    pass  # retried run: never replace a workspace file
+                desk_blob.read(workspace, key, row["size"], row["sha256"], inbox=True)
+                item["path"] = str(workspace / "inbox-media" / key)
         except (OSError, ValueError):
             item["error"] = "Attachment unavailable. Tell the sender in chat."
     return files, images

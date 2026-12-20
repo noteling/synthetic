@@ -148,6 +148,19 @@ def download(store, credential, human, *, binding, session, handle):
         return project(store, credential, human, binding=binding, session=session, fetch=handle)
 
 
+def chat_remove(store, credential, human, request, *, binding, session):
+    if store.run_id is not None:
+        raise ChannelError("in_session", "Adapter operation only.")
+    store._refuse_sealed()
+    if (binding is None or session is None or set(request) != {"employee", "handle"}
+            or request["employee"] != store.identity()["id"]
+            or not isinstance(request["handle"], str) or not re.fullmatch("[0-9a-f]{64}", request["handle"])):
+        raise ChannelError("bad_line", "Invalid removal.")
+    with store._tx():
+        return project(store, credential, human, binding=binding, session=session,
+                       fetch=request["handle"], remove=True)
+
+
 def _attachment(store, item, image, uploads, token, fetch):
     from . import desk_blob, desk_content, imagefile
     info = item["image"] if image else uploads[item["id"]]
@@ -165,7 +178,7 @@ def _attachment(store, item, image, uploads, token, fetch):
         raise ChannelError("unknown_message", "Unavailable attachment.") from None
 
 
-def project(store, credential, human, send=None, display=None, binding=None, *, session=None, fetch=None):
+def project(store, credential, human, send=None, display=None, binding=None, *, session=None, fetch=None, remove=False):
     """Caller holds the transaction. Raw anchors never leave the engine."""
     me = store.identity()
     policy, channel = _grant(store, credential, human, me["id"], binding)
@@ -199,7 +212,7 @@ def project(store, credential, human, send=None, display=None, binding=None, *, 
             raise ChannelError("bad_line", "Invalid attachment session.")
         scope = desk_stage.scope(binding, human, session)
         uploads = {r["event"]: r for r in store.db.execute(
-            "SELECT event,storage,size,sha256,name,mime FROM desk_upload WHERE state='bound'")}
+            "SELECT * FROM desk_upload WHERE state IN ('bound','removed')")}
     visible = _visible(store, me["id"], human, trusted, routed)
     for item, origin, label, direction, status, pending_seq in visible:
         mid = opaque("row", item["id"])
@@ -233,12 +246,20 @@ def project(store, credential, human, send=None, display=None, binding=None, *, 
         row = dict(id=mid, direction=direction, channel=label, time=item["created_at"],
                    parent=parent[1] if parent else None, kind="attachment" if image else "message",
                    text="Attachment not shown" if image else item["body"], receipt=status)
-        if media and (image or item["id"] in uploads):
+        upload = uploads.get(item["id"]) if media and not image else None
+        if upload and upload["state"] == "removed":
+            row["text"] = (item["body"] + "\n" if item["body"] else "") + "file removed"
+        elif media and (image or upload):
             token = opaque("attachment", scope, item["id"])
             if fetch is None:
                 meta = _attachment(store, item, image, uploads, token, fetch)
                 row.update(kind="attachment", text=item["body"], attachments=[meta])
             elif hmac.compare_digest(token, fetch):
+                if remove:
+                    if not (compose and upload and direction == "human" and origin == reader):
+                        raise ChannelError("unknown_message", "Unavailable attachment.")
+                    desk_stage.remove(store, upload)
+                    return {"receipt": "removed"}
                 return _attachment(store, item, image, uploads, token, fetch)
         if origin == reader and "desk_request" in item:
             row["request_id"] = item["desk_request"]

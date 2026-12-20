@@ -58,6 +58,7 @@ def execute(data, payload=None):
         submit = {
             "history": chat_history.chat_history,
             "send": chat_history.chat_send,
+            "remove": chat_history.chat_remove,
             "display": chat_history.chat_display,
             "typing": chat_history.chat_typing,
         }[action]
@@ -69,6 +70,8 @@ def execute(data, payload=None):
         else:
             if not isinstance(request, dict) or request.get("employee") != member.employee:
                 raise ValueError
+            if action == "remove":
+                kwargs["session"] = session
             if "attachment_session" in request:
                 raise ValueError
             if action == "send" and "attachment_handle" in request:

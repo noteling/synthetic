@@ -390,6 +390,14 @@ On a manifest-pinned server only, under `/api/v1/chat/{employee}/`:
    them or reuse across sessions. Refresh history after pairing. Verify
    size and digest before use. Keep the caption if download fails. Neither
    download nor preview is a delivery acknowledgment.
+5. Offer removal only on the owner's uploads. Warn before confirming:
+   **Removing a file can't undo what a run already read or sent to the model.**
+   GET `remove` for nonce and token; POST JSON {nonce, token, handle} to
+   `remove` with the current timeline read handle and same Origin rules.
+   A 200 {"receipt":"removed"} confirms removal. Discard cached previews
+   and refresh history. On uncertain results refresh before retrying.
+   The same row becomes a message with its caption (if any) followed by
+   “file removed” on its own line; fetching the old handle returns 404.
 
 Accept UTF-8 text/plain, text/markdown and text/csv without unsafe controls,
 application/pdf (header and EOF check only), image/png and image/jpeg
@@ -406,9 +414,12 @@ Uploaded material may reach the employee's model provider.
 
 Each home charges inbound snapshots and staging against 256 MiB. Unused
 reservations expire after an hour, reclaimed on subsequent upload. Bound
-snapshots persist with history; workspace copies use additional space.
-No owner deletion or usage display yet. Review retention and deletion
-before broad rollout; deletion cannot recall provider input or copies.
+snapshots persist until removed; workspace copies use additional space.
+Show the JSON message on upload refusal (413 size or storage, 415 type).
+Removal unlinks the private snapshot and unchanged Desk inbox copy,
+invalidates the handles and releases quota. It doesn't retract the
+message, stop in-flight reads, erase employee edits or recall other copies.
+This is logical deletion, not secure erasure or isolation from local processes.
 
 Satchel leaves Desk upload bytes and bindings on the original machine. A
 restored home retains chat text, not the attached files; resend files needed
