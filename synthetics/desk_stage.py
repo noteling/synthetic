@@ -115,25 +115,17 @@ def remove(store, row):
     """
     if not store.db.in_transaction or row["state"] != "bound":
         raise ValueError("Unavailable attachment.")
-    if not row["mime"].startswith("image/"):
-        workspace = store.home / "workspace"
-        key = hashlib.sha256(row["event"].encode()).hexdigest()
-        try:
-            # Never unlink employee edits or a substituted workspace entry.
-            desk_blob.read(workspace, key, row["size"], row["sha256"], inbox=True)
-        except (FileNotFoundError, ValueError):
-            pass
-        else:
-            _unlink(workspace, key, row["size"], inbox=True)
+    # Delivered workspace files belong to the employee. A byte check can't
+    # protect against an editor replacing a pathname before unlink.
     _unlink(store.home, row["storage"], row["size"])
     store.db.execute("""UPDATE desk_upload SET state='removed', size=0, name='', mime='', sha256='',
                      storage=?, handle=? WHERE storage=? AND state='bound'""",
                      (secrets.token_hex(32), secrets.token_hex(32), row["storage"]))
 
 
-def _unlink(home, key, size, *, inbox=False):
+def _unlink(home, key, size):
     try:
-        with desk_blob._directory(home, key, size, inbox=inbox) as directory:
+        with desk_blob._directory(home, key, size) as directory:
             try:
                 os.unlink(key, dir_fd=directory)
             except FileNotFoundError:

@@ -137,7 +137,7 @@ class Upload(unittest.TestCase):
             self.assertTrue(copy.exists())
         self.remove()
         self.assertEqual(self.request("GET", self.path + "/" + self.handle, cookie=self.cookie)[0], 404)
-        self.assertFalse(copy.exists())
+        self.assertEqual(copy.read_bytes(), b"Hello\r\n")
         self.assertFalse(list((self.home / "desk-media").iterdir()))
         with Store(self.home) as store:
             self.assertEqual(desk_stage.used(store), 0)
@@ -148,6 +148,35 @@ class Upload(unittest.TestCase):
         self.assertEqual((after["id"], after["text"], after["kind"]), (before["id"], "file removed", "message"))
         self.assertNotIn("attachments", after)
         self.remove(404)
+
+    def test_remove_during_employee_save(self):
+        from pathlib import Path
+        from synthetics import desk_stage
+        self.sent_file()
+        with Store(self.home) as store:
+            files, _ = desk_stage.run_files(store, store.event_pending(), None)
+            copy = Path(files[0]["path"])
+            private, = (self.home / "desk-media").iterdir()
+        unlink = os.unlink
+
+        def save_then_unlink(key, *args, **kwargs):
+            # Force an atomic editor save at the first attachment unlink,
+            # after any content check but before a pathname can be removed.
+            if key in (copy.name, private.name) and not saved:
+                tmp = copy.with_suffix(".tmp")
+                tmp.write_bytes(b"edited")
+                tmp.replace(copy)
+                saved.append(key)
+            return unlink(key, *args, **kwargs)
+
+        saved = []
+        with Store(self.home) as store, store._tx():
+            row = store.db.execute("SELECT * FROM desk_upload WHERE state='bound'").fetchone()
+            with patch.object(os, "unlink", save_then_unlink):
+                desk_stage.remove(store, row)
+        self.assertTrue(saved)
+        self.assertTrue(copy.exists(), "employee edit was deleted")
+        self.assertEqual(copy.read_bytes(), b"edited")
 
     def test_remove_wrong_sender(self):
         self.sent_file()
