@@ -1,6 +1,7 @@
 import json
 import sqlite3
 import unittest
+from unittest.mock import patch
 from contextlib import closing
 from uuid import uuid4
 
@@ -70,3 +71,52 @@ class Delivery(GateFixture, unittest.TestCase):
             path.write_bytes((self.root / "2" / path.name).read_bytes())
             with self.assertRaises(Denied):
                 gate._accept(ledger, self.home, self.employee, self.posts[0])
+
+    def tick(self, seconds=0):
+        gate.dispatch(self.root, self.pin, now=1000 + seconds)
+
+    def states(self):
+        with self.open(self.epoch) as (ledger, labels):
+            return [[d["state"] for d in row["delivery"]]
+                    for row in reversed(ledger.timeline(self.room))]
+
+    def test_offline_independent_recovery(self):
+        backup = self.path.rename(self.home / "backup")
+        self.tick()
+        self.tick(1)
+        self.assertEqual(self.states(), [["unavailable", "delivered"]]*2)
+        backup.rename(self.path)
+        self.tick(2)
+        self.assertEqual(self.states(), [["unavailable", "delivered"]]*2)
+        self.tick(5)
+        self.assertEqual(self.states(), [["delivered"]*2, ["queued", "delivered"]])
+        self.tick(6)
+        self.assertEqual(self.states(), [["delivered"]*2]*2)
+
+    def test_wrong_ack(self):
+        with patch.object(gate, "_accept", return_value=self.accept()):
+            self.tick()
+        self.assertEqual(self.states(), [["delivered", "failed"], ["queued", "failed"]])
+        self.tick(300)
+        self.tick(301)
+        self.assertEqual(self.states(), [["delivered"]*2]*2)
+
+    def test_crash_after_commit(self):
+        original = gate._accept
+
+        def crash(*args):
+            original(*args)
+            raise InterruptedError
+
+        with patch.object(gate, "_accept", crash):
+            self.tick()
+        self.assertEqual(self.states(), [["unavailable"]*2]*2)
+        self.tick(6)
+        self.assertEqual(self.states(), [["delivered"]*2, ["queued"]*2])
+
+    def test_dispatch_disabled(self):
+        gate.disable(self.root)
+        with patch.object(gate, "_accept") as accept:
+            with self.assertRaises(Denied):
+                self.tick()
+            accept.assert_not_called()

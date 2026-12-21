@@ -68,6 +68,7 @@ class Ledger:
                 body TEXT NOT NULL, mentions TEXT NOT NULL, UNIQUE(room,seq));
             CREATE TABLE deliveries (
                 post TEXT, employee TEXT, state TEXT NOT NULL DEFAULT 'queued',
+                attempts INTEGER NOT NULL DEFAULT 0, due REAL NOT NULL DEFAULT 0,
                 PRIMARY KEY(post,employee)) WITHOUT ROWID;
             CREATE TABLE slots (
                 post TEXT, employee TEXT, state TEXT NOT NULL DEFAULT 'waiting',
@@ -174,11 +175,15 @@ class Ledger:
             self.db.execute("BEGIN")
             members = self._members(room)
             deliveries = {}
+            blocked = {}
             for post, employee, state, turn in self.db.execute("""
                     SELECT d.post,d.employee,d.state,s.state FROM deliveries d
                     JOIN posts p ON p.id=d.post
                     LEFT JOIN slots s ON s.post=d.post AND s.employee=d.employee
-                    WHERE p.room=?""", (room,)):
+                    WHERE p.room=? ORDER BY p.seq""", (room,)):
+                if state in ("unavailable", "failed"):
+                    blocked[employee] = state
+                state = blocked.get(employee, state)
                 deliveries.setdefault(post, {})[employee] = dict(
                     employee=employee, state=state, turn=turn)
             rows = self.db.execute("""

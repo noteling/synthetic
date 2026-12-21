@@ -9,6 +9,7 @@ import re
 import secrets
 import sqlite3
 import stat
+import time
 from contextlib import closing, contextmanager
 from pathlib import Path
 
@@ -105,12 +106,18 @@ def disable(root):
 
 @contextmanager
 def active(root, pin, human, epoch, pairing):
+    with _verified(root, pin, human, epoch, pairing) as (ledger, labels, enrollment):
+        yield ledger, labels
+
+
+@contextmanager
+def _verified(root, pin, human, epoch, pairing):
     with _gate(root) as state:
         _require(re.fullmatch("[0-9a-f]{32}", epoch))
         grant = _read(state / "groups.json")
         _require(grant == dict(version="groups-v1", owner=human, employees=grant["employees"],
                                epoch=epoch, pin=pin))
-        _, labels = _verify(state, grant)
+        enrollment, labels = _verify(state, grant)
         path = state / ("groups-" + epoch + ".sqlite3")
         _private(path)
         with closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True)) as db:
@@ -119,7 +126,7 @@ def active(root, pin, human, epoch, pairing):
             def check(members):
                 _require(set(members) <= labels.keys())
 
-            yield Ledger(db, human, epoch, pairing, check), labels
+            yield Ledger(db, human, epoch, pairing, check), labels, enrollment
 
 
 def _mirror(home, epoch, *, provision=False):
@@ -157,7 +164,7 @@ def _accept(ledger, home, employee, post):
     row = json.loads(envelope)
     room, seq = row["room"], row["seq"]
     path = _mirror(home, ledger.epoch)
-    with closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True)) as db, db:
+    with closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True, timeout=0)) as db, db:
         db.execute("BEGIN IMMEDIATE")
         _require(db.execute("SELECT epoch,employee FROM destination").fetchall()
                  == [(ledger.epoch, employee)])
@@ -171,3 +178,38 @@ def _accept(ledger, home, employee, post):
             _require(prefix == (seq - 1, seq - 1))
             db.execute("INSERT INTO mirror VALUES (?,?,?,?)", (room, seq, post, envelope))
     return envelope
+
+
+def dispatch(root, pin, *, now=None):
+    """One bounded round; never hold a root SQL transaction across a handoff.
+    Retry the oldest undelivered post per destination and room, including
+    conflicts after operator repair. A crash before progress commit replays it.
+    """
+    with _gate(root) as state:
+        grant = _read(state / "groups.json")
+    with _verified(root, pin, grant["owner"], grant["epoch"], None) as (ledger, _, enrollment):
+        homes = {m.employee: m.home for m in enrollment.members}
+        now = time.time() if now is None else now
+        # SQLite selects bare columns from the row with the unique minimum.
+        batch = ledger.db.execute("""
+            SELECT d.employee,d.post,d.attempts,min(p.seq)
+            FROM deliveries d JOIN posts p ON p.id=d.post
+            WHERE d.state!='delivered'
+            GROUP BY p.room,d.employee HAVING d.due<=?
+            ORDER BY d.due,p.time,d.employee LIMIT 32""", (now,)).fetchall()
+        for employee, post, attempts, seq in batch:
+            expected = ledger.envelope(employee, post)
+            try:
+                ack = _accept(ledger, homes[employee], employee, post)
+                _require(ack == expected)
+            except Denied:
+                status = "failed"
+            except (OSError, sqlite3.Error):
+                status = "unavailable"
+            else:
+                status = "delivered"
+            delay = 300 if status == "failed" else min(300, 5 * 2**min(attempts, 6))
+            with ledger._write():
+                ledger.db.execute("""
+                    UPDATE deliveries SET state=?,attempts=attempts+1,due=?
+                    WHERE post=? AND employee=?""", (status, now + delay, post, employee))
