@@ -1,0 +1,121 @@
+"""Internal root turn state machine. Call only inside group_gate._verified.
+Times and run IDs come from the engine, never from model or client data.
+"""
+import json
+import secrets
+from typing import NamedTuple
+
+from .group_ledger import _require, _text
+from .store import timestamp
+
+
+class Attempt(NamedTuple):
+    epoch: str
+    room: str
+    post: str
+    employee: str
+    token: str
+    watermark: int
+    deadline: float
+
+
+def offer(ledger, room, now):
+    """One outstanding offer per room. Expiry covers unclaimed offers too.
+    Keep the last attempt per slot, even after completion, for retry counts.
+    """
+    db = ledger.db
+    with ledger._write():
+        members = ledger._members(room)
+        # Also works with provisioned delivery-only ledgers.
+        db.execute("""CREATE TABLE IF NOT EXISTS attempts(
+            room TEXT NOT NULL, post TEXT, employee TEXT, token TEXT UNIQUE,
+            watermark INTEGER NOT NULL, deadline REAL NOT NULL,
+            tries INTEGER NOT NULL, run TEXT,
+            PRIMARY KEY(post,employee)) WITHOUT ROWID""")
+        active = db.execute("""
+            SELECT a.post,a.employee,a.deadline,a.tries FROM attempts a
+            JOIN slots s USING(post,employee)
+            WHERE room=? AND s.state='running'""", (room,)).fetchone()
+        if active:
+            post, employee, deadline, tries = active
+            if now < deadline:
+                return None
+            db.execute("UPDATE slots SET state=? WHERE post=? AND employee=?",
+                       ("failed" if tries >= 2 else "waiting", post, employee))
+
+        watermark, = db.execute("""
+            SELECT max(seq) FROM posts WHERE room=?""", (room,)).fetchone()
+        blocked = {e for e, in db.execute("""
+            SELECT DISTINCT employee FROM deliveries JOIN posts ON posts.id=deliveries.post
+            WHERE room=? AND state!='delivered'""", (room,))}
+        if not set(members) - blocked:
+            return None
+        waiting = db.execute("""
+            SELECT p.id,p.mentions FROM posts p WHERE p.room=? AND p.author='human'
+            AND EXISTS (SELECT 1 FROM slots WHERE post=p.id AND state='waiting')
+            ORDER BY p.seq""", (room,))
+        for post, mentions in waiting:
+            ready = {e for e, in db.execute("""
+                SELECT employee FROM slots WHERE post=? AND state='waiting'""", (post,))} - blocked
+            if not ready:
+                continue
+            earlier = db.execute("""
+                SELECT count(*) FROM posts WHERE room=? AND author='human'
+                AND seq<(SELECT seq FROM posts WHERE id=?)""", (room, post)).fetchone()[0]
+            start = earlier % len(members)
+            order = members[start:] + members[:start]
+            mentioned = json.loads(mentions)
+            order.sort(key=lambda m: m not in mentioned)
+            employee = next(m for m in order if m in ready)
+            a = Attempt(ledger.epoch, room, post, employee, secrets.token_hex(32),
+                        watermark, now + 1800)
+            db.execute("""INSERT INTO attempts VALUES (?,?,?,?,?,?,1,NULL)
+                ON CONFLICT(post,employee) DO UPDATE SET token=excluded.token,
+                watermark=excluded.watermark,deadline=excluded.deadline,
+                tries=tries+1,run=NULL""", a[1:])
+            db.execute("UPDATE slots SET state='running' WHERE post=? AND employee=?",
+                       (post, employee))
+            return a
+        return None
+
+
+def validate(ledger, a, run, now):
+    """Inside a gated transaction. None denotes not yet claimed."""
+    members = ledger._members(a.room)
+    _require(a.epoch == ledger.epoch and a.employee in members and now < a.deadline)
+    row = ledger.db.execute("""
+        SELECT p.mentions FROM attempts a JOIN slots s USING(post,employee)
+        JOIN posts p ON p.id=a.post AND p.room=a.room
+        WHERE a.room=? AND a.post=? AND a.employee=? AND a.token=?
+        AND a.watermark=? AND a.deadline=? AND a.run IS ?
+        AND s.state='running' AND p.author='human'""", (*a[1:], run)).fetchone()
+    _require(row is not None)
+    return members, a.employee in json.loads(row[0])
+
+
+def bind(ledger, a, run, now):
+    _require(isinstance(run, str) and run)
+    with ledger._write():
+        validate(ledger, a, None, now)
+        ledger.db.execute("UPDATE attempts SET run=? WHERE token=?", (run, a.token))
+
+
+def finish(ledger, a, run, reply, now):
+    """Pass = None. A required answer cannot be silently skipped."""
+    _require(isinstance(run, str) and run)
+    db = ledger.db
+    with ledger._write():
+        members, required = validate(ledger, a, run, now)
+        state = "failed" if required else "passed"
+        if reply is not None:
+            _text(reply, 8192)
+            post = secrets.token_hex(32)
+            db.execute("""
+                INSERT INTO posts SELECT ?,?,max(seq)+1,?,?,?,?,'[]'
+                FROM posts WHERE room=?""",
+                (post, a.room, timestamp(), a.employee, a.post, reply, a.room))
+            db.executemany("INSERT INTO deliveries(post,employee) VALUES (?,?)",
+                           [(post, m) for m in members])
+            state = "answered"
+        db.execute("UPDATE slots SET state=? WHERE post=? AND employee=?",
+                   (state, a.post, a.employee))
