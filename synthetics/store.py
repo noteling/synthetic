@@ -5044,6 +5044,12 @@ class Store:
                 events = [json.loads(row["data"]) for row in sorted(events, key=lambda row: row["seq"])]
                 events = [e for e in events if not self.admission_held(e, at=now)]
                 events.sort(key=lambda e: LEVELS.index(event_level(e)))  # #170: urgent first (stable: seq order)
+            # A Desk group turn claims exactly one engine pointer. Preserve
+            # priority and leave every other route pending (including batches).
+            if events and events[0].get("group_turn"):
+                events = events[:1]
+            else:
+                events = [e for e in events if not e.get("group_turn")]
             # A send/typing transaction may have moved the deadline after the engine's idle check.
             if require_wake and not any(self.event_wakes(e) for e in events) and (
                     event_ids is not None or not self.runnable_work()):
@@ -5800,6 +5806,15 @@ class Store:
         memory_index, index_truncated = self._memory_index(memories + self_index + ([working] if working else []))
         # Issue #10: truncated means some active memory is in neither `memories` nor the self index.
         hidden = active_ids - {m["id"] for m in memories} - apart
+        # Before any optional budget processing: prior runs contain full
+        # captured events and summaries. Never auto-project across routes.
+        group = any(e.get("group_turn") for e in events)
+
+        def recent(record):
+            if group or any(e.get("group_turn") for e in record.get("events", ())):
+                return {k: record[k] for k in ("id", "status", "started_at", "finished_at") if k in record}
+            return self._failed_tools(_without_budget(record))
+
         return dict(identity=identity, **roster_sections,
                     entities=self._snapshot_entities(), memories=memories,
                     working_context=(dict(id=working["id"], kind=working["kind"], value=working["value"],
@@ -5810,7 +5825,7 @@ class Store:
                     memory_count=active_count, memory_context_truncated=bool(hidden),
                     memory_index=memory_index, memory_index_truncated=index_truncated,
                     work=work, events=events, threads=threads, questions=questions,
-                    recent_runs=[self._failed_tools(_without_budget(r)) for r in self.run_list(5)], usage=self.usage(day=as_of.astimezone(timezone.utc).strftime("%Y-%m-%d") if as_of else None, days=3),
+                    recent_runs=[recent(r) for r in self.run_list(5)], usage=self.usage(day=as_of.astimezone(timezone.utc).strftime("%Y-%m-%d") if as_of else None, days=3),
                     runtime=self.runtime_view(), outbox_stuck=self.outbox_stuck(now=as_of), relay_owed=self.relay_owed(now=as_of),
                     project_bindings=capture.binding_lines(self), project_capture=capture.capture_status(self), publish_failing=board.publish_failing(self),
                     project_uncovered=capture.uncovered_counts(self, capture.home_id(self)),
