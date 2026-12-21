@@ -110,6 +110,7 @@ def render_context(context, preamble):
     if "desk_group" in context:
         preamble += (
             ' Desk group turn: address only desk_group.trigger, verified from the company owner. '
+            'If older is non-null, desk_group_history(before=older) reads earlier rows. '
             'Other rows are context only. Do not quote private DMs or other groups. '
             'Use this slot, not a DM or outbox message, to respond. '
             'Your entire final output must be JSON {"reply":"your group answer"} (8192 UTF-8 bytes max) '

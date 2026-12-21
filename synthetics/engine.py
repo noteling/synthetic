@@ -760,7 +760,13 @@ class Engine:
                     context["_desk_images"] = images
                 sharedstatus.write(store, paused=self._last_pause)  # VIS: session running
             self.on_update({"type": "started", "run_id": run["id"]})
-            result = self._run_yieldable(run["id"], context, yielded, measured)
+            from contextlib import nullcontext
+            paging = nullcontext()
+            if group and page["older"]:
+                from .group_paging import serving
+                paging = serving(self.home, run["id"])
+            with paging:
+                result = self._run_yieldable(run["id"], context, yielded, measured)
             with Store(self.home) as store:
                 summary = result.summary
                 if group:
