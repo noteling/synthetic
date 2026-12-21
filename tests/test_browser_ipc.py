@@ -223,6 +223,10 @@ class Bridge(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await dispatch(first), {"status": outcome})
             launch.assert_called_once_with("123456789", "original")
             self.client.close()
+            # Client.call sent the ACK, but revoke closes transports before
+            # joining handlers. Let the broker consume it for this clean run change.
+            handlers = [task for _, task in self.broker.clients]
+            await asyncio.wait_for(asyncio.gather(*handlers), timeout=3)
             await self.broker.revoke()
             self.store.run_finish(self.first.run_id, "waiting")
             second = self.caller()
