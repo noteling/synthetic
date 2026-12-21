@@ -770,7 +770,8 @@ class Engine:
             if group and page["older"]:
                 from .group_paging import serving
                 paging = serving(self.home, run["id"])
-            with paging:
+            boundary = group_turns.executor_boundary() if group else nullcontext()
+            with boundary, paging:
                 result = self._run_yieldable(run["id"], context, yielded, measured)
             with Store(self.home) as store:
                 summary = result.summary

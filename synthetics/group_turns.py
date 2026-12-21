@@ -247,3 +247,25 @@ def submit(store, run_id, summary):
         return "Group result recorded."
     except (gate.Denied, OSError, ValueError, KeyError, TypeError):
         return "Group result not accepted."
+
+
+@contextmanager
+def executor_boundary():
+    """CLI diagnostics can echo prompt/output. Retain accounting and
+    structured verdicts, not executor text in runs, pauses or notices.
+    """
+    from .brain import BrainError, ProviderUnavailable, SessionTimeout
+
+    try:
+        yield
+    except SessionTimeout:
+        # Constructed by the engine from executor name, clock and policy.
+        raise
+    except ProviderUnavailable as exc:
+        raise ProviderUnavailable("Group session refused.", cost=exc.cost,
+                                  kind=exc.kind, status=exc.status,
+                                  reset_at=exc.reset_at, slept_s=exc.slept_s,
+                                  text="Group session refused.") from None
+    except Exception as exc:
+        raise BrainError("Group session failed.", cost=getattr(exc, "cost", None),
+                         failure_kind=getattr(exc, "failure_kind", None)) from None

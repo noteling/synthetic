@@ -120,3 +120,31 @@ class Integration(GateFixture, unittest.TestCase):
             retire.assert_called_once()
             release.assert_called_once()
             self.assertEqual(release.call_args.args[1], claims)
+
+    def test_executor_error_text_not_routed_to_worker_stop_or_run(self):
+        from synthetics.brain import BrainError
+
+        def crash(context):
+            raise BrainError("group-canary", cost=0.02)
+
+        self.worker.brain.run = crash
+        with self.assertRaises(BrainError) as caught:
+            self.worker.run()
+        with Store(self.home) as store:
+            failed = store.run_list(1)[0]
+        self.assertEqual(failed["cost"], 0.02)
+        self.assertNotIn("group-canary", str((caught.exception, failed)))
+
+    def test_provider_text_not_routed_to_pause(self):
+        from synthetics.brain import ProviderUnavailable
+
+        def refuse(context):
+            raise ProviderUnavailable("group-canary", text="group-canary", status=429)
+
+        self.worker.brain.run = refuse
+        failed, = self.worker.run()
+        with Store(self.home) as store:
+            pause = self.worker._provider_pause_read(store)
+        self.assertEqual(pause["kind"], "quota")
+        self.assertEqual(failed["provider"]["status"], 429)
+        self.assertNotIn("group-canary", str((failed, pause)))
