@@ -91,6 +91,7 @@ def enable(root, pin, *, owner, employees):
         with closing(sqlite3.connect(path)) as db:
             Ledger(db, owner, epoch, None, None).initialize()
         for member in enrollment.members:
+            _initialize(member.home, epoch, member.employee)
             _write_private(member.home / "desk-groups.json", dict(grant, employee=member.employee))
         _write_private(marker, grant)
         return epoch
@@ -119,3 +120,54 @@ def active(root, pin, human, epoch, pairing):
                 _require(set(members) <= labels.keys())
 
             yield Ledger(db, human, epoch, pairing, check), labels
+
+
+def _mirror(home, epoch, *, provision=False):
+    folder = home / "desk-groups"
+    if provision:
+        folder.mkdir(mode=0o700, exist_ok=True)
+    info = folder.lstat()
+    _require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid()
+             and stat.S_IMODE(info.st_mode) == 0o700)
+    path = folder / (epoch + ".sqlite3")
+    if provision:
+        path.touch(mode=0o600, exist_ok=False)
+    _private(path)
+    return path
+
+
+def _initialize(home, epoch, employee):
+    with closing(sqlite3.connect(_mirror(home, epoch, provision=True))) as db, db:
+        db.execute("CREATE TABLE destination(epoch TEXT, employee TEXT)")
+        db.execute("INSERT INTO destination VALUES (?,?)", (epoch, employee))
+        db.execute("""CREATE TABLE mirror(
+            room TEXT, seq INTEGER, post TEXT UNIQUE NOT NULL, envelope TEXT NOT NULL,
+            PRIMARY KEY(room, seq)) WITHOUT ROWID""")
+
+
+def _accept(ledger, home, employee, post):
+    """Internal synchronous delivery only, inside active(). No external payload:
+    reconstruct directly from the verified authority under the same gate.
+    Return exact receipt only after the recipient commit succeeds.
+    """
+    grant = _read(home / "desk-groups.json")
+    _require(grant["employee"] == employee and grant["epoch"] == ledger.epoch
+             and grant["owner"] == ledger.owner)
+    envelope = ledger.envelope(employee, post)
+    row = json.loads(envelope)
+    room, seq = row["room"], row["seq"]
+    path = _mirror(home, ledger.epoch)
+    with closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True)) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        _require(db.execute("SELECT epoch,employee FROM destination").fetchall()
+                 == [(ledger.epoch, employee)])
+        prior = db.execute("SELECT post,envelope FROM mirror WHERE room=? AND seq=?",
+                           (room, seq)).fetchone()
+        if prior:
+            _require(prior == (post, envelope))
+        else:
+            prefix = db.execute("SELECT count(*),coalesce(max(seq),0) FROM mirror WHERE room=?",
+                                (room,)).fetchone()
+            _require(prefix == (seq - 1, seq - 1))
+            db.execute("INSERT INTO mirror VALUES (?,?,?,?)", (room, seq, post, envelope))
+    return envelope

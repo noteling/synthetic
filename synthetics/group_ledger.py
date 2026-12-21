@@ -196,3 +196,19 @@ class Ledger:
                                    parent=parent, text=body, mentions=json.loads(mentions),
                                    request_id=request, delivery=[audience[m] for m in members]))
         return result
+
+    def envelope(self, employee, post):
+        """Canonical immutable handoff and ack, not a client wire format."""
+        row = self.db.execute("""
+            SELECT room,seq,time,author,parent,body,mentions
+            FROM posts WHERE id=?""", (post,)).fetchone()
+        _require(row is not None)
+        room, seq, time, author, parent, body, mentions = row
+        members = self._members(room)
+        targets = self.db.execute("SELECT employee FROM deliveries WHERE post=?", (post,))
+        _require(employee in members and {m for m, in targets} == set(members))
+        _require(author == "human" or author in members)
+        return json.dumps(dict(epoch=self.epoch, owner=self.owner, members=members,
+                               employee=employee, room=room, seq=seq, id=post, time=time,
+                               author=author, parent=parent, text=body,
+                               mentions=json.loads(mentions)), sort_keys=True)
