@@ -30,6 +30,10 @@ class Team(unittest.TestCase):
             capture.write_humans(other, dict(default_human="human", senders=["human"]))
             sharedstatus.write(store)
         self.assertEqual([(r["employee_id"], r["employee"]) for r in self.rows()], [(self.employee, "Fern")])
+        # A different status may arrive after homes() has selected the pin.
+        with patch("synthetics.lookout.liveness", return_value=dict(
+                status=dict(employee="employee-substitute", name="Not Fern", session={}))):
+            self.assertEqual(self.rows(), [])
         self.assertEqual(self.rows(employee="employee-substitute"), [])
 
     def test_unknown(self):
