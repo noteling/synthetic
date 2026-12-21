@@ -465,3 +465,49 @@ can still reach a worker, including attachment delivery and image failure
 notices. Before switching installations, stop old writers and explicitly
 drain or quarantine their queues; do not import local stamps as trusted
 history or let the new consumer act on them.
+
+## Owner groups: storage and delivery only (off by default)
+
+For disposable integration homes only. This phase does **not** start
+employee turns. A waiting turn is a reserved slot, not a running worker.
+The design scopes transcript routing, not an employee's knowledge or
+tools. Do not enable for a second human or a non-owner.
+
+Use an enrolled Desk with the exact company owner and at least two
+compose-enabled employees. Stop and drain Desk and workers. From the
+operator side, call `group_gate.enable(root, pin, owner=..., employees=...)`
+with the enrollment manifest digest, independently confirmed owner and
+ordered employee IDs. Keep identity, policy and enrollment writers stopped
+while enabled. The root publishes answer-desk/groups.json **last**, after
+creating a fresh private ledger and matching desk-groups.json grants and
+desk-groups/ mirrors at every home. If interrupted, check the marker
+before doing anything else. Do not copy, restore or edit grants by hand.
+
+Start the enrolled server. Under /api/v1/chat:
+
+* GET groups and groups/{id}/timeline use the normal newest-first pages.
+  Restart from the first page on 409 (even a delivery update can invalidate
+  history); bound retries. An absent grant or unverifiable pin can make the
+  whole collection unavailable. Never fall back to sending individual DMs.
+* GET groups/create for nonce and token, then POST both with request_id
+  (UUID), name (1–80 UTF-8 bytes, nonblank) and members (two or more
+  distinct enrolled employee IDs). Membership is fixed. Use a new group
+  for a different audience; history does not transfer.
+* GET groups/{id}/send then POST the same way with request_id, text
+  (same limits as DM), and mentions (distinct member IDs, possibly empty).
+  No implicit mentions, attachments or client-supplied sender. Both writes
+  use the normal session and Origin checks. A 200 returns id and receipt
+  "accepted". Reconcile uncertain writes by request_id only within the
+  same pairing, grant, operation and target. Changed payload conflicts.
+* Delivery is per employee. Delivered means committed at the home, not
+  read. After 30 seconds queued becomes slow. Unavailable or failed
+  delivery blocks later rows for that member in that group. The server
+  retries in order, including after restart; an identical durable copy
+  re-acknowledges without inserting another row. Investigate conflicting
+  copies rather than deleting history.
+
+Stop and drain before changing policy. Call `group_gate.disable(root)`
+under the old policy first. This removes the central marker, not data.
+Re-enabling creates a new epoch: old rooms, pending deliveries, tokens
+and cursors do not carry over. Logout revokes session access but does
+not withdraw already accepted posts. Keep retained databases private.
