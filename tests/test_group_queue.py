@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 from uuid import uuid4
 
 from synthetics import group_gate as gate, group_turns as turns
@@ -70,3 +71,28 @@ class Queue(GateFixture, unittest.TestCase):
         self.s.run_finish(run["id"], "")
         with self.assertRaises(Denied):
             turns.claim(self.s, run["id"], now=2)
+
+    def replay(self, **reason):
+        self.queue()
+        first = self.s.run_begin()["id"]
+        a = turns.claim(self.s, first, now=2)
+        self.s.run_fail(first, "interrupted", **reason)
+        second = self.s.run_begin()["id"]
+        self.assertEqual(turns.resolve(self.s, second)["trigger"]["id"], self.post)
+        with self.open(self.epoch) as (ledger, _):
+            with self.assertRaises(Denied):
+                turns.finish(ledger, a, first, "late", 3)
+        self.s.run_fail(second, "again", **reason)
+        third = self.s.run_begin()["id"]
+        self.assertIsNone(turns.resolve(self.s, third))
+        self.queue(a.deadline)
+        with self.open(self.epoch) as (ledger, _):
+            self.assertEqual(ledger.timeline(self.room)[0]["delivery"][0]["turn"], "failed")
+
+    def test_provider_retry_within_lease(self):
+        with patch.object(turns.time, "time", return_value=3):
+            self.replay(provider=dict(kind="quota"))
+
+    def test_yield_retry_within_lease(self):
+        with patch.object(turns.time, "time", return_value=3):
+            self.replay(yielded="meeting")

@@ -173,7 +173,21 @@ def _attempt(store, run_id):
 
 def claim(store, run_id, *, now=None):
     with _attempt(store, run_id) as (ledger, _, a):
-        bind(ledger, a, run_id, time.time() if now is None else now)
+        prior, = ledger.db.execute("SELECT run FROM attempts WHERE token=?", (a.token,)).fetchone()
+        if prior is None:
+            bind(ledger, a, run_id, time.time() if now is None else now)
+            return a
+        # Provider pauses and floor yields retain the same pending pointer.
+        # Spend the remaining retry without waiting for lease expiry; fence
+        # the former run and never extend the deadline or change the window.
+        previous = store.run_get(prior)
+        _require(previous["status"] == "failed" and
+                 (previous.get("provider") or previous.get("yielded")))
+        with ledger._write():
+            validate(ledger, a, prior, time.time() if now is None else now)
+            updated = ledger.db.execute("""UPDATE attempts SET run=?,tries=2
+                WHERE token=? AND tries=1""", (run_id, a.token))
+            _require(updated.rowcount == 1)
         return a
 
 
