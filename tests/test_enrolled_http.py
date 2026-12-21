@@ -98,7 +98,7 @@ class EnrolledHTTP(DeskBase):
         path = "/api/v1/q/rowan/" + self.question["id"]
         self.api(path, status=404)
         nonce = "a"*32
-        token = desk.csrf(self.cookie, path[len("/api/"):], nonce)
+        token = desk.csrf(self.cookie, "v1/rowan/" + self.question["id"], nonce)
         self.api(path, dict(nonce=nonce, token=token, answer="no"), status=403)
         self.assertEqual(self.request("GET", "/", cookie=self.cookie)[0], 403)
         for kind in ("answer", "approve"):
