@@ -148,3 +148,31 @@ class Integration(GateFixture, unittest.TestCase):
         self.assertEqual(pause["kind"], "quota")
         self.assertEqual(failed["provider"]["status"], 429)
         self.assertNotIn("group-canary", str((failed, pause)))
+
+    def test_pending_dm_image_only_reaches_dm_run(self):
+        from synthetics import desk_stage
+        from tests.test_desk_content import PNG
+
+        with Store(self.home) as store:
+            handle = desk_stage.stage(store, lambda: None, "scope", "pic", "dm.png", "image/png", PNG)["handle"]
+            with store._tx():
+                event = store._event(dict(kind="message", sender="owner", source="desk", body="private-image",
+                                          thread="private", auth=dict(channel="desk-owner-v1"), desk_request="pic"))
+                desk_stage.bind(store, "scope", handle, event["id"])
+        contexts = []
+
+        def receive(context):
+            contexts.append(context)
+            return BrainResult(self.answer if "desk_group" in context else "ok")
+
+        self.worker.brain.run = receive
+        with patch.object(desk_stage, "_vision", return_value=True):
+            self.worker.run(max_turns=2)
+        group = contexts[0]
+        self.assertNotIn("_desk_images", group)
+        self.assertNotIn("desk_files", group)
+        self.assertNotIn("private-image", str(group))
+        self.assertIn("group-canary", str(group))
+        _, dm = contexts
+        self.assertEqual(dm["_desk_images"], [("image/png", PNG)])
+        self.assertNotIn("group-canary", str(dm))
