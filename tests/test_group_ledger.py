@@ -89,3 +89,62 @@ class LedgerTest(unittest.TestCase):
         for table in ("deliveries", "slots"):
             self.assertEqual(self.db.execute("SELECT employee FROM "+table+" ORDER BY employee").fetchall(),
                              [("x",), ("y",)])
+
+    def test_index_and_history(self):
+        other = self.ledger.create(dict(self.create, members=["x", "z"], request_id=str(uuid4())))
+        self.ledger.send(other, dict(self.post, text="foreign", mentions=[]))
+        post = self.ledger.send(self.group, self.post)
+        labels = {"x": "X", "z": "Z"}
+        first, second = self.ledger.rooms(labels)
+        self.assertEqual(first, dict(id=self.group, name="Group", members=["x", "y"],
+                                     names={"x": "X", "y": "Member"}, latest_id=post,
+                                     request_id=self.create["request_id"]))
+        self.assertEqual(second["id"], other)
+        row, = self.ledger.timeline(self.group)
+        self.assertEqual(row, dict(id=post, seq=1, time=row["time"], author="human",
+                                   parent=None, **self.post, delivery=[
+                                       dict(employee=m, state="queued", turn="waiting")
+                                       for m in ("x", "y")]))
+
+    def test_read_scope(self):
+        self.ledger.send(self.group, self.post)
+        changed = Ledger(self.db, "owner", "epoch", "new", self.check)
+        self.assertIsNone(changed.rooms({})[0]["request_id"])
+        self.assertIsNone(changed.timeline(self.group)[0]["request_id"])
+        for owner, epoch in [("other", "epoch"), ("owner", "next")]:
+            foreign = Ledger(self.db, owner, epoch, "pair", self.check)
+            self.assertEqual(foreign.rooms({}), [])
+            with self.assertRaises(Denied):
+                foreign.timeline(self.group)
+        self.allowed.remove("y")
+        with self.assertRaises(Denied):
+            self.ledger.rooms({})
+        with self.assertRaises(Denied):
+            self.ledger.timeline(self.group)
+
+    def test_wrong_delivery_audience(self):
+        self.ledger.send(self.group, self.post)
+        with self.db:
+            self.db.execute("UPDATE deliveries SET employee='z' WHERE employee='y'")
+        with self.assertRaises(Denied):
+            self.ledger.timeline(self.group)
+
+    def test_slow_restart(self):
+        from synthetics.chat_pages import Pages, Restart
+        for i in range(101):
+            self.ledger.send(self.group, dict(self.post, request_id=str(uuid4())))
+        pages = Pages()
+        rows = self.ledger.timeline(self.group)
+        self.assertEqual([r["seq"] for r in rows], list(range(101, 0, -1)))
+        token = pages.page("scope", "timeline", rows)["older"]
+        slow = self.ledger.timeline(self.group, now="2100-01-01T00:00:00Z")
+        self.assertEqual(slow[-1]["delivery"][0]["state"], "slow")
+        with self.assertRaises(Restart):
+            pages.page("scope", "timeline", slow, token)
+
+    def test_foreign_author(self):
+        self.ledger.send(self.group, self.post)
+        with self.db:
+            self.db.execute("UPDATE posts SET author='z'")
+        with self.assertRaises(Denied):
+            self.ledger.timeline(self.group)

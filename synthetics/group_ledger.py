@@ -6,6 +6,7 @@ import json
 import re
 import secrets
 from contextlib import contextmanager
+from datetime import datetime, timedelta
 
 from .store import timestamp
 
@@ -142,3 +143,56 @@ class Ledger:
                 self.db.executemany("INSERT INTO deliveries(post,employee) VALUES (?,?)", targets)
                 self.db.executemany("INSERT INTO slots(post,employee) VALUES (?,?)", targets)
             return post
+
+    def rooms(self, labels):
+        """Pinned public labels only. No receipt matching across pairing changes."""
+        result = []
+        with self.db:
+            self.db.execute("BEGIN")
+            rows = self.db.execute("""
+                SELECT g.id,g.name,r.request,p.id
+                FROM rooms g
+                LEFT JOIN receipts r ON r.result=g.id AND r.pairing=?
+                LEFT JOIN posts p ON p.room=g.id AND p.seq=(
+                    SELECT max(seq) FROM posts WHERE room=g.id)
+                WHERE g.owner=? AND g.epoch=?
+                ORDER BY coalesce(p.time,g.created) DESC,g.id""",
+                (self.pairing, self.owner, self.epoch))
+            for room, name, request, latest in rows:
+                members = self._members(room)
+                names = {m: labels.get(m) or "Member" for m in members}
+                result.append(dict(id=room, name=name, members=members, names=names,
+                                   latest_id=latest, request_id=request))
+        return result
+
+    def timeline(self, room, *, now=None):
+        """Return fresh authorized rows for Pages, never a cached status snapshot."""
+        cutoff = timestamp(datetime.fromisoformat(timestamp(now).replace("Z", "+00:00"))
+                           - timedelta(seconds=30))
+        result = []
+        with self.db:
+            self.db.execute("BEGIN")
+            members = self._members(room)
+            deliveries = {}
+            for post, employee, state, turn in self.db.execute("""
+                    SELECT d.post,d.employee,d.state,s.state FROM deliveries d
+                    JOIN posts p ON p.id=d.post
+                    LEFT JOIN slots s ON s.post=d.post AND s.employee=d.employee
+                    WHERE p.room=?""", (room,)):
+                deliveries.setdefault(post, {})[employee] = dict(
+                    employee=employee, state=state, turn=turn)
+            rows = self.db.execute("""
+                SELECT p.id,p.seq,p.time,p.author,p.parent,p.body,p.mentions,r.request
+                FROM posts p LEFT JOIN receipts r ON r.result=p.id AND r.pairing=?
+                WHERE p.room=? ORDER BY p.seq DESC""", (self.pairing, room))
+            for post, seq, time, author, parent, body, mentions, request in rows:
+                audience = deliveries.get(post, {})
+                _require(set(audience) == set(members))
+                _require(author == "human" or author in members)
+                for status in audience.values():
+                    if status["state"] == "queued" and time <= cutoff:
+                        status["state"] = "slow"
+                result.append(dict(id=post, seq=seq, time=time, author=author,
+                                   parent=parent, text=body, mentions=json.loads(mentions),
+                                   request_id=request, delivery=[audience[m] for m in members]))
+        return result
