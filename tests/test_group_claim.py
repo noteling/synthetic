@@ -61,3 +61,11 @@ class Claim(GateFixture, unittest.TestCase):
         self.dm()
         r = self.claim(False)
         self.assertNotIn("group-summary", str(self.s.context(r["id"])["recent_runs"]))
+
+    def test_urgent_beyond_group_default_batch(self):
+        pointers = [self.pointer() for _ in range(51)]
+        urgent = self.s.feed("owner", "urgent", level="urgent")
+        r = self.claim(False)
+        self.assertEqual(r["event_ids"], [urgent["id"]])
+        self.s.run_finish(r["id"], "")
+        self.assertEqual(self.claim(False)["event_ids"], [pointers[0]["id"]])
