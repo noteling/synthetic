@@ -6,9 +6,37 @@ import stat
 import sys
 from pathlib import Path
 
-from . import desk_policy
+from . import desk_policy, desk_feed
 from . import chat_history, desk_enrollment, desk_blob, desk_content, desk_stage
 from .store import SESSION_ENV, ChannelError, Store, read_credential_file
+
+
+def _questions(store, key, human, *, binding, session):
+    """One authorized snapshot, independent of shared docket freshness. Never return answer material."""
+    employee = store.identity()["id"]
+    policy, channel = chat_history._grant(store, key, human, employee, binding)
+    if binding[1].owner_questions is not True or policy.get("owner_questions") is not True:
+        raise ChannelError("not_routed", "Question read not enabled.")
+    rows = []
+    with store._tx():
+        # Project only addressed open questions. Never load a peer's question,
+        # answer history, work, or outbox as a source of owner cards.
+        selected = store.db.execute("""
+            SELECT id, json_extract(data,'$.body') AS body,
+                   json_extract(data,'$.created_at') AS created_at,
+                   json_extract(data,'$.approval_id') AS approval_id
+            FROM questions WHERE json_extract(data,'$.status')='open'
+              AND json_extract(data,'$.to')=:owner
+              AND coalesce(json_extract(data,'$.to_id'),:owner)=:owner
+            ORDER BY rowid
+        """, {"owner": human})
+        for q in selected:
+            if not store.QUESTION_FULL_ID.fullmatch(q["id"]):
+                raise ValueError
+            group, title = desk_feed.question_title(q["body"], q["approval_id"] is not None)
+            rows.append(dict(id=q["id"], title=title, group=group, created_at=q["created_at"]))
+            store._audit("channel.question_read", q["id"], dict(channel=channel["id"], result="returned"))
+    return dict(employee=employee, human=human, rows=rows)
 
 
 def _media(store, key, human, binding, session, action, request, payload):
@@ -57,12 +85,13 @@ def execute(data, payload=None):
     else:
         submit = {
             "history": chat_history.chat_history,
+            "questions": _questions,
             "send": chat_history.chat_send,
             "remove": chat_history.chat_remove,
             "display": chat_history.chat_display,
             "typing": chat_history.chat_typing,
         }[action]
-        if action == "history":
+        if action in ("history", "questions"):
             if request is not None:
                 raise ValueError
             args = ()

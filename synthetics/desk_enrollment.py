@@ -14,6 +14,7 @@ class Member:
     employee: str
     slot: str
     digest: str
+    owner_questions: bool = None  # absent only in v1
 
 
 @dataclass(frozen=True)
@@ -58,7 +59,7 @@ def load(root, pin):
         raise ValueError
     doc = json.loads(raw.decode("utf8"), object_pairs_hook=_unique)
     if (not isinstance(doc, dict) or set(doc) != {"v", "human", "generation", "homes"}
-            or type(doc["v"]) is not int or doc["v"] != 1
+            or type(doc["v"]) is not int or doc["v"] not in (1, 2)
             or not isinstance(doc["human"], str) or not doc["human"].strip()
             or not re.fullmatch("[0-9a-f]{32}", doc["generation"])
             or not isinstance(doc["homes"], list) or not doc["homes"]):
@@ -67,8 +68,13 @@ def load(root, pin):
                     slot=r"[0-9a-f]{32}", digest=r"[0-9a-f]{64}")
     seen = {k: set() for k in patterns}
     members = []
+    expected = set(patterns)
+    if doc["v"] == 2:
+        expected.add("owner_questions")
     for row in doc["homes"]:
-        if not isinstance(row, dict) or row.keys() != patterns.keys():
+        if not isinstance(row, dict) or row.keys() != expected:
+            raise ValueError
+        if doc["v"] == 2 and type(row["owner_questions"]) is not bool:
             raise ValueError
         for key, pattern in patterns.items():
             value = row[key]
@@ -79,5 +85,5 @@ def load(root, pin):
         if not home.is_dir() or home.is_symlink() or home.samefile(state) or any(
                 home.samefile(m.home) for m in members):
             raise ValueError
-        members.append(Member(home, row["employee"], row["slot"], row["digest"]))
+        members.append(Member(home, row["employee"], row["slot"], row["digest"], row.get("owner_questions")))
     return Enrollment(doc["human"], doc["generation"], tuple(members))

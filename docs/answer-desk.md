@@ -102,7 +102,22 @@ boundary against malicious processes running as that user. Lookout remains keyle
   toward runs, not unknown costs. Cost sums known telemetry only, not bills.
   Each list contains `{id,employee,home,title,timestamp,ref:{kind,id,project?}}`;
   UTC timestamps may be null; home can be empty for nonlocal authors.
-  Docket IDs are checked via keyed `channel question`. First-line summaries
+  **Read-only enrollment (manifest v2):** every home requires an explicit
+  boolean `owner_questions`. Only true in both the pinned manifest and
+  the matching home policy enables the dedicated enrolled `questions`
+  read. It checks the same employee, slot and owner as chat. It reads
+  open questions addressed to that owner directly, not through the
+  potentially stale shared docket. It audits returned IDs, not bodies.
+  Needs you and You could carry first-line titles and `employee_id`,
+  never approval tokens, full-body detail, answers or write controls.
+  Do not offer answer actions: legacy question routes are disabled.
+  Team rows add `questions_state`: `ok` with integer `needs_count` (not
+  suggestions), `not_shared` (off), `refused` (grant rejected) or `error`
+  (read failed). Only ok has a count. Top-level `questions_incomplete`
+  is true if any home is missing or non-ok. Missing fields on earlier
+  servers do not establish coverage. A v1 pin cannot grant this read.
+
+  **Legacy question path:** Docket IDs are checked via keyed `channel question`. First-line summaries
   (kind `question`) go to Needs you. These rows may also carry `employee_id`,
   the chat employee ID for that exact home in the paired employee index.
   If unavailable or ambiguous, keep the question without a chat link.

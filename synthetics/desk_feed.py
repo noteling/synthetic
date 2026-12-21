@@ -43,6 +43,12 @@ def _mark(line, prefix):
     return None
 
 
+def question_title(body, approval):
+    first = (body.splitlines() or [""])[0]
+    label = None if approval else _mark(first, "[suggest] ")
+    return ("you_could" if label else "needs_you"), docket.summary(label or first)
+
+
 def _questions(scope, home, status):
     dock = status.get("docket")
     if not isinstance(dock, dict) or not isinstance(dock.get("items"), list):
@@ -59,12 +65,40 @@ def _questions(scope, home, status):
         created = record.get("created_at")
         if not isinstance(created, str) or not created:
             continue
-        first = (record["body"].splitlines() or [""])[0]
-        label = None if record.get("approval") is not None else _mark(first, "[suggest] ")
-        title = docket.summary(label or first)
-        name = _name(status, home)
-        yield ("you_could" if label else "needs_you"), _row(
-            home.name, name, title, created, "question", qid)
+        group, title = question_title(record["body"], record.get("approval") is not None)
+        yield group, _row(home.name, _name(status, home), title, created, "question", qid)
+
+
+def owner_inbox(scope):
+    """V2 members are explicit. A missing row or failed read is never an empty success."""
+    states = {}
+
+    def cards(scope):
+        for home in scope.homes():
+            member = scope.members[home.name]
+            state, rows = scope.owner_questions(member)
+            states[member.employee] = state
+            name = _name(sharedstatus.read(home) or {}, home)
+            for item in rows:
+                card = _row(home.name, name, item["title"], item["created_at"], "question", item["id"])
+                card["employee_id"] = member.employee
+                yield item["group"], card
+
+    data = inbox(scope, (cards,))
+    live = {r["home"] for r in data["needs_you"]}
+    data["team"] = team(scope, data["as_of"], set(), live=live)
+    visible = {row["employee_id"] for row in data["team"]}
+    for group in ("needs_you", "you_could"):
+        data[group] = [r for r in data[group] if r["employee_id"] in visible]
+    data["questions_incomplete"] = len(visible) != len(scope.members)
+    for row in data["team"]:
+        employee = row["employee_id"]
+        row["questions_state"] = states.get(employee, "error")
+        if row["questions_state"] == "ok":
+            row["needs_count"] = sum(r["employee_id"] == employee for r in data["needs_you"])
+        else:
+            data["questions_incomplete"] = True
+    return data
 
 
 def questions(scope):
@@ -189,7 +223,7 @@ def _today(usage, day):
     return dict(runs=runs, unknown_cost_runs=unknown, cost_usd=cost, window_start=day+"T00:00:00Z")
 
 
-def _state(view, human, slug, closed):
+def _state(view, human, slug, closed, *, live=None):
     status = view["status"]
     session = status.get("session")
     if not isinstance(session, dict) or session.get("state") not in ("idle", "running"):
@@ -209,6 +243,9 @@ def _state(view, human, slug, closed):
         if isinstance(pause, dict) and pause.get("reason") == "daily_limit":
             return "blocked", "Daily limit reached"
         return "blocked", "Paused"
+    if live is not None:
+        # In v2 never infer a need from a stale or unshared status row.
+        return ("blocked", "Waiting on you") if slug in live else ("waiting", None)
     for question in status.get("questions_open") or []:
         if (isinstance(question, dict) and question.get("to") == human
                 and (slug, question.get("id")) not in closed):
@@ -228,7 +265,7 @@ def _next_check(status, now):
         return min(wakes).astimezone(timezone.utc)
 
 
-def team(scope, as_of, closed):
+def team(scope, as_of, closed, *, live=None):
     """Enrolled owner only. A failed identity check is not an unknown-state employee."""
     rows = []
     now = lookout._parse(as_of)
@@ -237,7 +274,7 @@ def team(scope, as_of, closed):
         try:
             view = lookout.liveness(home, lookout.UnknownAgents(), now)
             status = view["status"] or {}
-            state, reason = _state(view, scope.human, home.name, closed)
+            state, reason = _state(view, scope.human, home.name, closed, live=live)
             wake = _next_check(status, now) if state == "waiting" else None
         except (ValueError, TypeError, AttributeError, OverflowError, OSError):
             status = sharedstatus.read(home) or {}

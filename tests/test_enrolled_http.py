@@ -52,6 +52,140 @@ class EnrolledHTTP(DeskBase):
         self.assertEqual(code, status)
         return json.loads(raw)
 
+    def grant(self, second=True):
+        for member, enabled in zip(self.members, (True, second)):
+            member["owner_questions"] = enabled
+            path = self.root / member["home"] / "desk-chat.json"
+            desk._write_private(path, dict(json.loads(path.read_bytes()), owner_questions=enabled))
+        desk._write_private(self.manifest, dict(v=2, generation="b"*32, human="david", homes=self.members))
+        pin = hashlib.sha256(self.manifest.read_bytes()).hexdigest()
+        self.server.RequestHandlerClass = desk.make_handler(self.root, self.key, manifest=pin)
+        self.cookie = desk.redeem(self.root, desk.pair(self.root, human="david", manifest=pin), manifest=pin)
+
+    def test_pinned_read(self):
+        member = self.members[0]
+        path = self.home / "desk-chat.json"
+        desk._write_private(path, dict(json.loads(path.read_bytes()), owner_questions=True))
+
+        def read():
+            pin = hashlib.sha256(self.manifest.read_bytes()).hexdigest()
+            binding = desk.ChatBinding(self.home, member["employee"], "david", pin)
+            return binding.call(None, "questions")
+
+        self.assertIn("error", read())  # v1, even with policy drift
+        self.grant()
+        self.assertNotIn("error", read())
+        self.assertNotIn("SENTINEL", json.dumps(read()))
+        member["owner_questions"] = False
+        desk._write_private(self.manifest, dict(v=2, generation="b"*32, human="david", homes=self.members))
+        self.assertIn("error", read())
+
+    def test_missing_owner_row(self):
+        self.grant()
+        sharedstatus.path(self.home).unlink()
+        data = self.api("/api/v1/inbox")
+        self.assertTrue(data.get("questions_incomplete"))
+        self.assertEqual(len(data["team"]), 1)
+        self.assertFalse(data["needs_you"])
+
+    def test_partial_grant(self):
+        self.grant(False)
+        data = self.api("/api/v1/inbox")
+        self.assertTrue(data.get("questions_incomplete"))
+        self.assertEqual([(r.get("questions_state"), r.get("needs_count")) for r in data["team"]],
+                         [("ok", 1), ("not_shared", None)])
+        # Even a real legacy key cannot enable detail or writes under this scope.
+        path = "/api/v1/q/rowan/" + self.question["id"]
+        self.api(path, status=404)
+        nonce = "a"*32
+        token = desk.csrf(self.cookie, path[len("/api/"):], nonce)
+        self.api(path, dict(nonce=nonce, token=token, answer="no"), status=403)
+        self.assertEqual(self.request("GET", "/", cookie=self.cookie)[0], 403)
+        for kind in ("answer", "approve"):
+            qid = self.question["id"]
+            fields = dict(nonce=nonce, csrf=desk.csrf(self.cookie, qid, nonce), kind=kind, answer="no")
+            self.assertEqual(self.request("POST", "/a/rowan/" + qid, fields, cookie=self.cookie)[0], 403)
+        self.assertEqual(self.stored()[0], "open")
+
+    def test_failed_owner_read(self):
+        self.grant()
+        with patch.object(desk.ChatBinding, "call", side_effect=desk.Refused(503, "failed")):
+            data = self.api("/api/v1/inbox")
+        self.assertTrue(data.get("questions_incomplete"))
+        self.assertEqual([r.get("questions_state") for r in data["team"]], ["error", "error"])
+        self.assertFalse(data["needs_you"])
+
+    def test_owner_policy(self):
+        self.grant()
+        path = self.home / "desk-chat.json"
+        desk._write_private(path, dict(json.loads(path.read_bytes()), owner_questions=1))
+        data = self.api("/api/v1/inbox")
+        self.assertTrue(data.get("questions_incomplete"))
+        self.assertEqual([(r.get("questions_state"), r.get("needs_count")) for r in data["team"]],
+                         [("refused", None), ("ok", 0)])
+        self.assertFalse(data["needs_you"])
+
+    def owner_only(self):
+        self.grant()
+        # Start Desk deliberately has no legacy credential.
+        self.key.write_bytes(b"")
+        with Store(self.root / "fern") as store:
+            q = store.question_ask("david", "Second owner ask?\nPRIVATE", key="second")
+            store.question_ask("david", "[suggest] Second suggestion?", key="opt")
+            store.question_ask("peer", "PRIVATE peer?", key="peer")
+            closed = store.question_ask("david", "PRIVATE closed?", key="closed")
+            # Reproduce a historical withdrawal whose delivery was never cancelled.
+            with patch.object(store, "_cancel_question_message", return_value={}):
+                withdrawn = store.question_close(closed["id"], "withdrawn")
+            self.assertEqual(withdrawn["status"], "withdrawn")
+            self.assertIn(closed["id"], [m.get("question_id") for m in store.outbox_list("pending")])
+            drift = store.question_ask("david", "PRIVATE routed elsewhere", key="drift")
+            store.question_routed(drift["id"], "peer", "fixture")
+            # Deliberately leave the shared docket stale.
+        return q["id"]
+
+    def test_owner_inbox(self):
+        second = self.owner_only()
+        data = self.api("/api/v1/inbox")
+        self.assertEqual({r["ref"]["id"]: r.get("employee_id") for r in data["needs_you"]},
+                         {self.question["id"]: self.members[0]["employee"], second: self.members[1]["employee"]})
+        self.assertEqual([r["title"] for r in data["you_could"]], ["Second suggestion?"])
+        self.assertNotIn("PRIVATE", json.dumps(data))
+        self.assertIs(data.get("questions_incomplete"), False)
+        self.assertEqual(data["you_could"][0].get("employee_id"), self.members[1]["employee"])
+        self.assertEqual([(r.get("questions_state"), r.get("needs_count")) for r in data["team"]],
+                         [("ok", 1), ("ok", 1)])
+        with Store(self.root / "fern") as store:
+            audit = list(store.db.execute("SELECT record_id FROM audit WHERE action='channel.question_read'"))
+            self.assertIn(second, [r[0] for r in audit])
+
+    def test_live_needs_state(self):
+        self.owner_only()
+        fern = self.root / "fern"
+        (fern / "worker.lock").write_text(str(os.getpid()))
+        data = self.api("/api/v1/inbox")
+        self.assertEqual(data["team"][1]["reason"], "Waiting on you")
+        with Store(fern) as store:
+            sharedstatus.write(store)
+            for q in store.question_list("open"):
+                if q["body"].startswith("Second owner"):
+                    store.question_close(q["id"], "withdrawn")
+        # Shared status is stale, and the remaining asks are optional or not addressed here.
+        data = self.api("/api/v1/inbox")
+        self.assertEqual(data["team"][1]["needs_count"], 0)
+        self.assertIsNone(data["team"][1]["reason"])
+
+    def test_refused_owner_read(self):
+        second = self.owner_only()
+        key = self.manifest.parent / self.members[1]["slot"]
+        key.write_bytes(b"3"*64)
+        data = self.api("/api/v1/inbox")
+        self.assertTrue(data.get("questions_incomplete"))
+        self.assertEqual([r["ref"]["id"] for r in data["needs_you"]], [self.question["id"]])
+        self.assertEqual(data["team"][1].get("questions_state"), "refused")
+        self.assertNotIn(second, json.dumps(data))
+        self.assertNotIn("Second", json.dumps(data))
+
     def test_scope(self):
         with patch.object(desk.lookout, "homes", side_effect=AssertionError), patch.object(
                 desk, "home_of", wraps=desk.home_of) as lookup:

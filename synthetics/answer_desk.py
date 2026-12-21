@@ -445,12 +445,14 @@ class Scope:
         self.manifest = manifest
         self.session = None
         self.members = None
+        self.read_only_questions = False
         if manifest is not None:
             try:
                 enrollment = desk_enrollment.load(root, manifest)
                 if enrollment.human != human:
                     raise ValueError
                 self.members = {m.home.name: m for m in enrollment.members}
+                self.read_only_questions = enrollment.members[0].owner_questions is not None
             except (OSError, TypeError, ValueError):
                 raise Refused(401, "Not paired; please pair again.") from None
         self.root, self.key_file, self.human = root, key_file, human
@@ -541,7 +543,30 @@ class Scope:
         slug = entry.get("home")
         return entry.get("sender") == self.human and isinstance(slug, str) and self.home(slug) is not None
 
+    def owner_questions(self, member):
+        if member.owner_questions is not True:
+            return "not_shared", []
+        binding = ChatBinding(member.home, member.employee, self.human, self.manifest)
+        try:
+            result = binding.call(None, "questions", session=self.session)
+            if result.get("error"):
+                return "refused", []
+            if result["human"] != self.human or result["employee"] != member.employee:
+                return "refused", []
+            rows = result["rows"]
+            if not isinstance(rows, list):
+                return "error", []
+            for item in rows:
+                if (not QID.fullmatch(item["id"]) or item["group"] not in ("needs_you", "you_could")
+                        or not isinstance(item["title"], str) or not isinstance(item["created_at"], str)):
+                    return "error", []
+            return "ok", rows
+        except (Refused, KeyError, TypeError):
+            return "error", []
+
     def question(self, home, qid):
+        if self.read_only_questions:
+            return None
         if not home or not isinstance(qid, str) or not QID.fullmatch(qid):
             return None
         row = contract(home, self.key_file, "question", "--id", qid)
@@ -1120,6 +1145,10 @@ def make_handler(root, key_file, *, manifest=None, sources=(desk_feed.local,)):
                     raise Refused(409, "Refresh history.")
                 return self._json(200, data, head_only)
             if not post and parts == ["inbox"]:
+                if self.scope.read_only_questions:
+                    data = desk_feed.owner_inbox(self.scope)
+                    self._recheck_chat(cookie)
+                    return self._json(200, data, head_only)
                 data = desk_feed.inbox(self.scope, sources)
                 # Shared status can lag the receipt. Context submissions do not close asks.
                 closed = {(e["home"], e["question_id"]) for e in journal(root)
@@ -1137,6 +1166,8 @@ def make_handler(root, key_file, *, manifest=None, sources=(desk_feed.local,)):
                     and QID.fullmatch(parts[2])):
                 raise Refused(404, "Unknown route.")
             slug, qid = parts[1:]
+            if post and self.scope.read_only_questions:
+                raise Refused(403, "Read only.")
             scope = "v1/" + slug + "/" + qid
             if post:
                 fields = self._check_post(native=True)
@@ -1164,6 +1195,8 @@ def make_handler(root, key_file, *, manifest=None, sources=(desk_feed.local,)):
             cookie = self._authed(redirect=True)
             if not cookie:
                 return self._redirect("/pair")
+            if self.scope.read_only_questions:
+                raise Refused(403, "Use the read-only Desk inbox.")
             if not parts:
                 return self._send(200, index_page(self.scope), head_only=head_only)
             if len(parts) == 3 and parts[0] == "q" and QID.match(parts[2]):
@@ -1201,6 +1234,8 @@ def make_handler(root, key_file, *, manifest=None, sources=(desk_feed.local,)):
                 return self._redirect("/", extra=[("Set-Cookie", "%s=%s; HttpOnly; SameSite=Strict; Path=/; "
                                                    "Max-Age=%d" % (COOKIE, cookie, SESSION_SECONDS))])
             cookie = self._authed()
+            if self.scope.read_only_questions:
+                raise Refused(403, "Read only.")
             if not (len(parts) == 3 and parts[0] == "a" and QID.match(parts[2])):
                 raise Refused(404, "No such page.")
             slug, qid = parts[1], parts[2]
