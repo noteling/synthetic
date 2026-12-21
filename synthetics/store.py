@@ -5146,6 +5146,19 @@ class Store:
                             record=run["context_budget"])
         return None
 
+    def _skip_group(self, run_id):
+        """Retire only a stale pointer. No session, board advance or routine verdict."""
+        with self._tx():
+            run = self._get("runs", run_id)
+            event, = run["events"]
+            if run["status"] != "running" or event.get("group_turn") is not True:
+                raise ValueError("Expected active group turn")
+            self.db.execute("UPDATE events SET processed_run=? WHERE id=? AND processed_run IS NULL",
+                            (run_id, event["id"]))
+            run.update(status="finished", group_skipped=True, cost=0, finished_at=timestamp(),
+                       summary="Group turn unavailable.")
+            return self._save("runs", run, "run.finished")
+
     def run_finish(self, run_id, summary, cost=None, host_slept_s=None, tokens=None, model=None):
         """host_slept_s (gap 12-05): seconds the computer slept during the session, measured by the engine; stored
         only when it is a non-negative int (no reading -> no field, never 0). A2 X3: ``tokens`` (brain.run_tokens)

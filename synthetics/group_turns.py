@@ -104,13 +104,13 @@ def bind(ledger, a, run, now):
         ledger.db.execute("UPDATE attempts SET run=? WHERE token=?", (run, a.token))
 
 
-def finish(ledger, a, run, reply, now):
+def finish(ledger, a, run, reply, now, *, invalid=False):
     """Pass = None. A required answer cannot be silently skipped."""
     _require(isinstance(run, str) and run)
     db = ledger.db
     with ledger._write():
         members, required = validate(ledger, a, run, now)
-        state = "failed" if required else "passed"
+        state = "failed" if required or invalid else "passed"
         if reply is not None:
             _text(reply, 8192)
             post = secrets.token_hex(32)
@@ -221,3 +221,29 @@ def window(store, run_id, before=None):
 def complete(store, run_id, reply):
     with _attempt(store, run_id) as (ledger, _, a):
         finish(ledger, a, run_id, reply, time.time())
+
+
+def resolve(store, run_id):
+    try:
+        claim(store, run_id)
+        return window(store, run_id)
+    except (gate.Denied, OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def submit(store, run_id, summary):
+    try:
+        try:
+            data = json.loads(summary, object_pairs_hook=gate.desk_enrollment._unique)
+            _require(isinstance(data, dict) and data.keys() == {"reply"})
+            reply = data["reply"]
+            if reply is not None:
+                _text(reply, 8192)
+        except (gate.Denied, ValueError, TypeError, RecursionError):
+            with _attempt(store, run_id) as (ledger, _, a):
+                finish(ledger, a, run_id, None, time.time(), invalid=True)
+            return "Invalid group result."
+        complete(store, run_id, reply)
+        return "Group result recorded."
+    except (gate.Denied, OSError, ValueError, KeyError, TypeError):
+        return "Group result not accepted."

@@ -1,0 +1,106 @@
+import unittest
+from unittest.mock import patch
+from uuid import uuid4
+
+from synthetics import contextbudget, engine, group_gate as gate, group_turns as turns
+from synthetics.brain import BrainResult
+from synthetics.promptcontext import render_context
+from synthetics.store import Store
+from tests.test_group_gate import GateFixture
+
+
+class Integration(GateFixture, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        self.home = self.root / "1"
+        self.epoch = self.enable()
+        self.seen = []
+        self.answer = '{"reply":"group-answer"}'
+        self.worker = engine.Engine(self.home, self.brain())
+        with Store(self.home) as store:
+            store.feed("owner", "dm-canary", thread="private")
+            store.run_finish(store.run_begin()["id"], "dm-summary")
+        with self.open(self.epoch) as (ledger, _):
+            self.room = ledger.create(self.request)
+            self.trigger = ledger.send(self.room, dict(text="group-canary", mentions=self.members[:1],
+                                                       request_id=str(uuid4())))
+        gate.dispatch(self.root, self.pin)
+        turns.schedule(self.root, self.pin)
+
+    def brain(self):
+        test = self
+
+        class Fake:
+            def run(self, context):
+                test.seen.append(render_context(context, ""))
+                return BrainResult(test.answer, cost=0.05)
+        return Fake()
+
+    def route(self, mode):
+        with patch.object(contextbudget, "load", return_value=contextbudget.parse(dict(mode=mode))):
+            run, = self.worker.run()
+        prompt, = self.seen
+        self.assertIn("group-canary", prompt)
+        self.assertIn("private DMs", prompt)
+        self.assertNotIn("dm-", prompt)
+        self.assertNotIn("group-answer", str(run))
+        self.assertNotIn("group-canary", str(run))
+        self.assertEqual(run["cost"], 0.05)
+        with self.open(self.epoch) as (ledger, _):
+            answer, original = ledger.timeline(self.room)
+        self.assertEqual(answer["text"], "group-answer")
+        self.assertEqual(answer["parent"], self.trigger)
+        with Store(self.home) as store:
+            store.feed("owner", "dm-next", thread="private")
+        self.worker.run()
+        self.assertIn("dm-next", self.seen[-1])
+        self.assertNotIn("group-canary", self.seen[-1])
+        self.assertNotIn("group-answer", self.seen[-1])
+
+    def test_off(self):
+        self.route("off")
+
+    def test_measure(self):
+        self.route("measure")
+
+    def test_enforce(self):
+        self.route("enforce")
+
+    def test_stale(self):
+        gate.disable(self.root)
+        run, = self.worker.run()
+        self.assertFalse(self.seen)
+        self.assertTrue(run.get("group_skipped"))
+        self.assertEqual(self.worker.run(), [])
+        failed = dict(status="failed", id="previous")
+        self.assertEqual(engine.failure_streak([run, failed], window=1), "previous")
+
+    def test_bad(self):
+        self.answer = '{"reply":"secret","reply":"bad"}'
+        run, = self.worker.run()
+        self.assertNotIn("secret", str(run))
+        with self.open(self.epoch) as (ledger, _):
+            original, = ledger.timeline(self.room)
+        self.assertEqual(original["delivery"][0]["turn"], "failed")
+
+    def test_revoked(self):
+        def revoke(context):
+            gate.disable(self.root)
+            return BrainResult(self.answer, cost=0.55)
+
+        self.worker.brain.run = revoke
+        run, = self.worker.run()
+        self.assertEqual(run["summary"], "Group result not accepted.")
+        self.assertEqual(run["cost"], 0.55)
+        self.assertEqual(self.worker.run(), [])
+
+    def test_interrupt(self):
+        def interrupt(context):
+            raise RuntimeError("interrupted")
+
+        self.worker.brain.run = interrupt
+        with self.assertRaises(RuntimeError):
+            self.worker.run()
+        stale, = self.worker.run()
+        self.assertTrue(stale.get("group_skipped"))
+        self.assertEqual(self.worker.run(), [])
