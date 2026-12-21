@@ -1158,7 +1158,10 @@ def make_handler(root, key_file, *, manifest=None, sources=(desk_feed.local,)):
                 if data["needs_you"]:
                     self.scope.link_pins(data["needs_you"])
                 if self.scope.members is not None:
-                    data["team"] = desk_feed.team(self.scope, data["as_of"], closed)
+                    # Only confirmed suggestions are optional. Missing cards prove nothing.
+                    optional = {(r["home"], r["ref"]["id"]) for r in data["you_could"]
+                                if r["ref"].get("kind") == "question"}
+                    data["team"] = desk_feed.team(self.scope, data["as_of"], closed | optional)
                 if data["needs_you"] or self.scope.members is not None:
                     self._recheck_chat(cookie)
                 return self._json(200, data, head_only)
