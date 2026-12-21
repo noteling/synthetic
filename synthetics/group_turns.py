@@ -3,10 +3,13 @@ Times and run IDs come from the engine, never from model or client data.
 """
 import json
 import secrets
+import time
+from contextlib import contextmanager
 from typing import NamedTuple
 
 from .group_ledger import _require, _text
-from .store import timestamp
+from . import group_gate as gate
+from .store import Store, timestamp
 
 
 class Attempt(NamedTuple):
@@ -30,7 +33,7 @@ def offer(ledger, room, now):
         db.execute("""CREATE TABLE IF NOT EXISTS attempts(
             room TEXT NOT NULL, post TEXT, employee TEXT, token TEXT UNIQUE,
             watermark INTEGER NOT NULL, deadline REAL NOT NULL,
-            tries INTEGER NOT NULL, run TEXT,
+            tries INTEGER NOT NULL, run TEXT, event TEXT UNIQUE,
             PRIMARY KEY(post,employee)) WITHOUT ROWID""")
         active = db.execute("""
             SELECT a.post,a.employee,a.deadline,a.tries FROM attempts a
@@ -69,10 +72,10 @@ def offer(ledger, room, now):
             employee = next(m for m in order if m in ready)
             a = Attempt(ledger.epoch, room, post, employee, secrets.token_hex(32),
                         watermark, now + 1800)
-            db.execute("""INSERT INTO attempts VALUES (?,?,?,?,?,?,1,NULL)
+            db.execute("""INSERT INTO attempts VALUES (?,?,?,?,?,?,1,NULL,NULL)
                 ON CONFLICT(post,employee) DO UPDATE SET token=excluded.token,
                 watermark=excluded.watermark,deadline=excluded.deadline,
-                tries=tries+1,run=NULL""", a[1:])
+                tries=tries+1,run=NULL,event=NULL""", a[1:])
             db.execute("UPDATE slots SET state='running' WHERE post=? AND employee=?",
                        (post, employee))
             return a
@@ -119,3 +122,55 @@ def finish(ledger, a, run, reply, now):
             state = "answered"
         db.execute("UPDATE slots SET state=? WHERE post=? AND employee=?",
                    (state, a.post, a.employee))
+
+
+def schedule(root, pin, *, now=None):
+    """Offer under the grant gate. Link only committed pointers. A crash
+    on either side of the home commit costs one attempt, never two replies.
+    """
+    with gate._gate(root) as state:
+        grant = gate._read(state / "groups.json")
+    with gate._verified(root, pin, grant["owner"], grant["epoch"], None) as (ledger, _, enrollment):
+        homes = {m.employee: m.home for m in enrollment.members}
+        rooms = ledger.db.execute("""
+            SELECT DISTINCT room FROM posts JOIN slots ON id=post
+            WHERE state IN ('running','waiting')""").fetchall()
+        count = 0
+        for room, in rooms:
+            a = offer(ledger, room, time.time() if now is None else now)
+            if not a:
+                continue
+            with Store(homes[a.employee]) as store, store._tx():
+                event = store._event(dict(group_turn=True, kind="desk_turn", source="desk",
+                                          sender="desk", body="", thread=None, auth=None))
+            with ledger._write():
+                ledger.db.execute("UPDATE attempts SET event=? WHERE token=?", (event["id"], a.token))
+            count += 1
+            if count == 32:
+                break
+
+
+@contextmanager
+def _attempt(store, run_id):
+    home = store.home.resolve()
+    grant = gate._read(home / "desk-groups.json")
+    with gate._verified(home.parent, grant["pin"], grant["owner"], grant["epoch"], None) as verified:
+        ledger, labels, enrollment = verified
+        employee = store.identity()["id"]
+        _require(any(m.home == home and m.employee == employee for m in enrollment.members))
+        with store._tx():
+            run = store.run_get(run_id)
+            _require(run["status"] == "running" and len(run["events"]) == 1)
+            event = run["events"][0]
+            _require(event.get("group_turn") is True)
+            row = ledger.db.execute("""
+                SELECT room,post,employee,token,watermark,deadline FROM attempts
+                WHERE event=? AND employee=?""", (event["id"], employee)).fetchone()
+            _require(row is not None)
+            yield ledger, labels, Attempt(ledger.epoch, *row)
+
+
+def claim(store, run_id, *, now=None):
+    with _attempt(store, run_id) as (ledger, _, a):
+        bind(ledger, a, run_id, time.time() if now is None else now)
+        return a
