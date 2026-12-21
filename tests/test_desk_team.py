@@ -18,7 +18,8 @@ class Team(unittest.TestCase):
         sharedstatus.path(self.home).write_text(json.dumps(status))
         code, _, body = self.request("GET", "/api/v1/inbox", cookie=self.cookie)
         self.assertEqual(code, 200)
-        return json.loads(body).get("team", [])
+        self.inbox = json.loads(body)
+        return self.inbox.get("team", [])
 
     def live(self):
         (self.home / "worker.lock").write_text(str(os.getpid()))
@@ -63,6 +64,55 @@ class Team(unittest.TestCase):
         check("blocked", "Paused", session=dict(state="idle", paused=dict(reason="work-secret")))
         with patch("synthetics.lookout._alive", return_value=False):
             check("blocked", "Worker down", session=dict(state="running"))
+
+    def suggestion(self):
+        self.live()
+        with Store(self.home) as store:
+            question = store.question_ask("human", "[suggest] Faster?", key="optional")
+            sharedstatus.write(store)
+        return question
+
+    def test_confirmed_optional(self):
+        question = self.suggestion()
+        record = dict(question, question_id=question["id"])
+        with patch("synthetics.answer_desk.contract", return_value=record):
+            row, = self.rows()
+            self.assertEqual([r["ref"]["id"] for r in self.inbox["you_could"]], [question["id"]])
+            self.assertEqual((row["state"], row["reason"]), ("waiting", None))
+
+    def test_mixed_optional(self):
+        question = self.suggestion()
+        with Store(self.home) as store:
+            required = store.question_ask("human", "Proceed?", key="required")
+            sharedstatus.write(store)
+        records = {q["id"]: dict(q, question_id=q["id"]) for q in (question, required)}
+        with patch("synthetics.answer_desk.contract", side_effect=lambda *args: records[args[-1]]):
+            row, = self.rows()
+            self.assertEqual([r["title"] for r in self.inbox["you_could"]], ["Faster?"])
+            self.assertEqual([r["title"] for r in self.inbox["needs_you"]], ["Proceed?"])
+            self.assertEqual(row["reason"], "Waiting on you")
+
+    def test_unconfirmed_suggestion(self):
+        self.suggestion()
+        row, = self.rows()
+        self.assertEqual(self.inbox["you_could"], [])
+        self.assertEqual(row["reason"], "Waiting on you")
+
+    def test_optional_in_another_home(self):
+        question = self.suggestion()
+        other = dict(home="other", ref=dict(kind="question", id=question["id"]))
+        data = dict(as_of="2026-12-21T12:00:00Z", needs_you=[], you_could=[other])
+        with patch("synthetics.desk_feed.inbox", return_value=data):
+            row, = self.rows()
+            self.assertEqual(row["reason"], "Waiting on you")
+
+    def test_optional_non_question(self):
+        question = self.suggestion()
+        other = dict(home=self.home.name, ref=dict(kind="work", id=question["id"]))
+        data = dict(as_of="2026-12-21T12:00:00Z", needs_you=[], you_could=[other])
+        with patch("synthetics.desk_feed.inbox", return_value=data):
+            row, = self.rows()
+            self.assertEqual(row["reason"], "Waiting on you")
 
     def test_full_day(self):
         with Store(self.home) as store:
