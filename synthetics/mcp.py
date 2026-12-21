@@ -346,6 +346,9 @@ STATUS_TOOLS = frozenset({"work_put", "floor_accept", "routine_rearm", "question
                           "screen_click_request", "screen_click"})  # stage 2: Lookout's Recent clicks
 
 
+GROUP_HISTORY = tool("desk_group_history", "Older rows in this group turn only. Pass older as before.",
+                     {"before": {"type": "integer"}}, ["before"])
+
 SAY = tool("say", "Speak one lookup answer in this meeting. Never retry. Played is not listener confirmation.",
            {"text": text_property("Short printable answer for the room.")}, ["text"])
 
@@ -366,6 +369,7 @@ class Server:
         self.tool_use_id = None  # E4a: set by respond() for the duration of one tools/call
         # MTG F2 (C5): a meeting run sees only floortools.MEETING_TOOLS. Decided from the run row the attach created,
         # never from anything the model sends.
+        self.group = False
         self.meeting = None
         self.text_mode = "full"
         if run_id:
@@ -373,6 +377,8 @@ class Server:
                 run = store.run_get(run_id)
             except Exception:  # noqa: BLE001 - unknown run: ordinary tools; ownership is checked on each write
                 run = None
+            if run and run.get("status") == "running":
+                self.group = any(e.get("group_turn") for e in run.get("events", []))
             if run and run.get("kind") == "meeting":
                 self.meeting = run.get("meeting")
                 self.text_mode = run.get("text_mode") or "full"  # C8: the meeting's heard-text mode
@@ -383,9 +389,20 @@ class Server:
         if self.meeting:
             tools = floortools.filter_tools(TOOLS + floortools.TOOLS)
             return tools + [SAY] if self.say_grant else tools
-        return offered(self.store.home) + ([BOX] if self.boxed else [])
+        return (offered(self.store.home) + ([BOX] if self.boxed else [])
+                + ([GROUP_HISTORY] if self.group else []))
 
     def call(self, name, arguments):
+        if name == "desk_group_history" and self.group and not self.meeting:
+            try:
+                validate_arguments(GROUP_HISTORY, arguments)
+                from .group_paging import read
+                value = read(self.store.home, self.run_id, arguments["before"])
+            except Exception:
+                self.receipt(name, {}, success=False, error="Group history unavailable.")
+                raise ValueError("Group history unavailable.") from None
+            self.receipt(name, {}, success=True)
+            return value
         if name == "boxed_shell":
             try:
                 if not self.boxed or self.meeting:

@@ -67,6 +67,10 @@ class _ProviderIdle:
 PROVIDER_IDLE = _ProviderIdle()
 
 
+class SkippedGroup(dict):
+    """Neutral worker step: stale event, no model session."""
+
+
 class YieldStep(dict):
     """#101: the run record of a session stopped for a meeting (C3). Like ProviderStep, serve neither counts it as a
     failure nor resets its failure counter: a yield is no verdict either way (failure_streak skips it too)."""
@@ -159,7 +163,7 @@ def failure_streak(runs, window=FAILURE_WINDOW):
     #98 D3: a run the provider refused (`provider`, quota/outage) is no verdict either: skipped.
     #325: cuts during activity are neutral too."""
     recent = [run for run in runs
-              if not run.get("yielded") and run.get("kind") != "meeting" and not run.get("provider")
+              if not run.get("group_skipped") and not run.get("yielded") and run.get("kind") != "meeting" and not run.get("provider")
               and run.get("failure_kind") != "cut"][:window]
     if len(recent) < window or any(run.get("status") not in ("failed", "interrupted") for run in recent):
         return None
@@ -711,11 +715,22 @@ class Engine:
                     run = store.run_begin(require_wake=True, event_ids=allowed, **self._run_executor())
                 except WorkerHeld:
                     return None
-            self._retire_stop_notices(store, run["id"])
+            group = any(e.get("group_turn") for e in run["events"])
+            if not group:
+                self._retire_stop_notices(store, run["id"])
         yielded = {}
         measured = {}  # gap 12-05: filled by _run_yieldable with host_slept_s / wall_s when both readings exist
         try:
             with Store(self.home) as store:
+                if group:
+                    # This run cannot carry a team ask, even on a successful turn.
+                    if claimed:
+                        asks.release(store, claimed)
+                    from . import group_turns
+                    page = group_turns.resolve(store, run["id"])
+                    if page is None:
+                        return SkippedGroup(store._skip_group(run["id"]))
+                    self._retire_stop_notices(store, run["id"])
                 try:  # #73 L1: an abandoned click request's question leaves the human's Docket once it expired
                     click.expire_stale(store)
                 except Exception as exc:  # noqa: BLE001 - never blocks a session, but never silent either (#75 L2)
@@ -743,14 +758,26 @@ class Engine:
                 if files:
                     context["desk_files"] = files
                 context = self._context_budget(store, run["id"], context)  # #164 P1: off | measure | enforce
+                if group:
+                    context["desk_group"] = page
                 if images:
                     # Private transport, never rendered, budgeted as text, or persisted.
                     context["_desk_images"] = images
                 sharedstatus.write(store, paused=self._last_pause)  # VIS: session running
             self.on_update({"type": "started", "run_id": run["id"]})
-            result = self._run_yieldable(run["id"], context, yielded, measured)
+            from contextlib import nullcontext
+            paging = nullcontext()
+            if group and page["older"]:
+                from .group_paging import serving
+                paging = serving(self.home, run["id"])
+            boundary = group_turns.executor_boundary() if group else nullcontext()
+            with boundary, paging:
+                result = self._run_yieldable(run["id"], context, yielded, measured)
             with Store(self.home) as store:
-                finished = store.run_finish(run["id"], result.summary, cost=result.cost,
+                summary = result.summary
+                if group:
+                    summary = group_turns.submit(store, run["id"], summary)
+                finished = store.run_finish(run["id"], summary, cost=result.cost,
                                             host_slept_s=measured.get("host_slept_s"),
                                             tokens=_result_tokens(result),
                                             model=self._requested_model())
@@ -999,7 +1026,7 @@ class Engine:
                         continue
                 try:
                     result = self._checked_step()
-                    if not isinstance(result, (ProviderStep, YieldStep)) and result is not PROVIDER_IDLE:
+                    if not isinstance(result, (ProviderStep, YieldStep, SkippedGroup)) and result is not PROVIDER_IDLE:
                         failures = 0  # #98 P1, #101: a provider-refused or yielded run, or a pause, neither counts nor resets
                 except WorkingTimeout:
                     stop.wait(retry_seconds)  # #325: back off, but neither count nor reset

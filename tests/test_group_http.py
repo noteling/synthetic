@@ -100,3 +100,58 @@ class GroupHTTP(fixtures.GateFixture, unittest.TestCase):
         self.assertEqual(status, 401)
         self.pair()
         self.assertEqual(self.call()["rows"], [])
+
+    def test_worker_round_trip(self):
+        from synthetics import engine
+        from synthetics.brain import BrainResult
+        from synthetics.promptcontext import render_context
+        from synthetics.store import Store
+
+        class Tick:
+            done = False
+
+            def is_set(self):
+                return self.done
+
+            def wait(self, seconds):
+                self.done = True
+
+        def tick():
+            desk._drain_groups(self.root, self.pin, Tick())
+
+        self.enable()
+        room = self.call("/create", dict(self.request, **self.call("/create")))["id"]
+        send = "/" + room + "/send"
+        timeline = "/" + room + "/timeline"
+        post = self.call(send, dict(self.call(send), text="human-canary",
+                                    mentions=self.members[1:], request_id=str(uuid4())))["id"]
+        seen = []
+
+        class Brain:
+            def run(self, context):
+                seen.append(render_context(context, ""))
+                return BrainResult('{"reply":"answer-canary @everyone"}' if len(seen) == 1
+                                   else '{"reply":null}', cost=0.05)
+
+        workers = [engine.Engine(self.root / i, Brain()) for i in ("1", "2")]
+        tick()
+        self.assertEqual(workers[0].run(), [])
+        self.assertEqual(len(workers[1].run()), 1)
+        self.assertIn("human-canary", seen[0])
+        self.assertNotIn("answer-canary", seen[0])
+        tick()
+        self.assertEqual(len(workers[0].run()), 1)
+        self.assertIn("answer-canary", seen[1])
+        tick()
+        for worker in workers:
+            self.assertEqual(worker.run(), [])
+        self.assertEqual(len(seen), 2)
+        answer, original = self.call(timeline)["rows"]
+        self.assertEqual((answer["parent"], answer["author"]), (post, self.members[1]))
+        self.assertEqual({d["employee"]: d["turn"] for d in original["delivery"]},
+                         dict(zip(self.members, ["passed", "answered"])))
+        for d in answer["delivery"]:
+            self.assertEqual((d["state"], d["turn"]), ("delivered", None))
+        for i in ("1", "2"):
+            with Store(self.root / i) as store:
+                self.assertNotIn("-canary", str(store.context()))

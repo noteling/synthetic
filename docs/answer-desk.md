@@ -466,10 +466,10 @@ notices. Before switching installations, stop old writers and explicitly
 drain or quarantine their queues; do not import local stamps as trusted
 history or let the new consumer act on them.
 
-## Owner groups: storage and delivery only (off by default)
+## Owner groups: delivery and worker turns (off by default)
 
-For disposable integration homes only. This phase does **not** start
-employee turns. A waiting turn is a reserved slot, not a running worker.
+For disposable integration homes only. Upgrade the server and all workers
+together before enabling. A waiting turn is a reserved slot, not a running worker.
 The design scopes transcript routing, not an employee's knowledge or
 tools. Do not enable for a second human or a non-owner.
 
@@ -511,3 +511,24 @@ under the old policy first. This removes the central marker, not data.
 Re-enabling creates a new epoch: old rooms, pending deliveries, tokens
 and cursors do not carry over. Logout revokes session access but does
 not withdraw already accepted posts. Keep retained databases private.
+
+### What starts an employee turn
+
+Only a human post creates a slot per member. The dispatcher offers one
+turn at a time per group, oldest eligible post first. Members must have
+received every row through the selected watermark. Mentions go first
+among eligible members; starting order rotates with the human post count.
+A running slot includes queue time. An attempt expires after 30 minutes;
+the dispatcher may retry once. A provider pause or meeting interruption
+can spend that retry within the same deadline. Rejected late replies
+cannot replace a newer attempt. Retrying can repeat work outside the
+ledger, so don't infer exactly-once execution from a single visible reply.
+
+The worker claims a pointer alone, not alongside a DM or another group.
+It receives the trigger and up to eight recent rows, with earlier history
+available through desk_group_history for that active run. A local Unix
+socket serves pages; the worker checks the grant and attempt again.
+Return {"reply":"text"} (up to 8192 UTF-8 bytes) or {"reply":null}.
+A pass on a mention or malformed output counts as failed. A reply adds a
+post and deliveries but no more turns. Ordinary tools and memory remain
+available: the transcript boundary is **not** confidentiality isolation.
