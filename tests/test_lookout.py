@@ -96,10 +96,12 @@ class StatusExportTests(_Root):
         for sentinel in SENTINELS:
             self.assertNotIn(sentinel, text)
         value = json.loads(text)
+        self.assertEqual(set(value.get("usage_today") or {}),
+                         {"day", "runs", "running", "unknown_cost_runs", "cost_usd"})
         self.assertEqual(set(value), {"v", "employee", "name", "role", "written_at", "pid", "session", "works",
                                       "docket", "docket_error", "questions_open", "runs", "outbox_stuck", "glances",
                                       "routine_flags", "clicks", "board_busy", "shell_net", "relays",
-                                      "context_budget", "background_pending", "jobs"})  # RTN P1; clicks; #151; #141; G5; #164; #170; #180 F3
+                                      "context_budget", "background_pending", "jobs", "usage_today"})  # RTN P1; clicks; #151; #141; G5; #164; #170; #180 F3
         self.assertEqual(value["session"], {"state": "idle", "run": None, "started_at": None,
                                             "paused": None, "cut_while_working": 0})
         self.assertEqual([x["id"] for x in value["works"]], [w["id"]])
