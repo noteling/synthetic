@@ -57,7 +57,9 @@ if __name__ == "__main__":
     try:
         request = json.load(sys.stdin)
         if sys.argv[1:] == ["dispatch"]:
+            from . import group_turns
             group_gate.dispatch(**request)
+            group_turns.schedule(**request)
             response = 200, None
         else:
             response = handle(**request)
