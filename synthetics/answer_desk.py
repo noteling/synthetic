@@ -1448,6 +1448,24 @@ def make_handler(root, key_file, *, manifest=None, sources=(desk_feed.local,)):
     return Handler
 
 
+def _drain_groups(root, manifest, stop):
+    """One bounded contract at a time. Restart from durable progress, even
+    without an open client. The marker is a hint, never authorization.
+    """
+    env = dict(os.environ)
+    env["PYTHONPATH"] = PACKAGE_ROOT + os.pathsep + env.get("PYTHONPATH", "")
+    while not stop.is_set():
+        try:
+            if not (root / "answer-desk" / "groups.json").is_file():
+                return
+            subprocess.run([sys.executable, "-m", "synthetics.group_contract", "dispatch"],
+                           input=json.dumps(dict(root=str(root), pin=manifest)),
+                           capture_output=True, text=True, env=env, timeout=CONTRACT_TIMEOUT)
+        except (OSError, subprocess.SubprocessError):
+            pass  # queued rows remain visible; lost acks are safe to replay
+        stop.wait(2)
+
+
 def serve(root, key_file, port=DEFAULT_PORT, ready=None, *, manifest=None, sources=(desk_feed.local,)):
     desk_policy.require_legacy()
     key_file = Path(key_file).expanduser().resolve()
@@ -1461,9 +1479,18 @@ def serve(root, key_file, port=DEFAULT_PORT, ready=None, *, manifest=None, sourc
     # shutdown() stops admission. The launcher must wait for serve() to
     # return: server_close() joins non-daemon workers, including keyed calls.
     server.daemon_threads = False
+    stop = threading.Event()
+    drain = None
     try:
+        if manifest and (root / "answer-desk" / "groups.json").is_file():
+            thread = threading.Thread(target=_drain_groups, args=(root, manifest, stop))
+            thread.start()
+            drain = thread
         if ready is not None:
             ready(server)
         server.serve_forever()
     finally:
+        stop.set()
+        if drain is not None:
+            drain.join()
         server.server_close()

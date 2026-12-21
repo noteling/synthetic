@@ -120,3 +120,46 @@ class Delivery(GateFixture, unittest.TestCase):
             with self.assertRaises(Denied):
                 self.tick()
             accept.assert_not_called()
+
+    def test_export(self):
+        from pathlib import Path
+        from synthetics import satchel
+        ack = self.accept()
+        made = satchel.extract(self.home, self.root)
+        self.assertTrue(satchel.verify(made["archive"])["ok"])
+        for key in ("desk-groups/", "desk-groups.json"):
+            self.assertIn(key, made["excluded"])
+        data = Path(made["archive"]).read_bytes()
+        for marker in (b"group-canary", self.epoch.encode(), b"config/desk-groups.json"):
+            self.assertFalse(marker in data)
+        self.assertEqual(self.accept(), ack)
+
+    def test_restart_drains_without_http_requests(self):
+        import threading
+        import time
+        from synthetics import answer_desk as desk
+        ready = threading.Event()
+        servers = []
+
+        def started(server):
+            servers.append(server)
+            ready.set()
+
+        worker = threading.Thread(target=desk.serve, args=(self.root, self.state / ("1"*32), 0, started),
+                                  kwargs=dict(manifest=self.pin), daemon=True)
+        worker.start()
+        self.assertTrue(ready.wait(5))
+        try:
+            deadline = time.monotonic() + 8
+            while time.monotonic() < deadline:
+                with self.open(self.epoch) as (ledger, _):
+                    count, = ledger.db.execute(
+                        "SELECT count(*) FROM deliveries WHERE state='delivered'").fetchone()
+                if count == 4:
+                    break
+                time.sleep(.1)
+            self.assertEqual(count, 4)
+        finally:
+            servers[0].shutdown()
+            worker.join(5)
+        self.assertFalse(worker.is_alive())

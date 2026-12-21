@@ -55,7 +55,12 @@ def handle(root, pin, cookie, path, fields):
 
 if __name__ == "__main__":
     try:
-        response = handle(**json.load(sys.stdin))
+        request = json.load(sys.stdin)
+        if sys.argv[1:] == ["dispatch"]:
+            group_gate.dispatch(**request)
+            response = 200, None
+        else:
+            response = handle(**request)
     except Denied:
         response = 404, None
     print(json.dumps(response))
