@@ -38,6 +38,13 @@ class Team(unittest.TestCase):
             self.assertEqual(self.rows(session={}, usage_today=usage), [
                 dict(employee_id=self.employee, employee="Fern", state="unknown", reason=None, today=None)])
 
+    def test_next_check(self):
+        self.live()
+        works = [dict(status="waiting", wake_at=w) for w in (
+            "2099-01-02T00:00:00Z", "2098-12-31T20:01:02.123456-05:00", "2001-01-01T00:00:00Z")]
+        self.assertEqual(self.rows(works=works)[0].get("next_check"), "2099-01-01T01:01:02.123456Z")
+        self.assertNotIn("next_check", self.rows(questions_open=[dict(to="human", id="q")])[0])
+
     def test_states(self):
         self.live()
         def check(state, reason, **fields):

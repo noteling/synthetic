@@ -88,12 +88,14 @@ boundary against malicious processes running as that user. Lookout remains keyle
 
 * GET `/api/v1/inbox` → `{as_of,needs_you,worth_noticing,blockers,you_could,team?}`.
   Enrolled sessions add one team row per visible pinned home:
-  `{employee_id,employee,state,reason,today}`. A missing owner or employee
+  `{employee_id,employee,state,reason,today,next_check?}`. A missing owner or employee
   match excludes the home. State is working (live run), blocked (worker
   down, pause including daily limit, or open question to you), waiting
   (known idle), or unknown (insufficient or stale session evidence).
   Reason is null or fixed wording with an optional UTC wake time; no work
-  or question text. This is shared status, not authority to act.
+  or question text. Waiting rows with a future wake include the earliest
+  as `next_check` (ISO 8601 UTC Z, optional fractional seconds); use it
+  instead of reason for local time labels. This is shared status, not authority to act.
   `today` is null when the current UTC day's export isn't available, else
   `{runs,unknown_cost_runs,cost_usd,window_start}` as of the last status
   write. Window starts at midnight UTC (ISO 8601); running sessions count

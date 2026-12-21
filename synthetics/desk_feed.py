@@ -189,7 +189,7 @@ def _today(usage, day):
     return dict(runs=runs, unknown_cost_runs=unknown, cost_usd=cost, window_start=day+"T00:00:00Z")
 
 
-def _state(view, human, slug, closed, now):
+def _state(view, human, slug, closed):
     status = view["status"]
     session = status.get("session")
     if not isinstance(session, dict) or session.get("state") not in ("idle", "running"):
@@ -213,6 +213,10 @@ def _state(view, human, slug, closed, now):
         if (isinstance(question, dict) and question.get("to") == human
                 and (slug, question.get("id")) not in closed):
             return "blocked", "Waiting on you"
+    return "waiting", None
+
+
+def _next_check(status, now):
     wakes = []
     for work in status.get("works") or []:
         if not isinstance(work, dict) or work.get("status") != "waiting":
@@ -221,8 +225,7 @@ def _state(view, human, slug, closed, now):
         if wake and wake.tzinfo and wake > now:
             wakes.append(wake)
     if wakes:
-        return "waiting", min(wakes).astimezone(timezone.utc).strftime("Next check %H:%M UTC")
-    return "waiting", None
+        return min(wakes).astimezone(timezone.utc)
 
 
 def team(scope, as_of, closed):
@@ -234,12 +237,17 @@ def team(scope, as_of, closed):
         try:
             view = lookout.liveness(home, lookout.UnknownAgents(), now)
             status = view["status"] or {}
-            state, reason = _state(view, scope.human, home.name, closed, now)
+            state, reason = _state(view, scope.human, home.name, closed)
+            wake = _next_check(status, now) if state == "waiting" else None
         except (ValueError, TypeError, AttributeError, OverflowError, OSError):
             status = sharedstatus.read(home) or {}
-            state, reason = "unknown", None
+            state, reason, wake = "unknown", None, None
         if status.get("employee") != employee or not scope.home(home.name):
             continue
-        rows.append(dict(employee_id=employee, employee=_name(status, home), state=state,
-                         reason=reason, today=_today(status.get("usage_today"), as_of[:10])))
+        row = dict(employee_id=employee, employee=_name(status, home), state=state,
+                   reason=reason, today=_today(status.get("usage_today"), as_of[:10]))
+        if wake:
+            row["reason"] = wake.strftime("Next check %H:%M UTC")
+            row["next_check"] = wake.isoformat().replace("+00:00", "Z")
+        rows.append(row)
     return rows
