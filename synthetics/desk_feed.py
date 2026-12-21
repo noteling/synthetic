@@ -189,7 +189,7 @@ def _today(usage, day):
     return dict(runs=runs, unknown_cost_runs=unknown, cost_usd=cost, window_start=day+"T00:00:00Z")
 
 
-def _state(view, human, slug, closed):
+def _state(view, human, slug, nonblocking):
     status = view["status"]
     session = status.get("session")
     if not isinstance(session, dict) or session.get("state") not in ("idle", "running"):
@@ -211,7 +211,7 @@ def _state(view, human, slug, closed):
         return "blocked", "Paused"
     for question in status.get("questions_open") or []:
         if (isinstance(question, dict) and question.get("to") == human
-                and (slug, question.get("id")) not in closed):
+                and (slug, question.get("id")) not in nonblocking):
             return "blocked", "Waiting on you"
     return "waiting", None
 
@@ -228,7 +228,7 @@ def _next_check(status, now):
         return min(wakes).astimezone(timezone.utc)
 
 
-def team(scope, as_of, closed):
+def team(scope, as_of, nonblocking):
     """Enrolled owner only. A failed identity check is not an unknown-state employee."""
     rows = []
     now = lookout._parse(as_of)
@@ -237,7 +237,7 @@ def team(scope, as_of, closed):
         try:
             view = lookout.liveness(home, lookout.UnknownAgents(), now)
             status = view["status"] or {}
-            state, reason = _state(view, scope.human, home.name, closed)
+            state, reason = _state(view, scope.human, home.name, nonblocking)
             wake = _next_check(status, now) if state == "waiting" else None
         except (ValueError, TypeError, AttributeError, OverflowError, OSError):
             status = sharedstatus.read(home) or {}

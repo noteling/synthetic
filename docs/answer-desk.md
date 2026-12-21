@@ -92,6 +92,9 @@ boundary against malicious processes running as that user. Lookout remains keyle
   match excludes the home. State is working (live run), blocked (worker
   down, pause including daily limit, or open question to you), waiting
   (known idle), or unknown (insufficient or stale session evidence).
+  An open question does not block if confirmed as a question in
+  `you_could` for that home and ID. Absence from the cards alone never
+  clears a blocker, including when no question key is available.
   Reason is null or fixed wording with an optional UTC wake time; no work
   or question text. Waiting rows with a future wake include the earliest
   as `next_check` (ISO 8601 UTC Z, optional fractional seconds); use it
