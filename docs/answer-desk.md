@@ -86,7 +86,18 @@ the exact Origin above; retain the desk cookie on 303, don't follow redirects to
 origins. Don't log cookies, bodies, codes or tokens. This trusts the host account, not a
 boundary against malicious processes running as that user. Lookout remains keyless.
 
-* GET `/api/v1/inbox` → `{as_of,needs_you,worth_noticing,blockers,you_could}`.
+* GET `/api/v1/inbox` → `{as_of,needs_you,worth_noticing,blockers,you_could,team?}`.
+  Enrolled sessions add one team row per visible pinned home:
+  `{employee_id,employee,state,reason,today}`. A missing owner or employee
+  match excludes the home. State is working (live run), blocked (worker
+  down, pause including daily limit, or open question to you), waiting
+  (known idle), or unknown (insufficient or stale session evidence).
+  Reason is null or fixed wording with an optional UTC wake time; no work
+  or question text. This is shared status, not authority to act.
+  `today` is null when the current UTC day's export isn't available, else
+  `{runs,unknown_cost_runs,cost_usd,window_start}` as of the last status
+  write. Window starts at midnight UTC (ISO 8601); running sessions count
+  toward runs, not unknown costs. Cost sums known telemetry only, not bills.
   Each list contains `{id,employee,home,title,timestamp,ref:{kind,id,project?}}`;
   UTC timestamps may be null; home can be empty for nonlocal authors.
   Docket IDs are checked via keyed `channel question`. First-line summaries

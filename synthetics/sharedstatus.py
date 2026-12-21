@@ -15,6 +15,7 @@ Fields (v1; add, never rename):
   questions_open [{id, to, first_line, asked_at, hop, hop_via, carries}]   (G3: hop_via = the onward question
            named by the latest hop notice; carries [{question_id, asker}] = the askers' questions this one relays.
            IDs only, never a relayed body)
+  usage_today {day, runs, running, unknown_cost_runs, cost_usd} (UTC, or null)
   runs [{id, status, started_at, finished_at, cost, events, failed_tool_count}]   (newest 10)
   outbox_stuck {count, older_than_48h, items [{id, to, kind, question_id, state, age_minutes, routed_by, problem}],
                 problems {no_route, uncertain, stalled, stalled_after_hours, oldest_minutes, oldest}}
@@ -96,7 +97,8 @@ def cut_count(runs):
 def build(store, paused=None, now=None):
     now = now or datetime.now(timezone.utc)
     identity = store.identity()
-    recent = store.run_list(max(RUNS, CUT_WINDOW))
+    day = now.astimezone(timezone.utc).date().isoformat()
+    recent, usage = store.status_runs(max(RUNS, CUT_WINDOW), day)
     runs = recent[:RUNS]
     active = next((run for run in runs if run.get("status") == "running"), None)
     works = []
@@ -188,7 +190,7 @@ def build(store, paused=None, now=None):
                      state="running" if active else "idle", run=active["id"] if active else None,
                      started_at=active.get("started_at") if active else None, paused=_pause(paused),
                      **({"hard_cap_s": active["hard_cap_s"]} if active and "hard_cap_s" in active else {})),
-        works=works, docket=dock, docket_error=dock_error, questions_open=questions, runs=run_rows,
+        usage_today=usage, works=works, docket=dock, docket_error=dock_error, questions_open=questions, runs=run_rows,
         outbox_stuck=dict(count=stuck.get("count", 0), older_than_48h=stuck.get("older_than_48h", 0),
                           items=[{k: item.get(k) for k in STUCK_KEYS} for item in stuck.get("items") or []],
                           problems=_problems(stuck.get("problems"))),

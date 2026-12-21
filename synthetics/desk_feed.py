@@ -1,4 +1,5 @@
 """Read-only attention sources. Sources emit (group, row), never actions."""
+import math
 from datetime import datetime, timezone
 
 from . import capture, docket, lookout, projectlog, remoteproject, sharedstatus
@@ -176,3 +177,69 @@ def inbox(scope, sources=(local,)):
     del data["worth_noticing"][RECENT_LIMIT:]
     data["as_of"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
     return data
+
+
+def _today(usage, day):
+    if not isinstance(usage, dict) or usage.get("day") != day:
+        return None
+    runs, unknown, cost = (usage.get(k) for k in ("runs", "unknown_cost_runs", "cost_usd"))
+    if (type(runs) is not int or type(unknown) is not int or not 0 <= unknown <= runs
+            or type(cost) not in (float, int) or not 0 <= cost < math.inf):
+        return None
+    return dict(runs=runs, unknown_cost_runs=unknown, cost_usd=cost, window_start=day+"T00:00:00Z")
+
+
+def _state(view, human, slug, closed, now):
+    status = view["status"]
+    session = status.get("session")
+    if not isinstance(session, dict) or session.get("state") not in ("idle", "running"):
+        return "unknown", None
+    service = view["service"]
+    if not service["worker_alive"]:
+        if service["lock_pid"] or service["worker_pid"]:
+            return "blocked", "Worker down"
+        return "unknown", None
+    state = view["session"]["state"]
+    if state == "running":
+        return "working", None
+    if state not in ("idle", "paused"):
+        return "unknown", None
+    pause = session.get("paused")
+    if pause:
+        if isinstance(pause, dict) and pause.get("reason") == "daily_limit":
+            return "blocked", "Daily limit reached"
+        return "blocked", "Paused"
+    for question in status.get("questions_open") or []:
+        if (isinstance(question, dict) and question.get("to") == human
+                and (slug, question.get("id")) not in closed):
+            return "blocked", "Waiting on you"
+    wakes = []
+    for work in status.get("works") or []:
+        if not isinstance(work, dict) or work.get("status") != "waiting":
+            continue
+        wake = lookout._parse(work.get("wake_at"))
+        if wake and wake.tzinfo and wake > now:
+            wakes.append(wake)
+    if wakes:
+        return "waiting", min(wakes).astimezone(timezone.utc).strftime("Next check %H:%M UTC")
+    return "waiting", None
+
+
+def team(scope, as_of, closed):
+    """Enrolled owner only. A failed identity check is not an unknown-state employee."""
+    rows = []
+    now = lookout._parse(as_of)
+    for home in scope.homes():
+        employee = scope.members[home.name].employee
+        try:
+            view = lookout.liveness(home, lookout.UnknownAgents(), now)
+            status = view["status"] or {}
+            state, reason = _state(view, scope.human, home.name, closed, now)
+        except (ValueError, TypeError, AttributeError, OverflowError, OSError):
+            status = sharedstatus.read(home) or {}
+            state, reason = "unknown", None
+        if status.get("employee") != employee or not scope.home(home.name):
+            continue
+        rows.append(dict(employee_id=employee, employee=_name(status, home), state=state,
+                         reason=reason, today=_today(status.get("usage_today"), as_of[:10])))
+    return rows

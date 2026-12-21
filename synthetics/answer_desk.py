@@ -1128,6 +1128,9 @@ def make_handler(root, key_file, *, manifest=None, sources=(desk_feed.local,)):
                     data[group] = [r for r in data[group] if (r["home"], r["ref"]["id"]) not in closed]
                 if data["needs_you"]:
                     self.scope.link_pins(data["needs_you"])
+                if self.scope.members is not None:
+                    data["team"] = desk_feed.team(self.scope, data["as_of"], closed)
+                if data["needs_you"] or self.scope.members is not None:
                     self._recheck_chat(cookie)
                 return self._json(200, data, head_only)
             if not (len(parts) == 3 and parts[0] == "q" and SLUG.fullmatch(parts[1])

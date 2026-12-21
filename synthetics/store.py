@@ -5379,9 +5379,13 @@ class Store:
         every session's context)."""
         if day is None:
             day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        return self._usage(self._all("runs"), day, days, by_executor)
+
+    @staticmethod
+    def _usage(runs, day, days, by_executor):
         days = max(1, int(days))
         totals = {}
-        for run in self._all("runs"):
+        for run in runs:
             started = run.get("started_at") or run.get("created_at") or ""
             key = str(started)[:10]
             if not key:
@@ -5690,6 +5694,16 @@ class Store:
                     self._save("runs", run, "run.interrupted")
                     count += 1
         return count
+
+    def status_runs(self, limit, day):
+        """Share one run_list scan between the recent window and full UTC-day counters."""
+        history = self._all("runs")
+        today = (r for r in history if str(r.get("started_at") or r.get("created_at") or "")[:10] == day)
+        try:
+            usage = self._usage(today, day, 1, False)["today"]
+        except Exception:  # Optional telemetry must not break the rest of shared status.
+            usage = None
+        return history[-limit:][::-1], usage
 
     def run_list(self, limit=10):
         return list(reversed(self._all("runs")))[0:limit]
