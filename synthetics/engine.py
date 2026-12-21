@@ -715,17 +715,22 @@ class Engine:
                     run = store.run_begin(require_wake=True, event_ids=allowed, **self._run_executor())
                 except WorkerHeld:
                     return None
-            self._retire_stop_notices(store, run["id"])
+            group = any(e.get("group_turn") for e in run["events"])
+            if not group:
+                self._retire_stop_notices(store, run["id"])
         yielded = {}
         measured = {}  # gap 12-05: filled by _run_yieldable with host_slept_s / wall_s when both readings exist
         try:
             with Store(self.home) as store:
-                group = any(e.get("group_turn") for e in run["events"])
                 if group:
+                    # This run cannot carry a team ask, even on a successful turn.
+                    if claimed:
+                        asks.release(store, claimed)
                     from . import group_turns
                     page = group_turns.resolve(store, run["id"])
                     if page is None:
                         return SkippedGroup(store._skip_group(run["id"]))
+                    self._retire_stop_notices(store, run["id"])
                 try:  # #73 L1: an abandoned click request's question leaves the human's Docket once it expired
                     click.expire_stale(store)
                 except Exception as exc:  # noqa: BLE001 - never blocks a session, but never silent either (#75 L2)

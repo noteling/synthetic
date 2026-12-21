@@ -104,3 +104,19 @@ class Integration(GateFixture, unittest.TestCase):
         stale, = self.worker.run()
         self.assertTrue(stale.get("group_skipped"))
         self.assertEqual(self.worker.run(), [])
+
+    def test_stale_keeps_stop_notices(self):
+        gate.disable(self.root)
+        with patch.object(self.worker, "_retire_stop_notices") as retire:
+            self.worker.run()
+            retire.assert_not_called()
+
+    def test_group_releases_unrelated_claim(self):
+        claims = [("project", "ask")]
+        with patch.object(engine.asks, "claim", return_value=claims), \
+                patch.object(engine.asks, "release") as release, \
+                patch.object(self.worker, "_retire_stop_notices") as retire:
+            self.worker.run()
+            retire.assert_called_once()
+            release.assert_called_once()
+            self.assertEqual(release.call_args.args[1], claims)
