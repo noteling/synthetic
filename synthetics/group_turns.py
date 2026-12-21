@@ -3,8 +3,9 @@ Times and run IDs come from the engine, never from model or client data.
 """
 import json
 import secrets
+import sqlite3
 import time
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from typing import NamedTuple
 
 from .group_ledger import _require, _text
@@ -174,3 +175,49 @@ def claim(store, run_id, *, now=None):
     with _attempt(store, run_id) as (ledger, _, a):
         bind(ledger, a, run_id, time.time() if now is None else now)
         return a
+
+
+def window(store, run_id, before=None):
+    """Worker-only. The cursor is an exclusive sequence within this run;
+    the caller never selects a room, destination, trigger or upper bound.
+    """
+    with _attempt(store, run_id) as (ledger, labels, a):
+        members, required = validate(ledger, a, run_id, time.time())
+        if before is None:
+            before = a.watermark + 1
+        _require(type(before) is int and 2 <= before <= a.watermark + 1)
+        first = max(1, before - 8)
+        path = gate._mirror(store.home, a.epoch)
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+            db.execute("BEGIN")
+            _require(db.execute("SELECT epoch,employee FROM destination").fetchall()
+                     == [(a.epoch, a.employee)])
+            prefix = db.execute("""
+                SELECT count(*) FROM mirror WHERE room=? AND seq BETWEEN 1 AND ?""",
+                (a.room, a.watermark)).fetchone()
+            _require(prefix == (a.watermark,))
+            records = db.execute("""
+                SELECT seq,post,envelope FROM mirror WHERE room=?
+                AND (post=? OR (seq>=? AND seq<?)) ORDER BY seq""",
+                (a.room, a.post, first, before))
+            rows = []
+            trigger = None
+            for seq, post, envelope in records:
+                _require(envelope == ledger.envelope(a.employee, post))
+                item = json.loads(envelope)
+                _require(item["room"] == a.room and item["seq"] == seq <= a.watermark)
+                row = {k: item[k] for k in ("id", "seq", "time", "author", "parent", "text", "mentions")}
+                if post == a.post:
+                    trigger = row
+                if first <= seq < before:
+                    rows.append(row)
+            _require(trigger and len(rows) == before - first)
+        name, = ledger.db.execute("SELECT name FROM rooms WHERE id=?", (a.room,)).fetchone()
+        return dict(room=a.room, name=name, owner=ledger.owner, members={m: labels[m] for m in members},
+                    required=required, trigger=trigger, rows=rows, watermark=a.watermark,
+                    older=first if first > 1 else None)
+
+
+def complete(store, run_id, reply):
+    with _attempt(store, run_id) as (ledger, _, a):
+        finish(ledger, a, run_id, reply, time.time())
