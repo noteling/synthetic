@@ -891,6 +891,11 @@ def make_handler(root, key_file, *, manifest=None, sources=(desk_feed.local,)):
             raw = self.rfile.read(length)
             if native:
                 try:
+                    if chat == "groups":
+                        fields = json.loads(raw.decode("utf-8"), object_pairs_hook=desk_enrollment._unique)
+                        if not isinstance(fields, dict):
+                            raise ValueError
+                        return fields
                     if chat == "typing":
                         fields = json.loads(raw.decode("utf-8"), object_pairs_hook=desk_enrollment._unique)
                         if (not isinstance(fields, dict) or set(fields) != {"typing"}
@@ -1083,6 +1088,35 @@ def make_handler(root, key_file, *, manifest=None, sources=(desk_feed.local,)):
             finally:
                 transfers.release()
 
+        def _groups(self, path, query, cookie, post, head_only):
+            write = path.endswith(("/create", "/send"))
+            if (write and query) or (post and not write):
+                raise Refused(404, "Unknown route.")
+            fields = self._check_post(native=True, chat="groups") if post else None
+            self._recheck_chat(cookie)
+            request = dict(root=root, pin=manifest, path=path, cookie=cookie, fields=fields)
+            env = dict(os.environ)
+            env["PYTHONPATH"] = PACKAGE_ROOT + os.pathsep + env.get("PYTHONPATH", "")
+            try:
+                out = subprocess.run([sys.executable, "-m", "synthetics.group_contract"],
+                                     input=json.dumps(request), capture_output=True, text=True,
+                                     env=env, timeout=CONTRACT_TIMEOUT, check=True)
+                status, data = json.loads(out.stdout)
+            except (OSError, ValueError, subprocess.SubprocessError):
+                raise Refused(503, "Not confirmed.")
+            if status != 200:
+                raise Refused(status, "Not confirmed.")
+            self._recheck_chat(cookie)
+            if not write:
+                scope = [self.scope.session, self.scope.human, manifest, data["epoch"]]
+                try:
+                    data = pages.page(scope, path, data["rows"], query[6:] or None)
+                except chat_pages.NotFound:
+                    raise Refused(404, "Unknown cursor.")
+                except chat_pages.Restart:
+                    raise Refused(409, "Refresh history.")
+            return self._json(200, data, head_only)
+
         def _native(self, parts, head_only=False):
             self._check_host()
             cookie = self._authed()
@@ -1093,6 +1127,8 @@ def make_handler(root, key_file, *, manifest=None, sources=(desk_feed.local,)):
                 if (split.path != path or not all(re.fullmatch(r"[a-zA-Z0-9_-]{1,256}", p) for p in parts)
                         or split.query and not re.fullmatch(r"older=[a-zA-Z0-9_-]{1,256}", split.query)):
                     raise Refused(404, "Unknown collection.")
+                if manifest and parts[1:2] == ["groups"]:
+                    return self._groups(path, split.query, cookie, post, head_only)
                 if manifest and not split.query and parts[2:3] == ["attachments"]:
                     if len(parts) == 3 and not post:
                         return self._compose(path, parts[1], cookie, False, head_only)

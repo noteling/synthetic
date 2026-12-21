@@ -12,7 +12,7 @@ from synthetics.group_ledger import Denied
 from synthetics.store import Store, SESSION_ENV
 
 
-class GateTest(unittest.TestCase):
+class GateFixture:
     def setUp(self):
         env = patch.dict(os.environ)
         env.start()
@@ -52,6 +52,8 @@ class GateTest(unittest.TestCase):
     def enable(self):
         return gate.enable(self.root, self.pin, owner="owner", employees=self.members)
 
+
+class GateTest(GateFixture, unittest.TestCase):
     def test_off(self):
         with self.assertRaises(Denied), self.open("0"*32):
             pass
