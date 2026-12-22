@@ -341,3 +341,38 @@ class EnrolledHTTP(DeskBase):
         desk._write_private(policy, dict(json.loads(policy.read_text()), compose=False))
         post(403)
         self.api(path, status=403)
+
+    def answers(self, pin_grant=True, policy_grant=True):
+        for member in self.members:
+            member.pop("owner_answers", None)
+        self.grant()
+        for member, enabled in zip(self.members, (pin_grant, False)):
+            member["owner_answers"] = enabled
+        path = self.home / "desk-chat.json"
+        desk._write_private(path, dict(json.loads(path.read_bytes()), owner_answers=policy_grant))
+        desk._write_private(self.manifest, dict(v=3, generation="b"*32, human="david", homes=self.members))
+        pin = hashlib.sha256(self.manifest.read_bytes()).hexdigest()
+        self.server.RequestHandlerClass = desk.make_handler(self.root, self.key, manifest=pin)
+        self.cookie = desk.redeem(self.root, desk.pair(self.root, human="david", manifest=pin), manifest=pin)
+
+    def test_answer_scope(self):
+        def check(enabled):
+            data = self.api("/api/v1/inbox")
+            self.assertNotIn("SENTINEL", json.dumps(data))
+            self.assertEqual([c["ref"]["id"] for g in ("needs_you", "you_could")
+                              for c in data[g] if c.get("can_answer")], [self.question["id"]] if enabled else [])
+
+        with Store(self.home) as store:
+            store.question_ask("david", "[suggest] Try later", key="later")
+            for mark in ("approval_id", "click_id", "consent", "unknown"):
+                row = store.question_ask("david", "Special " + mark, key=mark)
+                with store._tx():
+                    store._save("questions", dict(row, **{mark: None}), "fixture")
+        self.grant()
+        check(False)
+        self.answers()
+        check(True)
+        self.answers(False)
+        check(False)
+        self.answers(policy_grant=1)
+        check(False)

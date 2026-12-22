@@ -82,6 +82,8 @@ def owner_inbox(scope):
             for item in rows:
                 card = _row(home.name, name, item["title"], item["created_at"], "question", item["id"])
                 card["employee_id"] = member.employee
+                if member.owner_answers is True and item.get("can_answer") is True:
+                    card["can_answer"] = True
                 yield item["group"], card
 
     data = inbox(scope, (cards,))
