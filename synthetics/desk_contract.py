@@ -36,7 +36,7 @@ def _questions(store, key, human, *, binding, session):
             group, title = desk_feed.question_title(q["body"], q["approval_id"] is not None)
             rows.append(dict(id=q["id"], title=title, group=group, created_at=q["created_at"]))
             if (desk_answers._answer_grant(binding[1], policy)
-                    and desk_answers._ordinary(store._get("questions", q["id"]), q["id"], human)):
+                    and desk_answers._ordinary(store, store._get("questions", q["id"]), q["id"], human)):
                 rows[-1]["can_answer"] = True
             store._audit("channel.question_read", q["id"], dict(channel=channel["id"], result="returned"))
     return dict(employee=employee, human=human, rows=rows)

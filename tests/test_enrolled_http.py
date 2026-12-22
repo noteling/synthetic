@@ -414,7 +414,8 @@ class EnrolledHTTP(DeskBase):
         args = dict(nonce=form["nonce"], token=form["token"], answer="ok")
         self.assertEqual(self.owner_call("answer", session="2"*64, **args)["error"]["code"], "auth_failed")
         with Store(self.home) as store, store._tx():
-            store._save("questions", dict(store._get("questions", self.question["id"]), body="Changed?"), "fixture")
+            for table, key in (("questions", "id"), ("messages", "message_id")):
+                store._save(table, dict(store._get(table, self.question[key]), body="Changed?"), "fixture")
         self.assertEqual(self.owner_call("answer", **args)["error"]["code"], "conflict")
         self.assertEqual(self.stored()[0], "open")
 
@@ -497,3 +498,28 @@ class EnrolledHTTP(DeskBase):
             with store._tx():
                 store._save("events", dict(event, auth=None), "fixture")
         self.assertEqual(submit(event["body"])["error"]["code"], "conflict")
+
+    def test_owner_linkage(self):
+        self.answers()
+        path = "/api/v1/q/rowan/" + self.question["id"]
+        form = self.api(path)
+        submit = dict(token=form["token"], nonce=form["nonce"], answer="go")
+        with Store(self.home) as store:
+            row = store._get("questions", self.question["id"])
+            other = store.question_ask("david", row["body"], key="other")
+            message = store._get("messages", row["message_id"])
+            for changes in (dict(to_id="other"), dict(to="other"), dict(approval_id=None),
+                            dict(click_id=""), dict(consent=False), dict(kind="unknown"),
+                            dict(message_id=other["message_id"]), dict(thread=["wrong"])):
+                with self.subTest(changes=changes):
+                    with store._tx():
+                        store._save("questions", dict(row, **changes), "fixture")
+                    self.api(path, status=404)
+            with store._tx():
+                store._save("questions", row, "fixture")
+                store._save("messages", dict(message, question_id=other["id"]), "fixture")
+            cards = self.api("/api/v1/inbox")["needs_you"]
+            self.assertEqual([c["ref"]["id"] for c in cards if c.get("can_answer")], [other["id"]])
+            self.api(path, submit, 409)
+            self.assertEqual(store._get("questions", row["id"])["status"], "open")
+            self.assertNotIn("cancelled", store._get("messages", row["message_id"]))

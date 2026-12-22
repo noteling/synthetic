@@ -22,14 +22,24 @@ def _answer_grant(member, policy):
             and policy.get("owner_questions") is True and policy.get("owner_answers") is True)
 
 
-def _ordinary(row, qid, human):
-    return (row.keys() <= _ORDINARY and row.get("id") == qid and row.get("status") == "open"
+def _ordinary(store, row, qid, human):
+    # _answer cancels the linked outbox message. Require a matching
+    # question in both directions before offering or committing an answer.
+    if not (row.keys() <= _ORDINARY and row.get("id") == qid and row.get("status") == "open"
             and "answer_event_id" in row and row["answer_event_id"] is None
             and row.get("to") == human and row.get("to_id") in (None, human)
             and isinstance(row.get("message_id"), str)
             and re.fullmatch("message-[0-9a-f]{32}", row["message_id"]) is not None
             and isinstance(row.get("body"), str) and bool(row["body"].strip())
-            and desk_feed.question_title(row["body"], False)[0] == "needs_you")
+            and desk_feed.question_title(row["body"], False)[0] == "needs_you"):
+        return False
+    message = store._find("messages", row["message_id"])
+    return (message is not None and message.get("kind") == "question"
+            and message.get("id") == row["message_id"] and message.get("question_id") == qid
+            and message.get("sender") == store.identity()["id"]
+            and isinstance(row.get("created_at"), str)
+            and (row.get("thread") is None or isinstance(row["thread"], str))
+            and all(message.get(k) == row.get(k) for k in ("to", "body", "thread", "created_at")))
 
 
 def _digest(value):
@@ -70,7 +80,7 @@ def review(store, key, human, request, *, binding, session):
         channel, scope = _check(store, key, human, binding, session, request)
         qid = request["question_id"]
         row = store._find("questions", qid)
-        if not row or not _ordinary(row, qid, human):
+        if not row or not _ordinary(store, row, qid, human):
             raise ChannelError("unknown_message", "Unavailable question.")
         nonce = secrets.token_hex(16)
         token = _token(key, scope, session, nonce, _digest(row))
@@ -107,7 +117,7 @@ def prepare(store, key, human, form, payload):
 def verify(store, channel, payload, row, revision, event=None):
     qid, human = payload["reply_to"], payload["sender"]
     if event is None:
-        if not _ordinary(row, qid, human) or _digest(row) != revision:
+        if not _ordinary(store, row, qid, human) or _digest(row) != revision:
             raise ChannelError("conflict", "Review changed.")
     else:
         if (row["status"] != "answered" or row["answer_event_id"] != event["id"]
