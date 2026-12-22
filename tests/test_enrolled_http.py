@@ -573,3 +573,47 @@ class EnrolledHTTP(DeskBase):
         with Store(self.home) as store:
             self.assertEqual(store._get("questions", self.question["id"])["answer_event_id"], event["id"])
             self.assertEqual(len(store._all("events")), 1)
+
+    def test_owner_effects(self):
+        from tests.test_hops import relayed_body
+
+        with Store(self.home) as store:
+            peer = self.members[1]["employee"]
+            key = b"k"*64
+            store.channel_register("fieldpost", Store.credential_hash(key), ["fieldpost"], "test", routes=[peer])
+            original = "question-" + "a"*32
+            store.feed(peer, relayed_body(peer, "message-" + "c"*32, original, store.identity()["id"]),
+                       source="fieldpost", external_id="m1", credential=key)
+            work = store.work_put("Two decisions")
+            other = store.question_ask(peer, "Peer decision?", key="peer", work_id=work["id"])
+            self.question = store.question_ask("david", "Checkout?", thread="checkout", key="relay",
+                                               relays=[original], work_id=work["id"])
+            qid = self.question["id"]
+            # Simulate an old routine link that cannot be made through today's API.
+            routine = store.work_put("Scheduled")
+            with store._tx():
+                routine.update(status="waiting", routine=dict(kind="hourly-check"),
+                               waiting_question_id=qid, waiting_question_ids=[qid],
+                               wake_at="2030-01-01T00:00:00Z")
+                store._save("works", routine, "fixture")
+            capture.bind(store, "review", thread="checkout", source_prefixes=["lookout:answer"],
+                         by="operator", reason="fixture")
+        self.answers()
+        form = self.owner_call()
+        self.assertIn("token", form)
+        fields = dict(nonce=form["nonce"], token=form["token"], answer="yes")
+        saved = self.owner_call("answer", **fields)
+        self.assertEqual(saved["status"], "accepted")
+        self.assertEqual(self.owner_call("answer", **fields), saved)
+        with Store(self.home) as store:
+            wake = store._get("works", work["id"])["woken_by_answer"]
+            self.assertEqual(wake["remaining_open"], [other["id"]])
+            self.assertEqual(wake["event"], saved["event_id"])
+            after = store._get("works", routine["id"])
+            self.assertEqual((after["status"], after["wake_at"]), ("waiting", routine["wake_at"]))
+            self.assertEqual(after["waiting_question_ids"], [])
+            hops = [m["hop"]["hop"] for m in store.outbox_list() if m["kind"] == "hop"]
+            self.assertEqual(hops, ["with-person", "answered-pending-relay"])
+            rows = store.db.execute("SELECT project,direction,status FROM capture_outbox WHERE event_id=?",
+                                    (saved["event_id"],))
+            self.assertEqual(list(map(tuple, rows)), [("review", "in", "done")])
