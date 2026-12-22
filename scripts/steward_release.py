@@ -116,6 +116,7 @@ synthetics/steward_review.py
 synthetics/steward_runner.py
 synthetics/steward_service.py
 synthetics/store.py
+synthetics/store_meetings.py
 synthetics/telegram.py
 synthetics/telegram_cli.py
 synthetics/telegram_homes.py
