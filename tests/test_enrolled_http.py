@@ -523,3 +523,53 @@ class EnrolledHTTP(DeskBase):
             self.api(path, submit, 409)
             self.assertEqual(store._get("questions", row["id"])["status"], "open")
             self.assertNotIn("cancelled", store._get("messages", row["message_id"]))
+
+    def test_owner_revocation(self):
+        self.answers()
+        path = "/api/v1/q/rowan/" + self.question["id"]
+        form = self.api(path)
+        submit = dict(nonce=form["nonce"], token=form["token"], answer="private reply")
+        policy = self.home / "desk-chat.json"
+        original = json.loads(policy.read_bytes())
+
+        def denied():
+            for method in ("GET", "POST"):
+                code, _, raw = self.request(method, path, cookie=self.cookie,
+                    **(dict(raw=json.dumps(submit).encode(), headers={"Content-Type": "application/json"})
+                       if method == "POST" else {}))
+                self.assertIn(code, (401, 403, 404, 503))
+                self.assertNotIn("SENTINEL", raw)
+                self.assertNotIn("private reply", raw)
+
+        for committed in (False, True):
+            if committed:
+                self.assertEqual(self.api(path, submit)["status"], "accepted")
+            for field in ("owner_questions", "owner_answers", "employee", "human", "enrollment"):
+                changed = original.copy()
+                changed.pop(field)
+                desk._write_private(policy, changed)
+                denied()
+            desk._write_private(policy, original)
+            slot = desk.state_dir(self.root) / self.members[0]["slot"]
+            key = slot.read_bytes()
+            slot.write_bytes(b"2"*64)
+            denied()
+            slot.write_bytes(key)
+            pin = self.manifest.read_bytes()
+            self.manifest.write_bytes(pin + b" ")
+            denied()
+            self.manifest.write_bytes(pin)
+            self.assertEqual(self.stored()[0], "answered" if committed else "open")
+
+    def test_owner_other_winner(self):
+        self.answers()
+        form = self.owner_call()
+        self.assertIn("nonce", form)
+        with Store(self.home) as store:
+            event = store.feed("david", "other", source="lookout:other", credential=b"d"*64,
+                               reply_to=self.question["id"])
+        result = self.owner_call("answer", nonce=form["nonce"], token=form["token"], answer="other")
+        self.assertEqual(result["error"]["code"], "conflict")
+        with Store(self.home) as store:
+            self.assertEqual(store._get("questions", self.question["id"])["answer_event_id"], event["id"])
+            self.assertEqual(len(store._all("events")), 1)
