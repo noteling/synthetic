@@ -916,6 +916,13 @@ def make_handler(root, key_file, *, manifest=None, sources=(desk_feed.local,)):
             raw = self.rfile.read(length)
             if native:
                 try:
+                    if chat == "owner_answer":
+                        fields = json.loads(raw.decode("utf-8"), object_pairs_hook=desk_enrollment._unique)
+                        if (not isinstance(fields, dict) or set(fields) != {"nonce", "token", "answer"}
+                                or not all(isinstance(v, str) for v in fields.values())
+                                or not fields["answer"].strip() or len(fields["answer"].encode()) > MAX_BODY):
+                            raise ValueError
+                        return fields
                     if chat == "typing":
                         fields = json.loads(raw.decode("utf-8"), object_pairs_hook=desk_enrollment._unique)
                         if (not isinstance(fields, dict) or set(fields) != {"typing"}
@@ -1108,6 +1115,34 @@ def make_handler(root, key_file, *, manifest=None, sources=(desk_feed.local,)):
             finally:
                 transfers.release()
 
+        def _owner_question(self, member, qid, cookie, post, head_only):
+            if self.path != "/api/v1/q/" + member.home.name + "/" + qid:
+                raise Refused(404, "Unknown route.")
+            fields = self._check_post(native=True, chat="owner_answer") if post else {}
+            home = self.scope.home(member.home.name)
+            if not home or home.resolve() != member.home.resolve():
+                raise Refused(403, "Home unavailable.")
+            binding = ChatBinding(member.home, member.employee, self.scope.human, manifest)
+            request = dict(fields, employee=member.employee, question_id=qid)
+            self._recheck_chat(cookie)
+            result = binding.call(None, "answer" if post else "review", request, session=self.scope.session)
+            self._recheck_chat(cookie)
+            if result.get("error"):
+                code = result["error"].get("code")
+                raise Refused({"conflict": 409, "bad_line": 400, "not_routed": 403,
+                               "auth_failed": 403, "unknown_message": 404}.get(code, 503), "Not confirmed.")
+            if post:
+                valid = (set(result) == {"status", "event_id"} and result["status"] == "accepted"
+                         and EID.fullmatch(str(result["event_id"])))
+            else:
+                valid = (set(result) == {"question_id", "body", "nonce", "token"}
+                         and result["question_id"] == qid and isinstance(result["body"], str)
+                         and NONCE.fullmatch(str(result["nonce"]))
+                         and re.fullmatch("[0-9a-f]{128}", str(result["token"])))
+            if not valid:
+                raise Refused(503, "Not confirmed.")
+            return self._json(200, result, head_only)
+
         def _native(self, parts, head_only=False):
             self._check_host()
             cookie = self._authed()
@@ -1166,6 +1201,9 @@ def make_handler(root, key_file, *, manifest=None, sources=(desk_feed.local,)):
                     and QID.fullmatch(parts[2])):
                 raise Refused(404, "Unknown route.")
             slug, qid = parts[1:]
+            member = (self.scope.members or {}).get(slug)
+            if member and member.owner_answers is True:
+                return self._owner_question(member, qid, cookie, post, head_only)
             if post and self.scope.read_only_questions:
                 raise Refused(403, "Read only.")
             scope = "v1/" + slug + "/" + qid

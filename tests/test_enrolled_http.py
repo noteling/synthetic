@@ -417,3 +417,36 @@ class EnrolledHTTP(DeskBase):
             store._save("questions", dict(store._get("questions", self.question["id"]), body="Changed?"), "fixture")
         self.assertEqual(self.owner_call("answer", **args)["error"]["code"], "conflict")
         self.assertEqual(self.stored()[0], "open")
+
+    def test_owner_native(self):
+        self.answers()
+        self.key.write_bytes(b"")
+        path = "/api/v1/q/rowan/" + self.question["id"]
+        code, headers, raw = self.request("GET", path, cookie=self.cookie)
+        self.assertEqual(code, 200)
+        self.assertIn("no-store", headers["Cache-Control"])
+        form = json.loads(raw)
+        self.assertEqual(form.pop("body"), self.question["body"])
+        self.assertEqual(form.pop("question_id"), self.question["id"])
+        self.assertEqual(set(form), {"nonce", "token"})
+        form["answer"] = "é"*4096
+        for fields in (dict(form, extra="1"), dict(form, answer=1), dict(form, answer=" \n"),
+                       dict(form, answer=form["answer"]+"!"), dict(form, answer="\ud800")):
+            self.api(path, fields, 400)
+        duplicate = '{"answer":"other",' + json.dumps(form)[1:]
+        self.assertEqual(self.request("POST", path, raw=duplicate.encode(), cookie=self.cookie,
+                                      headers={"Content-Type": "application/json"})[0], 400)
+        self.api(path, dict(form, token="0"*128), 403)
+        self.api(path + "?answer", status=404)
+        self.assertEqual(self.request("GET", path[7:], cookie=self.cookie)[0], 403)
+        self.assertEqual(self.stored()[0], "open")
+        saved = self.api(path, form)
+        self.assertEqual(set(saved), {"status", "event_id"})
+        self.assertEqual(saved["status"], "accepted")
+        self.assertEqual(self.api(path, form), saved)
+        self.api(path, dict(form, answer="different"), 409)
+        self.api(path, status=404)
+        data = self.api("/api/v1/inbox")
+        self.assertEqual(data["needs_you"], [])
+        self.assertEqual(data["team"][0]["needs_count"], 0)
+        self.assertFalse(desk.journal(self.root))
