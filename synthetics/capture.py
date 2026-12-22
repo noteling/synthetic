@@ -751,7 +751,7 @@ def _is_human_channel(event: dict, cfg: dict | None = None) -> bool:
             or (event.get("source") or "").startswith(tuple(cfg["channel_prefixes"])))
 
 
-def uncovered(store, employee: str, projects: list[str] | None = None, limit: int = 20, cursor: int = 0,
+def uncovered(store, employee: str, projects: list[str] | None = None, limit: int = 20, cursor: int | dict = 0,
               opener=None, counts: bool = False) -> dict:
     """D4.3: per-reader report. Project part = sources with no considered entry in projects the caller may
     read; private part = human-channel messages in this home after uncovered_from_seq, not captured, unmarked.
@@ -759,8 +759,18 @@ def uncovered(store, employee: str, projects: list[str] | None = None, limit: in
     limit = max(1, min(int(limit), 50))
     opener = opener or (lambda p: open_project(store, p))
     names = projects if projects is not None else project_names(store)
+    # Sequences are local to each log. Resume by key, not by offset: earlier
+    # sources can be considered (or access revoked) between calls.
+    if isinstance(cursor, dict):
+        project_after = (cursor["project"], cursor["seq"])
+        private_after = cursor["private"]
+    else:
+        private_after = int(cursor or 0)
+        project_after = (names[0] if projects and len(projects) == 1 else "", private_after)
     project_part = []
-    for name in names:
+    project_total = 0
+    per = {}
+    for name in sorted(names):
         if name in RESERVED_PROJECTS or not project_exists(store, name):
             continue
         with opener(name) as ps:
@@ -769,6 +779,11 @@ def uncovered(store, employee: str, projects: list[str] | None = None, limit: in
             st = ps.state()
             for e in ps.entries():
                 if e["kind"] == "source" and e["id"] in st["sources"] and not st["coverage"].get(e["id"]):
+                    project_total += 1
+                    if counts:
+                        per[name] = per.get(name, 0) + 1
+                    if (name, e["seq"]) <= project_after or len(project_part) > limit:
+                        continue
                     o = e["body"].get("origin", {})
                     # P4 k3(b): the folded role (a token-claimed source is judged on its via, never "human")
                     project_part.append({"project": name, "id": e["id"], "seq": e["seq"],
@@ -779,7 +794,7 @@ def uncovered(store, employee: str, projects: list[str] | None = None, limit: in
     marked = {r[0] for r in store.db.execute("SELECT event_id FROM coverage_marks")}
     cfg = humans(store)
     private = []
-    after = max(start, int(cursor or 0))
+    after = max(start, private_after)
     next_cursor = None
     for seq, data in store.db.execute("SELECT seq, data FROM events WHERE seq > ? ORDER BY seq", (after,)):
         ev = json.loads(data)
@@ -791,13 +806,22 @@ def uncovered(store, employee: str, projects: list[str] | None = None, limit: in
             next_cursor = private[-1]["seq"]
             break
         private.append({"event_id": ev["id"], "seq": seq, "source": ev.get("source"), "at": ev.get("occurred_at")})
-    out = {"project": project_part[:limit], "project_total": len(project_part), "private": private,
+    private_more = next_cursor is not None
+    project_more = len(project_part) > limit
+    project_part = project_part[:limit]
+    # Keep the integer continuation for private-only scans. Otherwise retain
+    # both positions, even when one stream produced no rows on this page.
+    if project_more or (private_more and (project_part or isinstance(cursor, dict))):
+        if project_part:
+            last = project_part[-1]
+            project_after = (last["project"], last["seq"])
+        next_cursor = {"project": project_after[0], "seq": project_after[1],
+                       "private": private[-1]["seq"] if private else after}
+    out = {"project": project_part, "project_total": project_total, "private": private,
            "next_cursor": next_cursor, "uncovered_from_seq": start}
     if counts:
-        per = {}
-        for row in project_part:
-            per[row["project"]] = per.get(row["project"], 0) + 1
         out["project_counts"] = per
+        out["private_more"] = private_more
     return out
 
 
@@ -819,5 +843,5 @@ def uncovered_counts(store, employee: str) -> dict:
         out["project_unavailable"] = unavailable
     if rep["project_counts"]:
         out["by_project"] = rep["project_counts"]
-    out.update(private=len(rep["private"]), private_more=bool(rep["next_cursor"]))
+    out.update(private=len(rep["private"]), private_more=rep["private_more"])
     return out

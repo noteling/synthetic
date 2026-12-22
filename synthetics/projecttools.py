@@ -87,8 +87,14 @@ TOOLS = [
           ["project", "query"]),
     _tool("project_uncovered",
           "List project sources nobody has marked 'considered' (projects you can read) and human messages in your "
-          "own home that were neither captured, promoted nor skipped. Private part is visible only to you.",
-          {"project": PROJECT, "limit": _int(1, 50), "cursor": _int(0)}),
+          "own home that were neither captured, promoted nor skipped. Private part is visible only to you. "
+          "Pass next_cursor unchanged with the same project filter until null.",
+          {"project": PROJECT, "limit": _int(1, 50),
+           "cursor": {"anyOf": [_int(0, 2**63 - 1),
+                                {"type": "object", "additionalProperties": False,
+                                 "properties": {"project": PROJECT, "seq": _int(0, 2**63 - 1),
+                                                "private": _int(0, 2**63 - 1)},
+                                 "required": ["project", "seq", "private"]}]}}),
     _tool("project_skip",
           "Mark a human message in your own home as handled without promoting it. Stored privately in your home only.",
           {"event_id": _text(), "reason": _text()}, ["event_id", "reason"]),
