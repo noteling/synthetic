@@ -414,6 +414,6 @@ class EnrolledHTTP(DeskBase):
         args = dict(nonce=form["nonce"], token=form["token"], answer="ok")
         self.assertEqual(self.owner_call("answer", session="2"*64, **args)["error"]["code"], "auth_failed")
         with Store(self.home) as store, store._tx():
-            store._save("questions", dict(self.question, body="Changed?"), "fixture")
+            store._save("questions", dict(store._get("questions", self.question["id"]), body="Changed?"), "fixture")
         self.assertEqual(self.owner_call("answer", **args)["error"]["code"], "conflict")
         self.assertEqual(self.stored()[0], "open")
