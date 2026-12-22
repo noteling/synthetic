@@ -50,7 +50,9 @@ def _check(store, key, human, binding, session, request, submit=False):
         raise ChannelError("bad_line", "Invalid request.")
     scope = ["desk-answer-v3", generation, member.employee, str(member.home), member.slot,
              human, request["question_id"]]
-    return channel, scope
+    # This synthetic enrollment channel is not a generic feeder. Only
+    # the explicit two-sided answer grant permits this distinct source.
+    return dict(channel, source_prefixes=["lookout:answer"]), scope
 
 
 def _token(key, scope, session, nonce, revision):

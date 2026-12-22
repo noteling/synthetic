@@ -129,7 +129,16 @@ def execute(data, payload=None):
         binding = enrollment.generation, member
         if payload is not None:
             return _media(store, key, human, binding, session, action, request, payload)
-        return submit(store, key, human, *args, binding=binding, **kwargs)
+        try:
+            return submit(store, key, human, *args, binding=binding, **kwargs)
+        except ChannelError as exc:
+            # The operation rolled back. Never log untrusted request fields,
+            # even a purported question ID, or write to a mismatched home.
+            if action in ("answer", "review") and store.identity()["id"] == member.employee:
+                with store._tx():
+                    store._audit("desk.owner_answer", member.employee,
+                                 dict(operation=action, result="denied", reason=exc.code))
+            raise
 
 
 if __name__ == "__main__":

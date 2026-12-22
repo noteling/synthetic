@@ -450,3 +450,50 @@ class EnrolledHTTP(DeskBase):
         self.assertEqual(data["needs_you"], [])
         self.assertEqual(data["team"][0]["needs_count"], 0)
         self.assertFalse(desk.journal(self.root))
+
+    def test_owner_audit(self):
+        self.answers()
+        form = self.owner_call()
+        args = dict(nonce=form["nonce"], token=form["token"], answer="PRIVATE")
+        self.assertIn("error", self.owner_call("answer", session="3"*64, **args))
+        with Store(self.home) as store:
+            store.db.execute("""CREATE TRIGGER fail_audit BEFORE INSERT ON audit
+                WHEN NEW.action='desk.owner_answer' AND json_extract(NEW.data,'$.result')='accepted'
+                BEGIN SELECT RAISE(ABORT,'audit failed'); END""")
+        with self.assertRaises(desk.Refused):
+            self.owner_call("answer", **args)
+        self.assertEqual(self.stored()[0], "open")
+        with Store(self.home) as store:
+            store.db.execute("DROP TRIGGER fail_audit")
+            self.assertIsNone(store.db.execute("SELECT id FROM events WHERE data LIKE '%PRIVATE%'").fetchone())
+        saved = self.owner_call("answer", **args)
+        self.assertEqual(self.owner_call("answer", **args), saved)
+        with Store(self.home) as store:
+            rows = [json.loads(r[0]) for r in store.db.execute(
+                "SELECT data FROM audit WHERE action='desk.owner_answer' ORDER BY seq")]
+        self.assertEqual([r["result"] for r in rows], ["review", "denied", "accepted", "replay"])
+        self.assertEqual(rows[1], {"result": "denied", "reason": "auth_failed", "operation": "answer"})
+        for secret in (form["body"], "PRIVATE", form["nonce"], form["token"]):
+            self.assertNotIn(secret, json.dumps(rows))
+
+    def test_owner_concurrent(self):
+        from concurrent.futures import ThreadPoolExecutor
+        self.answers()
+        form = self.owner_call()
+        def submit(text):
+            return self.owner_call("answer", nonce=form["nonce"], token=form["token"], answer=text)
+        with ThreadPoolExecutor(4) as pool:
+            results = list(pool.map(submit, ["first", "other"] * 2))
+        self.assertEqual(results[:2], results[2:])
+        self.assertEqual(sum("event_id" in r for r in results), 2)
+        self.assertIn({"error": {"code": "conflict"}}, results)
+        with Store(self.home) as store:
+            events = store.db.execute("SELECT data FROM events WHERE json_extract(data,'$.reply_to')=?",
+                                      (self.question["id"],)).fetchall()
+            self.assertEqual(len(events), 1)
+            event = json.loads(events[0][0])
+            self.assertEqual(event["source"], "lookout:answer")
+            self.assertEqual(event["thread"], self.question.get("thread"))
+            with store._tx():
+                store._save("events", dict(event, auth=None), "fixture")
+        self.assertEqual(submit(event["body"])["error"]["code"], "conflict")
