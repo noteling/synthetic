@@ -376,3 +376,44 @@ class EnrolledHTTP(DeskBase):
         check(False)
         self.answers(policy_grant=1)
         check(False)
+
+    def owner_call(self, action="review", session="1"*64, **fields):
+        pin = hashlib.sha256(self.manifest.read_bytes()).hexdigest()
+        employee = self.members[0]["employee"]
+        binding = desk.ChatBinding(self.home, employee, "david", pin)
+        request = dict(employee=employee, question_id=self.question["id"], **fields)
+        return binding.call(None, action, request, session=session)
+
+    def test_owner_commit(self):
+        self.answers()
+        form = self.owner_call()
+        self.assertEqual(form.pop("body", None), self.question["body"])
+        self.assertEqual(form.pop("question_id"), self.question["id"])
+        form["answer"] = " yes\nsecond "
+        saved = self.owner_call("answer", **form)
+        self.assertEqual(saved.get("status"), "accepted")
+        self.assertEqual(self.owner_call("answer", **form), saved)
+        self.assertEqual(self.owner_call("answer", **dict(form, answer="yes\nsecond"))["error"]["code"], "conflict")
+        with Store(self.home) as store:
+            event = store._get("events", saved["event_id"])
+            self.assertEqual(event["body"], form["answer"])
+            self.assertEqual(event["auth"]["channel"], "desk-owner-v1")
+            self.assertEqual(event["level"], "urgent")
+            self.assertEqual(event["reply_to"], self.question["id"])
+            self.assertEqual(store._get("questions", self.question["id"])["answer_event_id"], event["id"])
+            self.assertEqual(store._get("works", self.work["id"])["status"], "ready")
+            self.assertFalse(store.outbox_list("pending"))
+            self.assertEqual(store.db.execute("SELECT count(*) FROM events WHERE id=?", (event["id"],)).fetchone()[0], 1)
+        self.answers(policy_grant=False)
+        self.assertIn("error", self.owner_call("answer", **form))
+
+    def test_owner_stale(self):
+        self.answers()
+        form = self.owner_call()
+        self.assertIn("nonce", form)
+        args = dict(nonce=form["nonce"], token=form["token"], answer="ok")
+        self.assertEqual(self.owner_call("answer", session="2"*64, **args)["error"]["code"], "auth_failed")
+        with Store(self.home) as store, store._tx():
+            store._save("questions", dict(self.question, body="Changed?"), "fixture")
+        self.assertEqual(self.owner_call("answer", **args)["error"]["code"], "conflict")
+        self.assertEqual(self.stored()[0], "open")

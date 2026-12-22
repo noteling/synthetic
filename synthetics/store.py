@@ -2241,7 +2241,7 @@ class Store:
     def feed(self, sender, body, kind="message", thread=None, reply_to=None, source="manual", external_id=None, occurred_at=None,
              in_reply_to=None, credential=None, recipient_work_id=None, project=None, project_by="feeder",
              route=None, provider=None, level=None, late_answer=None, team_leg=None, direct_chat=False, desk_send=None,
-             desk_attachment=None):
+             desk_attachment=None, desk_answer=None):
         """team_leg (team ask T2, channel feature team_ask): {project, ask, asker} of a leg a remote asker's relay
         client sent this home; stored on the event (inside the idempotency payload, present only when given).
         route: the routed_by label of a relayed answer (channel C1). The question_routed stamp is then
@@ -2305,7 +2305,17 @@ class Store:
         with self._tx():
             if direct_chat:
                 payload["direct_chat"] = True
-            if desk_send is not None:
+            if desk_answer is not None:
+                from . import desk_answers
+                if (source != "lookout:answer" or kind != "message" or direct_chat or level != "normal"
+                        or any(v is not None for v in (desk_send, desk_attachment, team_leg, late_answer,
+                               route, provider, recipient_work_id, project, occurred_at, in_reply_to, thread,
+                               external_id, self.run_id)) or reply_to != desk_answer[2]["question_id"]
+                        or original_body != desk_answer[2]["answer"]):
+                    raise ChannelError("bad_line", "Expected only an owner answer.")
+                channel, proof, reviewed, revision = desk_answers.prepare(self, credential, sender, desk_answer, payload)
+                external_id = payload["external_id"]
+            elif desk_send is not None:
                 from .chat_history import _envelope, project as project_chat
                 if (not direct_chat or source != "lookout:chat" or kind != "message"
                         or any(v is not None for v in (recipient_work_id, project, provider, in_reply_to,
@@ -2326,7 +2336,7 @@ class Store:
             else:
                 channel = self._channel_for(credential, source) if credential is not None else None
             # Keep the attachment comparison private, never stamp it on the event.
-            comparison = payload
+            comparison = proof if desk_answer is not None else payload
             if desk_attachment is not None:
                 from . import desk_stage
                 handle, session = desk_attachment
@@ -2335,14 +2345,20 @@ class Store:
             try:
                 previous = self._once("feed:" + source, external_id, comparison)
             except ValueError:
+                if desk_answer is not None:
+                    raise ChannelError("conflict", "Answer request conflict.")
                 if desk_send is not None:
                     raise ChannelError("conflict", "Chat request conflict.")
                 raise
             if previous:
                 event = self._get("events", previous)
+                if desk_answer is not None:
+                    desk_answers.verify(self, channel, payload, reviewed, revision, event)
                 if direct_chat and (event.get("auth") or {}).get("channel") != channel["id"]:
                     raise ValueError("A different channel accepted this direct message.")
                 return event
+            if desk_answer is not None:
+                desk_answers.verify(self, channel, payload, reviewed, revision)
             if route is not None:
                 self._question_routed(reply_to, sender, route)
             # kit-r2 A (Codex GO event-d8224a86): a plain "yes <name>" from the human's own Telegram binds to the one
@@ -2403,6 +2419,8 @@ class Store:
                             {"approval": bound.get("approval_id"), "question": bound["id"]})
             if question:
                 self._answer(question, event, waiting, "question.answered", event["created_at"])
+            if desk_answer is not None:
+                desk_answers._audit(self, channel, sender, reply_to, "accepted", event["id"])
             if ambiguous is not None:
                 self._engine_notice(sender, countersign.ambiguous_notice(ambiguous),
                                     "approval-ambiguous:" + event["id"])

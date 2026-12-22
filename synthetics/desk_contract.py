@@ -6,32 +6,9 @@ import stat
 import sys
 from pathlib import Path
 
-from . import desk_policy, desk_feed
+from . import desk_answers, desk_policy, desk_feed
 from . import chat_history, desk_enrollment, desk_blob, desk_content, desk_stage
 from .store import SESSION_ENV, ChannelError, Store, read_credential_file
-
-
-# Ordinary Store._send question fields and routing metadata only. Engine
-# marks (even null) and future kinds require a separate authority review.
-_ORDINARY = frozenset("""
-    id message_id created_at status answer_event_id to body work_id work_ids
-    project project_by recipient_work_id thread in_reply_to relays to_id routed_by routed_at
-""".split())
-
-
-def _answer_grant(member, policy):
-    return (member.owner_questions is True and member.owner_answers is True
-            and policy.get("owner_questions") is True and policy.get("owner_answers") is True)
-
-
-def _ordinary(row, qid, human):
-    return (row.keys() <= _ORDINARY and row.get("id") == qid and row.get("status") == "open"
-            and "answer_event_id" in row and row["answer_event_id"] is None
-            and row.get("to") == human and row.get("to_id") in (None, human)
-            and isinstance(row.get("message_id"), str)
-            and re.fullmatch("message-[0-9a-f]{32}", row["message_id"]) is not None
-            and isinstance(row.get("body"), str) and bool(row["body"].strip())
-            and desk_feed.question_title(row["body"], False)[0] == "needs_you")
 
 
 def _questions(store, key, human, *, binding, session):
@@ -58,8 +35,8 @@ def _questions(store, key, human, *, binding, session):
                 raise ValueError
             group, title = desk_feed.question_title(q["body"], q["approval_id"] is not None)
             rows.append(dict(id=q["id"], title=title, group=group, created_at=q["created_at"]))
-            if (_answer_grant(binding[1], policy)
-                    and _ordinary(store._get("questions", q["id"]), q["id"], human)):
+            if (desk_answers._answer_grant(binding[1], policy)
+                    and desk_answers._ordinary(store._get("questions", q["id"]), q["id"], human)):
                 rows[-1]["can_answer"] = True
             store._audit("channel.question_read", q["id"], dict(channel=channel["id"], result="returned"))
     return dict(employee=employee, human=human, rows=rows)
@@ -112,6 +89,8 @@ def execute(data, payload=None):
         submit = {
             "history": chat_history.chat_history,
             "questions": _questions,
+            "review": desk_answers.review,
+            "answer": desk_answers.answer,
             "send": chat_history.chat_send,
             "remove": chat_history.chat_remove,
             "display": chat_history.chat_display,
@@ -125,7 +104,7 @@ def execute(data, payload=None):
         else:
             if not isinstance(request, dict) or request.get("employee") != member.employee:
                 raise ValueError
-            if action == "remove":
+            if action in ("remove", "review", "answer"):
                 kwargs["session"] = session
             if "attachment_session" in request:
                 raise ValueError
