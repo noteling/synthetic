@@ -558,6 +558,7 @@ class Scope:
                 return "error", []
             for item in rows:
                 if (not QID.fullmatch(item["id"]) or item["group"] not in ("needs_you", "you_could")
+                        or not isinstance(item["body"], str)
                         or not isinstance(item["title"], str) or not isinstance(item["created_at"], str)):
                     return "error", []
             return "ok", rows

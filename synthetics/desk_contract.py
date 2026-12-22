@@ -34,7 +34,8 @@ def _questions(store, key, human, *, binding, session):
             if not store.QUESTION_FULL_ID.fullmatch(q["id"]):
                 raise ValueError
             group, title = desk_feed.question_title(q["body"], q["approval_id"] is not None)
-            rows.append(dict(id=q["id"], title=title, group=group, created_at=q["created_at"]))
+            rows.append(dict(id=q["id"], title=title, body=q["body"], group=group,
+                             created_at=q["created_at"]))
             if (desk_answers._answer_grant(binding[1], policy)
                     and desk_answers._ordinary(store, store._get("questions", q["id"]), q["id"], human)):
                 rows[-1]["can_answer"] = True

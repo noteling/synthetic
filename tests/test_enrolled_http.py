@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 from synthetics import answer_desk as desk, capture, sharedstatus
 from synthetics.store import SESSION_ENV, Store
-from tests.test_i25_answer_desk import DeskBase
+from tests.test_i25_answer_desk import BODY, DeskBase
 
 
 class EnrolledHTTP(DeskBase):
@@ -75,7 +75,7 @@ class EnrolledHTTP(DeskBase):
         self.assertIn("error", read())  # v1, even with policy drift
         self.grant()
         self.assertNotIn("error", read())
-        self.assertNotIn("SENTINEL", json.dumps(read()))
+        self.assertEqual(read()["rows"][0].get("body"), BODY)
         member["owner_questions"] = False
         desk._write_private(self.manifest, dict(v=2, generation="b"*32, human="david", homes=self.members))
         self.assertIn("error", read())
@@ -96,7 +96,10 @@ class EnrolledHTTP(DeskBase):
                          [("ok", 1), ("not_shared", None)])
         # Even a real legacy key cannot enable detail or writes under this scope.
         path = "/api/v1/q/rowan/" + self.question["id"]
-        self.api(path, status=404)
+        self.assertEqual(self.api(path, status=404), {"error": "not_open"})
+        card = data["needs_you"][0]
+        self.assertEqual(card.get("body"), BODY)
+        self.assertFalse({"nonce", "token", "can_answer"} & card.keys())
         nonce = "a"*32
         token = desk.csrf(self.cookie, "v1/rowan/" + self.question["id"], nonce)
         self.api(path, dict(nonce=nonce, token=token, answer="no"), status=403)
@@ -130,7 +133,7 @@ class EnrolledHTTP(DeskBase):
         # Start Desk deliberately has no legacy credential.
         self.key.write_bytes(b"")
         with Store(self.root / "fern") as store:
-            q = store.question_ask("david", "Second owner ask?\nPRIVATE", key="second")
+            q = store.question_ask("david", "Second owner ask?\n雪\x00end", key="second")
             store.question_ask("david", "[suggest] Second suggestion?", key="opt")
             store.question_ask("peer", "PRIVATE peer?", key="peer")
             closed = store.question_ask("david", "PRIVATE closed?", key="closed")
@@ -150,7 +153,11 @@ class EnrolledHTTP(DeskBase):
         self.assertEqual({r["ref"]["id"]: r.get("employee_id") for r in data["needs_you"]},
                          {self.question["id"]: self.members[0]["employee"], second: self.members[1]["employee"]})
         self.assertEqual([r["title"] for r in data["you_could"]], ["Second suggestion?"])
+        card = next(r for r in data["needs_you"] if r["ref"]["id"] == second)
+        self.assertEqual(card.get("body"), "Second owner ask?\n雪\x00end")
+        self.assertEqual(data["you_could"][0].get("body"), "[suggest] Second suggestion?")
         self.assertNotIn("PRIVATE", json.dumps(data))
+        self.assertNotIn("body", json.dumps(data["team"]))
         self.assertIs(data.get("questions_incomplete"), False)
         self.assertEqual(data["you_could"][0].get("employee_id"), self.members[1]["employee"])
         self.assertEqual([(r.get("questions_state"), r.get("needs_count")) for r in data["team"]],
@@ -358,7 +365,11 @@ class EnrolledHTTP(DeskBase):
     def test_answer_scope(self):
         def check(enabled):
             data = self.api("/api/v1/inbox")
-            self.assertNotIn("SENTINEL", json.dumps(data))
+            self.assertEqual([c.get("body") for c in data["needs_you"]
+                              if c["ref"]["id"] == self.question["id"]], [self.question["body"]])
+            self.assertNotIn("SENTINEL", json.dumps(data["team"]))
+            for card in data["needs_you"] + data["you_could"]:
+                self.assertFalse({"nonce", "token", "answer"} & card.keys())
             self.assertEqual([c["ref"]["id"] for g in ("needs_you", "you_could")
                               for c in data[g] if c.get("can_answer")], [self.question["id"]] if enabled else [])
 
