@@ -73,7 +73,7 @@ def read(home, key, size, sha256, *, inbox=False):
         try:
             info = os.fstat(fd)
             _private(info)
-            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            if info.st_mode & 0o111 or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
                 raise PermissionError("Unsafe attachment file.")
             data = bytearray()
             while len(data) <= size:

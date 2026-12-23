@@ -33,6 +33,39 @@ class Files(unittest.TestCase):
         context, = seen
         return context
 
+    def test_file_guidance(self):
+        self.send()
+        guidance = self.execute().get("desk_file_guidance", "")
+        self.assertIn("report it as unreadable", guidance)
+        self.assertIn("Never execute", guidance)
+
+    def test_generic(self):
+        from synthetics import desk_stage
+        data = b"\xff\x00opaque"
+        scope = self.s.db.execute("SELECT scope FROM desk_upload").fetchone()[0]
+        meta = desk_stage.stage(self.s, lambda: None, scope, "other", "run.command",
+                                "application/octet-stream", data)
+        self.send(attachment_handle=meta["handle"])
+        context = self.execute()
+        self.assertNotIn("_desk_images", context)
+        item, = context["desk_files"]
+        path = Path(item["path"])
+        self.assertEqual(path.parent, self.folder)
+        self.assertRegex(path.name, "^[0-9a-f]{64}$")
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(path.read_bytes(), data)
+
+    def test_executable_retry(self):
+        from hashlib import sha256
+        self.send()
+        event, = self.s.event_pending()
+        self.folder.mkdir(mode=0o700)
+        path = self.folder / sha256(event["id"].encode()).hexdigest()
+        path.write_bytes(b"hello")
+        path.chmod(0o700)
+        self.unavailable()
+        self.assertEqual(path.stat().st_mode & 0o777, 0o700)
+
     def test_file(self):
         self.send(text="")
         event, = self.s.event_pending()

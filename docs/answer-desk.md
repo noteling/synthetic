@@ -443,6 +443,10 @@ On a manifest-pinned server only, under `/api/v1/chat/{employee}/`:
 Accept UTF-8 text/plain, text/markdown and text/csv without unsafe controls,
 application/pdf (header and EOF check only), image/png and image/jpeg
 (single macOS ImageIO decode; width + height ≤ 10000, aspect ratio ≤ 20).
+For other files, including ones that fail local format checks, send
+application/octet-stream. This stays opaque from upload to download:
+save only, no inline preview or type inference from name or bytes.
+Invalid declared formats are still rejected, not silently converted.
 Treat names and content as untrusted data. Never auto-open documents or
 use the supplied name as a path. Employee images use the existing outgoing
 snapshot rather than reopening the original workspace file.

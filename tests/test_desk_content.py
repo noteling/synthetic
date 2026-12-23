@@ -45,9 +45,13 @@ class Content(unittest.TestCase):
             self.save(data="é\t\r\n".encode(), name="é"*80, mime=mime, uid=mime)
 
     def test_types(self):
-        for mime in ("text/html", "image/svg+xml", "application/octet-stream"):
+        for mime in ("text/html", "image/svg+xml", "application/octet-stream; charset=utf-8"):
             with self.subTest(mime=mime):
                 self.reject(mime=mime)
+
+        mime = "application/octet-stream"
+        self.reject(name="../escape", mime=mime)
+        self.assertTrue(self.save(name="unknown.xyz", mime=mime, data=b"\xff\0"))
 
     def test_pdf(self):
         for bad in (b"%%EOF", b"%PDF-1.4", b"%PDF-1.4\n%%EOF!"):

@@ -76,7 +76,7 @@ CSP = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-
 E = html.escape
 
 
-UPLOAD_TYPE = "Desk couldn’t read this file; choose a valid PNG, JPEG, PDF, or UTF-8 TXT, Markdown or CSV file."
+UPLOAD_TYPE = "Desk couldn’t read this file; check the format (e.g. PNG) or send as a generic file."
 UPLOAD_SIZE = "This file is too large; choose a file of 10 MiB or less."
 UPLOAD_CAP = "There isn’t enough attachment space in this chat; remove an older file or try a smaller one."
 
