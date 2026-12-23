@@ -88,10 +88,19 @@ boundary against malicious processes running as that user. Lookout remains keyle
 
 * GET `/api/v1/inbox` → `{as_of,needs_you,worth_noticing,blockers,you_could,team?}`.
   Enrolled sessions add one team row per visible pinned home:
-  `{employee_id,employee,state,reason,today,next_check?}`. A missing owner or employee
+  `{employee_id,employee,state,health,reason,today,next_check?}`. A missing owner or employee
   match excludes the home. State is working (live run), blocked (worker
   down, pause including daily limit, or open question to you), waiting
   (known idle), or unknown (insufficient or stale session evidence).
+  Health (absent on older engines) is independent of activity. Local Lookout
+  roster retirement wins, then a dead lock PID (down), then limit or paused,
+  routine quarantine, and route (unrouted, uncertain or stalled delivery).
+  Up requires a local employee profile, matching live runtime and lock PIDs,
+  current session and complete fault evidence. Idle workers do not heartbeat:
+  current means written since this worker started and no later than as_of.
+  PID checks are observations, not proof against PID reuse. Missing or stale
+  evidence yields unknown, not up. Wire values are lowercase:
+  `retired|down|limit|paused|quarantine|route|up|unknown`.
   Reason is null or fixed wording with an optional UTC wake time; no work
   or question text. Waiting rows with a future wake include the earliest
   as `next_check` (ISO 8601 UTC Z, optional fractional seconds); use it
