@@ -265,9 +265,72 @@ def _next_check(status, now):
         return min(wakes).astimezone(timezone.utc)
 
 
+def _health(home, employee, view, now, rosters):
+    """Separate from activity: even a running session can have impaired delivery."""
+    person = None
+    if not remoteproject.is_company(home):
+        if home.parent not in rosters:
+            rosters[home.parent] = lookout.company(home.parent)["people"]
+        person = rosters[home.parent].get(employee)
+    if person and person.get("retired"):
+        return "retired"
+
+    if view is None:
+        return "unknown"
+    service = view["service"]
+    pid = service.get("lock_pid")
+    if type(pid) is not int or pid <= 0:
+        return "unknown"
+    if not service.get("worker_alive"):
+        return "down" if not lookout._alive(pid) else "unknown"
+
+    # Idle workers don't heartbeat. Fresh means from this worker's lifetime,
+    # not just "recent". The MCP server can also publish, so status.pid need
+    # not be the worker PID.
+    runtime = lookout._json(home / "runtime.state.json") or {}
+    status = view["status"]
+    started = lookout._parse(runtime.get("started_at"))
+    written = lookout._parse(status.get("written_at"))
+    if (type(runtime.get("pid")) is not int or runtime["pid"] != pid
+            or service.get("worker_pid") != pid or not started or not written
+            or not started <= written <= now
+            or view["session"]["state"] not in ("running", "idle", "paused")):
+        return "unknown"
+
+    session = status["session"]
+    if session.get("state") not in ("idle", "running"):
+        return "unknown"
+    pause = session.get("paused")
+    if pause:
+        return "limit" if pause.get("reason") == "daily_limit" else "paused"
+    works = status["works"]
+    complete = isinstance(works, list)
+    for work in works if complete else ():
+        if not isinstance(work, dict):
+            complete = False
+        elif "routine" in work:
+            flag = work["routine"].get("quarantined")
+            if flag is True:
+                return "quarantine"
+            if flag is not False:
+                complete = False
+    problems = status["outbox_stuck"]["problems"]
+    for key in ("no_route", "uncertain", "stalled"):
+        count = problems.get(key)
+        if type(count) is not int or count < 0:
+            complete = False
+        elif count:
+            return "route"
+    if (complete and person and person.get("kind") == "employee"
+            and "paused" in session and pause is None):
+        return "up"
+    return "unknown"
+
+
 def team(scope, as_of, closed, *, live=None):
     """Enrolled owner only. A failed identity check is not an unknown-state employee."""
     rows = []
+    rosters = {}
     now = lookout._parse(as_of)
     for home in scope.homes():
         employee = scope.members[home.name].employee
@@ -277,11 +340,16 @@ def team(scope, as_of, closed, *, live=None):
             state, reason = _state(view, scope.human, home.name, closed, live=live)
             wake = _next_check(status, now) if state == "waiting" else None
         except (ValueError, TypeError, AttributeError, OverflowError, OSError):
+            view = None
             status = sharedstatus.read(home) or {}
             state, reason, wake = "unknown", None, None
         if status.get("employee") != employee or not scope.home(home.name):
             continue
-        row = dict(employee_id=employee, employee=_name(status, home), state=state,
+        try:
+            health = _health(home, employee, view, now, rosters)
+        except (KeyError, ValueError, TypeError, AttributeError, OverflowError, OSError):
+            health = "unknown"  # Incomplete health evidence must not change activity.
+        row = dict(employee_id=employee, employee=_name(status, home), state=state, health=health,
                    reason=reason, today=_today(status.get("usage_today"), as_of[:10]))
         if wake:
             row["reason"] = wake.strftime("Next check %H:%M UTC")
