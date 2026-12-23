@@ -34,7 +34,8 @@ def _questions(store, key, human, *, binding, session):
             if not store.QUESTION_FULL_ID.fullmatch(q["id"]):
                 raise ValueError
             group, title = desk_feed.question_title(q["body"], q["approval_id"] is not None)
-            rows.append(dict(id=q["id"], title=title, group=group, created_at=q["created_at"]))
+            rows.append(dict(id=q["id"], title=title, body=q["body"], group=group,
+                             created_at=q["created_at"]))
             store._audit("channel.question_read", q["id"], dict(channel=channel["id"], result="returned"))
     return dict(employee=employee, human=human, rows=rows)
 

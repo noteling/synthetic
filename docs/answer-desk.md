@@ -108,9 +108,12 @@ boundary against malicious processes running as that user. Lookout remains keyle
   read. It checks the same employee, slot and owner as chat. It reads
   open questions addressed to that owner directly, not through the
   potentially stale shared docket. It audits returned IDs, not bodies.
-  Needs you and You could carry first-line titles and `employee_id`,
-  never approval tokens, full-body detail, answers or write controls.
+  Needs you and You could question cards carry first-line titles,
+  `employee_id` and the exact question text in `body` (including markers
+  and line breaks), never approval tokens, answers or write controls.
+  Older engines may omit `body`; a title is not the full question.
   Do not offer answer actions: legacy question routes are disabled.
+  Detail GET can return 404 `not_open` even for an open v2 question.
   Team rows add `questions_state`: `ok` with integer `needs_count` (not
   suggestions), `not_shared` (off), `refused` (grant rejected) or `error`
   (read failed). Only ok has a count. Top-level `questions_incomplete`
