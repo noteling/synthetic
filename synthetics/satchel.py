@@ -53,6 +53,7 @@ CONFIG_JSON = ("profile.json", "attribution.json", "appearance.json", "humans.js
                "hire.json")  # D2c-3 C9: who hired this employee and the owner's pending setup step
 CONFIG_TEXT = ("prompt.local.md",)
 EXCLUDED_FILES = {
+    "desk-groups.json": "local Desk group grant",
     "desk-chat.json": "local Desk policy and enrollment",
     "state.sqlite3": "archived as a masked snapshot",
     "state.sqlite3-wal": "SQLite side file (the snapshot includes committed WAL content)",
@@ -72,6 +73,7 @@ EXCLUDED_FILES = {
 }
 EXCLUDED_PATTERNS = ((re.compile(r"source_manifest_[0-9a-f]+\.json\Z"), "regenerated source manifest"),)
 EXCLUDED_DIRS = {
+    "desk-groups": "private Desk group deliveries",
     "desk-media": "private inbound Desk files; upload bindings and bytes stay local",
     "runs": "exported through Ledgerline as runs.jsonl (raw side files never archived)",
     "workspace": "scratch and clones; repos live in their remotes (F2)",
