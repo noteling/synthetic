@@ -54,6 +54,7 @@ synthetics/contextbudget.py
 synthetics/costdefaults.py
 synthetics/costwhy.py
 synthetics/countersign.py
+synthetics/desk_answers.py
 synthetics/desk_blob.py
 synthetics/desk_content.py
 synthetics/desk_contract.py
