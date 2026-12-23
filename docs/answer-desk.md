@@ -129,6 +129,35 @@ boundary against malicious processes running as that user. Lookout remains keyle
   is true if any home is missing or non-ok. Missing fields on earlier
   servers do not establish coverage. A v1 pin cannot grant this read.
 
+  **Native owner answers (manifest v3):** keep the v2 inbox text rules and
+  add a required boolean `owner_answers` on every manifest member.
+  Only explicit true for **both** flags on **both** member and matching
+  home policy permits review and submission. Never infer consent from
+  v2, pairing or compose. Before enabling, obtain fresh owner consent
+  naming the homes and the right to read full ordinary questions and
+  answer as the owner. Stop service, invalidate sessions and rotate the
+  enrollment generation and keys for changes; keep policy writers stopped
+  during use. The paired session is bearer authority, not proof of presence.
+
+  Offer Review only for `needs_you` with `can_answer:true`. Approvals
+  stay on their existing consent surface. Never fall back to chat,
+  browser or legacy submission. Use the exact home and full question ID:
+
+  - GET `/api/v1/q/{home}/{ref.id}` → `{question_id,body,nonce,token}`.
+    Show the full plain text before submit. Keep the form private to
+    this session and question. Changing the question requires new review.
+  - POST the same URL with only JSON strings `{nonce,token,answer}`.
+    Answer must be nonblank and at most 8192 UTF-8 bytes. Require 200
+    `{status:"accepted",event_id}` for confirmation, then refresh inbox.
+    This creates an authenticated urgent `lookout:answer` event with the
+    question thread and normal work, relay and project capture effects.
+    Review, acceptance and replay audit records omit text and form secrets.
+  - 400 malformed, 401 unpaired, 403 denied, 404 unavailable (not
+    evidence of closure), 409 stale/conflict. On 503 or lost response
+    preserve the draft; retry only by explicit action with identical
+    form and text while still authorized. Exact replay returns the
+    original event ID without answering again.
+
   **Legacy question path:** Docket IDs are checked via keyed `channel question`. First-line summaries
   (kind `question`) go to Needs you. These rows may also carry `employee_id`,
   the chat employee ID for that exact home in the paired employee index.

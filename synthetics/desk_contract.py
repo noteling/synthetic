@@ -6,7 +6,7 @@ import stat
 import sys
 from pathlib import Path
 
-from . import desk_policy, desk_feed
+from . import desk_answers, desk_policy, desk_feed
 from . import chat_history, desk_enrollment, desk_blob, desk_content, desk_stage
 from .store import SESSION_ENV, ChannelError, Store, read_credential_file
 
@@ -36,6 +36,9 @@ def _questions(store, key, human, *, binding, session):
             group, title = desk_feed.question_title(q["body"], q["approval_id"] is not None)
             rows.append(dict(id=q["id"], title=title, body=q["body"], group=group,
                              created_at=q["created_at"]))
+            if (desk_answers._answer_grant(binding[1], policy)
+                    and desk_answers._ordinary(store, store._get("questions", q["id"]), q["id"], human)):
+                rows[-1]["can_answer"] = True
             store._audit("channel.question_read", q["id"], dict(channel=channel["id"], result="returned"))
     return dict(employee=employee, human=human, rows=rows)
 
@@ -87,6 +90,8 @@ def execute(data, payload=None):
         submit = {
             "history": chat_history.chat_history,
             "questions": _questions,
+            "review": desk_answers.review,
+            "answer": desk_answers.answer,
             "send": chat_history.chat_send,
             "remove": chat_history.chat_remove,
             "display": chat_history.chat_display,
@@ -100,7 +105,7 @@ def execute(data, payload=None):
         else:
             if not isinstance(request, dict) or request.get("employee") != member.employee:
                 raise ValueError
-            if action == "remove":
+            if action in ("remove", "review", "answer"):
                 kwargs["session"] = session
             if "attachment_session" in request:
                 raise ValueError
@@ -125,7 +130,16 @@ def execute(data, payload=None):
         binding = enrollment.generation, member
         if payload is not None:
             return _media(store, key, human, binding, session, action, request, payload)
-        return submit(store, key, human, *args, binding=binding, **kwargs)
+        try:
+            return submit(store, key, human, *args, binding=binding, **kwargs)
+        except ChannelError as exc:
+            # The operation rolled back. Never log untrusted request fields,
+            # even a purported question ID, or write to a mismatched home.
+            if action in ("answer", "review") and store.identity()["id"] == member.employee:
+                with store._tx():
+                    store._audit("desk.owner_answer", member.employee,
+                                 dict(operation=action, result="denied", reason=exc.code))
+            raise
 
 
 if __name__ == "__main__":
