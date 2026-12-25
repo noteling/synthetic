@@ -597,7 +597,7 @@ func fillTargetOK(_ bundle: String, _ app: NSRunningApplication, _ target: AXUIE
     return nil
 }
 
-func fill(_ bundle: String, _ host: String, _ plan: [FillField], verify: ((AXUIElement) -> Void)? = nil) -> Never {
+func fill(_ bundle: String, _ host: String, _ plan: [FillField], verify: ((AXUIElement, FixturePoint) -> Void)? = nil) -> Never {
     requireTrust()
     if !CGPreflightPostEventAccess() { refuse(.noPermission, "no_post_event") }
     let app = runningApp(bundle)
@@ -618,11 +618,11 @@ func fill(_ bundle: String, _ host: String, _ plan: [FillField], verify: ((AXUIE
         if found.count > 1 { stop(.refused, "not_unique_field", ["count": found.count]) }
         let target = found[0]
         guard str(target, kAXRoleAttribute) == field.role else { stop(.refused, "role_changed") }
-        verify?(target)
+        verify?(target, .beforeFocus)
         let prior = str(target, kAXValueAttribute) ?? ""
         AXUIElementSetAttributeValue(target, kAXFocusedAttribute as CFString, kCFBooleanTrue)
         timedSleep(150_000)
-        verify?(target)
+        verify?(target, .afterFocus)
         if let why = fillTargetOK(bundle, app, target) { stop(.refused, why == "focus_moved" ? "focus_failed" : why) }
         typingStart = ticks()
         // Select the field's text (Cmd-A inside a focused field), then type over it; an empty value deletes it.
@@ -630,13 +630,13 @@ func fill(_ bundle: String, _ host: String, _ plan: [FillField], verify: ((AXUIE
         var typed = 0
         if field.text.isEmpty {
             if !prior.isEmpty {
-                verify?(target)
+                verify?(target, .afterCommandA)
                 if let why = fillTargetOK(bundle, app, target) { stop(.refused, why, ["typed": typed]) }
                 guard post(source, key: 51) else { stop(.failed, "event_failed") }
             }
         } else {
             for ch in field.text {
-                verify?(target)
+                verify?(target, .beforeKey(typed))
                 if let why = fillTargetOK(bundle, app, target) { stop(.refused, why, ["typed": typed]) }
                 let ok = ch == "\n" ? post(source, key: 36) : post(source, key: 0, text: String(ch))
                 guard ok else { stop(.failed, "event_failed", ["typed": typed]) }
@@ -646,7 +646,7 @@ func fill(_ bundle: String, _ host: String, _ plan: [FillField], verify: ((AXUIE
         if let start = typingStart { typingNS += ticks() - start }
         typingStart = nil
         timedSleep(150_000)
-        verify?(target)
+        verify?(target, .readback)
         let after = normalizeReadBack(str(target, kAXValueAttribute) ?? "")
         if after != normalizeReadBack(field.text) {
             stop(.failed, "value_mismatch", ["typed": typed, "read_len": after.count])
@@ -666,10 +666,38 @@ func fixtureURL(_ url: String) -> Bool {
     return (1024...65535).contains(port)
 }
 
-func fixtureSafe(_ expected: String, _ actual: String, _ sameWindow: Bool, _ sameWeb: Bool,
-                 _ sameTarget: Bool, _ idle: Double) -> Bool {
-    fixtureURL(expected) && actual == expected && sameWindow && sameWeb && sameTarget &&
-        idle >= 600
+// Preserve fixtureSafe's predicate order and report only the first failed input.
+func fixtureFailure(_ expected: String, _ actual: String, _ sameWindow: Bool, _ sameWeb: Bool,
+                    _ sameTarget: Bool, _ idle: Double) -> String? {
+    guard fixtureURL(expected) && actual == expected else { return "url" }
+    guard sameWindow else { return "window" }
+    guard sameWeb else { return "web_area" }
+    guard sameTarget else { return "prior_target" }
+    guard idle >= 600 else { return "hardware_idle" }
+    return nil
+}
+
+enum FixturePoint {
+    case initial, beforePress, afterPress, beforeFocus, afterFocus, afterCommandA, beforeKey(Int), readback
+
+    func diagnostic(_ input: String) -> [String: Any] {
+        let point: String
+        var fields: [String: Any] = ["fixture_input": input]
+        switch self {
+        case .initial: point = "initial"
+        case .beforePress: point = "before_press"
+        case .afterPress: point = "after_press"
+        case .beforeFocus: point = "before_focus"
+        case .afterFocus: point = "after_focus"
+        case .afterCommandA, .beforeKey(0): point = "after_cmd_a"
+        case .beforeKey(let index):
+            point = "before_key"
+            fields["key_index"] = index
+        case .readback: point = "readback"
+        }
+        fields["fixture_point"] = point
+        return fields
+    }
 }
 
 func hardwareIdle() -> Double {
@@ -756,7 +784,7 @@ struct Fixture {
     let window, web: AXUIElement
     let clicking: Bool
 
-    func check(_ prior: AXUIElement? = nil) -> AXUIElement {
+    func check(_ point: FixturePoint, _ prior: AXUIElement? = nil) -> AXUIElement {
         let current = frontWindow("com.apple.Safari", app)
         guard let area = topWebArea(current) else { refuse(.refused, "no_page") }
         guard let hit = try? fixtureHit(area, clicking, read: fixtureRead, visible: fixtureVisible)
@@ -766,9 +794,13 @@ struct Fixture {
         let actual = (raw as? URL)?.absoluteString ?? raw as? String ?? ""
         let same = prior.map { CFEqual($0, hit) } ?? true
         let last = frontWindow("com.apple.Safari", app)
-        guard let lastArea = topWebArea(last),
-              fixtureSafe(url, actual, CFEqual(window, current) && CFEqual(window, last),
-                          CFEqual(web, area) && CFEqual(web, lastArea), same, hardwareIdle()) else { refuse(.refused, "fixture_changed") }
+        guard let lastArea = topWebArea(last) else {
+            refuse(.refused, "fixture_changed", point.diagnostic("missing_web_area"))
+        }
+        if let input = fixtureFailure(url, actual, CFEqual(window, current) && CFEqual(window, last),
+                                      CFEqual(web, area) && CFEqual(web, lastArea), same, hardwareIdle()) {
+            refuse(.refused, "fixture_changed", point.diagnostic(input))
+        }
         return hit
     }
 }
@@ -781,20 +813,20 @@ func fixtureStep(_ url: String, _ click: Bool) -> Never {
     let window = frontWindow(bundle, app)
     guard let area = topWebArea(window) else { refuse(.refused, "no_page") }
     let fixture = Fixture(url: url, app: app, window: window, web: area, clicking: click)
-    let target = fixture.check()
+    let target = fixture.check(.initial)
     if click {
-        _ = fixture.check(target)
+        _ = fixture.check(.beforePress, target)
         guard AXUIElementPerformAction(target, kAXPressAction as CFString) == .success else {
             refuse(.failed, "press_uncertain")
         }
         timedSleep(400_000)
-        _ = Fixture(url: url, app: app, window: window, web: area, clicking: false).check()
+        _ = Fixture(url: url, app: app, window: window, web: area, clicking: false).check(.afterPress)
         emit(.ok, ["revealed": true])
     }
     fill(bundle, "127.0.0.1", [FillField(label: "Sample note", role: "AXTextField", text: "Cedar")],
-         verify: { actual in
+         verify: { actual, point in
              guard CFEqual(target, actual) else { refuse(.refused, "target_changed") }
-             _ = fixture.check(actual)
+             _ = fixture.check(point, actual)
          })
 }
 
@@ -842,12 +874,20 @@ func selftest() -> Never {
                 url.replacingOccurrences(of: "127.0.0.1", with: "127.0.0.1.example")] {
         expect(!fixtureURL(bad), "strict URL")
     }
-    expect(fixtureSafe(url, url, true, true, true, 600), "ready")
-    expect(!fixtureSafe(url, url+"x", true, true, true, 600), "navigation")
-    expect(!fixtureSafe(url, url, false, true, true, 600), "window")
-    expect(!fixtureSafe(url, url, true, false, true, 600), "tab")
-    expect(!fixtureSafe(url, url, true, true, false, 600), "target")
-    expect(!fixtureSafe(url, url, true, true, true, 599), "activity")
+    expect(FixturePoint.beforeKey(0).diagnostic("window")["fixture_point"] as? String == "after_cmd_a",
+           "first key shares Cmd-A check")
+    let later = FixturePoint.beforeKey(4).diagnostic("hardware_idle")
+    expect(later["fixture_input"] as? String == "hardware_idle" &&
+           later["fixture_point"] as? String == "before_key" && later["key_index"] as? Int == 4, "later key")
+    expect(fixtureFailure(url, url, true, true, true, 600) == nil, "ready")
+    expect(fixtureFailure(url, url+"x", true, true, true, 600) == "url", "navigation")
+    expect(fixtureFailure(url, url, false, true, true, 600) == "window", "window")
+    expect(fixtureFailure(url, url, true, false, true, 600) == "web_area", "tab")
+    expect(fixtureFailure(url, url, true, true, false, 600) == "prior_target", "target")
+    expect(fixtureFailure(url, url, true, true, true, 599) == "hardware_idle", "activity")
+    expect(fixtureFailure(url, url, true, true, true, .nan) == "hardware_idle", "invalid idle")
+    expect(fixtureFailure(url, url, false, false, false, -1) == "window", "first failure")
+    expect(fixtureFailure("", "", true, true, true, 600) == "url", "invalid URL")
     let calc = "com.apple.calculator"
     expect(policyFor("com.apple.Terminal") == nil, "terminal not allowed")
     expect(labelAllowed(calc, "7") && labelAllowed(calc, "All Clear"), "labels allowed")

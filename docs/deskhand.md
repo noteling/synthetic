@@ -150,3 +150,17 @@ Cmd-A and each character sleep 2 x 8 ms, and readback sleeps another
 150 ms. Actual sleep durations vary; positive typing_ms means the helper
 entered the typing span, not that any particular key reached Safari.
 The trial still stops immediately without another action.
+
+With the instrumented helper, fixture_changed (exit 5) on click or fill
+also reports fixture_input and fixture_point. A missing final web area
+(missing_web_area) prevents the combined check. Otherwise report its
+first failing input in order: url, window, web_area, prior_target,
+hardware_idle (includes an unavailable reading). Later predicates may
+also have failed. No new AX or idle reads are made by the helper.
+
+Both actions start at initial. Click rechecks before_press and after_press.
+Fill rechecks before_focus, after_focus, after_cmd_a (the same check as
+before character zero), before_key (zero-based key_index 1–4), and
+readback (before reading the result). A point marks a check, not proof
+of key delivery. Neither the fixture URL nor any field content is logged.
+Missing diagnostic fields, including from v4b, are not evidence of success.

@@ -48,6 +48,42 @@ class Trial(unittest.TestCase):
             self.assertNotIn(secret, buf.getvalue())
         return [json.loads(line) for line in buf.getvalue().splitlines()]
 
+    def test_fixture_refusal_site(self):
+        for action in ("click", "fill"):
+            self.bad = "--fixture-" + action
+            points = ("initial", "before_press", "after_press") if action == "click" else (
+                "initial", "before_focus", "after_focus", "after_cmd_a", "before_key", "readback")
+            for point in points:
+                for cause in ("url", "window", "web_area", "prior_target", "hardware_idle", "missing_web_area"):
+                    with self.subTest(action=action, point=point, cause=cause):
+                        self.failure = dict(exit=5, reason="fixture_changed", fixture_input=cause,
+                                            fixture_point=point, key_index=2 if point == "before_key" else 0)
+                        self.lock.reset_mock()
+                        row = self.trial()[-1]
+                        self.assertEqual(row.get("fixture_input"), cause)
+                        self.assertEqual(row.get("fixture_point"), point)
+                        self.assertEqual(row.get("key_index"), 2 if point == "before_key" else None)
+                        self.assertEqual(self.calls[-1], self.bad)
+
+    def test_fixture_site_closed(self):
+        self.bad = "--fixture-fill"
+        for reason, cause, point, index in (
+            ("fixture_changed", ["Cedar"], "before_key", 2),
+            ("fixture_changed", "window", "private-url", 2),
+            ("fixture_changed", "url", "before_press", 2),
+            ("focus_moved", "url", "before_key", 2),
+            ("fixture_changed", "url", "before_key", True),
+            ("fixture_changed", "url", "before_key", 5),
+        ):
+            self.failure = dict(exit=5, reason=reason, fixture_input=cause,
+                                fixture_point=point, key_index=index)
+            self.lock.reset_mock()
+            row = self.trial()[-1]
+            self.assertNotIn("key_index", row)
+            if type(index) is int and index == 2:
+                self.assertNotIn("fixture_input", row)
+                self.assertNotIn("fixture_point", row)
+
     def test_steps(self):
         rows = self.trial(True)
         self.assertEqual([r["action"] for r in rows], ["preflight", "open", "click", "fill", "capture"])

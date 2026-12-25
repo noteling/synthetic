@@ -25,6 +25,12 @@ STOP_CODES = frozenset("""
     app_not_allowed bad_fill text_not_allowed
 """.split())
 
+FIXTURE_INPUTS = ("url", "window", "web_area", "prior_target", "hardware_idle", "missing_web_area")
+FIXTURE_POINTS = {
+    "--fixture-click": ("initial", "before_press", "after_press"),
+    "--fixture-fill": ("initial", "before_focus", "after_focus", "after_cmd_a", "before_key", "readback"),
+}
+
 PAGE = b"""<!doctype html><title>Deskhand</title>
 <button onclick="this.remove();document.querySelector('input').hidden=false">Reveal sample</button>
 <input hidden type="text" aria-label="Sample note" placeholder="Sample note" autocomplete="off">"""
@@ -68,6 +74,13 @@ def run(cfg, root, url, opener):
             diagnostic["exit"] = code
             if code and isinstance(why, str) and why in STOP_CODES:
                 diagnostic["reason"] = why
+        if diagnostic.get("reason") == "fixture_changed" and code == 5:
+            cause, point = report.get("fixture_input"), report.get("fixture_point")
+            if cause in FIXTURE_INPUTS and point in FIXTURE_POINTS.get(args[0], ()):
+                diagnostic.update(fixture_input=cause, fixture_point=point)
+                index = report.get("key_index")
+                if point == "before_key" and type(index) is int and 1 <= index <= 4:
+                    diagnostic["key_index"] = index
         if args[0] == "--fixture-fill" and code == 5 and why == "fixture_changed":
             # A later observation only. Never resume or infer who generated input.
             diagnostic["idle_on_stop"] = "unknown"
