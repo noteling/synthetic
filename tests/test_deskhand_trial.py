@@ -77,6 +77,25 @@ class Trial(unittest.TestCase):
                 self.assertEqual(row.get("reason"), reason if reason in ("fixture_changed", "value_mismatch", "timeout") else None)
                 self.assertEqual(self.calls[-1], self.bad)
 
+    def test_fixture_stop_observations(self):
+        self.bad = "--fixture-fill"
+        for sample, state, timing, expected in (
+            (0.2, "below", dict(sleep_ms=171, typing_ms=7, extra="Cedar"), {"sleep_ms": 171, "typing_ms": 7}),
+            (600, "ready", dict(sleep_ms=0, typing_ms=0), {"sleep_ms": 0, "typing_ms": 0}),
+            (None, "unknown", dict(sleep_ms=True, typing_ms="Cedar"), {}),
+            (RuntimeError("Cedar"), "unknown", ["Cedar"], {}),
+        ):
+            with self.subTest(state=state):
+                self.lock.reset_mock()
+                self.calls.clear()
+                self.idle.side_effect = [600]*7 + [sample]
+                self.failure = dict(exit=5, reason="fixture_changed", timing=timing)
+                row = self.trial()[-1]
+                self.assertEqual(row.get("idle_on_stop"), state)
+                self.assertEqual({k: row[k] for k in ("sleep_ms", "typing_ms") if k in row}, expected)
+                self.assertEqual(row.get("reason"), "fixture_changed")
+                self.assertEqual(self.calls, ["--preflight", "--fixture-click", "--fixture-fill"])
+
     def test_stop_stages(self):
         for reason in ("helper_check", "idle_before", "perform", "idle_after"):
             with self.subTest(reason=reason):

@@ -141,3 +141,12 @@ the exact recognized refusal reason. Exit -1 denotes a launcher failure.
 A successful fill followed by an idle stop has exit 0 and stage idle_after.
 A perform stop with fixture_changed alone cannot distinguish an idle reset
 from a changed window, page, URL or target. Neither case permits retry.
+
+On that fill refusal only, record a second HID sample as idle_on_stop
+(ready = at least 600 seconds, below, or unknown). This is later than the
+Swift check, not proof of its result or the source of activity. Report
+bounded Swift sleep_ms and typing_ms if available. Focus sleeps 150 ms,
+Cmd-A and each character sleep 2 x 8 ms, and readback sleeps another
+150 ms. Actual sleep durations vary; positive typing_ms means the helper
+entered the typing span, not that any particular key reached Safari.
+The trial still stops immediately without another action.

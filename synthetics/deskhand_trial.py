@@ -68,6 +68,18 @@ def run(cfg, root, url, opener):
             diagnostic["exit"] = code
             if code and isinstance(why, str) and why in STOP_CODES:
                 diagnostic["reason"] = why
+        if args[0] == "--fixture-fill" and code == 5 and why == "fixture_changed":
+            # A later observation only. Never resume or infer who generated input.
+            diagnostic["idle_on_stop"] = "unknown"
+            timing = report.get("timing")
+            if isinstance(timing, dict):
+                for key in ("sleep_ms", "typing_ms"):
+                    value = timing.get(key)
+                    if type(value) is int and 0 <= value <= 60000:
+                        diagnostic[key] = value
+            sample = d._idle()
+            if sample is not None:
+                diagnostic["idle_on_stop"] = "ready" if sample >= 600 else "below"
         if code != 0:
             raise ValueError
         return report
