@@ -6,6 +6,7 @@
 // The allow-list below is a second fence: the engine checks the same rules first. Never free-form coordinates,
 // main display only via the separate self-test command, never Return in Calculator.
 import AppKit
+import IOKit
 import ApplicationServices
 import CoreGraphics
 import CryptoKit
@@ -404,6 +405,7 @@ func capture(_ bundle: String?, _ out: String) -> Never {
     task.standardInput = FileHandle.nullDevice
     task.standardOutput = FileHandle.nullDevice
     task.standardError = FileHandle.nullDevice
+    if bundle == nil && hardwareIdle() < 600 { refuse(.refused, "not_idle") }
     do { try task.run() } catch { refuse(.failed, "capture_failed") }
     task.waitUntilExit()
     var st = stat()
@@ -595,7 +597,7 @@ func fillTargetOK(_ bundle: String, _ app: NSRunningApplication, _ target: AXUIE
     return nil
 }
 
-func fill(_ bundle: String, _ host: String, _ plan: [FillField]) -> Never {
+func fill(_ bundle: String, _ host: String, _ plan: [FillField], verify: ((AXUIElement) -> Void)? = nil) -> Never {
     requireTrust()
     if !CGPreflightPostEventAccess() { refuse(.noPermission, "no_post_event") }
     let app = runningApp(bundle)
@@ -616,9 +618,11 @@ func fill(_ bundle: String, _ host: String, _ plan: [FillField]) -> Never {
         if found.count > 1 { stop(.refused, "not_unique_field", ["count": found.count]) }
         let target = found[0]
         guard str(target, kAXRoleAttribute) == field.role else { stop(.refused, "role_changed") }
+        verify?(target)
         let prior = str(target, kAXValueAttribute) ?? ""
         AXUIElementSetAttributeValue(target, kAXFocusedAttribute as CFString, kCFBooleanTrue)
         timedSleep(150_000)
+        verify?(target)
         if let why = fillTargetOK(bundle, app, target) { stop(.refused, why == "focus_moved" ? "focus_failed" : why) }
         typingStart = ticks()
         // Select the field's text (Cmd-A inside a focused field), then type over it; an empty value deletes it.
@@ -626,11 +630,13 @@ func fill(_ bundle: String, _ host: String, _ plan: [FillField]) -> Never {
         var typed = 0
         if field.text.isEmpty {
             if !prior.isEmpty {
+                verify?(target)
                 if let why = fillTargetOK(bundle, app, target) { stop(.refused, why, ["typed": typed]) }
                 guard post(source, key: 51) else { stop(.failed, "event_failed") }
             }
         } else {
             for ch in field.text {
+                verify?(target)
                 if let why = fillTargetOK(bundle, app, target) { stop(.refused, why, ["typed": typed]) }
                 let ok = ch == "\n" ? post(source, key: 36) : post(source, key: 0, text: String(ch))
                 guard ok else { stop(.failed, "event_failed", ["typed": typed]) }
@@ -640,6 +646,7 @@ func fill(_ bundle: String, _ host: String, _ plan: [FillField]) -> Never {
         if let start = typingStart { typingNS += ticks() - start }
         typingStart = nil
         timedSleep(150_000)
+        verify?(target)
         let after = normalizeReadBack(str(target, kAXValueAttribute) ?? "")
         if after != normalizeReadBack(field.text) {
             stop(.failed, "value_mismatch", ["typed": typed, "read_len": after.count])
@@ -651,6 +658,96 @@ func fill(_ bundle: String, _ host: String, _ plan: [FillField]) -> Never {
     emit(.ok, ["host": host, "fields": done])
 }
 
+// MARK: fixed Safari self-test. Never accept a caller-selected label, payload or arbitrary host.
+func fixtureURL(_ url: String) -> Bool {
+    guard url.range(of: #"\Ahttp://127\.0\.0\.1:[1-9][0-9]{3,4}/deskhand/[0-9a-f]{32}\z"#,
+                    options: .regularExpression) != nil,
+          let port = URL(string: url)?.port else { return false }
+    return (1024...65535).contains(port)
+}
+
+func fixtureSafe(_ expected: String, _ actual: String, _ sameWindow: Bool, _ sameWeb: Bool,
+                 _ sameTarget: Bool, _ count: Int, _ unsafe: Bool, _ idle: Double) -> Bool {
+    fixtureURL(expected) && actual == expected && sameWindow && sameWeb && sameTarget &&
+        count == 1 && !unsafe && idle >= 600
+}
+
+func hardwareIdle() -> Double {
+    let service = IOServiceGetMatchingService(0, IOServiceMatching("IOHIDSystem"))
+    guard service != 0 else { return -1 }
+    defer { IOObjectRelease(service) }
+    guard let value = IORegistryEntryCreateCFProperty(service, "HIDIdleTime" as CFString, nil, 0)?
+        .takeRetainedValue() as? NSNumber else { return -1 }
+    return value.doubleValue / 1e9
+}
+
+// Require the entire tiny fixture tree, not a prefix or a first hit. Refuse frames,
+// extra controls and login prompts. Only an empty landing button OR the revealed input.
+struct Fixture {
+    let url: String
+    let app: NSRunningApplication
+    let window, web: AXUIElement
+    let clicking: Bool
+
+    func check(_ prior: AXUIElement? = nil) -> AXUIElement {
+        let current = frontWindow("com.apple.Safari", app)
+        guard let area = topWebArea(current) else { refuse(.refused, "no_page") }
+        var pending = children(area)
+        var count = 0
+        var hits: [AXUIElement] = []
+        var unsafe = false
+        let wanted = clicking ? "Reveal sample" : "Sample note"
+        let role = clicking ? "AXButton" : "AXTextField"
+        while let el = pending.popLast() {
+            count += 1
+            guard count <= 64, let kind = str(el, kAXRoleAttribute) else { refuse(.refused, "bad_tree") }
+            if kind == role {
+                let labels = labelSources(el).values
+                if labels.isEmpty || !labels.allSatisfy({ $0 == wanted }) || !isVisible(el) ||
+                    (attr(el, kAXEnabledAttribute) as? Bool) != true { unsafe = true }
+                hits.append(el)
+            } else if kind == "AXStaticText" {
+                if elementText(el) != wanted { unsafe = true }
+            } else if kind != "AXGroup" { unsafe = true }
+            if isSecure(el) { unsafe = true }
+            pending += children(el)
+        }
+        let actual = (attr(area, "AXURL") as? URL)?.absoluteString ?? str(area, "AXURL") ?? ""
+        let same = prior.map { old in hits.first.map { CFEqual(old, $0) } ?? false } ?? true
+        let last = frontWindow("com.apple.Safari", app)
+        guard let lastArea = topWebArea(last),
+              fixtureSafe(url, actual, CFEqual(window, current) && CFEqual(window, last),
+                          CFEqual(web, area) && CFEqual(web, lastArea), same, hits.count, unsafe, hardwareIdle()),
+              let hit = hits.first else { refuse(.refused, "fixture_changed") }
+        return hit
+    }
+}
+
+func fixtureStep(_ url: String, _ click: Bool) -> Never {
+    guard fixtureURL(url) else { refuse(.usage, "not_fixture") }
+    requireTrust()
+    let bundle = "com.apple.Safari"
+    let app = runningApp(bundle)
+    let window = frontWindow(bundle, app)
+    guard let area = topWebArea(window) else { refuse(.refused, "no_page") }
+    let fixture = Fixture(url: url, app: app, window: window, web: area, clicking: click)
+    let target = fixture.check()
+    if click {
+        _ = fixture.check(target)
+        guard AXUIElementPerformAction(target, kAXPressAction as CFString) == .success else {
+            refuse(.failed, "press_uncertain")
+        }
+        timedSleep(400_000)
+        _ = Fixture(url: url, app: app, window: window, web: area, clicking: false).check()
+        emit(.ok, ["revealed": true])
+    }
+    fill(bundle, "127.0.0.1", [FillField(label: "Sample note", role: "AXTextField", text: "Cedar")],
+         verify: { actual in
+             guard CFEqual(target, actual) else { refuse(.refused, "target_changed") }
+             _ = fixture.check(actual)
+         })
+}
+
 // MARK: self-test (no AX, no events, no screen): the build script runs it
 
 func selftest() -> Never {
@@ -659,6 +756,22 @@ func selftest() -> Never {
         checks += 1
         if !ok { refuse(.failed, "selftest_failed", ["check": what]) }
     }
+    let url = "http://127.0.0.1:50123/deskhand/" + String(repeating: "a", count: 32)
+    expect(fixtureURL(url), "fixture")
+    for bad in [url + "?next", url + "#x", url + "/login", url + "\n",
+                url.replacingOccurrences(of: "50123", with: "0"),
+                url.replacingOccurrences(of: ":50123", with: ":50123@evil.com"),
+                url.replacingOccurrences(of: "127.0.0.1", with: "127.0.0.1.example")] {
+        expect(!fixtureURL(bad), "strict URL")
+    }
+    expect(fixtureSafe(url, url, true, true, true, 1, false, 600), "ready")
+    expect(!fixtureSafe(url, url+"x", true, true, true, 1, false, 600), "navigation")
+    expect(!fixtureSafe(url, url, false, true, true, 1, false, 600), "window")
+    expect(!fixtureSafe(url, url, true, false, true, 1, false, 600), "tab")
+    expect(!fixtureSafe(url, url, true, true, false, 1, false, 600), "target")
+    expect(!fixtureSafe(url, url, true, true, true, 2, false, 600), "duplicate")
+    expect(!fixtureSafe(url, url, true, true, true, 1, true, 600), "unsafe")
+    expect(!fixtureSafe(url, url, true, true, true, 1, false, 599), "activity")
     let calc = "com.apple.calculator"
     expect(policyFor("com.apple.Terminal") == nil, "terminal not allowed")
     expect(labelAllowed(calc, "7") && labelAllowed(calc, "All Clear"), "labels allowed")
@@ -729,6 +842,9 @@ let args = Array(CommandLine.arguments.dropFirst())
 
 guard let command = args.first else { refuse(.usage, "no_command") }
 switch command {
+case "--fixture-click", "--fixture-fill":
+    guard args.count == 2 else { refuse(.usage, "bad_arguments") }
+    fixtureStep(args[1], command == "--fixture-click")
 case "--capture-display":
     guard args.count == 3 && args[1] == "--out" else { refuse(.usage, "bad_arguments") }
     capture(nil, args[2])

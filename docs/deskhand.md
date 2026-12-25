@@ -106,3 +106,30 @@ The helper repeats the allow-list (bundle, labels, characters, length) as a seco
    `--preflight` must show both before any plan runs.
 3. Read-only first phase: open Calculator and `--dump` to confirm the labels and the display.
 4. The first live plan goes by one reply from the owner. App grants are proposed only after it passed.
+
+### v4 worker acceptance (manager only, not a new MCP action)
+
+From the reviewed checkout, after verifying the placed bundle, owner grants and
+self-test authorization, run from the manager worker using absolute paths:
+
+    synthetics job start --work WORK -- /absolute/python3 -m synthetics.deskhand_trial /absolute/deskhand-v4/Deskhand.app BINARY_SHA256
+
+Use the digest of Contents/MacOS/Deskhand, not the digest of the manifest.
+Keep v2 and the live opt-in unchanged. The worker must import the reviewed
+module (job cwd is inherited). The job uses the Darwin stdout file path to
+locate its private job directory; a terminal or pipe isn't a supported target.
+It starts a temporary loopback-only page on a random port and path. Under the
+host glance lock, with at least ten minutes HID idle before and after each step:
+check all three grants, open Safari, press Reveal sample via AX, fill the one
+revealed Sample note field via Formhand and verify its value, capture the
+whole main display. No submit, coordinate fallback or retry. It leaves the
+Safari tab open; manual cleanup only. Owner input stops further steps; checks
+cannot undo an event already dispatched. A stopped or interrupted run may
+have acted or left a partial file: inspect before any new authorization.
+
+Require exit 0, all five JSON records in log.txt showing ok, and a verified
+main.png in that directory. Treat the whole display as sensitive; keep it
+private, never include it in a report or commit. Only capture has a non-null
+capture_path. The URL, field contents and raw helper output are not logged.
+The Swift selftest and Python fixture tests do not establish Safari AX behavior,
+TCC attribution, or that synthetic keys preserve HID idle on the installed OS.
