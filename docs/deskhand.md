@@ -107,12 +107,13 @@ The helper repeats the allow-list (bundle, labels, characters, length) as a seco
 3. Read-only first phase: open Calculator and `--dump` to confirm the labels and the display.
 4. The first live plan goes by one reply from the owner. App grants are proposed only after it passed.
 
-### v4 worker acceptance (manager only, not a new MCP action)
+### v4b worker acceptance (manager only, not a new MCP action)
 
+Grant only the placed Deskhand.app shown as Deskhand 4 (`local.synthetics.deskhand4`).
 From the reviewed checkout, after verifying the placed bundle, owner grants and
 self-test authorization, run from the manager worker using absolute paths:
 
-    synthetics job start --work WORK -- /absolute/python3 -m synthetics.deskhand_trial /absolute/deskhand-v4/Deskhand.app BINARY_SHA256
+    synthetics job start --work WORK -- /absolute/python3 -m synthetics.deskhand_trial /absolute/deskhand-v4b/Deskhand.app BINARY_SHA256
 
 Use the digest of Contents/MacOS/Deskhand, not the digest of the manifest.
 Keep v2 and the live opt-in unchanged. The worker must import the reviewed

@@ -13,7 +13,7 @@ mkdir -p $app/Contents/MacOS
 cp $src/Info.plist $app/Contents/Info.plist
 swiftc -O -swift-version 5 -o $app/Contents/MacOS/Deskhand $src/Deskhand.swift \
   -framework AppKit -framework ApplicationServices -framework CoreGraphics
-codesign --force --sign - --identifier local.synthetics.deskhand $app
+codesign --force --sign - --identifier local.synthetics.deskhand4 $app
 codesign --verify --strict $app
 $app/Contents/MacOS/Deskhand --selftest </dev/null
 shasum -a 256 $app/Contents/MacOS/Deskhand

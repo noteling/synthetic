@@ -97,7 +97,7 @@ def main(app, sha):
     root = log.parent
     if (not os.path.samestat(log.stat(), os.fstat(1)) or log.name != "log.txt" or not root.name.startswith("job-") or
             root.parent.name != "jobs" or root.stat().st_mode & 0o077 or
-            not Path(app).is_absolute() or Path(app).parts[-2:] != ("deskhand-v4", "Deskhand.app")):
+            not Path(app).is_absolute() or Path(app).parts[-2:] != ("deskhand-v4b", "Deskhand.app")):
         return False
     with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
         server.authority = "127.0.0.1:%d" % server.server_port

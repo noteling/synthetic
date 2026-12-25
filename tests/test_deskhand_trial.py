@@ -77,3 +77,31 @@ class Trial(unittest.TestCase):
         self.bad = "--fixture-click"
         self.assertEqual(self.trial()[-1]["result"], "stopped")
         self.assertEqual(self.calls, ["--preflight", "--fixture-click"])
+
+    def test_build_identity(self):
+        import plistlib
+        src = Path(t.__file__).resolve().parents[1] / "helpers" / "deskhand"
+        info = plistlib.loads((src / "Info.plist").read_bytes())
+        for key, expected in (("CFBundleIdentifier", "local.synthetics.deskhand4"),
+                              ("CFBundleDisplayName", "Deskhand 4"), ("CFBundleName", "Deskhand 4")):
+            with self.subTest(key=key):
+                self.assertEqual(info.get(key), expected)
+
+    @unittest.skipUnless(hasattr(t.fcntl, "F_GETPATH"), "Darwin job log")
+    def test_trial_placement(self):
+        job = self.root / "jobs" / "job-test"
+        job.mkdir(mode=0o700, parents=True)
+        log = job / "log.txt"
+        log.touch()
+        with patch.object(t.fcntl, "fcntl", return_value=bytes(log)), \
+                patch.object(t.os, "fstat", return_value=log.stat()), \
+                patch.object(t, "ThreadingHTTPServer", side_effect=RuntimeError) as server:
+            for folder in ("deskhand-v4", "deskhand-v4b"):
+                with self.subTest(folder=folder):
+                    app = str(self.root / folder / "Deskhand.app")
+                    if folder == "deskhand-v4":
+                        self.assertFalse(t.main(app, "a"*64))
+                        server.assert_not_called()
+                    else:
+                        with self.assertRaises(RuntimeError):
+                            t.main(app, "a"*64)
