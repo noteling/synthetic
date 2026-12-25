@@ -667,9 +667,9 @@ func fixtureURL(_ url: String) -> Bool {
 }
 
 func fixtureSafe(_ expected: String, _ actual: String, _ sameWindow: Bool, _ sameWeb: Bool,
-                 _ sameTarget: Bool, _ count: Int, _ unsafe: Bool, _ idle: Double) -> Bool {
+                 _ sameTarget: Bool, _ idle: Double) -> Bool {
     fixtureURL(expected) && actual == expected && sameWindow && sameWeb && sameTarget &&
-        count == 1 && !unsafe && idle >= 600
+        idle >= 600
 }
 
 func hardwareIdle() -> Double {
@@ -679,6 +679,73 @@ func hardwareIdle() -> Double {
     guard let value = IORegistryEntryCreateCFProperty(service, "HIDIdleTime" as CFString, nil, 0)?
         .takeRetainedValue() as? NSNumber else { return -1 }
     return value.doubleValue / 1e9
+}
+
+// Unlike general inspection, never treat a failed read as evidence of absence.
+enum FixtureError: Error { case unreadable }
+
+func fixtureHit<Node>(_ area: Node, _ clicking: Bool,
+                      read: (Node, String) -> (AXError, Any?),
+                      visible: (Node) -> Bool) throws -> Node? {
+    func optional<T>(_ node: Node, _ key: String, _: T.Type) throws -> T? {
+        let (status, raw) = read(node, key)
+        if status == .attributeUnsupported || status == .noValue { return nil }
+        guard status == .success, let value = raw as? T else { throw FixtureError.unreadable }
+        return value
+    }
+    func descendants(_ node: Node, required: Bool) throws -> [Node] {
+        if let nodes = try optional(node, kAXChildrenAttribute, [Node].self) { return nodes }
+        if required { throw FixtureError.unreadable }
+        return []
+    }
+    let wanted = clicking ? "Reveal sample" : "Sample note"
+    let role = clicking ? "AXButton" : "AXTextField"
+    var pending = try descendants(area, required: true)
+    var count = 0
+    var hit: Node?
+    while let el = pending.popLast() {
+        count += 1
+        guard count <= 64, let kind = try optional(el, kAXRoleAttribute, String.self),
+              try optional(el, kAXSubroleAttribute, String.self) != kAXSecureTextFieldSubrole else { return nil }
+        if kind == role || kind == "AXStaticText" {
+            var keys = [kAXTitleAttribute, kAXDescriptionAttribute]
+            if kind == role {
+                // The fixture uses inline names only; never dereference a linked label.
+                guard hit == nil, visible(el),
+                      try optional(el, kAXEnabledAttribute, Bool.self) == true,
+                      try optional(el, kAXTitleUIElementAttribute, Any.self) == nil else { return nil }
+                keys.append(kAXPlaceholderValueAttribute)
+                hit = el
+            } else {
+                keys.append(kAXValueAttribute)
+            }
+            let labels = try keys.compactMap { try optional(el, $0, String.self) }
+                .map(normalizeLabel).filter { !$0.isEmpty }
+            guard !labels.isEmpty, labels.allSatisfy({ $0 == wanted }) else { return nil }
+        } else if kind != "AXGroup" { return nil }
+        pending += try descendants(el, required: kind == "AXGroup")
+    }
+    return hit
+}
+
+func fixtureRead(_ el: AXUIElement, _ key: String) -> (AXError, Any?) {
+    var raw: AnyObject?
+    let status = AXUIElementCopyAttributeValue(el, key as CFString, &raw)
+    if status == .success, key == kAXChildrenAttribute {
+        guard let list = raw as? [AnyObject],
+              list.allSatisfy({ CFGetTypeID($0) == AXUIElementGetTypeID() })
+        else { return (.failure, nil) }
+    }
+    if status == .success, key == kAXEnabledAttribute {
+        guard let flag = raw, CFGetTypeID(flag) == CFBooleanGetTypeID() else { return (.failure, nil) }
+    }
+    return (status, raw)
+}
+
+func fixtureVisible(_ el: AXUIElement) -> Bool {
+    guard let raw = attr(el, kAXSizeAttribute), CFGetTypeID(raw) == AXValueGetTypeID() else { return false }
+    var size = CGSize.zero
+    return AXValueGetValue(raw as! AXValue, .cgSize, &size) && size.width >= 2 && size.height >= 2
 }
 
 // Require the entire tiny fixture tree, not a prefix or a first hit. Refuse frames,
@@ -692,33 +759,16 @@ struct Fixture {
     func check(_ prior: AXUIElement? = nil) -> AXUIElement {
         let current = frontWindow("com.apple.Safari", app)
         guard let area = topWebArea(current) else { refuse(.refused, "no_page") }
-        var pending = children(area)
-        var count = 0
-        var hits: [AXUIElement] = []
-        var unsafe = false
-        let wanted = clicking ? "Reveal sample" : "Sample note"
-        let role = clicking ? "AXButton" : "AXTextField"
-        while let el = pending.popLast() {
-            count += 1
-            guard count <= 64, let kind = str(el, kAXRoleAttribute) else { refuse(.refused, "bad_tree") }
-            if kind == role {
-                let labels = labelSources(el).values
-                if labels.isEmpty || !labels.allSatisfy({ $0 == wanted }) || !isVisible(el) ||
-                    (attr(el, kAXEnabledAttribute) as? Bool) != true { unsafe = true }
-                hits.append(el)
-            } else if kind == "AXStaticText" {
-                if elementText(el) != wanted { unsafe = true }
-            } else if kind != "AXGroup" { unsafe = true }
-            if isSecure(el) { unsafe = true }
-            pending += children(el)
-        }
-        let actual = (attr(area, "AXURL") as? URL)?.absoluteString ?? str(area, "AXURL") ?? ""
-        let same = prior.map { old in hits.first.map { CFEqual(old, $0) } ?? false } ?? true
+        guard let hit = try? fixtureHit(area, clicking, read: fixtureRead, visible: fixtureVisible)
+        else { refuse(.refused, "bad_tree") }
+        let (status, raw) = fixtureRead(area, "AXURL")
+        guard status == .success else { refuse(.refused, "no_url") }
+        let actual = (raw as? URL)?.absoluteString ?? raw as? String ?? ""
+        let same = prior.map { CFEqual($0, hit) } ?? true
         let last = frontWindow("com.apple.Safari", app)
         guard let lastArea = topWebArea(last),
               fixtureSafe(url, actual, CFEqual(window, current) && CFEqual(window, last),
-                          CFEqual(web, area) && CFEqual(web, lastArea), same, hits.count, unsafe, hardwareIdle()),
-              let hit = hits.first else { refuse(.refused, "fixture_changed") }
+                          CFEqual(web, area) && CFEqual(web, lastArea), same, hardwareIdle()) else { refuse(.refused, "fixture_changed") }
         return hit
     }
 }
@@ -757,6 +807,34 @@ func selftest() -> Never {
         if !ok { refuse(.failed, "selftest_failed", ["check": what]) }
     }
     let url = "http://127.0.0.1:50123/deskhand/" + String(repeating: "a", count: 32)
+    // Valid hit visited first, then a sibling that could hide a second control.
+    func dispatches(_ node: Int, _ key: String, _ failure: AXError, _ raw: Any? = nil) -> Int {
+        var sent = 0
+        func read(_ n: Int, _ k: String) -> (AXError, Any?) {
+            if n == node && k == key { return (failure, raw) }
+            switch k {
+            case kAXChildrenAttribute:
+                if n == 0 { return (.success, [1, 2]) }
+                if n == 1 { return (.success, [Int]()) }
+            case kAXRoleAttribute: return (.success, n == 1 ? "AXGroup" : "AXButton")
+            case kAXEnabledAttribute: return (.success, true)
+            case kAXTitleAttribute: return (.success, "Reveal sample")
+            default: break
+            }
+            return (.attributeUnsupported, nil)
+        }
+        if let _ = try? fixtureHit(0, true, read: read, visible: { _ in true }) { sent += 1 }
+        return sent
+    }
+    expect(dispatches(2, "AXSubrole", .noValue) == 1, "optional leaf")
+    expect(dispatches(1, "AXChildren", .cannotComplete) == 0, "sibling timeout")
+    expect(dispatches(1, "AXChildren", .noValue) == 0, "missing group")
+    expect(dispatches(2, "AXSubrole", .invalidUIElement) == 0, "security read")
+    expect(dispatches(2, "AXSubrole", .success, 5) == 0, "security type")
+    expect(dispatches(2, "AXSubrole", .success, "AXSecureTextField") == 0, "secure control")
+    expect(dispatches(1, "AXChildren", .success, [2]) == 0, "duplicate")
+    expect(dispatches(1, "AXRole", .success, "AXWebArea") == 0, "nested area")
+    expect(dispatches(2, "AXDescription", .cannotComplete) == 0, "label timeout")
     expect(fixtureURL(url), "fixture")
     for bad in [url + "?next", url + "#x", url + "/login", url + "\n",
                 url.replacingOccurrences(of: "50123", with: "0"),
@@ -764,14 +842,12 @@ func selftest() -> Never {
                 url.replacingOccurrences(of: "127.0.0.1", with: "127.0.0.1.example")] {
         expect(!fixtureURL(bad), "strict URL")
     }
-    expect(fixtureSafe(url, url, true, true, true, 1, false, 600), "ready")
-    expect(!fixtureSafe(url, url+"x", true, true, true, 1, false, 600), "navigation")
-    expect(!fixtureSafe(url, url, false, true, true, 1, false, 600), "window")
-    expect(!fixtureSafe(url, url, true, false, true, 1, false, 600), "tab")
-    expect(!fixtureSafe(url, url, true, true, false, 1, false, 600), "target")
-    expect(!fixtureSafe(url, url, true, true, true, 2, false, 600), "duplicate")
-    expect(!fixtureSafe(url, url, true, true, true, 1, true, 600), "unsafe")
-    expect(!fixtureSafe(url, url, true, true, true, 1, false, 599), "activity")
+    expect(fixtureSafe(url, url, true, true, true, 600), "ready")
+    expect(!fixtureSafe(url, url+"x", true, true, true, 600), "navigation")
+    expect(!fixtureSafe(url, url, false, true, true, 600), "window")
+    expect(!fixtureSafe(url, url, true, false, true, 600), "tab")
+    expect(!fixtureSafe(url, url, true, true, false, 600), "target")
+    expect(!fixtureSafe(url, url, true, true, true, 599), "activity")
     let calc = "com.apple.calculator"
     expect(policyFor("com.apple.Terminal") == nil, "terminal not allowed")
     expect(labelAllowed(calc, "7") && labelAllowed(calc, "All Clear"), "labels allowed")
