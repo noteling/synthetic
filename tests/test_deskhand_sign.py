@@ -1,0 +1,111 @@
+"""Offline: execute copies with compiler/signature tools replaced by stubs."""
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+SRC = Path(__file__).resolve().parents[1] / "helpers/deskhand"
+NAME = "Apple Development: Fixture Person (0123456789)"
+ID = 'identifier "local.synthetics.deskhand4"'
+ANCHOR = "anchor apple generic"
+LEAF = 'certificate leaf[subject.CN] = "' + NAME + '"'
+CA = "certificate 1[field.1.2.840.113635.100.6.2.1] /* exists */"
+DR = " and ".join([ID, ANCHOR, LEAF, CA])
+
+
+@unittest.skipUnless(Path("/bin/zsh").exists(), "macOS helper")
+class Signing(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(dir=os.getcwd())
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.app = self.root / "out dir/Deskhand.app"
+        self.pin = self.app.parent / "first.dr"
+        self.log = self.root / "log"
+        for name in ("build.sh", "check_dr.py"):
+            if (SRC / name).exists():
+                code = (SRC / name).read_text().replace("/usr/bin/codesign", str(self.root / "codesign"))
+                (self.root / name).write_text(code)
+        (self.root / "Info.plist").touch()
+        for name, script in {
+            "swiftc": '''while [ "$1" != -o ]; do shift; done
+printf '#!/bin/sh\\necho selftest >> "$LOG"\\n' > "$2"
+chmod +x "$2"''',
+            "codesign": '''printf '<%s>' "$@" >> "$LOG"; echo >> "$LOG"
+if [ "$1" = -dr- ]; then printf 'Executable=fake\\ndesignated => %s\\n' "$DR" >&2; fi
+if [ "$3" = -R ]; then exit "$RESULT"; fi''',
+        }.items():
+            stub = self.root / name
+            stub.write_text("#!/bin/sh\n" + script + "\n")
+            stub.chmod(0o700)
+
+    def build(self, *args, dr=DR, result=0):
+        return subprocess.run(
+            ["/bin/zsh", self.root / "build.sh", self.app.parent, *args],
+            env=dict(PATH=f"{self.root}:/usr/bin:/bin", LOG=str(self.log), DR=dr, RESULT=str(result)),
+            capture_output=True, text=True)
+
+    def test_fixture(self):
+        p = self.build()
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("<--sign><->", self.log.read_text())
+        self.assertFalse(self.pin.exists())
+
+    def test_first(self):
+        p = self.build(NAME)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn(f"<--sign><{NAME}>", self.log.read_text())
+        self.assertIn(DR, p.stdout)
+        self.assertEqual(self.pin.read_text(), DR + "\n")
+
+    def test_later(self):
+        saved = self.root / "saved"
+        saved.write_text(DR + "\n")
+        p = self.build(NAME, saved, dr=DR.replace("Person", "Other"), result=3)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn(f"<--verify><--strict><-R><={DR}><{self.app}>", self.log.read_text())
+        self.assertNotIn("selftest", self.log.read_text())
+        self.assertEqual(saved.read_text(), DR + "\n")
+
+    def test_later_ok(self):
+        saved = self.root / "saved"
+        saved.write_text(DR + "\n")
+        p = self.build(NAME, saved)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn(f"<-R><={DR}>", self.log.read_text())
+        self.assertIn("selftest", self.log.read_text())
+        self.assertFalse(self.pin.exists())
+
+    def test_bad_pin(self):
+        saved = self.root / "saved"
+        saved.write_text("always\n")
+        self.assertNotEqual(self.build(NAME, saved).returncode, 0)
+
+    def test_bad_identity(self):
+        self.assertNotEqual(self.build("").returncode, 0)
+
+
+def refusal(dr):
+    def test(self):
+        p = self.build(NAME, dr=dr)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertFalse(self.pin.exists())
+        self.assertNotIn("selftest", self.log.read_text())
+    return test
+
+
+for case, value in {
+    "hash": DR + ' and cdhash H"abcd"',
+    "id": DR.replace("deskhand4", "deskhand"),
+    "anchor": DR.replace(ANCHOR, "always"),
+    "leaf": DR.replace(LEAF, "always"),
+    "issuer": DR.replace(CA, "always"),
+    "alternative": DR + " or always",
+    "duplicate": DR + "\ndesignated => always",
+}.items():
+    setattr(Signing, "test_" + case, refusal(value))
+
+if __name__ == "__main__":
+    print(SRC, flush=True)
+    unittest.main(verbosity=2)

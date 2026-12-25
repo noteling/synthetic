@@ -99,7 +99,29 @@ Commands (each prints one JSON line, exit 0 when every check held):
 The helper repeats the allow-list (bundle, labels, characters, length) as a second fence. Build:
 `helpers/deskhand/build.sh OUT_DIR` compiles, ad-hoc signs, runs `--selftest` and prints the binary's SHA-256.
 
-## Owner steps
+### Signed diag4 — owner steps (only after approval)
+
+1. Sign in to your Apple account in Xcode → Settings → Accounts.
+2. Select your team → Manage Certificates → + → Apple Development; keep the private key on this Mac.
+3. Run the reviewed signed build command below once with the full identity and a fresh private output directory.
+4. At the expected codesign Keychain prompt choose **Allow**, never **Always Allow**.
+5. After manager verification and placement, grant that Deskhand 4 Accessibility and Screen Recording once in System Settings.
+
+First signed build: `helpers/deskhand/build.sh OUT_DIR "Apple Development: FULL NAME (ID)"`.
+Only use output after exit 0. Keep OUT_DIR/first.dr with its checksum under manager control
+outside the app; it contains certificate identity information. For every later signed build
+use a fresh directory and append the absolute path to the **original verified first.dr**
+as argument three. Never rebaseline to make a failure pass.
+
+The build prints `codesign -dr-`, accepts only the expected identifier, generic Apple anchor,
+Apple Development leaf CN and WWDR issuer conjunction, and checks the signature against
+the first requirement with `codesign --verify --strict -R` before self-test. Unknown syntax,
+including other certificate templates, stops for review. No self-signed certificate or trust
+changes. Check the selected identity and binary SHA-256 before placement. A matching
+requirement does not prove TCC carryover: always verify preflight. Use the manager-only
+worker procedure below, not live opt-in, for diag4.
+
+## Owner steps (live opt-in, separate from diag4)
 
 1. The manager places the frozen build and records its SHA-256 in the home's `deskhand.json`.
 2. The owner grants Accessibility and Screen Recording to that Deskhand.app (one question, asked by the manager).
