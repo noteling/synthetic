@@ -7,7 +7,7 @@ out=${1:?usage: build.sh OUT_DIR}
 (( $# <= 3 )) || exit 2
 identity=-
 if (( $# >= 2 )); then
-  [[ $2 == "Apple Development: "?* ]] || { echo "expected full Apple Development identity" >&2; exit 2 }
+  /usr/bin/python3 -I $src/check_dr.py "$2"
   identity=$2
 fi
 out=${out:a}
@@ -21,7 +21,7 @@ swiftc -O -swift-version 5 -o $app/Contents/MacOS/Deskhand $src/Deskhand.swift \
 if (( $# == 1 )); then
   /usr/bin/codesign --verify --strict $app
 else
-  /usr/bin/python3 -I $src/check_dr.py $app "${@:3}"
+  /usr/bin/python3 -I $src/check_dr.py "$identity" $app "${@:3}"
 fi
 $app/Contents/MacOS/Deskhand --selftest </dev/null
 shasum -a 256 $app/Contents/MacOS/Deskhand

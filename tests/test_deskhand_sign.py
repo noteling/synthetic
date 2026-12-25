@@ -59,10 +59,30 @@ if [ "$3" = -R ]; then exit "$RESULT"; fi''',
         self.assertIn(DR, p.stdout)
         self.assertEqual(self.pin.read_text(), DR + "\n")
 
+    def test_partial(self):
+        p = self.build("Apple Development: F")
+        self.assertNotEqual(p.returncode, 0)
+        self.assertFalse(self.log.exists())
+        self.assertFalse(self.pin.exists())
+
+    def test_wrong_later(self):
+        saved = self.root / "saved"
+        saved.write_text(DR)
+        p = self.build(NAME, saved, dr=DR.replace("Person", "Other"))
+        self.assertNotEqual(p.returncode, 0)
+        self.assertNotIn("selftest", self.log.read_text())
+
+    def test_wrong_saved(self):
+        saved = self.root / "saved"
+        saved.write_text(DR.replace("Person", "Other"))
+        p = self.build(NAME, saved)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertNotIn("selftest", self.log.read_text())
+
     def test_later(self):
         saved = self.root / "saved"
         saved.write_text(DR + "\n")
-        p = self.build(NAME, saved, dr=DR.replace("Person", "Other"), result=3)
+        p = self.build(NAME, saved, dr=" and ".join([ANCHOR, ID, LEAF, CA]), result=3)
         self.assertNotEqual(p.returncode, 0)
         self.assertIn(f"<--verify><--strict><-R><={DR}><{self.app}>", self.log.read_text())
         self.assertNotIn("selftest", self.log.read_text())
@@ -96,6 +116,7 @@ def refusal(dr):
 
 
 for case, value in {
+    "wrong_first": DR.replace("Person", "Other"),
     "hash": DR + ' and cdhash H"abcd"',
     "id": DR.replace("deskhand4", "deskhand"),
     "anchor": DR.replace(ANCHOR, "always"),

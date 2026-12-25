@@ -108,7 +108,10 @@ The helper repeats the allow-list (bundle, labels, characters, length) as a seco
 5. After manager verification and placement, grant that Deskhand 4 Accessibility and Screen Recording once in System Settings.
 
 First signed build: `helpers/deskhand/build.sh OUT_DIR "Apple Development: FULL NAME (ID)"`.
-Only use output after exit 0. Keep OUT_DIR/first.dr with its checksum under manager control
+Use the complete name including the ten-character uppercase alphanumeric ID.
+Partial selectors are rejected before signing. Since codesign can resolve a different
+identity, both current and saved leaf CN must match the argument exactly before
+pinning or self-test. Only use output after exit 0. Keep OUT_DIR/first.dr with its checksum under manager control
 outside the app; it contains certificate identity information. For every later signed build
 use a fresh directory and append the absolute path to the **original verified first.dr**
 as argument three. Never rebaseline to make a failure pass.
