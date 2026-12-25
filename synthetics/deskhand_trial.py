@@ -50,6 +50,22 @@ def run(cfg, root, url, opener):
     def idle():
         return (d._idle() or 0) >= 600
 
+    def idle_after(action):
+        # HIDIdleTime cannot attribute input. Only a verified fill can have
+        # posted keys. Never replay it or waive the full idle requirement.
+        sample = d._idle()
+        if sample is None or not 0 <= sample < float("inf"):
+            return False
+        if sample >= 600 or action != "fill":
+            return sample >= 600
+        start = time.monotonic()
+        for minimum in range(10, 601, 10):
+            time.sleep(10)
+            elapsed = time.monotonic() - start
+            if elapsed > 615 or not max(minimum, elapsed) <= (d._idle() or 0) < float("inf"):
+                return False
+        return True
+
     def invoke(args):
         report = d._launch(cfg)(args)
         if report.get("exit") != 0:
@@ -78,13 +94,24 @@ def run(cfg, root, url, opener):
         for action, target in (("preflight", "Deskhand"), ("open", "Safari fixture"),
                                ("click", "Reveal sample"), ("fill", "Sample note"), ("capture", "main")):
             start = time.monotonic()
+            exception = None
             try:
-                ok = d.helper_check(cfg) is None and idle() and perform(action) and idle()
-            except Exception:
-                ok = False
-            print(json.dumps(dict(action=action, target=target, result="ok" if ok else "stopped",
-                                  ms=int((time.monotonic()-start)*1000),
-                                  capture_path=path if action == "capture" else None)), flush=True)
+                for reason, check in (("helper_check", lambda: d.helper_check(cfg) is None),
+                                      ("idle_before", idle), ("perform", lambda: perform(action)),
+                                      ("idle_after", lambda: idle_after(action))):
+                    if not check():
+                        break
+                else:
+                    reason = None
+            except Exception as exc:
+                exception = type(exc).__name__
+            ok = reason is None
+            row = dict(action=action, target=target, result="ok" if ok else "stopped",
+                       ms=int((time.monotonic()-start)*1000),
+                       capture_path=path if action == "capture" else None)
+            if not ok:
+                row.update(reason=reason, exception=exception)
+            print(json.dumps(row), flush=True)
             if not ok:
                 return False
     return True

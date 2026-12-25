@@ -55,6 +55,48 @@ class Trial(unittest.TestCase):
         self.assertTrue(Path(rows[-1]["capture_path"]).is_file())
         self.assertEqual(self.calls, ["--preflight", "--fixture-click", "--fixture-fill", "--capture-display"])
 
+    def test_posted_keys(self):
+        elapsed = 0
+
+        def wait(seconds):
+            nonlocal elapsed
+            self.assertEqual(self.calls[-1], "--fixture-fill")
+            self.lock.close.assert_not_called()
+            elapsed += seconds
+        self.idle.side_effect = [600]*7 + [0] + [10*i for i in range(1, 61)] + [600, 600]
+        with patch.object(t.time, "sleep", wait):
+            rows = self.trial(True)
+        self.assertEqual(elapsed, 600)
+        self.assertEqual(rows[-1]["action"], "capture")
+        self.assertEqual(self.calls.count("--fixture-fill"), 1)
+
+    def test_input_while_waiting(self):
+        self.idle.side_effect = [600]*7 + [0, 10, 1]
+        with patch.object(t.time, "sleep") as sleep:
+            row = self.trial()[-1]
+        self.assertEqual(sleep.call_count, 2)
+        self.assertEqual(row.get("reason"), "idle_after")
+        self.assertEqual(self.calls[-1], "--fixture-fill")
+
+    def test_fill_refused(self):
+        self.bad = "--fixture-fill"
+        with patch.object(t.time, "sleep") as sleep:
+            row = self.trial()[-1]
+        sleep.assert_not_called()
+        self.assertEqual(row.get("reason"), "perform")
+        self.assertEqual(row.get("exception"), "ValueError")
+
+    def test_stop_stages(self):
+        for reason in ("helper_check", "idle_before", "perform", "idle_after"):
+            with self.subTest(reason=reason):
+                self.lock.reset_mock()
+                self.pin.return_value = "Cedar" if reason == "helper_check" else None
+                self.idle.side_effect = [599] if reason == "idle_before" else [600, 599] if reason == "idle_after" else None
+                self.open.side_effect = RuntimeError("private-url") if reason == "perform" else None
+                row = self.trial()[-1]
+                self.assertEqual(row.get("reason"), reason)
+                self.assertEqual(row.get("exception"), "RuntimeError" if reason == "perform" else None)
+
     def test_idle(self):
         for value in (599, None, float("nan")):
             self.lock.reset_mock()
