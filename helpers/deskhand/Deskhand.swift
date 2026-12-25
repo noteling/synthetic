@@ -4,7 +4,7 @@
 // to the worker's Python. Every command prints exactly one JSON line and exits; 0 means every check held.
 //
 // The allow-list below is a second fence: the engine checks the same rules first. Never free-form coordinates,
-// never a full-screen or display capture, never Return in Calculator.
+// main display only via the separate self-test command, never Return in Calculator.
 import AppKit
 import ApplicationServices
 import CoreGraphics
@@ -365,24 +365,42 @@ func dump(_ bundle: String) -> Never {
     emit(.ok, ["items": items])
 }
 
-func capture(_ bundle: String, _ out: String) -> Never {
+enum CaptureTarget {
+    case window(Int, pid_t)
+    case mainDisplay
+
+    func arguments(_ out: String) -> [String] {
+        switch self {
+        case .window(let id, _): return ["-x", "-o", "-t", "png", "-l", String(id), out]
+        case .mainDisplay: return ["-x", "-m", "-t", "png", out]
+        }
+    }
+}
+
+func capture(_ bundle: String?, _ out: String) -> Never {
     guard outAllowed(out) else { refuse(.usage, "out_not_allowed") }
     if !CGPreflightScreenCaptureAccess() { refuse(.noPermission, "no_screen_recording") }
-    let app = runningApp(bundle)
-    var windows = layer0Windows(pid: app.processIdentifier)
-    if isForms(bundle) {
-        // A browser may have several windows: take its front one (the list is front to back), and only while the
-        // browser itself is frontmost, so the page just filled is the one captured.
-        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier else {
-            refuse(.refused, "not_frontmost")
+    let target: CaptureTarget
+    if let bundle = bundle {
+        let app = runningApp(bundle)
+        var windows = layer0Windows(pid: app.processIdentifier)
+        if isForms(bundle) {
+            // A browser may have several windows: take its front one (the list is front to back), and only while the
+            // browser itself is frontmost, so the page just filled is the one captured.
+            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier else {
+                refuse(.refused, "not_frontmost")
+            }
+            windows = Array(windows.prefix(1))
         }
-        windows = Array(windows.prefix(1))
+        if windows.count != 1 { refuse(.refused, "window_not_unique", ["windows": windows.count]) }
+        guard let number = windows[0][kCGWindowNumber as String] as? Int else { refuse(.failed, "no_window_number") }
+        target = .window(number, app.processIdentifier)
+    } else {
+        target = .mainDisplay
     }
-    if windows.count != 1 { refuse(.refused, "window_not_unique", ["windows": windows.count]) }
-    guard let number = windows[0][kCGWindowNumber as String] as? Int else { refuse(.failed, "no_window_number") }
     let task = Process()
     task.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-    task.arguments = ["-x", "-o", "-t", "png", "-l", String(number), out]
+    task.arguments = target.arguments(out)
     task.standardInput = FileHandle.nullDevice
     task.standardOutput = FileHandle.nullDevice
     task.standardError = FileHandle.nullDevice
@@ -394,8 +412,15 @@ func capture(_ bundle: String, _ out: String) -> Never {
         refuse(.failed, "capture_failed")
     }
     let sha = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
-    emit(.ok, ["path": out, "sha256": sha, "width": size.0, "height": size.1, "window_id": number,
-               "pid": Int(app.processIdentifier)])
+    var result: [String: Any] = ["path": out, "sha256": sha, "width": size.0, "height": size.1]
+    switch target {
+    case .window(let id, let pid):
+        result["window_id"] = id
+        result["pid"] = Int(pid)
+    case .mainDisplay:
+        result["display"] = "main"
+    }
+    emit(.ok, result)
 }
 
 // MARK: forms (browsers): --fields, --fill. docs/forms.md
@@ -644,6 +669,10 @@ func selftest() -> Never {
     expect(!textAllowed(calc, "4a") && !textAllowed(calc, "") && !textAllowed(calc, String(repeating: "1", count: 17)),
            "chars and length")
     expect(POLICIES.values.allSatisfy { $0.typeChars.allSatisfy { KEYS[$0] != nil } }, "every allowed char has a key")
+    expect(CaptureTarget.mainDisplay.arguments("/a.png") == ["-x", "-m", "-t", "png", "/a.png"],
+           "only main monitor")
+    expect(CaptureTarget.window(42, 7).arguments("/a.png") == ["-x", "-o", "-t", "png", "-l", "42", "/a.png"],
+           "window stays window-only")
     expect(!outAllowed("shots/a.png") && !outAllowed("/tmp/a.jpg") && !outAllowed("/tmp/../tmp/a.png"), "out rules")
     expect(!outAllowed("/nonexistent-folder-deskhand/a.png"), "out folder must exist")
     expect(normalizeDisplay("\u{200E}1,234\u{200F}") == "1234" && normalizeDisplay("\u{2212}7") == "-7", "normalize")
@@ -700,6 +729,9 @@ let args = Array(CommandLine.arguments.dropFirst())
 
 guard let command = args.first else { refuse(.usage, "no_command") }
 switch command {
+case "--capture-display":
+    guard args.count == 3 && args[1] == "--out" else { refuse(.usage, "bad_arguments") }
+    capture(nil, args[2])
 case "--preflight": preflight()
 case "--selftest": selftest()
 default:
