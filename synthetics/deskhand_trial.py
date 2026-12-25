@@ -14,6 +14,17 @@ from types import SimpleNamespace
 
 from . import deskhand as d
 
+# Protocol codes from v4b refuse/stop and Python Launcher. Never copy arbitrary text.
+STOP_CODES = frozenset("""
+    timeout launch_failed no_answer bad_arguments no_command not_fixture out_not_allowed
+    no_accessibility no_post_event no_screen_recording not_running not_unique_app
+    no_focused_window not_frontmost no_page bad_tree no_url fixture_changed press_uncertain
+    target_changed event_failed no_host host_changed password_page no_such_field
+    not_unique_field role_changed focus_failed focus_moved secure_field value_mismatch
+    not_idle display_not_unique capture_failed window_not_unique no_window_number
+    app_not_allowed bad_fill text_not_allowed
+""".split())
+
 PAGE = b"""<!doctype html><title>Deskhand</title>
 <button onclick="this.remove();document.querySelector('input').hidden=false">Reveal sample</button>
 <input hidden type="text" aria-label="Sample note" placeholder="Sample note" autocomplete="off">"""
@@ -50,25 +61,14 @@ def run(cfg, root, url, opener):
     def idle():
         return (d._idle() or 0) >= 600
 
-    def idle_after(action):
-        # HIDIdleTime cannot attribute input. Only a verified fill can have
-        # posted keys. Never replay it or waive the full idle requirement.
-        sample = d._idle()
-        if sample is None or not 0 <= sample < float("inf"):
-            return False
-        if sample >= 600 or action != "fill":
-            return sample >= 600
-        start = time.monotonic()
-        for minimum in range(10, 601, 10):
-            time.sleep(10)
-            elapsed = time.monotonic() - start
-            if elapsed > 615 or not max(minimum, elapsed) <= (d._idle() or 0) < float("inf"):
-                return False
-        return True
-
     def invoke(args):
         report = d._launch(cfg)(args)
-        if report.get("exit") != 0:
+        code, why = report.get("exit"), report.get("reason")
+        if type(code) is int and code in (-1, 0, 2, 3, 4, 5, 6):
+            diagnostic["exit"] = code
+            if code and isinstance(why, str) and why in STOP_CODES:
+                diagnostic["reason"] = why
+        if code != 0:
             raise ValueError
         return report
 
@@ -94,23 +94,24 @@ def run(cfg, root, url, opener):
         for action, target in (("preflight", "Deskhand"), ("open", "Safari fixture"),
                                ("click", "Reveal sample"), ("fill", "Sample note"), ("capture", "main")):
             start = time.monotonic()
-            exception = None
+            diagnostic = {}
+            stage = "helper_check"
             try:
-                for reason, check in (("helper_check", lambda: d.helper_check(cfg) is None),
-                                      ("idle_before", idle), ("perform", lambda: perform(action)),
-                                      ("idle_after", lambda: idle_after(action))):
+                for stage, check in (("helper_check", lambda: d.helper_check(cfg) is None),
+                                     ("idle_before", idle), ("perform", lambda: perform(action)),
+                                     ("idle_after", idle)):
                     if not check():
                         break
                 else:
-                    reason = None
-            except Exception as exc:
-                exception = type(exc).__name__
-            ok = reason is None
+                    stage = None
+            except Exception:
+                pass  # Stop at the current stage without serializing the exception.
+            ok = stage is None
             row = dict(action=action, target=target, result="ok" if ok else "stopped",
                        ms=int((time.monotonic()-start)*1000),
                        capture_path=path if action == "capture" else None)
             if not ok:
-                row.update(reason=reason, exception=exception)
+                row.update(stage=stage, **diagnostic)
             print(json.dumps(row), flush=True)
             if not ok:
                 return False

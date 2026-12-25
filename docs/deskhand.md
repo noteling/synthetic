@@ -135,12 +135,9 @@ capture_path. The URL, field contents and raw helper output are not logged.
 The Swift selftest and Python fixture tests do not establish Safari AX behavior,
 TCC attribution, or that synthetic keys preserve HID idle on the installed OS.
 
-The v4c trial module uses the unchanged placed v4b app. HIDIdleTime cannot
-distinguish posted keys from simultaneous owner input. Only after successful
-fill/readback, if idle dropped below 600 s, the job holds the lock and waits
-a fresh ten minutes before capture. Every ten seconds it requires idle at
-least as long as the wait so far; missing readings, further activity or
-overrunning 615 s stop the trial. Allow for this delay in the authorized
-window. There is no wait through a Swift refusal (including its own
-per-character idle checks). Stopped rows add reason (helper_check,
-idle_before, perform or idle_after) and exception (class name or null).
+With the unchanged v4b app, stopped rows record stage (helper_check,
+idle_before, perform or idle_after), the helper exit when available, and
+the exact recognized refusal reason. Exit -1 denotes a launcher failure.
+A successful fill followed by an idle stop has exit 0 and stage idle_after.
+A perform stop with fixture_changed alone cannot distinguish an idle reset
+from a changed window, page, URL or target. Neither case permits retry.
