@@ -40,11 +40,11 @@ PAGE = b"""<!doctype html><title>Deskhand</title>
 
 
 APP = "/Users/david/projects/synthetics/.synthetics/management/screen-guard/deskhand/Deskhand.app"
-SHA = "1d733c0eec4efff47acfb668fd11544b5042bbefbef2789ce99da600c7b293b1"
+SHA = "56a01982056486efe6aa0e58832e92de72793e4c9dab05340343b65bd607d9c6"
 DR_SHA = "102b7f2bf78ce4102bf69d0f25a03eb7bd523298a6e92f88b07ff2a3d6243ea3"
 
 
-CHILD_SHA = ""  # Disabled pending fresh signed placement and repin.
+CHILD_SHA = "ded20f451c9f2c3febdb29dc1adf8e12cb16462abe59011c72404e9270c25706"
 
 
 def child_signed():
