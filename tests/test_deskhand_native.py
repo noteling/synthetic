@@ -17,14 +17,14 @@ class Native(unittest.TestCase):
         buf = io.StringIO()
         with patch.object(t, "CHILD_SHA", "b"*64, create=True), \
                 patch.object(t, "child_signed", return_value=True, create=True), \
-                patch.object(t.d, "_launch", return_value=launch), patch.object(t.d, "_lock"), \
+                patch.object(t.d, "_launch", return_value=launch), patch.object(t.d, "Launcher", return_value=launch), patch.object(t.d, "_lock"), \
                 patch.object(t.d, "helper_check", return_value=None), patch.object(t, "signed", return_value=True), \
                 patch.object(t.d, "_idle", return_value=600), redirect_stdout(buf), \
                 patch.object(t, "sample", return_value=(600, 0, 0), side_effect=samples):
-            self.assertIs(getattr(t, "agenda", lambda cfg: None)({}), ok)
+            self.assertIs(getattr(t, "agenda", lambda cfg: None)(dict(helper=t.APP)), ok)
         self.assertNotIn("secret", buf.getvalue())
         self.assertEqual([c.args[0] for c in launch.call_args_list],
-                         [["--preflight"]] + ([["--viewer", "b"*64]] if capability else []))
+                         [["--preflight", "--viewer"]] + ([["--viewer", "b"*64]] if capability else []))
         return json.loads(buf.getvalue().splitlines()[-1])
 
     def test_exact(self):
@@ -46,10 +46,10 @@ class Native(unittest.TestCase):
             with patch.object(t, "child_signed", create=True, side_effect=answers), \
                     patch.object(t, "signed", return_value=True), patch.object(t.d, "_lock"), \
                     patch.object(t.d, "helper_check", return_value=None), patch.object(t, "agenda_idle", return_value=True), \
-                    patch.object(t.d, "_launch") as launch, redirect_stdout(io.StringIO()):
+                    patch.object(t.d, "_launch"), patch.object(t.d, "Launcher") as launch, redirect_stdout(io.StringIO()):
                 launch.return_value.return_value = dict(exit=0, accessibility=True, post_event=True,
                     screen_recording=True, fixture_value=True, value_receipt=True, viewer=True, agenda=True)
-                self.assertFalse(t.agenda({}))
+                self.assertFalse(t.agenda(dict(helper=t.APP)))
                 self.assertEqual(launch.call_count, len(answers)-1)
 
     def test_child_signature(self):
@@ -71,3 +71,21 @@ class Native(unittest.TestCase):
             read.return_value = b"ok"
             with patch.object(t.os.path, "realpath", return_value="other"):
                 self.assertFalse(check())
+
+    def test_only_placed_parent(self):
+        from pathlib import Path
+        def fake(argv, **opts):
+            Path(argv[7]).write_text(json.dumps(dict(exit=0, accessibility=True, screen_recording=True,
+                post_event=True, fixture_value=True, value_receipt=True, viewer=True)))
+        with patch.object(t, "child_signed", return_value=True), patch.object(t, "signed", return_value=True), \
+                patch.object(t.d, "_lock"), patch.object(t.d, "helper_check", return_value=None), \
+                patch.object(t, "agenda_idle", return_value=True), patch.object(t.d.Launcher, "instances", return_value=set()), \
+                patch.object(t.subprocess, "run", side_effect=fake) as run, redirect_stdout(io.StringIO()):
+            self.assertFalse(t.agenda(dict(helper="Deskhand.app")))
+            run.assert_not_called()
+            self.assertFalse(t.agenda(dict(helper=t.APP)))
+            self.assertEqual(run.call_count, 2)
+            for call, args in zip(run.call_args_list, [["--preflight", "--viewer"], ["--viewer", t.CHILD_SHA]]):
+                a = call.args[0]
+                self.assertEqual(a, ["/usr/bin/open", "-n", "-g", "-W", "-a", t.APP,
+                                     "-o", a[7], "--stderr", a[9], "--args"] + args)

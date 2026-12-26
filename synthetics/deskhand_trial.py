@@ -256,10 +256,12 @@ def agenda(cfg):
         for command in ("--preflight", "--viewer"):
             row = dict(action=command, ok=False, stage="guard", setter="unknown")
             try:
-                if d.helper_check(cfg) is not None or not signed() or not child_signed() or not agenda_idle():
+                if cfg.get("helper") != APP or d.helper_check(cfg) is not None or not signed() or not child_signed() or not agenda_idle():
                     return False
                 row["stage"] = "launch"
-                r = d._launch(cfg)([command] if command == "--preflight" else [command, CHILD_SHA])
+                # Never enumerate other argv or kill a process on uncertain timeout.
+                parent = d.Launcher(APP, opener="/usr/bin/open", processes=lambda: ())
+                r = parent([command, "--viewer" if command == "--preflight" else CHILD_SHA])
                 code = r.get("exit")
                 success = type(code) is int and code == 0
                 if command == "--preflight":

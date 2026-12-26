@@ -1066,6 +1066,11 @@ private let viewerPath = parentPath + "/Contents/Helpers/AgendaViewer.app"
 private let viewerBin = viewerPath + "/Contents/MacOS/AgendaViewer"
 private let viewerMarker = "/private/tmp/deskhand-viewer-r1"
 
+private func parentVerified() -> Bool {
+    guard let outer = verifiedHash(parentPath, parentID, 0) else { return false }
+    return verifiedHash(parentPath + "/Contents/MacOS/Deskhand", parentID, getpid()) == outer
+}
+
 private func verifiedHash(_ path: String, _ id: String, _ pid: pid_t) -> Data? {
     let rule = "anchor apple generic and identifier \"\(id)\" and certificate leaf[subject.OU] = \"99DTFK53X4\" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate 1[field.1.2.840.113635.100.6.2.6] exists"
     var req: SecRequirement?
@@ -1116,8 +1121,7 @@ private final class ViewerChild {
     }
 
     private func sealed() -> Bool {
-        guard let outer = verifiedHash(parentPath, parentID, 0),
-              verifiedHash(parentPath + "/Contents/MacOS/Deskhand", parentID, getpid()) == outer,
+        guard parentVerified(),
               let nested = verifiedHash(viewerPath, viewerID, 0),
               hash == nil || hash == nested,
               let data = try? Data(contentsOf: URL(fileURLWithPath: viewerBin)),
@@ -1461,6 +1465,7 @@ guard let command = args.first else { refuse(.usage, "no_command") }
 switch command {
 case "--viewer":
     guard args.count == 2 else { refuse(.usage, "bad_arguments") }
+    guard parentVerified() else { refuse(.refused, "parent_identity") }
     runViewer(args[1])
 case "--fill", "--type": refuse(.refused, "typing_disabled")
 case "--fixture-click", "--fixture-fill":
@@ -1469,7 +1474,11 @@ case "--fixture-click", "--fixture-fill":
 case "--capture-display":
     guard args.count == 3 && args[1] == "--out" else { refuse(.usage, "bad_arguments") }
     capture(nil, args[2])
-case "--preflight": preflight()
+case "--preflight":
+    if args.count != 1 {
+        guard args == ["--preflight", "--viewer"], parentVerified() else { refuse(.refused, "parent_identity") }
+    }
+    preflight()
 case "--selftest": selftest()
 default:
     guard args.count >= 2, policyFor(args[1]) != nil else { refuse(.usage, "app_not_allowed") }
