@@ -28,9 +28,9 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def run(*args):
+def run(*args, env=None):
     # Never relay tool diagnostics (especially notarytool), even on failure.
-    p = subprocess.run(args, cwd=ROOT, stdin=subprocess.DEVNULL,
+    p = subprocess.run(args, cwd=ROOT, env=env, stdin=subprocess.DEVNULL,
                        capture_output=True, check=False)
     require(p.returncode == 0, f'{Path(args[0]).name} failed ({p.returncode})')
     return p.stdout
@@ -88,7 +88,9 @@ def build(stage, identity, profile, saved, plist, swift):
     source = stage / 'Deskhand.swift'
     source.write_bytes(swift)
     run('/usr/bin/xcrun', 'swiftc', '-O', '-swift-version', '5', '-o', binary, source,
-        '-framework', 'AppKit', '-framework', 'ApplicationServices', '-framework', 'CoreGraphics')
+        '-module-cache-path', stage / 'modules',
+        '-framework', 'AppKit', '-framework', 'ApplicationServices', '-framework', 'CoreGraphics',
+        env=dict(os.environ, TMPDIR=str(stage)))
     run(dr.CODESIGN, '--force', '--options', 'runtime', '--timestamp', '--sign', identity,
         '--identifier', 'local.synthetics.deskhand4', app)
     team = identity[-11:-1]
@@ -163,13 +165,16 @@ def previous(dest, history, rule):
 
 
 def release(sums, digest, saved, dr_digest, dry=False):
+    # Configuration can confirm the reviewed location, never redirect it.
+    require(os.environ.get('DESKHAND_ROOT', MANAGEMENT) == MANAGEMENT,
+            'unapproved destination')
     identity = os.environ.get('DESKHAND_SIGNER', DEFAULT)
     require(re.fullmatch(dr.NAME, identity) and identity.isprintable(), 'invalid or missing signer')
     profile = os.environ.get('NOTARY_PROFILE', '')
     require(profile.strip() and profile.isprintable() and not profile.startswith('-'),
             'set NOTARY_PROFILE to an existing notarytool Keychain profile name')
     commit, tree, plist, swift = frozen(sums, digest)
-    root = Path(os.environ.get('DESKHAND_ROOT', MANAGEMENT))
+    root = Path(MANAGEMENT)
     out = root / 'screen-guard/deskhand'
     for folder in (root, out.parent, out):
         private(folder)

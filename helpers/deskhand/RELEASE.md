@@ -15,7 +15,11 @@ incoming app. This is not protection against a malicious same-user process.
    and check_dr.py against those blobs **before** executing either. Never
    generate a replacement pin or digest locally to make checks pass.
 2. DESKHAND_ROOT defaults to /Users/david/projects/synthetics/.synthetics/management.
-   Use one fixed root per deployment. Root, screen-guard and its deskhand
+   Only the exact reviewed
+   /Users/david/projects/synthetics/.synthetics/management/screen-guard/deskhand/Deskhand.app
+   is approved. An override must match the root exactly, even with copied
+   history. Changing the pin requires owner clearance and fresh review,
+   separate from AX and Screen Recording. Root, screen-guard and its deskhand
    subdirectory must already exist, canonical absolute directories owned by
    the releasing user, 0700. Don't chmod existing shared directories. Leave
    Deskhand.app absent on first install. Keep the original verified first.dr
@@ -23,7 +27,7 @@ incoming app. This is not protection against a malicious same-user process.
 3. Export NOTARY_PROFILE (existing notarytool Keychain **profile name only**)
    and optionally DESKHAND_SIGNER (full Developer ID Application identity,
    default in release.py). No account details, passwords or keys. A corporate
-   deployment sets its own root, signer and profile, and supplies an independently
+   deployment requires its own reviewed root pin, signer and profile, and supplies an independently
    approved requirement pin for its own team (same identifier and Apple
    certificate constraints, different OU). No automatic enrollment or migration.
 4. From the clone, with the four nonsecret inputs supplied by the manager:
@@ -42,6 +46,8 @@ incoming app. This is not protection against a malicious same-user process.
    uses the diag6 placement definition (sorted paths, modes, regular file hashes;
    excludes xattrs and timestamps). Preserve the private stage: on swap the
    previous path in the log points to the old app for manual rollback review.
+   swiftc TMPDIR and module cache are staged; Apple-managed caches, logs,
+   Keychain activity and notarization records can persist outside the stage.
    Keep archives private. Arrange separate owner AX and Screen Recording
    approval at the fixed path before any separately reviewed worker trial.
 

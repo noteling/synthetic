@@ -14,6 +14,7 @@ sys.path.insert(0, str(HERE))
 import release as r
 import check_dr as dr
 
+PRODUCTION = r.MANAGEMENT
 TEAM = 'AA12345678'
 NAME = 'Developer ID Application: Example Company (' + TEAM + ')'
 RULE = ' and '.join([dr.IDENTIFIER, 'anchor apple generic', dr.ISSUER, dr.LEAF,
@@ -65,7 +66,7 @@ class Release(unittest.TestCase):
         self.rule = RULE
         self.payload = b'one'
         self.repo = repo
-        for patch in [mock.patch.object(r, 'MANAGEMENT', str(self.root / 'unused')), mock.patch.object(r, 'ROOT', repo),
+        for patch in [mock.patch.object(r, 'MANAGEMENT', str(self.management)), mock.patch.object(r, 'ROOT', repo),
                       mock.patch.dict(os.environ, DESKHAND_SIGNER=NAME, NOTARY_PROFILE='fake',
                                       DESKHAND_ROOT=str(self.management)),
                       mock.patch.object(subprocess, 'run', self.fake)]:
@@ -81,6 +82,7 @@ class Release(unittest.TestCase):
             return subprocess.CompletedProcess(args, 1, b'')
         output = ''
         if 'swiftc' in args:
+            self.compiler = args, kw.get('env') or {}
             Path(args[args.index('-o') + 1]).write_bytes(self.payload)
         if '--sign' in args:
             sig = Path(args[-1]) / 'Contents/_CodeSignature'
@@ -167,15 +169,47 @@ class Release(unittest.TestCase):
         self.refuse('Accepted')
         self.assertFalse(any('stapler' in c for c in self.calls))
 
+    def test_destination(self):
+        import shutil
+        self.assertEqual(PRODUCTION, '/Users/david/projects/synthetics/.synthetics/management')
+        for copied in (False, True):
+            with self.subTest(copied=copied):
+                alternate = self.root / str(copied)
+                if copied:
+                    r.release(*self.args)
+                shutil.copytree(self.management, alternate)
+                self.assertEqual(alternate.stat().st_mode & 0o777, 0o700)
+                before = {p: p.stat() for p in alternate.rglob('*')}
+                with mock.patch.dict(os.environ, DESKHAND_ROOT=str(alternate)), \
+                        mock.patch.object(subprocess, 'run') as tool:
+                    with self.assertRaisesRegex(SystemExit, 'unapproved destination'):
+                        r.release(*self.args)
+                    tool.assert_not_called()
+                self.assertEqual(before, {p: p.stat() for p in alternate.rglob('*')})
+
     def test_relative(self):
         os.environ['DESKHAND_ROOT'] = 'relative'
-        self.refuse('private')
+        self.refuse('unapproved destination')
 
     def test_link(self):
         link = self.root / 'alias'
         link.symlink_to(self.management)
         os.environ['DESKHAND_ROOT'] = str(link)
-        self.refuse('private')
+        with mock.patch.object(r, 'MANAGEMENT', str(link)):
+            self.refuse('private')
+
+    def test_tmp(self):
+        r.release(*self.args)
+        args, env = self.compiler
+        stage = next(self.out.glob('.stage-*'))
+        self.assertEqual(env.get('TMPDIR'), str(stage))
+
+    def test_cache(self):
+        r.release(*self.args)
+        args, _ = self.compiler
+        stage = next(self.out.glob('.stage-*'))
+        self.assertIn('-module-cache-path', args)
+        self.assertEqual(args[args.index('-module-cache-path') + 1], str(stage / 'modules'))
 
     def test_owner(self):
         with mock.patch.object(os, 'getuid', return_value=os.getuid()+1):
