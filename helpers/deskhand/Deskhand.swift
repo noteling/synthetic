@@ -246,7 +246,7 @@ func layer0Windows(pid: pid_t) -> [[String: Any]] {
 
 func preflight() -> Never {
     emit(.ok, ["accessibility": AXIsProcessTrusted(), "screen_recording": CGPreflightScreenCaptureAccess(),
-               "post_event": CGPreflightPostEventAccess()])
+               "fixture_value": true, "post_event": CGPreflightPostEventAccess()])
 }
 
 func openApp(_ bundle: String) -> Never {
@@ -604,9 +604,8 @@ func fill(_ bundle: String, _ host: String, _ plan: [FillField], verify: ((AXUIE
     requireTrust()
     if !CGPreflightPostEventAccess() { refuse(.noPermission, "no_post_event") }
     let app = runningApp(bundle)
-    // Only the fixed fixture posts downstream of HID, with independent
-    // state. Never suppress local activity or discount an idle reset:
-    // Fixture.check, the worker and capture must all see quiet hardware.
+    // Legacy isolated typing path retained for regression tests only.
+    // --fixture-fill never calls fill.
     let fixture = verify != nil
     let tap: CGEventTapLocation = fixture ? .cgSessionEventTap : .cghidEventTap
     let source = CGEventSource(stateID: fixture ? .privateState : .hidSystemState)
@@ -817,6 +816,30 @@ struct Fixture {
     }
 }
 
+// Fixed fixture only. A successful AX call is not a readback.
+func valueQuiet() -> Bool {
+    guard let anyEvent = CGEventType(rawValue: UInt32.max) else { return false }
+    let age = hardwareIdle()
+    let hid = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: anyEvent)
+    return age.isFinite && age >= 600 && hid.isFinite && hid >= 600 &&
+        CGEventSource.flagsState(.hidSystemState).rawValue == 0 &&
+        CGEventSource.flagsState(.combinedSessionState).rawValue == 0
+}
+
+func valueSettable(_ target: AXUIElement) -> Bool {
+    var writable = DarwinBoolean(false)
+    return AXUIElementIsAttributeSettable(target, kAXValueAttribute as CFString, &writable) == .success &&
+        writable.boolValue
+}
+
+func fieldValue(_ target: AXUIElement) -> String? {
+    str(target, kAXValueAttribute)
+}
+
+func valueWrite(_ target: AXUIElement) -> Bool {
+    AXUIElementSetAttributeValue(target, kAXValueAttribute as CFString, "Cedar" as CFString) == .success
+}
+
 func fixtureStep(_ url: String, _ click: Bool) -> Never {
     guard fixtureURL(url) else { refuse(.usage, "not_fixture") }
     requireTrust()
@@ -850,11 +873,24 @@ func fixtureStep(_ url: String, _ click: Bool) -> Never {
         _ = Fixture(url: url, app: app, window: window, web: area, clicking: false).check(.afterPress)
         emit(.ok, ["revealed": true])
     }
-    fill(bundle, "127.0.0.1", [FillField(label: "Sample note", role: "AXTextField", text: "Cedar")],
-         verify: { actual, point in
-             guard CFEqual(target, actual) else { refuse(.refused, "target_changed") }
-             _ = fixture.check(point, actual)
-         })
+    // Reveal focuses the field. Never send keys or try to repair focus.
+    guard CGPreflightPostEventAccess() else { refuse(.noPermission, "no_post_event") }
+    func verifyValue(_ point: FixturePoint) {
+        _ = fixture.check(point, target)
+        if let why = fillTargetOK(bundle, app, target) { refuse(.refused, why) }
+    }
+    verifyValue(.afterFocus)
+    guard valueSettable(target) else { refuse(.refused, "not_settable") }
+    guard fieldValue(target) == "" else { refuse(.refused, "not_empty") }
+    verifyValue(.afterFocus)
+    guard valueQuiet() else { refuse(.refused, "not_idle") }
+    guard valueWrite(target) else { refuse(.failed, "write_uncertain") }
+    verifyValue(.readback)
+    guard valueQuiet() else { refuse(.refused, "not_idle") }
+    guard fieldValue(target) == "Cedar" else { refuse(.failed, "value_mismatch") }
+    verifyValue(.readback)
+    guard valueQuiet() else { refuse(.refused, "not_idle") }
+    emit(.ok, ["fields": [["method": "AXValue", "read_back_ok": true]]])
 }
 
 // MARK: self-test (no AX, no events, no screen): the build script runs it

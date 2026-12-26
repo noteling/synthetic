@@ -40,8 +40,8 @@ class Trial(unittest.TestCase):
             data = d.PNG + b"raw screen"
             Path(args[-1]).write_bytes(data)
             return dict(exit=0, path=args[-1], display="main", sha256=hashlib.sha256(data).hexdigest())
-        return dict(exit=0, accessibility=True, screen_recording=True, post_event=True,
-                    revealed=True, fields=[dict(read_back_ok=True)], ignored="Cedar")
+        return dict(exit=0, accessibility=True, screen_recording=True, post_event=True, fixture_value=True,
+                    revealed=True, fields=[dict(read_back_ok=True, method="AXValue")], ignored="Cedar")
 
     def trial(self, success=False):
         buf = io.StringIO()
@@ -106,7 +106,7 @@ class Trial(unittest.TestCase):
 
     def test_nonzero_with_all_grants(self):
         self.bad = "--preflight"
-        self.failure = dict(exit=5, accessibility=True, post_event=True, screen_recording=True)
+        self.failure = dict(exit=5, accessibility=True, post_event=True, fixture_value=True, screen_recording=True)
         row = self.trial()[-1]
         self.assertEqual((row["action"], row["stage"], row["exit"]), ("preflight", "perform", 5))
         self.open.assert_not_called()
@@ -125,6 +125,26 @@ class Trial(unittest.TestCase):
         self.assertEqual([c.args[0][1] for c in run.call_args_list], ["-dr-", "--verify"])
         for call in run.call_args_list:
             self.assertIs(call.kwargs.get("check"), True)
+
+    def test_old_helper(self):
+        self.bad = "--preflight"
+        self.failure = dict(exit=0, accessibility=True, screen_recording=True, post_event=True)
+        self.assertEqual(self.trial()[-1]["action"], "preflight")
+        self.open.assert_not_called()
+
+    def test_value_only(self):
+        self.bad = "--fixture-fill"
+        for field in (dict(read_back_ok=True), dict(read_back_ok=True, method="keys"),
+                      dict(read_back_ok=True, method="AXValue", typed=1)):
+            with self.subTest(field=field):
+                self.calls.clear()
+                self.lock.reset_mock()
+                self.failure = dict(exit=0, fields=[field])
+                self.assertEqual(self.trial()[-1]["action"], "fill")
+                self.assertEqual(self.calls, ["--preflight", "--fixture-click", self.bad])
+
+    def test_reveal_focus(self):
+        self.assertIn(b"field.hidden=false;field.focus()", t.PAGE)
 
     def test_steps(self):
         rows = self.trial(True)
@@ -263,7 +283,7 @@ class Trial(unittest.TestCase):
         self.bad = "--preflight"
         for grant in ("accessibility", "post_event", "screen_recording"):
             self.lock.reset_mock()
-            self.failure = dict(exit=0, accessibility=True, post_event=True, screen_recording=True)
+            self.failure = dict(exit=0, accessibility=True, post_event=True, fixture_value=True, screen_recording=True)
             self.failure[grant] = False
             self.assertEqual(self.trial()[-1]["action"], "preflight")
             self.open.assert_not_called()

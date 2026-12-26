@@ -131,7 +131,28 @@ worker procedure below, not live opt-in, for diag4.
 3. Read-only first phase: open Calculator and `--dump` to confirm the labels and the display.
 4. The first live plan goes by one reply from the owner. App grants are proposed only after it passed.
 
-### Release4 worker acceptance (manager only, not a new MCP action)
+### Fixture AXValue revision (offline only)
+
+Release4 trial consumed. **Do not run the historical command below.**
+The release4 pins remain for review, not authorization; the old helper
+lacks the required fixture_value preflight capability. A new reviewed
+release, matching pins, grants and explicit manager decision are needed.
+
+Reveal focuses the fixed input in the page. The fixture helper requires
+a focused, writable, readable empty field and checks the fixture again
+before one AXValue set. Both finite idle ages must reach 600 seconds and
+both flag words must be zero before writing and around exact readback.
+No key posts, AX focus repair, retry, rollback or capture after a stop.
+The worker requires a single AXValue/read_back_ok receipt. This does not
+test general typing or prove page event delivery. AX reads and the write
+are not atomic: changes can race checks, and even a failed call may have
+changed the field. Inspect manually on any uncertainty.
+
+Offline checks: run `sh tests/deskhand-value.sh` (real fill branch
+against recording doubles) and the Deskhand Python tests. The old
+deskhand-input.sh exercises legacy typing directly, not fixture dispatch.
+
+### Historical Release4 worker acceptance (manager only; stopped)
 
 Grant only the placed Deskhand.app shown as Deskhand 4 (`local.synthetics.deskhand4`).
 From the reviewed checkout, after verifying the placed bundle, owner grants and

@@ -25,7 +25,7 @@ STOP_CODES = frozenset("""
     target_changed event_failed no_host host_changed password_page no_such_field
     not_unique_field role_changed focus_failed focus_moved secure_field value_mismatch
     not_idle display_not_unique capture_failed window_not_unique no_window_number
-    app_not_allowed bad_fill text_not_allowed
+    not_settable not_empty write_uncertain app_not_allowed bad_fill text_not_allowed
 """.split())
 
 FIXTURE_INPUTS = ("url", "window", "web_area", "prior_target", "hardware_idle", "missing_web_area")
@@ -35,7 +35,7 @@ FIXTURE_POINTS = {
 }
 
 PAGE = b"""<!doctype html><title>Deskhand</title>
-<button onclick="this.remove();document.querySelector('input').hidden=false">Reveal sample</button>
+<button onclick="this.remove();const field=document.querySelector('input');field.hidden=false;field.focus()">Reveal sample</button>
 <input hidden type="text" aria-label="Sample note" placeholder="Sample note" autocomplete="off">"""
 
 
@@ -166,7 +166,7 @@ def run(cfg, root, url, opener):
     def perform(action):
         if action == "preflight":
             r = invoke(["--preflight"])
-            return all(r.get(k) is True for k in ("accessibility", "post_event", "screen_recording"))
+            return all(r.get(k) is True for k in ("accessibility", "post_event", "screen_recording", "fixture_value"))
         if action == "open":
             opener(url)
             return True
@@ -174,7 +174,8 @@ def run(cfg, root, url, opener):
             return invoke(["--fixture-click", url]).get("revealed") is True
         if action == "fill":
             fields = invoke(["--fixture-fill", url])["fields"]
-            return len(fields) == 1 and fields[0].get("read_back_ok") is True
+            return (fields == [{"method": "AXValue", "read_back_ok": True}] and
+                    fields[0]["read_back_ok"] is True)
         if action == "capture":
             r = invoke(["--capture-display", "--out", path])
             return (r.get("display") == "main" and r.get("path") == path and
