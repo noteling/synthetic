@@ -1121,7 +1121,82 @@ private func verifiedHash(_ path: String, _ id: String, _ pid: pid_t) -> Data? {
 }
 
 // Own the only waitpid. Never infer continuity from a PID after reap.
+// BEGIN spawn record
+struct SpawnIdentity: Encodable, Equatable {
+    var pid: Int32
+    var sec, usec: UInt64
+    var executable: String
+    var dev: dev_t
+    var ino: ino_t
+    let lstartUTC: String
+
+    init(pid: Int32, sec: UInt64, usec: UInt64, executable: String, dev: dev_t, ino: ino_t) {
+        self.pid = pid
+        self.sec = sec
+        self.usec = usec
+        self.executable = executable
+        self.dev = dev
+        self.ino = ino
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone(secondsFromGMT: 0)
+        f.dateFormat = "yyyy-MM-dd'T'HH:mm:ss"
+        lstartUTC = f.string(from: Date(timeIntervalSince1970: Double(sec))) +
+            String(format: ".%06lluZ", usec)
+    }
+}
+
+// One exclusive append, never reopen for writing. Keep the descriptor to
+// detect replacement, compare exact bytes (including newline), not parsed JSON.
+final class SpawnRecord {
+    private let dir: String
+    private var path: String { dir + "/viewer-spawn.jsonl" }
+    private var fd: Int32 = -1
+    private var bytes = Data()
+    private(set) var original: SpawnIdentity?
+
+    init(_ dir: String) { self.dir = dir }
+    deinit { if fd >= 0 { close(fd) } }
+
+    func prepare() -> Bool {
+        var s = stat()
+        guard fd < 0, dir.range(of: #"/jobs/job-[0-9a-f]{32}\z"#, options: .regularExpression) != nil,
+              let canonical = realpath(dir, nil) else { return false }
+        defer { free(canonical) }
+        guard String(cString: canonical) == dir, lstat(dir, &s) == 0,
+              s.st_mode == S_IFDIR | 0o700, s.st_uid == geteuid() else { return false }
+        fd = open(path, O_RDWR | O_CLOEXEC | O_CREAT | O_EXCL | O_APPEND | O_NOFOLLOW, 0o600)
+        return fd >= 0 && intact(0)
+    }
+
+    private func intact(_ n: Int) -> Bool {
+        var a = stat(), b = stat()
+        return fd >= 0 && fstat(fd, &a) == 0 && lstat(path, &b) == 0 &&
+            a.st_ino == b.st_ino && a.st_dev == b.st_dev && a.st_uid == geteuid() &&
+            a.st_mode == S_IFREG | 0o600 && a.st_nlink == 1 && a.st_size == n
+    }
+
+    func append(_ value: SpawnIdentity) -> Bool {
+        guard original == nil, intact(0), var line = try? JSONEncoder().encode(value) else { return false }
+        line.append(10)
+        let written = line.withUnsafeBytes { Darwin.write(fd, $0.baseAddress, $0.count) }
+        guard written == line.count, fsync(fd) == 0 else { return false }
+        bytes = line
+        original = value
+        return matches(value)
+    }
+
+    func matches(_ value: SpawnIdentity) -> Bool {
+        guard original == value, intact(bytes.count) else { return false }
+        var copy = Data(count: bytes.count + 1)
+        let n = copy.withUnsafeMutableBytes { pread(fd, $0.baseAddress, $0.count, 0) }
+        return n == bytes.count && copy.prefix(n) == bytes && intact(n)
+    }
+}
+// END spawn record
+
 private final class ViewerChild {
+    private let record: SpawnRecord
     let report = OpenTrace()
     let token = UUID().uuidString
     let expected: String
@@ -1132,7 +1207,7 @@ private final class ViewerChild {
     private var input: Int32 = -1
     private var output: Int32 = -1
     var launched: Bool { pid > 1 }
-    init(_ digest: String) { expected = digest }
+    init(_ digest: String, _ job: String) { expected = digest; record = SpawnRecord(job) }
 
     func apps() -> [NSRunningApplication] {
         NSRunningApplication.runningApplications(withBundleIdentifier: viewerID)
@@ -1165,6 +1240,27 @@ private final class ViewerChild {
     private func signed() -> Bool {
         guard let hash else { return false }
         return verifiedHash(viewerBin, viewerID, pid) == hash
+    }
+
+    private func identity() -> SpawnIdentity? {
+        var info = proc_bsdinfo()
+        var name = [CChar](repeating: 0, count: 4096)
+        let size = Int32(MemoryLayout.size(ofValue: info))
+        guard launched, !ended, reserved(),
+              proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size,
+              info.pbi_pid == UInt32(pid), info.pbi_ppid == UInt32(getpid()),
+              info.pbi_start_tvsec > 0, info.pbi_start_tvusec < 1_000_000,
+              proc_pidpath(pid, &name, 4096) > 0, String(cString: name) == viewerBin
+        else { return nil }
+        return SpawnIdentity(pid: pid, sec: info.pbi_start_tvsec, usec: info.pbi_start_tvusec,
+                             executable: viewerBin, dev: marker.st_dev, ino: marker.st_ino)
+    }
+
+    private func recordedSpawn() -> Bool {
+        let ready = spawn()
+        // Even if pipe teardown failed, try to record before any waitpid.
+        guard let sample = identity(), record.append(sample) else { return false }
+        return ready
     }
 
     // One-shot helper exits on every failure, releasing all pipe ends.
@@ -1205,8 +1301,8 @@ private final class ViewerChild {
 
     func launch(_ quiet: () -> Bool) -> Bool {
         launchViewer(report: report, quiet: quiet, absent: { self.apps().isEmpty }, reserve: {
-            mkdir(viewerMarker, 0o700) == 0 && lstat(viewerMarker, &self.marker) == 0 && self.reserved()
-        }, sealed: sealed, spawn: spawn, live: live, signed: signed, send: {
+            self.record.prepare() && mkdir(viewerMarker, 0o700) == 0 && lstat(viewerMarker, &self.marker) == 0 && self.reserved()
+        }, sealed: sealed, spawn: recordedSpawn, live: live, signed: signed, send: {
             self.reserved() && Darwin.write(self.input, self.token, 36) == 36 && close(self.input) == 0
         })
     }
@@ -1224,14 +1320,15 @@ private final class ViewerChild {
 
     func pending() -> Bool {
         var byte: UInt8 = 0
+        guard let sample = identity(), record.matches(sample) else { return false }
         return read(output, &byte, 1) == -1 && errno == EAGAIN
     }
 
     func confirm(_ quiet: () -> Bool) -> Bool {
-        guard launched, !ended else { return false }
+        guard launched, !ended, let sample = record.original else { return false }
         var status: Int32 = 0
         for _ in 0..<40 {
-            guard quiet(), reserved() else { return false }
+            guard quiet(), reserved(), record.matches(sample) else { return false }
             let done = waitpid(pid, &status, WNOHANG)
             if done == 0 { timedSleep(50_000); continue }
             ended = true
@@ -1325,7 +1422,7 @@ private func agendaPID(_ node: AXUIElement, _ pid: pid_t) -> Bool {
 
 private final class AgendaSession {
     let child: ViewerChild
-    init(_ expected: String) { child = ViewerChild(expected) }
+    init(_ expected: String, _ job: String) { child = ViewerChild(expected, job) }
     var owner: NSRunningApplication?
     var root: AXUIElement?
     var original: AXUIElement?
@@ -1491,8 +1588,8 @@ private final class AgendaSession {
     }
 }
 
-func runViewer(_ digest: String) -> Never {
-    let s = AgendaSession(digest)
+func runViewer(_ digest: String, _ job: String) -> Never {
+    let s = AgendaSession(digest, job)
     let r = agendaTrial(start: s.start, observe: s.observe, quiet: s.quiet,
                         write: s.write, close: s.finish, pause: { timedSleep(200_000) })
     var row: [String: Any] = ["launched": s.child.launched, "slot": r.slot,
@@ -1507,9 +1604,9 @@ let args = Array(CommandLine.arguments.dropFirst())
 guard let command = args.first else { refuse(.usage, "no_command") }
 switch command {
 case "--viewer":
-    guard args.count == 2 else { refuse(.usage, "bad_arguments") }
+    guard args.count == 3 else { refuse(.usage, "bad_arguments") }
     guard parentVerified() else { refuse(.refused, "parent_identity") }
-    runViewer(args[1])
+    runViewer(args[1], args[2])
 case "--fill", "--type": refuse(.refused, "typing_disabled")
 case "--fixture-click", "--fixture-fill":
     guard args.count == 2 else { refuse(.usage, "bad_arguments") }

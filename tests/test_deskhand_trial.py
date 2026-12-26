@@ -308,7 +308,7 @@ class Trial(unittest.TestCase):
                 viewer.assert_not_called()
                 with patch.object(t, "CHILD_SHA", "b"*64):
                     self.assertIs(t.main(APP, SHA, "viewer"), viewer.return_value)
-                viewer.assert_called_once_with(self.cfg)
+                viewer.assert_called_once_with(dict(self.cfg, job=str(job.resolve())))
                 server.assert_not_called()
             with self.assertRaises(RuntimeError):
                 t.main(APP, SHA, "safari")

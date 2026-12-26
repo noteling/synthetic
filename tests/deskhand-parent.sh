@@ -9,11 +9,11 @@ for fault in ok path disk live mismatch; do
     sed -n '/^private let parentID =/p; /^private let parentPath =/p' "$s"
     cat <<SWIFT
 let fault = "$fault"
-let args = ["$arg", "$arg" == "--viewer" ? "digest" : "--viewer"]
+let args = "$arg" == "--viewer" ? ["--viewer", "digest", "fake-job"] : ["--preflight", "--viewer"]
 let command = args[0]
 enum Code { case usage, refused }
 func refuse(_ code: Code, _ reason: String) -> Never {print("stop"); exit(0)}
-func runViewer(_ x: String) {print("go")}
+func runViewer(_ x: String, _ job: String = "") {print(job == "fake-job" ? "go" : "stop")}
 func preflight() {print("go")}
 func verifiedHash(_ path: String, _ id: String, _ pid: Int32) -> Data? {
     guard id == "local.synthetics.deskhand4", fault != "path" else {return nil}

@@ -21,10 +21,10 @@ class Native(unittest.TestCase):
                 patch.object(t.d, "helper_check", return_value=None), patch.object(t, "signed", return_value=True), \
                 patch.object(t.d, "_idle", return_value=600), redirect_stdout(buf), \
                 patch.object(t, "sample", return_value=(600, 0, 0), side_effect=samples):
-            self.assertIs(getattr(t, "agenda", lambda cfg: None)(dict(helper=t.APP)), ok)
+            self.assertIs(getattr(t, "agenda", lambda cfg: None)(dict(helper=t.APP, job="fake-job")), ok)
         self.assertNotIn("secret", buf.getvalue())
         self.assertEqual([c.args[0] for c in launch.call_args_list],
-                         [["--preflight", "--viewer"]] + ([["--viewer", "b"*64]] if capability else []))
+                         [["--preflight", "--viewer"]] + ([["--viewer", "b"*64, "fake-job"]] if capability else []))
         return json.loads(buf.getvalue().splitlines()[-1])
 
     def test_open_classes(self):
@@ -95,9 +95,9 @@ class Native(unittest.TestCase):
                 patch.object(t.subprocess, "run", side_effect=fake) as run, redirect_stdout(io.StringIO()):
             self.assertFalse(t.agenda(dict(helper="Deskhand.app")))
             run.assert_not_called()
-            self.assertFalse(t.agenda(dict(helper=t.APP)))
+            self.assertFalse(t.agenda(dict(helper=t.APP, job="fake-job")))
             self.assertEqual(run.call_count, 2)
-            for call, args in zip(run.call_args_list, [["--preflight", "--viewer"], ["--viewer", "b"*64]]):
+            for call, args in zip(run.call_args_list, [["--preflight", "--viewer"], ["--viewer", "b"*64, "fake-job"]]):
                 a = call.args[0]
                 self.assertEqual(a, ["/usr/bin/open", "-n", "-g", "-W", "-a", t.APP,
                                      "-o", a[7], "--stderr", a[9], "--args"] + args)

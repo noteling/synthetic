@@ -269,7 +269,8 @@ def agenda(cfg):
                 row["stage"] = "launch"
                 # Never enumerate other argv or kill a process on uncertain timeout.
                 parent = d.Launcher(APP, opener="/usr/bin/open", processes=lambda: ())
-                r = parent([command, "--viewer" if command == "--preflight" else CHILD_SHA])
+                r = parent([command, "--viewer"] if command == "--preflight" else
+                           [command, CHILD_SHA, cfg["job"]])
                 code = r.get("exit")
                 success = type(code) is int and code == 0
                 if command == "--preflight":
@@ -316,7 +317,7 @@ def main(app, sha, mode=None):
             app != APP or sha != SHA):
         return False
     if mode == "viewer" and CHILD_SHA:
-        return agenda(dict(helper=app, sha256=sha))
+        return agenda(dict(helper=app, sha256=sha, job=str(root)))
     if mode != "safari":
         return False
     with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
