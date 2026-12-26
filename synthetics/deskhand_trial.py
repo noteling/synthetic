@@ -299,6 +299,24 @@ def _pumps(value, complete):
                 or (wait and not (sleep and wake))
                 or (left and not row[11+left]) or (right < 7 and not row[11+right])):
             return
+        # The longest interval is one of N+1 disjoint gaps. Only adjacent
+        # beforeWaiting -> afterWaiting intervals contribute to wait.
+        duration = after - before
+        intervals = sum(row[12:18]) + 1
+        if (duration > intervals * gap or wait > min(sleep, wake) * gap
+                or gap > (wait if (left, right) == (4, 5) else duration - wait)
+                or (not duration and (left, right) != (0, 7))
+                or (left == right and row[11+left] < 2)):
+            return
+        if not nested:
+            # Exactly sleep intervals are waits; 0->7 is the untouched
+            # default when no positive delta ever selected a longest gap.
+            if duration - wait > (intervals - sleep) * gap:
+                return
+            if duration and ((left == 0) != (right == 1)
+                             or (left == 6) != (right == 7)
+                             or (left == 4) != (right == 5)):
+                return
         if end == -1:
             if guard != "Nested" and (cf == 3 or guard != _CF[cf]):
                 return

@@ -152,6 +152,33 @@ class Native(unittest.TestCase):
         self.assertEqual(self.exercise(True, **t.d.parse(wire)).get("pumps"), pumps)
         self.assertEqual(self.exercise(exit=6, pumps=pumps).get("pumps"), pumps)
 
+    def test_contradictory_phase_summary(self):
+        for gap, left, right, wait in [
+            (2000000, 4, 5, 0), (0, 4, 5, 2000000), (2000000, 6, 5, 2000000),
+            (1000000, 2, 3, 1000001), (900000, 4, 5, 900001),
+            (200000, 4, 5, 200000), (300000, 2, 3, 0),
+            *((1000000, a, b, 500000) for a, b in [
+                (0, 2), (2, 1), (6, 3), (3, 7), (4, 6), (1, 5), (2, 2)]),
+        ]:
+            with self.subTest(summary=(gap, left, right, wait)):
+                pumps = trace()
+                pumps[1][0][18:22] = [gap, left, right, wait]
+                for changes in ({}, dict(exit=6, stage="write", setter="uncertain")):
+                    row = self.exercise(pumps=pumps, **changes)
+                    self.assertNotIn("pumps", row)
+                    self.assertEqual(row["setter"], changes.get("setter", "verified"))
+
+    def test_phase_edges(self):
+        for left, right in [(0, 1), (6, 7), (2, 3), (0, 7)]:
+            pumps = trace()
+            first = pumps[1][0]
+            first[18:22] = [1000000, left, right, 1000000]
+            if right == 7 and left == 0:
+                first[5] = first[18] = first[21] = 0
+            self.assertEqual(self.exercise(True, pumps=pumps)["pumps"], pumps)
+            first[19:21] = [2, 3] if not first[5] else [0, 7]
+            self.assertNotIn("pumps", self.exercise(pumps=pumps))
+
     def test_bad_pumps(self):
         for bad in (None, [], ["ok", []], trace(226), ["secret", []], ["window", trace()[1]]):
             row = self.exercise(pumps=bad)
