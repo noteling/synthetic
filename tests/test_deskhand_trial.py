@@ -297,10 +297,19 @@ class Trial(unittest.TestCase):
 
             for app, sha in ((str(self.root / "deskhand-v4b/Deskhand.app"), SHA),
                              (APP, "a"*64), (APP + "/", SHA)):
-                self.assertFalse(t.main(app, sha))
+                self.assertFalse(t.main(app, sha, "safari"))
+                server.assert_not_called()
+            with patch.object(t, "agenda") as viewer:
+                self.assertFalse(t.main(APP, SHA))
+                self.assertFalse(t.main(APP, SHA, "agenda"))
+                self.assertFalse(t.main(APP, SHA, "viewer"))
+                viewer.assert_not_called()
+                with patch.object(t, "CHILD_SHA", "b"*64, create=True):
+                    self.assertIs(t.main(APP, SHA, "viewer"), viewer.return_value)
+                    viewer.assert_called_once_with(self.cfg)
                 server.assert_not_called()
             with self.assertRaises(RuntimeError):
-                t.main(APP, SHA)
+                t.main(APP, SHA, "safari")
 
     def test_sources(self):
         quiet = (600, 0, 0)

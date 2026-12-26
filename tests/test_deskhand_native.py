@@ -9,26 +9,28 @@ from synthetics import deskhand_trial as t
 class Native(unittest.TestCase):
     def exercise(self, ok=False, capability=True, samples=None, **changes):
         pre = dict(exit=0, accessibility=True, screen_recording=True, post_event=True,
-                   fixture_value=True, value_receipt=True, agenda=capability)
-        result = dict(exit=0, slot=True, setter="verified", result=True, closed=True,
+                   fixture_value=True, value_receipt=True, agenda=True, viewer=capability)
+        result = dict(exit=0, launched=True, slot=True, setter="verified", result=True, closed=True,
                       stage="complete", text="secret")
         result.update(changes)
         launch = Mock(side_effect=[pre, result])
         buf = io.StringIO()
-        with patch.object(t.d, "_launch", return_value=launch), patch.object(t.d, "_lock"), \
+        with patch.object(t, "CHILD_SHA", "b"*64, create=True), \
+                patch.object(t, "child_signed", return_value=True, create=True), \
+                patch.object(t.d, "_launch", return_value=launch), patch.object(t.d, "_lock"), \
                 patch.object(t.d, "helper_check", return_value=None), patch.object(t, "signed", return_value=True), \
                 patch.object(t.d, "_idle", return_value=600), redirect_stdout(buf), \
                 patch.object(t, "sample", return_value=(600, 0, 0), side_effect=samples):
             self.assertIs(getattr(t, "agenda", lambda cfg: None)({}), ok)
         self.assertNotIn("secret", buf.getvalue())
         self.assertEqual([c.args[0] for c in launch.call_args_list],
-                         [["--preflight"]] + ([["--agenda"]] if capability else []))
+                         [["--preflight"]] + ([["--viewer", "b"*64]] if capability else []))
         return json.loads(buf.getvalue().splitlines()[-1])
 
     def test_exact(self):
         self.exercise(True)
         self.exercise(capability=False)
-        for k in ("slot", "result", "closed", "setter", "stage", "exit"):
+        for k in ("launched", "slot", "result", "closed", "setter", "stage", "exit"):
             self.exercise(**{k: "secret"})
         self.exercise(result=1)
         self.exercise(samples=[(600,0,0)]*3+[(600,0,1)])
@@ -38,3 +40,34 @@ class Native(unittest.TestCase):
         self.assertEqual(row["setter"], "verified")
         self.assertFalse(row["result"])
         self.assertEqual(self.exercise(exit=-1)["setter"], "unknown")
+
+    def test_child_guard(self):
+        for answers in ([False], [True, False]):
+            with patch.object(t, "child_signed", create=True, side_effect=answers), \
+                    patch.object(t, "signed", return_value=True), patch.object(t.d, "_lock"), \
+                    patch.object(t.d, "helper_check", return_value=None), patch.object(t, "agenda_idle", return_value=True), \
+                    patch.object(t.d, "_launch") as launch, redirect_stdout(io.StringIO()):
+                launch.return_value.return_value = dict(exit=0, accessibility=True, post_event=True,
+                    screen_recording=True, fixture_value=True, value_receipt=True, viewer=True, agenda=True)
+                self.assertFalse(t.agenda({}))
+                self.assertEqual(launch.call_count, len(answers)-1)
+
+    def test_child_signature(self):
+        import hashlib
+        from pathlib import Path
+        check = getattr(t, "child_signed", lambda: False)
+        with patch.object(t.os.path, "realpath", side_effect=lambda p: p), \
+                patch.object(t, "CHILD_SHA", hashlib.sha256(b"ok").hexdigest(), create=True), \
+                patch.object(Path, "read_bytes", return_value=b"ok") as read, patch.object(t.subprocess, "run") as run:
+            self.assertTrue(check())
+            args = run.call_args.args[0]
+            self.assertEqual(args[-1], t.APP+"/Contents/Helpers/AgendaViewer.app")
+            self.assertIn("local.synthetics.deskhand4.viewer", args[-2])
+            self.assertIn("99DTFK53X4", args[-2])
+            self.assertEqual(args[1:4], ["--verify", "--strict", "-R"])
+            self.assertTrue(run.call_args.kwargs["check"])
+            read.return_value = b"changed"
+            self.assertFalse(check())
+            read.return_value = b"ok"
+            with patch.object(t.os.path, "realpath", return_value="other"):
+                self.assertFalse(check())

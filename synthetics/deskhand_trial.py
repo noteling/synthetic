@@ -44,6 +44,25 @@ SHA = "5d94075d85ef5f3294303851e55eb8958c003164b7f48cc6e006a1c2e3b1c96a"
 DR_SHA = "102b7f2bf78ce4102bf69d0f25a03eb7bd523298a6e92f88b07ff2a3d6243ea3"
 
 
+CHILD_SHA = ""  # No viewer dispatch until reviewed signed placement repin.
+
+
+def child_signed():
+    app = APP + "/Contents/Helpers/AgendaViewer.app"
+    binary = app + "/Contents/MacOS/AgendaViewer"
+    if (os.path.realpath(binary) != binary or
+            hashlib.sha256(Path(binary).read_bytes()).hexdigest() != CHILD_SHA):
+        return False
+    rule = ('identifier "local.synthetics.deskhand4.viewer" and anchor apple generic and '
+            'certificate 1[field.1.2.840.113635.100.6.2.6] exists and '
+            'certificate leaf[field.1.2.840.113635.100.6.1.13] exists and '
+            'certificate leaf[subject.OU] = "99DTFK53X4"')
+    subprocess.run(["/usr/bin/codesign", "--verify", "--strict", "-R", "=" + rule, app],
+                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                   check=True, timeout=10)
+    return True
+
+
 def signed():
     binary = os.path.join(APP, d.BINARY)
     if os.path.realpath(binary) != binary:
@@ -234,21 +253,21 @@ def run(cfg, root, url, opener):
 def agenda(cfg):
     """Fixed native trial. Missing response never proves a write did not occur."""
     with closing(d._lock()):
-        for command in ("--preflight", "--agenda"):
+        for command in ("--preflight", "--viewer"):
             row = dict(action=command, ok=False, stage="guard", setter="unknown")
             try:
-                if d.helper_check(cfg) is not None or not signed() or not agenda_idle():
+                if d.helper_check(cfg) is not None or not signed() or not child_signed() or not agenda_idle():
                     return False
                 row["stage"] = "launch"
-                r = d._launch(cfg)([command])
+                r = d._launch(cfg)([command] if command == "--preflight" else [command, CHILD_SHA])
                 code = r.get("exit")
                 success = type(code) is int and code == 0
                 if command == "--preflight":
                     success = success and all(r.get(k) is True for k in (
                         "accessibility", "screen_recording", "post_event",
-                        "fixture_value", "value_receipt", "agenda"))
+                        "fixture_value", "value_receipt", "viewer"))
                 elif type(code) is int and code in (0, 6):
-                    for key in ("slot", "result", "closed"):
+                    for key in ("launched", "slot", "result", "closed"):
                         if type(r.get(key)) is bool:
                             row[key] = r[key]
                     if r.get("setter") in ("untouched", "uncertain", "verified"):
@@ -257,7 +276,7 @@ def agenda(cfg):
                                           "results", "close", "complete"):
                         row["stage"] = r["stage"]
                     success = (success and row["stage"] == "complete" and row["setter"] == "verified"
-                               and all(row.get(k) is True for k in ("slot", "result", "closed")))
+                               and all(row.get(k) is True for k in ("launched", "slot", "result", "closed")))
                 row["ok"] = agenda_idle() and success
                 if not row["ok"]:
                     return False
@@ -273,7 +292,7 @@ def agenda_idle():
     return age is not None and math.isfinite(age) and age >= 600 and quiet(reading())
 
 
-def main(app, sha, mode="safari"):
+def main(app, sha, mode=None):
     # jobrun passes no job ID. Locate its already-open log, not the caller's cwd.
     raw = fcntl.fcntl(1, fcntl.F_GETPATH, bytes(1024))
     log = Path(os.fsdecode(raw.split(b"\0", 1)[0])).resolve(strict=True)
@@ -282,7 +301,7 @@ def main(app, sha, mode="safari"):
             root.parent.name != "jobs" or root.stat().st_mode & 0o077 or
             app != APP or sha != SHA):
         return False
-    if mode == "agenda":
+    if mode == "viewer" and CHILD_SHA:
         return agenda(dict(helper=app, sha256=sha))
     if mode != "safari":
         return False
