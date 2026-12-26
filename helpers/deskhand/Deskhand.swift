@@ -1408,7 +1408,7 @@ func viewerBound(report: OpenTrace, count: Int, path: Bool, bundle: Bool, pid: B
 }
 
 func viewerClosed(_ status: Int32?, _ bytes: Data, _ token: String, absent: Bool, quiet: Bool) -> Bool {
-    status == 0 && bytes == Data(("closed:" + token).utf8) && absent && quiet
+    status == 0 && bytes == Data(("pass18:" + token).utf8) && absent && quiet
 }
 
 private let parentID = "local.synthetics.deskhand4"

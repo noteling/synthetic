@@ -49,6 +49,32 @@ func watchLifetime(_ fd: Int32, seconds: UInt64) {
 }
 // END lifetime
 
+final class PassiveActions {
+    private enum Step { case blank, assigned, pressed, closed, failed }
+    private var step = Step.blank
+    var clean: Bool { step == .closed }
+
+    func sample(active: Bool, key: Bool, main: Bool, editing: Bool) -> Bool {
+        if active || key || main || editing { step = .failed }
+        return step != .failed
+    }
+
+    func assign(_ value: String?) -> Bool {
+        step = step == .blank && value == "Cedar" ? .assigned : .failed
+        return step == .assigned
+    }
+
+    func press() -> Bool {
+        step = step == .assigned ? .pressed : .failed
+        return step == .pressed
+    }
+
+    func receipt() -> Bool {
+        step = step == .pressed ? .closed : .failed
+        return clean
+    }
+}
+
 // BEGIN GUI
 private let home = "/Users/david/projects/synthetics/.synthetics/management/screen-guard/deskhand/Deskhand.app/Contents"
 private func trustedParent(_ pid: pid_t) -> Bool {
@@ -73,12 +99,33 @@ private final class LocalEditor: NSTextView {
     override var writablePasteboardTypes: [NSPasteboard.PasteboardType] { [] }
 }
 
+private final class PassiveWindow: NSWindow {
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+}
+
+private final class Query: NSSearchField {
+    override var acceptsFirstResponder: Bool { false }
+    var assign: ((String?) -> Void)?
+    override func setAccessibilityValue(_ value: Any?) {
+        guard let assign = assign else { _exit(2) }
+        assign(value as? String)
+    }
+}
+
+private final class Close: NSButton {
+    var press: (() -> Bool)?
+    override func accessibilityPerformPress() -> Bool { press?() ?? false }
+}
+
 private final class Viewer: NSObject, NSWindowDelegate {
     let token: String
     let lines: [String]
-    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 410, height: 250),
-                          styleMask: [.titled, .closable], backing: .buffered, defer: false)
-    let field = NSSearchField(frame: NSRect(x: 20, y: 126, width: 370, height: 26))
+    let window = PassiveWindow(contentRect: NSRect(x: 0, y: 0, width: 410, height: 250),
+                          styleMask: [.titled], backing: .buffered, defer: false)
+    let field = Query(frame: NSRect(x: 20, y: 126, width: 370, height: 26))
+    let close = Close(frame: NSRect(x: 318, y: 96, width: 70, height: 26))
+    let actions = PassiveActions()
     let editor = LocalEditor()
     var previous = ""
     var results: NSView?
@@ -104,13 +151,33 @@ private final class Viewer: NSObject, NSWindowDelegate {
         field.searchMenuTemplate = nil
         field.setAccessibilityIdentifier("query")
         body.addSubview(field)
-        window.initialFirstResponder = field
+        close.title = "Close"
+        close.setAccessibilityIdentifier("agenda-close")
+        body.addSubview(close)
+        field.assign = { [weak self] value in
+            guard let s = self, s.passive(), s.field.stringValue.isEmpty,
+                  s.actions.assign(value), let query = value else { _exit(2) }
+            s.field.stringValue = query
+            s.refresh()
+            guard s.passive() else { _exit(2) }
+        }
+        close.press = { [weak self] in
+            guard let s = self, s.passive(), s.field.stringValue == "Cedar",
+                  s.results != nil, s.actions.press() else { _exit(2) }
+            s.window.close()
+            guard s.actions.clean, s.passive() else { _exit(2) }
+            return true
+        }
+        window.ignoresMouseEvents = true
         window.center()
-        window.makeKeyAndOrderFront(nil)
-        window.makeFirstResponder(field)
-        for view in [body, field, editor] { view.unregisterDraggedTypes() }
-        // AX assignment need not send a textDidChange notification.
-        Timer.scheduledTimer(withTimeInterval: 0.04, repeats: true) { [weak self] _ in self?.refresh() }
+        for view in [body, field, editor, close] { view.unregisterDraggedTypes() }
+        window.order(.below, relativeTo: 0)
+        guard passive() else { _exit(2) }
+    }
+
+    func passive() -> Bool {
+        actions.sample(active: NSApp.isActive, key: window.isKeyWindow,
+                       main: window.isMainWindow, editing: field.currentEditor() != nil)
     }
 
     func windowWillReturnFieldEditor(_ sender: NSWindow, to client: Any?) -> Any? {
@@ -132,22 +199,25 @@ private final class Viewer: NSObject, NSWindowDelegate {
         results = nil
         let hits = matches(lines, query)
         guard !hits.isEmpty else { return }
-        let group = NSView(frame: NSRect(x: 0, y: 10, width: 410, height: 106))
+        let group = NSView(frame: NSRect(x: 0, y: 10, width: 410, height: 82))
         group.setAccessibilityElement(true)
         group.setAccessibilityRole(.group)
         group.setAccessibilityIdentifier("results")
         group.setAccessibilityLabel("Search Results")
-        label(group, "Search Results", "heading", 80)
-        for (i, line) in hits.enumerated() { label(group, line, "hit-\(i)", 54 - i * 26) }
+        label(group, "Search Results", "heading", 56)
+        for (i, line) in hits.enumerated() { label(group, line, "hit-\(i)", 30 - i * 26) }
         window.contentView!.addSubview(group)
         results = group
     }
 
     func windowWillClose(_ notification: Notification) {
-        guard notification.object as? NSWindow === window else { exit(2) }
-        let receipt = "closed:" + token
+        guard notification.object as? NSWindow === window, passive(), actions.receipt() else { _exit(2) }
+        let receipt = "pass18:" + token
         guard Darwin.write(STDOUT_FILENO, receipt, receipt.utf8.count) == receipt.utf8.count else { exit(2) }
-        DispatchQueue.main.async { NSApp.terminate(nil) }
+        DispatchQueue.main.async {
+            guard self.actions.clean, self.passive() else { _exit(2) }
+            NSApp.terminate(nil)
+        }
     }
 }
 
@@ -164,13 +234,18 @@ guard CommandLine.arguments.count == 1, pipeFD(0), pipeFD(1), trustedParent(pare
       let token = challenge(FileHandle.standardInput.readData(ofLength: 37)),
       let lines = loadAgenda(), trustedParent(parent) else { exit(2) }
 guard lifetimeOpen(3) else { _exit(2) }
+// Fatal even after emitting the callback: parent requires clean wait status.
+for name in [NSApplication.didBecomeActiveNotification, NSWindow.didBecomeKeyNotification,
+             NSWindow.didBecomeMainNotification] {
+    _ = NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { _ in _exit(2) }
+}
 let app = NSApplication.shared
 private let noRestore = NoRestore()
 app.delegate = noRestore
 NSWindow.allowsAutomaticWindowTabbing = false
-app.setActivationPolicy(.accessory)
+guard app.setActivationPolicy(.accessory), !app.isActive else { _exit(2) }
 app.finishLaunching()
 guard lifetimeOpen(3) else { _exit(2) }
 private let viewer = Viewer(lines, token)
-app.activate()
 app.run()
+_exit(2)

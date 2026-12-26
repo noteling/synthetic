@@ -39,7 +39,7 @@ final class Fake {
     func waitpid(_ p: Int, _ s: inout Int32, _ mode: Int32) -> Int { p }
     func timedSleep(_ n: Int) { exit(4) }
     func read(_ f: Int, _ b: inout [UInt8], _ n: Int) -> Int {
-        b = Array(("closed:" + token).utf8) + [0]; return 43
+        b = Array(("pass18:" + token).utf8) + [0]; return 43
     }
     func read(_ f: Int, _ b: inout UInt8, _ n: Int) -> Int { 0 }
 SWIFT

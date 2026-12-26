@@ -52,8 +52,8 @@ for fault in ["","extra","path","bundle","pid","relaunch","exit","recheckInactiv
     check((report.first?.rawValue ?? "") == fault, "current " + fault)
 }
 let token = UUID().uuidString
-for fault in ["","crash","missing","extra","wrong","left","idle","timeout"] {
-    let receipt = fault == "missing" ? "" : "closed:" + token + (fault == "extra" ? "x" : "")
+for fault in ["","crash","missing","old","extra","wrong","left","idle","timeout"] {
+    let receipt = fault == "missing" ? "" : (fault == "old" ? "closed:" : "pass18:") + token + (fault == "extra" ? "x" : "")
     check(viewerClosed(fault == "timeout" ? nil : fault == "crash" ? 9 : 0,
         Data(receipt.utf8), fault == "wrong" ? UUID().uuidString : token,
         absent: fault != "left", quiet: fault != "idle") == fault.isEmpty, "close " + fault)
