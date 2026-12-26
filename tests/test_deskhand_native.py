@@ -24,12 +24,16 @@ def trace(count=200):
 
 
 class Native(unittest.TestCase):
-    def exercise(self, ok=False, capability=True, samples=None, **changes):
+    def exercise(self, ok=False, capability="passive18", samples=None, **changes):
         pre = dict(exit=0, accessibility=True, screen_recording=True, post_event=True,
-                   fixture_value=True, value_receipt=True, agenda=True, viewer=capability)
+                   fixture_value=True, value_receipt=True, agenda=True, schema=capability, viewer=True)
         result = dict(exit=0, launched=True, slot=True, setter="verified", result=True, closed=True,
-                      stage="complete", pumps=trace(), text="secret")
+                      stage="complete", schema="passive18", pumps=trace(), text="secret")
         result.update(changes)
+        if capability is None:
+            del pre["schema"]
+        if result["schema"] is None:
+            del result["schema"]
         launch = Mock(side_effect=[pre, result])
         buf = io.StringIO()
         with patch.object(t, "CHILD_SHA", "b"*64, create=True), \
@@ -41,19 +45,19 @@ class Native(unittest.TestCase):
             self.assertIs(getattr(t, "agenda", lambda cfg: None)(dict(helper=t.APP, job="fake-job")), ok)
         self.assertNotIn("secret", buf.getvalue())
         self.assertEqual([c.args[0] for c in launch.call_args_list],
-                         [["--preflight", "--viewer"]] + ([["--viewer", "b"*64, "fake-job"]] if capability else []))
+                         [["--preflight", "--passive18"]] + ([["--passive18", "b"*64, "fake-job"]] if capability == "passive18" else []))
         return json.loads(buf.getvalue().splitlines()[-1])
 
     def test_open_classes(self):
-        for reason in ("initialInactive", "initialMissing", "initialDifferent",
-                       "recheckInactive", "recheckMissing", "recheckDifferent",
-                       "windowInactive", "windowMissing", "windowDifferent", "tabsEmpty", "documentError", "focus", "signature"):
+        for reason in ("initialActive", "initialMissing", "initialDifferent",
+                       "recheckActive", "recheckMissing", "recheckDifferent",
+                       "windowActive", "windowMissing", "windowDifferent", "tabsEmpty", "documentError", "minimized", "foreground", "signature"):
             row = self.exercise(exit=6, stage="open", failure=reason)
             self.assertEqual(row.get("failure"), reason)
-        for bad in ("front", "service", "windowActive", "secret", ["secret"], None, 1):
+        for bad in ("front", "service", "initialInactive", "recheckInactive", "windowInactive", "focus", "secret", ["secret"], None, 1):
             self.assertNotIn("failure", self.exercise(exit=6, stage="open", failure=bad))
-        self.assertNotIn("failure", self.exercise(exit=6, stage="field", failure="initialInactive"))
-        self.assertNotIn("failure", self.exercise(True, failure="initialInactive"))
+        self.assertNotIn("failure", self.exercise(exit=6, stage="field", failure="initialActive"))
+        self.assertNotIn("failure", self.exercise(True, failure="initialActive"))
 
     def test_turn_reasons(self):
         for site in ("preReserve", "preSpawn", "settle", "firstWindow", "confirmWindow"):
@@ -64,6 +68,16 @@ class Native(unittest.TestCase):
                 self.assertNotIn("failure", self.exercise(exit=6, stage="field", failure=reason))
         for reason in ("settle", "reapBudget", "refreshCount", "settlecount", "settleCount ", "settleCountXYZ"):
             self.assertNotIn("failure", self.exercise(exit=6, stage="open", failure=reason))
+
+    def test_stale_schema(self):
+        for schema in (None, True, "viewer", "passive18 "):
+            with self.subTest(schema=schema):
+                self.exercise(capability=schema)
+                for code in (0, 6):
+                    row = self.exercise(schema=schema, exit=code)
+                    self.assertEqual(row["setter"], "unknown")
+                    self.assertNotIn("pumps", row)
+        self.assertEqual(self.exercise(True).get("schema"), "passive18")
 
     def test_exact(self):
         self.exercise(True)
@@ -86,7 +100,7 @@ class Native(unittest.TestCase):
                     patch.object(t.d, "helper_check", return_value=None), patch.object(t, "agenda_idle", return_value=True), \
                     patch.object(t.d, "_launch"), patch.object(t.d, "Launcher") as launch, redirect_stdout(io.StringIO()):
                 launch.return_value.return_value = dict(exit=0, accessibility=True, post_event=True,
-                    screen_recording=True, fixture_value=True, value_receipt=True, viewer=True, agenda=True)
+                    screen_recording=True, fixture_value=True, value_receipt=True, schema="passive18", viewer=True, agenda=True)
                 self.assertFalse(t.agenda(dict(helper=t.APP)))
                 self.assertEqual(launch.call_count, len(answers)-1)
 
@@ -131,7 +145,7 @@ class Native(unittest.TestCase):
             read.assert_not_called()
         def fake(argv, **opts):
             Path(argv[7]).write_text(json.dumps(dict(exit=0, accessibility=True, screen_recording=True,
-                post_event=True, fixture_value=True, value_receipt=True, viewer=True)))
+                post_event=True, fixture_value=True, value_receipt=True, schema="passive18", viewer=True)))
         with patch.object(t, "CHILD_SHA", CHILD), patch.object(t, "child_signed", return_value=True), patch.object(t, "signed", return_value=True), \
                 patch.object(t.d, "_lock"), patch.object(t.d, "helper_check", return_value=None), \
                 patch.object(t, "agenda_idle", return_value=True), patch.object(t.d.Launcher, "instances", return_value=set()), \
@@ -140,7 +154,7 @@ class Native(unittest.TestCase):
             run.assert_not_called()
             self.assertFalse(t.agenda(dict(helper=t.APP, job="fake-job")))
             self.assertEqual(run.call_count, 2)
-            for call, args in zip(run.call_args_list, [["--preflight", "--viewer"], ["--viewer", CHILD, "fake-job"]]):
+            for call, args in zip(run.call_args_list, [["--preflight", "--passive18"], ["--passive18", CHILD, "fake-job"]]):
                 a = call.args[0]
                 self.assertEqual(a, ["/usr/bin/open", "-n", "-g", "-W", "-a", t.APP,
                                      "-o", a[7], "--stderr", a[9], "--args"] + args)

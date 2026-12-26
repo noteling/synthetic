@@ -2,7 +2,10 @@
 set -eu
 src=helpers/deskhand/Deskhand.swift
 echo "$PWD/$src"; shasum -a 256 "$src"
-grep -q '^case "--viewer":' "$src" || { echo "FAIL fixed agenda dispatch absent"; exit 1; }
+grep -Fq 'if args == ["--preflight", "--passive18"] { row["schema"] = "passive18" }' "$src"
+grep -Fq '"schema": "passive18", "launched"' "$src"
+! grep -q '"--viewer"' "$src" || exit 1
+grep -q '^case "--passive18":' "$src" || { echo "FAIL fixed agenda dispatch absent"; exit 1; }
 {
 echo 'import Foundation'
 sed -n '/^\/\/ BEGIN agenda policy/,/^\/\/ END agenda policy/p' "$src"

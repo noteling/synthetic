@@ -263,8 +263,10 @@ func layer0Windows(pid: pid_t) -> [[String: Any]] {
 // MARK: commands
 
 func preflight() -> Never {
-    emit(.ok, ["accessibility": AXIsProcessTrusted(), "screen_recording": CGPreflightScreenCaptureAccess(),
-               "viewer": true, "fixture_value": true, "value_receipt": true, "post_event": CGPreflightPostEventAccess()])
+    var row: [String: Any] = ["accessibility": AXIsProcessTrusted(), "screen_recording": CGPreflightScreenCaptureAccess(),
+               "fixture_value": true, "value_receipt": true, "post_event": CGPreflightPostEventAccess()]
+    if args == ["--preflight", "--passive18"] { row["schema"] = "passive18" }
+    emit(.ok, row)
 }
 
 func openApp(_ bundle: String) -> Never {
@@ -2020,7 +2022,7 @@ func runViewer(_ digest: String, _ job: String) -> Never {
         r.closed = false
         r.stage = "close"
     }
-    var row: [String: Any] = ["launched": s.child.launched, "slot": r.slot,
+    var row: [String: Any] = ["schema": "passive18", "launched": s.child.launched, "slot": r.slot,
         "setter": r.setter, "result": r.result, "closed": r.closed, "stage": r.stage]
     row["pumps"] = pumps
     if r.stage == "open", let first = s.child.report.first { row["failure"] = first.rawValue }
@@ -2032,7 +2034,7 @@ let args = Array(CommandLine.arguments.dropFirst())
 
 guard let command = args.first else { refuse(.usage, "no_command") }
 switch command {
-case "--viewer":
+case "--passive18":
     guard args.count == 3 else { refuse(.usage, "bad_arguments") }
     guard parentVerified() else { refuse(.refused, "parent_identity") }
     runViewer(args[1], args[2])
@@ -2045,7 +2047,7 @@ case "--capture-display":
     capture(nil, args[2])
 case "--preflight":
     if args.count != 1 {
-        guard args == ["--preflight", "--viewer"], parentVerified() else { refuse(.refused, "parent_identity") }
+        guard args == ["--preflight", "--passive18"], parentVerified() else { refuse(.refused, "parent_identity") }
     }
     preflight()
 case "--selftest": selftest()

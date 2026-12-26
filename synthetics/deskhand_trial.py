@@ -40,11 +40,11 @@ PAGE = b"""<!doctype html><title>Deskhand</title>
 
 
 APP = "/Users/david/projects/synthetics/.synthetics/management/screen-guard/deskhand/Deskhand.app"
-SHA = "66e0a9067bb2cc71ecd216d36883d7ce4128f22419d03e657072b4407ed08e5c"
+SHA = ""  # Disabled until a separate reviewed release.
 DR_SHA = "102b7f2bf78ce4102bf69d0f25a03eb7bd523298a6e92f88b07ff2a3d6243ea3"
 
 
-CHILD_SHA = "bc1387f96e20e426a47aa9cbfb7dbb4aab97df2ba2329169fb2f8ca4642df7b6"
+CHILD_SHA = ""  # Disabled until a separate reviewed release.
 
 
 def child_signed():
@@ -251,12 +251,12 @@ def run(cfg, root, url, opener):
 
 
 OPEN_FAILURES = frozenset("""
-idle existing seal marker spawn dead signature challenge
+foreground idle existing seal marker spawn dead signature challenge
 missing extra path bundle pid relaunch exit live
-initialInactive initialMissing initialDifferent
-recheckInactive recheckMissing recheckDifferent
-windowInactive windowMissing windowDifferent
-trust timeout windows count owner changed subrole identifier focus
+initialActive initialMissing initialDifferent
+recheckActive recheckMissing recheckDifferent
+windowActive windowMissing windowDifferent
+trust timeout windows count owner changed subrole identifier minimized
 tabsPresent tabsEmpty tabsError documentPresent documentEmpty documentError
 """.split()).union(
     site + cause
@@ -379,7 +379,7 @@ def _pumps(value, complete):
 def agenda(cfg):
     """Fixed native trial. Missing response never proves a write did not occur."""
     with closing(d._lock()):
-        for command in ("--preflight", "--viewer"):
+        for command in ("--preflight", "--passive18"):
             row = dict(action=command, ok=False, stage="guard", setter="unknown")
             try:
                 if cfg.get("helper") != APP or d.helper_check(cfg) is not None or not signed() or not child_signed() or not agenda_idle():
@@ -387,14 +387,17 @@ def agenda(cfg):
                 row["stage"] = "launch"
                 # Never enumerate other argv or kill a process on uncertain timeout.
                 parent = d.Launcher(APP, opener="/usr/bin/open", processes=lambda: ())
-                r = parent([command, "--viewer"] if command == "--preflight" else
+                r = parent([command, "--passive18"] if command == "--preflight" else
                            [command, CHILD_SHA, cfg["job"]])
+                if r.get("schema") != "passive18":
+                    return False
+                row["schema"] = "passive18"
                 code = r.get("exit")
                 success = type(code) is int and code == 0
                 if command == "--preflight":
                     success = success and all(r.get(k) is True for k in (
                         "accessibility", "screen_recording", "post_event",
-                        "fixture_value", "value_receipt", "viewer"))
+                        "fixture_value", "value_receipt"))
                 elif type(code) is int and code in (0, 6):
                     for key in ("launched", "slot", "result", "closed"):
                         if type(r.get(key)) is bool:
@@ -435,9 +438,9 @@ def main(app, sha, mode=None):
     root = log.parent
     if (not os.path.samestat(log.stat(), os.fstat(1)) or log.name != "log.txt" or not root.name.startswith("job-") or
             root.parent.name != "jobs" or root.stat().st_mode & 0o077 or
-            app != APP or sha != SHA):
+            app != APP or not SHA or sha != SHA):
         return False
-    if mode == "viewer" and CHILD_SHA:
+    if mode == "passive18" and CHILD_SHA:
         return agenda(dict(helper=app, sha256=sha, job=str(root)))
     if mode != "safari":
         return False

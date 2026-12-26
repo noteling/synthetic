@@ -12,8 +12,10 @@ from synthetics import deskhand_trial as t
 
 
 APP = "/Users/david/projects/synthetics/.synthetics/management/screen-guard/deskhand/Deskhand.app"
-SHA = "66e0a9067bb2cc71ecd216d36883d7ce4128f22419d03e657072b4407ed08e5c"
-CHILD = "bc1387f96e20e426a47aa9cbfb7dbb4aab97df2ba2329169fb2f8ca4642df7b6"
+SHA = "e"*64
+CHILD = "f"*64
+RELEASE16_SHA = "66e0a9067bb2cc71ecd216d36883d7ce4128f22419d03e657072b4407ed08e5c"
+RELEASE16_CHILD = "bc1387f96e20e426a47aa9cbfb7dbb4aab97df2ba2329169fb2f8ca4642df7b6"
 DR = "102b7f2bf78ce4102bf69d0f25a03eb7bd523298a6e92f88b07ff2a3d6243ea3"
 RELEASE12_CHILD = "0bace10b3a0f3808e7891348da43cd90eaf8a615e0c84f1f238c0bc436b40abe"
 RELEASE12_SHA = "b55183747756cef8426b90eaf955552bcc9c2b2e6f8c52ab8ef28010980e09f6"
@@ -308,23 +310,38 @@ class Trial(unittest.TestCase):
                 self.assertFalse(t.main(app, sha, "safari"))
                 server.assert_not_called()
             with patch.object(t, "agenda") as viewer:
+                self.assertFalse(t.main(APP, RELEASE16_SHA, "viewer"))
+                self.assertFalse(t.main(APP, RELEASE16_SHA, "passive18"))
+                self.assertFalse(t.main(APP, RELEASE16_SHA, "safari"))
+                self.assertFalse(t.main(APP, "", "safari"))
+                viewer.assert_not_called()
+            with patch.object(t, "agenda") as viewer, patch.object(t, "SHA", SHA), patch.object(t, "CHILD_SHA", CHILD):
                 self.assertFalse(t.main(APP, SHA))
                 self.assertFalse(t.main(APP, SHA, "agenda"))
+                self.assertFalse(t.main(APP, SHA, "viewer"))
                 for stale in (OLD_SHA, PREVIOUS_SHA, RELEASE8_SHA, RELEASE9_SHA, RELEASE12_SHA):
-                    self.assertFalse(t.main(APP, stale, "viewer"))
-                self.assertFalse(t.main(APP + "/", SHA, "viewer"))
+                    self.assertFalse(t.main(APP, stale, "passive18"))
+                self.assertFalse(t.main(APP + "/", SHA, "passive18"))
                 with patch.object(t, "CHILD_SHA", ""):
-                    self.assertFalse(t.main(APP, SHA, "viewer"))
+                    self.assertFalse(t.main(APP, SHA, "passive18"))
                 viewer.assert_not_called()
-                self.assertIs(t.main(APP, SHA, "viewer"), viewer.return_value)
+                self.assertIs(t.main(APP, SHA, "passive18"), viewer.return_value)
                 viewer.assert_called_once_with(dict(self.cfg, job=str(job.resolve())))
                 server.assert_not_called()
-            for stale in (RELEASE9_SHA, RELEASE12_SHA):
-                self.assertFalse(t.main(APP, stale, "safari"))
-                server.assert_not_called()
-            with self.assertRaises(RuntimeError):
-                t.main(APP, SHA, "safari")
+                for stale in (RELEASE9_SHA, RELEASE12_SHA):
+                    self.assertFalse(t.main(APP, stale, "safari"))
+                    server.assert_not_called()
+                with self.assertRaises(RuntimeError):
+                    t.main(APP, SHA, "safari")
 
+    def test_disabled_child(self):
+        with patch.object(Path, "read_bytes", return_value=b"x") as read, patch.object(t.os.path, "realpath", side_effect=lambda p:p), patch.object(t.hashlib, "sha256") as digest, patch.object(t.subprocess, "run") as run:
+            digest.return_value.hexdigest.return_value = RELEASE16_CHILD
+            self.assertFalse(t.child_signed())
+            run.assert_not_called()
+            read.assert_not_called()
+
+    @patch.object(t, "CHILD_SHA", CHILD)
     def test_viewer_pins(self):
         # Only the exact pair and original DR may reach even mocked preflight.
         for dr, child, allowed in ((DR, RELEASE12_CHILD, False), (DR, "a"*64, False),
@@ -341,7 +358,7 @@ class Trial(unittest.TestCase):
                 launch.return_value.return_value = {"exit": 1}
                 self.assertIs(t.agenda(self.cfg), False)
                 if allowed:
-                    launch.return_value.assert_called_once_with(["--preflight", "--viewer"])
+                    launch.return_value.assert_called_once_with(["--preflight", "--passive18"])
                 else:
                     launch.assert_not_called()
 
