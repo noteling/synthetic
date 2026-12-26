@@ -1064,6 +1064,7 @@ struct AgendaFrame<Node: Equatable> {
     var value: String?
     var rows = [String]()
     var lists = 0
+    var namedResults = false
 
     var slot: Bool {
         pages.flatMap { $0.split(whereSeparator: { $0.isNewline }).map(String.init) }.sorted()
@@ -1104,7 +1105,7 @@ func agendaTrial<Node: Equatable>(start: () -> Bool, observe: () -> AgendaFrame<
         r.setter = "verified"
         r.stage = "results"
         if c.rows.isEmpty { continue }
-        guard c.lists == 1, c.rows == ["Cedar 14:30 UTC ROOM7"] else { return r }
+        guard c.lists == 1, c.namedResults, c.rows == ["Cedar 14:30 UTC ROOM7"] else { return r }
         r.result = true
         r.stage = "close"
         guard quiet(), close(a.window), quiet() else { return r }
@@ -1220,7 +1221,6 @@ private final class AgendaSession {
         guard let w = window(), let app = owner, let ax = root else { return nil }
         var frame = AgendaFrame(window: w)
         var count = 0
-        var namedResults = false
         var rowTexts = [[String]]()
         func visit(_ el: AXUIElement, _ path: [String]) -> Bool {
             count += 1
@@ -1230,7 +1230,7 @@ private final class AgendaSession {
             let toolbar = path.contains("AXToolbar")
             if agendaLists.contains(role) {
                 frame.lists += 1
-                namedResults = agendaResult(role, str(el, "AXDescription") ?? str(el, "AXTitle"))
+                frame.namedResults = agendaResult(role, str(el, "AXDescription") ?? str(el, "AXTitle"))
             }
             if role == "AXRow" && path.contains(where: agendaLists.contains) { rowTexts.append([]) }
             if role == "AXTextField" && toolbar {
@@ -1254,14 +1254,28 @@ private final class AgendaSession {
             return kids.allSatisfy { visit($0, path + [role]) }
         }
         guard visit(w, []), window() == w else { return nil }
-        if frame.lists > 0 && !namedResults { frame.eligible = false }
         frame.rows = rowTexts.map { $0.joined(separator: " ") }
         return frame
     }
 
+    // Check actual exposure, not just nonzero size on a collapsed toolbar.
+    func exposed(_ field: AXUIElement, _ ax: AXUIElement) -> Bool {
+        var point = CGPoint.zero
+        var size = CGSize.zero
+        var hit: AXUIElement?
+        guard let pos = attr(field, "AXPosition"), CFGetTypeID(pos) == AXValueGetTypeID(),
+              let dim = attr(field, "AXSize"), CFGetTypeID(dim) == AXValueGetTypeID(),
+              AXValueGetValue(pos as! AXValue, .cgPoint, &point),
+              AXValueGetValue(dim as! AXValue, .cgSize, &size),
+              size.width >= 2, size.height >= 2 else { return false }
+        let x = Float(point.x + size.width / 2), y = Float(point.y + size.height / 2)
+        return x.isFinite && y.isFinite &&
+            AXUIElementCopyElementAtPosition(ax, x, y, &hit) == .success && hit == field
+    }
+
     func eligible(_ field: AXUIElement, _ ax: AXUIElement) -> Bool {
         guard str(field, "AXRole") == "AXTextField", str(field, "AXSubrole") == "AXSearchField",
-              agendaFlag(field, "AXEnabled"), fixtureVisible(field), valueSettable(field),
+              agendaFlag(field, "AXEnabled"), exposed(field, ax), valueSettable(field),
               agendaFlag(field, "AXFocused"), let focus = attr(ax, "AXFocusedUIElement")
         else { return false }
         return CFEqual(focus, field)
@@ -1276,7 +1290,7 @@ private final class AgendaSession {
 
     func finish(_ w: AXUIElement) -> Bool {
         guard let frame = observe(), frame.window == w, frame.slot, frame.eligible,
-              frame.fields.count == 1, frame.fields.first == written, frame.value == "Cedar", frame.lists == 1,
+              frame.fields.count == 1, frame.fields.first == written, frame.value == "Cedar", frame.lists == 1, frame.namedResults,
               frame.rows == ["Cedar 14:30 UTC ROOM7"], let button = attr(w, "AXCloseButton"),
               CFGetTypeID(button) == AXUIElementGetTypeID(), let app = owner else { return false }
         let target = button as! AXUIElement

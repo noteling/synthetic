@@ -19,7 +19,7 @@ precondition(agendaResult("AXTable","Search Results"))
 precondition(!agendaResult("AXTable","Thumbnails"))
 precondition(!agendaResult("AXGroup","Search Results"))
 for fault in ["ok","busy","launch","slot","duplicate","decoy","stale","identity","focus","quiet",
-              "write","noop","timeout","multiple","wrong","echo","close","after","drift"] {
+              "write","noop","timeout","unnamed","multiple","wrong","echo","close","after","drift"] {
     var actions = ""
     var sample = 0
     let receipt = agendaTrial(start: {
@@ -37,11 +37,12 @@ for fault in ["ok","busy","launch","slot","duplicate","decoy","stale","identity"
         frame.fields = [2]
         if sample > 1 && fault == "identity" { frame.fields = [3] }
         if after && fault == "drift" { frame.window = 4 }
-        if fault == "focus" { return frame }
+        if fault == "focus" { frame.value = ""; return frame }
         frame.eligible = true
         frame.value = after && fault != "noop" ? "Cedar" : ""
         if fault == "stale" || (after && fault != "timeout") {
             frame.lists = 1
+            frame.namedResults = fault != "unnamed"
             frame.rows = ["Cedar 14:30 UTC ROOM7"]
             if fault == "multiple" { frame.rows += frame.rows }
             if fault == "wrong" { frame.rows = ["Maple 16:00 UTC ROOM9"] }
@@ -53,10 +54,11 @@ for fault in ["ok","busy","launch","slot","duplicate","decoy","stale","identity"
     close: { _ in actions += "C"; return fault != "close" }, pause: {})
     let expected = fault == "busy" ? "" :
         ["ok","close","after"].contains(fault) ? "OWC" :
-        ["write","noop","timeout","multiple","wrong","echo","drift"].contains(fault) ? "OW" : "O"
+        ["write","noop","timeout","unnamed","multiple","wrong","echo","drift"].contains(fault) ? "OW" : "O"
     print(fault,actions,receipt)
     precondition(actions == expected && receipt.closed == (fault == "ok"), fault)
-    if fault == "timeout" { precondition(receipt.setter == "verified" && !receipt.result) }
+    precondition(receipt.slot == !["busy","launch","slot","duplicate","decoy"].contains(fault), fault)
+    if ["timeout","unnamed"].contains(fault) { precondition(receipt.setter == "verified" && !receipt.result) }
     if ["write","noop","drift"].contains(fault) { precondition(receipt.setter == "uncertain") }
 }
 SWIFT
