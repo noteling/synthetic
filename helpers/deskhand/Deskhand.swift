@@ -572,7 +572,7 @@ func fields(_ bundle: String) -> Never {
                "secure_visible": page.secureVisible, "secure_hidden": page.secureHidden])
 }
 
-func post(_ source: CGEventSource?, key: UInt16, flags: CGEventFlags = [], text: String? = nil) -> Bool {
+func post(_ source: CGEventSource?, tap: CGEventTapLocation, key: UInt16, flags: CGEventFlags = [], text: String? = nil) -> Bool {
     guard let down = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: true),
           let up = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: false) else { return false }
     for event in [down, up] {
@@ -582,9 +582,9 @@ func post(_ source: CGEventSource?, key: UInt16, flags: CGEventFlags = [], text:
             event.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
         }
     }
-    down.post(tap: .cghidEventTap)
+    down.post(tap: tap)
     timedSleep(8_000)
-    up.post(tap: .cghidEventTap)
+    up.post(tap: tap)
     timedSleep(8_000)
     return true
 }
@@ -601,7 +601,16 @@ func fill(_ bundle: String, _ host: String, _ plan: [FillField], verify: ((AXUIE
     requireTrust()
     if !CGPreflightPostEventAccess() { refuse(.noPermission, "no_post_event") }
     let app = runningApp(bundle)
-    let source = CGEventSource(stateID: .hidSystemState)
+    // Only the fixed fixture posts downstream of HID, with independent
+    // state. Never suppress local activity or discount an idle reset:
+    // Fixture.check, the worker and capture must all see quiet hardware.
+    let fixture = verify != nil
+    let tap: CGEventTapLocation = fixture ? .cgSessionEventTap : .cghidEventTap
+    let source = CGEventSource(stateID: fixture ? .privateState : .hidSystemState)
+    if fixture {
+        guard let isolated = source else { refuse(.failed, "event_failed") }
+        isolated.localEventsSuppressionInterval = 0
+    }
     var done: [[String: Any]] = []
     for (index, field) in plan.enumerated() {
         func stop(_ code: Exit, _ why: String, _ extra: [String: Any] = [:]) -> Never {
@@ -626,19 +635,19 @@ func fill(_ bundle: String, _ host: String, _ plan: [FillField], verify: ((AXUIE
         if let why = fillTargetOK(bundle, app, target) { stop(.refused, why == "focus_moved" ? "focus_failed" : why) }
         typingStart = ticks()
         // Select the field's text (Cmd-A inside a focused field), then type over it; an empty value deletes it.
-        guard post(source, key: 0, flags: .maskCommand) else { stop(.failed, "event_failed") }
+        guard post(source, tap: tap, key: 0, flags: .maskCommand) else { stop(.failed, "event_failed") }
         var typed = 0
         if field.text.isEmpty {
             if !prior.isEmpty {
                 verify?(target, .afterCommandA)
                 if let why = fillTargetOK(bundle, app, target) { stop(.refused, why, ["typed": typed]) }
-                guard post(source, key: 51) else { stop(.failed, "event_failed") }
+                guard post(source, tap: tap, key: 51) else { stop(.failed, "event_failed") }
             }
         } else {
             for ch in field.text {
                 verify?(target, .beforeKey(typed))
                 if let why = fillTargetOK(bundle, app, target) { stop(.refused, why, ["typed": typed]) }
-                let ok = ch == "\n" ? post(source, key: 36) : post(source, key: 0, text: String(ch))
+                let ok = ch == "\n" ? post(source, tap: tap, key: 36) : post(source, tap: tap, key: 0, text: String(ch))
                 guard ok else { stop(.failed, "event_failed", ["typed": typed]) }
                 typed += 1
             }
