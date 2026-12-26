@@ -786,7 +786,7 @@ struct Fixture {
 
     func check(_ point: FixturePoint, _ prior: AXUIElement? = nil) -> AXUIElement {
         let current = frontWindow("com.apple.Safari", app)
-        guard let area = topWebArea(current) else { refuse(.refused, "no_page") }
+        guard let area = topWebArea(current) else { refuse(.refused, "fixture_changed", point.diagnostic("missing_web_area")) }
         guard let hit = try? fixtureHit(area, clicking, read: fixtureRead, visible: fixtureVisible)
         else { refuse(.refused, "bad_tree") }
         let (status, raw) = fixtureRead(area, "AXURL")
