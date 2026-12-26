@@ -262,8 +262,95 @@ tabsPresent tabsEmpty tabsError documentPresent documentEmpty documentError
     site + cause
     for site in ("preReserve", "preSpawn", "settle", "firstWindow", "confirmWindow")
     for cause in ("Nested Stopped Count Budget NonMain Finished CFStopped Handled Unknown "
-                  "PreQuiet Pump PostQuiet Combined Cumulative").split()
+                  "PreQuiet Pump PostQuiet Combined Cumulative Trace Clock").split()
 )
+
+
+_CF = {0: "Unknown", 1: "Finished", 2: "CFStopped", 3: "ok", 4: "Handled"}
+_GUARDS = set(_CF.values()) | {"Nested", "idle", "Trace", "Clock", "PreQuiet",
+                               "Pump", "PostQuiet", "Combined", "Cumulative"}
+_TERMINALS = _GUARDS | {"NonMain", "Budget", "Count", "window"}
+
+
+def _pumps(value, complete):
+    """Validate a bounded prefix of the viewer schedule; never copy raw JSON."""
+    if type(value) is not list or len(value) != 2:
+        return
+    terminal, rows = value
+    if (type(terminal) is not str or terminal not in _TERMINALS or
+            type(rows) is not list or len(rows) > 240):
+        return
+    budget, previous, veto = 3500000000, 0, False
+    clean, sites = [], []
+    for i, row in enumerate(rows):
+        if (type(row) is not list or len(row) != 23 or
+                any(type(x) is not int or not -1 <= x < 2**64
+                    for j, x in enumerate(row) if j != 8)):
+            return
+        (index, site, request, start, before, after, end, cf, guard, debit, flags, cpu,
+         entry, timers, sources, sleep, wake, leave, gap, left, right, wait, nested) = row
+        if (index != i or not 0 <= site <= 7 or request != (10000000 if site == 2 else 2000000)
+                or request > budget or not previous <= start <= before <= after
+                or cf not in _CF or type(guard) is not str or guard not in _GUARDS
+                or nested not in (0, 1) or not 0 <= gap <= after-before
+                or not 0 <= left <= 6 or not 1 <= right <= 7 or not 0 <= wait <= after-before
+                or not all(0 <= n <= 1000000 for n in row[12:18])
+                or (not nested and (entry != 1 or leave != 1 or sleep != wake))
+                or (wait and not (sleep and wake))
+                or (left and not row[11+left]) or (right < 7 and not row[11+right])):
+            return
+        if end == -1:
+            if guard != "Nested" and (cf == 3 or guard != _CF[cf]):
+                return
+            previous = after
+        elif end >= after and cf == 3:
+            previous = end
+        else:
+            return
+        elapsed = previous - start
+        cap = 80000000
+        bits = (int(before-start > cap) + 2*(after-before > cap) + 4*(previous-after > cap))
+        if not bits and elapsed > cap:
+            bits = 8
+        if elapsed > budget:
+            bits |= 16
+        budget = max(0, budget-elapsed)
+        if flags != bits or debit != budget:
+            return
+        if end != -1 and guard not in ("Nested", "idle", "Clock"):
+            reason = ("PreQuiet" if bits & 1 else "Pump" if bits & 2 and site != 2
+                      else "PostQuiet" if bits & 4 else "Combined" if bits & 8
+                      else "Cumulative" if bits & 16 else "Trace" if nested
+                      else "Pump" if bits & 2 else "ok")
+            if guard != reason:
+                return
+        if guard == "Pump" and site == 2:
+            veto = True
+        elif guard != "ok" and (i != len(rows)-1 or terminal != guard):
+            return
+        if veto and site != 2:
+            return
+        clean.append(list(row))
+        sites.append(site)
+
+    # 2 absence checks, settle, window pair, 5..10 refresh pairs, reap.
+    schedule = [0, 1]+[2]*max(1, sites.count(2))+[3, 4]+[5, 6]*10
+    if sites[-1:] == [7]:
+        if not 10 <= sites.count(5)*2 <= 20 or sites.count(5) != sites.count(6):
+            return
+        schedule = schedule[:len(sites)-1]+[7]
+    if sites != schedule[:len(sites)] or (terminal == "Count" and len(rows) != 240):
+        return
+    turns = sites.count(2)
+    if turns > 1 and rows[turns][6] - rows[2][3] >= 2000000000:
+        return  # another settle turn after the window
+    if 3 in sites and rows[2+turns][3] - rows[1][6] < 2000000000:
+        return  # not even the entire intervening interval covers settle
+    if (terminal == "window" and not veto) or (veto and terminal == "ok"):
+        return
+    if complete and (terminal != "ok" or sites[-1:] != [7]):
+        return
+    return [terminal, clean]
 
 
 def agenda(cfg):
@@ -298,7 +385,10 @@ def agenda(cfg):
                     if (code == 6 and row["stage"] == "open" and type(reason) is str
                             and reason in OPEN_FAILURES):
                         row["failure"] = reason
-                    success = (success and row["stage"] == "complete" and row["setter"] == "verified"
+                    pumps = _pumps(r.get("pumps"), success)
+                    if pumps is not None:
+                        row["pumps"] = pumps
+                    success = (success and pumps is not None and row["stage"] == "complete" and row["setter"] == "verified"
                                and all(row.get(k) is True for k in ("launched", "slot", "result", "closed")))
                 row["ok"] = agenda_idle() and success
                 if not row["ok"]:

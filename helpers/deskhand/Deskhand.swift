@@ -1095,58 +1095,196 @@ enum TurnCause: String {
     case nonMain = "NonMain", finished = "Finished", cfStopped = "CFStopped"
     case handled = "Handled", unknown = "Unknown"
     case preQuiet = "PreQuiet", pump = "Pump", postQuiet = "PostQuiet"
+    case clock = "Clock", trace = "Trace"
     case combined = "Combined", cumulative = "Cumulative"
 }
 
-// Main thread only. A slice requests a timeout; callbacks can outlive it.
-// Never proceed after a nested attempt, activity, failed turn or overrun.
+// CF activity boundaries, not callback identities. No logging or allocation
+// from the observer; 0 and 7 bound the measured call.
+final class PumpPhases {
+    private var observer: CFRunLoopObserver?
+    private var recording = false
+    private var last: UInt64 = 0
+    private var phase = 0
+    private var counts = [Int](repeating: 0, count: 6)
+    private(set) var gap: UInt64 = 0, wait: UInt64 = 0
+    private(set) var left = 0, right = 7
+    private(set) var nested = false
+    private(set) var invalid = false
+
+    func install() -> Bool {
+        _ = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+        guard Thread.isMainThread, observer == nil,
+              let o = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.allActivities.rawValue,
+                  true, 0, { [weak self] _, a in
+                      self?.mark(a, DispatchTime.now().uptimeNanoseconds)
+                  }) else { return false }
+        observer = o
+        CFRunLoopAddObserver(CFRunLoopGetMain(), o, .defaultMode)
+        return CFRunLoopContainsObserver(CFRunLoopGetMain(), o, .defaultMode)
+    }
+
+    func remove() {
+        if let o = observer { CFRunLoopObserverInvalidate(o) }
+        observer = nil
+    }
+
+    func begin(_ t: UInt64) {
+        for i in counts.indices { counts[i] = 0 }
+        last = t; phase = 0; gap = 0; wait = 0
+        left = 0; right = 7; nested = false; invalid = false
+        recording = true
+    }
+
+    private func advance(_ next: Int, _ t: UInt64) {
+        guard t >= last else { invalid = true; return }
+        let delta = t - last
+        if delta > gap { gap = delta; left = phase; right = next }
+        if phase == 4 && next == 5 { wait += delta }
+        if (phase == 4) != (next == 5) { nested = true }
+        phase = next; last = t
+    }
+
+    func mark(_ a: CFRunLoopActivity, _ t: UInt64) {
+        guard recording else { return }
+        let next: Int
+        switch a {
+        case .entry: next = 1
+        case .beforeTimers: next = 2
+        case .beforeSources: next = 3
+        case .beforeWaiting: next = 4
+        case .afterWaiting: next = 5
+        case .exit: next = 6
+        default: invalid = true; return
+        }
+        if (phase == 0) != (next == 1) || phase == 6 { nested = true }
+        if counts[next-1] >= 1_000_000 { invalid = true; return }
+        counts[next-1] += 1
+        advance(next,t)
+    }
+
+    func end(_ t: UInt64) {
+        recording = false
+        if observer != nil && (phase != 6 || counts[0] != 1 || counts[5] != 1) { nested = true }
+        advance(7,t)
+    }
+
+    func save(in row: inout [Any]) {
+        for i in counts.indices { row[12+i] = counts[i] }
+        row[18] = gap; row[19] = left; row[20] = right
+        row[21] = wait; row[22] = nested ? 1 : 0
+    }
+}
+
+enum LaterSite: Int { case refresh = 5, refreshed, reap }
+
+// Only the private settle loop can keep measuring after a pump veto.
+// Public entry and every action remain poisoned independently of OpenTrace.
 final class ViewerTurns {
     private let now: () -> UInt64
     private let main: () -> Bool
     private let pump: (UInt64) -> CFRunLoopRunResult?
-    private var remaining = 240
     private var budget: UInt64 = 3_500_000_000
     private var active: (OpenTrace, TurnSite?)?
     private var stopped = false
+    private var veto = false
+    private var lastEnd: UInt64 = 0
+    private let phases = PumpPhases()
+    private var storage = (0..<240).map { _ in [Any](repeating: 0, count: 23) }
+    private var count = 0
+    var vectors: [[Any]] { Array(storage.prefix(count)) }
+    private(set) var terminal = "ok"
 
     init(now: @escaping () -> UInt64 = { DispatchTime.now().uptimeNanoseconds },
          main: @escaping () -> Bool = { Thread.isMainThread },
          pump: @escaping (UInt64) -> CFRunLoopRunResult? = { ns in
              CFRunLoopRunInMode(.defaultMode, Double(ns) / 1e9, false)
          }) {
-        self.now = now
-        self.main = main
-        self.pump = pump
+        self.now = now; self.main = main; self.pump = pump
+    }
+
+    func install() {
+        if !phases.install() { stopped = true; terminal = "Trace" }
+    }
+
+    func finish() -> [Any] {
+        phases.remove()
+        return [terminal, vectors]
     }
 
     func allowEntry(_ report: OpenTrace, site: TurnSite? = nil) -> Bool {
         if let (outer, origin) = active {
             stopped = true
+            terminal = "Nested"
             return outer.refuse(origin, .nested)
         }
-        return !stopped || report.refuse(site, .stopped)
+        return (!stopped && !veto) || report.refuse(site, .stopped)
     }
 
-    // Non-opening turns enforce the same limits but have no open diagnostic.
     func turn(_ report: OpenTrace, _ quiet: () -> Bool, site: TurnSite? = nil,
-              ns: UInt64 = 2_000_000) -> Bool {
+              ns: UInt64 = 2_000_000, later: LaterSite = .refresh) -> Bool {
+        allowEntry(report, site: site) && measure(report, quiet, site, ns, later, settling: false)
+    }
+
+    private func measure(_ report: OpenTrace, _ quiet: () -> Bool, _ site: TurnSite?,
+                         _ ns: UInt64, _ later: LaterSite, settling: Bool) -> Bool {
         func stop(_ cause: TurnCause) -> Bool {
             stopped = true
+            terminal = cause.rawValue
             return report.refuse(site, cause)
         }
-        guard allowEntry(report, site: site) else { return false }
-        guard remaining > 0 else { return stop(.count) }
+        guard count < 240 else { return stop(.count) }
         guard budget >= ns else { return stop(.budget) }
         active = (report, site)
         defer { active = nil }
-        remaining -= 1
         let start = now()
-        guard report.check(quiet(), .idle), !stopped else { stopped = true; return false }
+        guard start >= lastEnd else { return stop(.clock) }
+        guard report.check(quiet(), .idle), !stopped else {
+            if !stopped { stopped = true; terminal = "idle" }
+            return false
+        }
         guard main() else { return stop(.nonMain) }
         let before = now()
+        guard before >= start else { return stop(.clock) }
+        phases.begin(before)
+        let cpuStart = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
         let result = pump(ns)
+        let cpuEnd = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
         let after = now()
+        phases.end(after)
+        let cpu: Any = cpuEnd >= cpuStart && cpuStart > 0 ? (cpuEnd - cpuStart) as Any : -1
+        var post = false
+        var end = after
+        var bits = 0
+        var outcome = "ok"
+        defer {
+            if !post && after >= before {
+                let elapsed = after - start
+                if before - start > 80_000_000 { bits |= 1 }
+                if after - before > 80_000_000 { bits |= 2 }
+                if elapsed > 80_000_000 && bits == 0 { bits |= 8 }
+                if elapsed > budget { bits |= 16 }
+                budget -= min(elapsed, budget)
+            }
+            let lane = site.flatMap { TurnSite.allCases.firstIndex(of: $0) } ?? later.rawValue
+            let stamp: Any = post ? end as Any : -1
+            storage[count][0] = count
+            storage[count][1] = lane
+            storage[count][2] = ns
+            storage[count][3] = start
+            storage[count][4] = before
+            storage[count][5] = after
+            storage[count][6] = stamp
+            storage[count][7] = result?.rawValue ?? 0
+            storage[count][8] = stopped ? terminal : outcome
+            storage[count][9] = budget
+            storage[count][10] = bits
+            storage[count][11] = cpu
+            phases.save(in: &storage[count])
+            count += 1
+        }
         guard !stopped else { return false }
+        guard after >= before else { return stop(.clock) }
         switch result {
         case .timedOut: break
         case .finished: return stop(.finished)
@@ -1154,26 +1292,48 @@ final class ViewerTurns {
         case .handledSource: return stop(.handled)
         default: return stop(.unknown)
         }
-        guard report.check(quiet(), .idle), !stopped else { stopped = true; return false }
-        let end = now()
-        let elapsed = end &- start
+        let idle = report.check(quiet(), .idle)
+        end = now()
+        post = true
+        guard end >= after else { return stop(.clock) }
+        lastEnd = end
+        let elapsed = end - start
         let cap: UInt64 = 80_000_000
-        if elapsed > cap {
-            if before &- start > cap { return stop(.preQuiet) }
-            if after &- before > cap { return stop(.pump) }
-            if end &- after > cap { return stop(.postQuiet) }
-            return stop(.combined)
+        if before - start > cap { bits |= 1 }
+        if after - before > cap { bits |= 2 }
+        if end - after > cap { bits |= 4 }
+        if elapsed > cap && bits == 0 { bits |= 8 }
+        if elapsed > budget { bits |= 16 }
+        budget -= min(elapsed, budget)
+        guard !stopped else { return false }
+        guard idle else { stopped = true; terminal = "idle"; return false }
+        if bits & 1 != 0 { return stop(.preQuiet) }
+        if bits & 2 != 0 {
+            if !settling { return stop(.pump) }
+            veto = true
+            _ = report.refuse(site, .pump)
+            outcome = "Pump"
         }
-        guard elapsed <= budget else { return stop(.cumulative) }
-        budget -= elapsed
+        if bits & 4 != 0 { return stop(.postQuiet) }
+        if bits & 8 != 0 { return stop(.combined) }
+        if bits & 16 != 0 { return stop(.cumulative) }
+        if phases.invalid || phases.nested { return stop(.trace) }
         return true
     }
 
     func settle(_ report: OpenTrace, _ quiet: () -> Bool) -> Bool {
+        guard allowEntry(report, site: .settle) else { return false }
         let start = now()
         repeat {
-            guard turn(report, quiet, site: .settle, ns: 10_000_000) else { return false }
-        } while now() &- start < 2_000_000_000
+            guard measure(report, quiet, .settle, 10_000_000, .refresh, settling: true) else { return false }
+            let t = now()
+            guard t >= lastEnd && t >= start else {
+                stopped = true; terminal = "Clock"
+                return report.refuse(.settle, .clock)
+            }
+            if t - start >= 2_000_000_000 { break }
+        } while true
+        if veto { stopped = true; terminal = "window"; return false }
         return true
     }
 }
@@ -1463,7 +1623,7 @@ private final class ViewerChild {
             var bytes = [UInt8](repeating: 0, count: 44)
             guard done == pid, read(output, &bytes, 44) == 43,
                   read(output, &bytes[43], 1) == 0,
-                  turns.turn(report, quiet), reserved(), record.matches(sample) else { return false }
+                  turns.turn(report, quiet, later: .reap), reserved(), record.matches(sample) else { return false }
             return viewerClosed(status, Data(bytes.prefix(43)), token, absent: apps().isEmpty, quiet: quiet())
         }
         return false
@@ -1577,7 +1737,7 @@ private final class AgendaSession {
     // window() and the entire ensuing frame/commit pass never pump.
     func refresh() -> Bool {
         child.turns.turn(child.report, quiet) && window() != nil &&
-            child.turns.turn(child.report, quiet)
+            child.turns.turn(child.report, quiet, later: .refreshed)
     }
 
     func window() -> AXUIElement? {
@@ -1729,10 +1889,12 @@ private final class AgendaSession {
 
 func runViewer(_ digest: String, _ job: String) -> Never {
     let s = AgendaSession(digest, job)
+    s.child.turns.install()
     let r = agendaTrial(start: s.start, observe: s.observe, quiet: s.quiet,
                         write: s.write, close: s.finish, pause: { timedSleep(200_000) })
     var row: [String: Any] = ["launched": s.child.launched, "slot": r.slot,
         "setter": r.setter, "result": r.result, "closed": r.closed, "stage": r.stage]
+    row["pumps"] = s.child.turns.finish()
     if r.stage == "open", let first = s.child.report.first { row["failure"] = first.rawValue }
     emit(r.closed ? .ok : .failed, row)
 }

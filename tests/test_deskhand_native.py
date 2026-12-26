@@ -10,12 +10,25 @@ CHILD = "d78dd2e2242e0f62205eea3c0103520f209843eb78a740384903ea32ccc491b7"
 PREVIOUS_CHILD = "ded20f451c9f2c3febdb29dc1adf8e12cb16462abe59011c72404e9270c25706"
 
 
+def trace(count=200):
+    rows = []
+    time, budget = 0, 3500000000
+    for i, site in enumerate([0, 1]+[2]*count+[3, 4]+[5, 6]*5+[7]):
+        ns = 10000000 if site == 2 else 2000000
+        end = time + (8888889 if count >= 225 and site == 2 else ns)
+        budget -= end - time
+        rows.append([i, site, ns, time, time, end, end, 3, "ok", budget, 0, -1,
+                     1, 1, 1, 1, 1, 1, end-time, 4, 5, end-time, 0])
+        time = end
+    return ["ok", rows]
+
+
 class Native(unittest.TestCase):
     def exercise(self, ok=False, capability=True, samples=None, **changes):
         pre = dict(exit=0, accessibility=True, screen_recording=True, post_event=True,
                    fixture_value=True, value_receipt=True, agenda=True, viewer=capability)
         result = dict(exit=0, launched=True, slot=True, setter="verified", result=True, closed=True,
-                      stage="complete", text="secret")
+                      stage="complete", pumps=trace(), text="secret")
         result.update(changes)
         launch = Mock(side_effect=[pre, result])
         buf = io.StringIO()
@@ -131,3 +144,46 @@ class Native(unittest.TestCase):
                 a = call.args[0]
                 self.assertEqual(a, ["/usr/bin/open", "-n", "-g", "-W", "-a", t.APP,
                                      "-o", a[7], "--stderr", a[9], "--args"] + args)
+
+    def test_pump_transport(self):
+        pumps = trace(225)
+        wire = json.dumps(dict(exit=0, pumps=pumps))
+        self.assertEqual(len(pumps[1]), 240)
+        self.assertEqual(self.exercise(True, **t.d.parse(wire)).get("pumps"), pumps)
+        self.assertEqual(self.exercise(exit=6, pumps=pumps).get("pumps"), pumps)
+
+    def test_bad_pumps(self):
+        for bad in (None, [], ["ok", []], trace(226), ["secret", []], ["window", trace()[1]]):
+            row = self.exercise(pumps=bad)
+            self.assertEqual(row["setter"], "verified")
+            self.assertNotIn("pumps", row)
+        for i, value in enumerate([False, 1, 0, -1, 1, 0, 0, 4, "secret", 0, 1, -2,
+                                   2, -1, -1, 0, 0, 0, 2000001, 8, 8, 2000001, True]):
+            with self.subTest(column=i):
+                pumps = trace()
+                pumps[1][0][i] = value
+                self.assertNotIn("pumps", self.exercise(pumps=pumps))
+                row = self.exercise(exit=6, stage="write", setter="uncertain", pumps=pumps)
+                self.assertEqual(row["setter"], "uncertain")
+                self.assertNotIn("pumps", row)
+
+    def test_missing_or_inconsistent_turns(self):
+        for trace_rows in (trace(1), trace(201), trace(0)):
+            self.assertNotIn("pumps", self.exercise(pumps=trace_rows))
+        for col, bad in [(1, 4), (22, 1), (3, 0), (8, "Nested")]:
+            pumps = trace()
+            pumps[1][4][col] = bad
+            self.assertNotIn("pumps", self.exercise(pumps=pumps))
+
+    def test_refusal_prefix(self):
+        for cf, cause in [(1, "Finished"), (2, "CFStopped"), (4, "Handled"), (0, "Unknown")]:
+            rows = trace()[1][:3]
+            rows[-1][6:9] = [-1, cf, cause]
+            pumps = [cause, rows]
+            self.assertEqual(self.exercise(exit=6, pumps=pumps, stage="open").get("pumps"), pumps)
+        rows = trace()[1][:3]
+        rows[-1][5:12] = [94000000, 175000000, 3, "PostQuiet", 3325000000, 6, 0]
+        pumps = ["PostQuiet", rows]
+        row = self.exercise(exit=6, pumps=pumps, stage="open", failure="settlePump")
+        self.assertEqual(row.get("pumps"), pumps)
+        self.assertEqual(row.get("failure"), "settlePump")
