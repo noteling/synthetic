@@ -14,6 +14,10 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 MANAGEMENT = '/Users/david/projects/synthetics/.synthetics/management'
+VIEWER = 'Contents/Helpers/AgendaViewer.app'
+EXEC = 'Contents/MacOS/AgendaViewer'
+ID = 'local.synthetics.deskhand4.viewer'
+UNSIGNED = 'afd51f80da48c5c589a2a18fccc3f178177662b748520c613d36e0c8abf4157b'
 DEFAULT = 'Developer ID Application: Yang Lu (99DTFK53X4)'
 sys.path.insert(0, str(HERE))
 import check_dr as dr
@@ -59,7 +63,8 @@ def frozen(sums, digest):
 
     for name in ('release.py', 'check_dr.py'):
         require(blob(name) == (HERE / name).read_bytes(), 'unexpected release tooling')
-    return commit, pin.splitlines()[1].decode(), blob('Info.plist'), blob('Deskhand.swift')
+    return (commit, pin.splitlines()[1].decode(), blob('Info.plist'), blob('Deskhand.swift'),
+            blob('Viewer.plist'), blob('AgendaViewer.swift'))
 
 
 def private(path, *, shared_root=False):
@@ -81,7 +86,17 @@ def publish(app, dest, replace):
         raise OSError(err, os.strerror(err))
 
 
-def build(stage, identity, profile, saved, plist, swift):
+def verify_viewer(app, identity, digest):
+    child = app / VIEWER
+    binary = child / EXEC
+    require(binary.is_file() and sha(binary.read_bytes()) == digest, 'viewer changed')
+    rule = ' and '.join([f'identifier "{ID}"', 'anchor apple generic', dr.ISSUER, dr.LEAF,
+                         f'certificate leaf[subject.OU] = "{identity[-11:-1]}"',
+                         f'certificate leaf[subject.CN] = "{identity}"'])
+    run(dr.CODESIGN, '--verify', '--strict', '-R', '=' + rule, child)
+
+
+def build(stage, identity, profile, saved, plist, swift, viewer_info, viewer_src):
     app = stage / 'Deskhand.app'
     binary = app / 'Contents/MacOS/Deskhand'
     binary.parent.mkdir(parents=True)
@@ -92,6 +107,20 @@ def build(stage, identity, profile, saved, plist, swift):
         '-module-cache-path', stage / 'modules',
         '-framework', 'AppKit', '-framework', 'ApplicationServices', '-framework', 'CoreGraphics',
         env=dict(os.environ, TMPDIR=str(stage)))
+    child = app / VIEWER
+    executable = child / EXEC
+    executable.parent.mkdir(parents=True)
+    (child / 'Contents/Info.plist').write_bytes(viewer_info)
+    viewer = stage / 'AgendaViewer.swift'
+    viewer.write_bytes(viewer_src)
+    run('/usr/bin/xcrun', 'swiftc', '-O', '-swift-version', '5', '-Xlinker',
+        '-no_adhoc_codesign', '-o', executable, viewer,
+        '-module-cache-path', stage / 'modules', env=dict(os.environ, TMPDIR=str(stage)))
+    require(sha(executable.read_bytes()) == UNSIGNED, 'unsigned viewer mismatch')
+    run(dr.CODESIGN, '--force', '--options', 'runtime', '--timestamp', '--sign', identity,
+        '--identifier', ID, child)
+    digest = sha(executable.read_bytes())
+    verify_viewer(app, identity, digest)
     run(dr.CODESIGN, '--force', '--options', 'runtime', '--timestamp', '--sign', identity,
         '--identifier', 'local.synthetics.deskhand4', app)
     team = identity[-11:-1]
@@ -104,9 +133,10 @@ def build(stage, identity, profile, saved, plist, swift):
     run('/usr/bin/xcrun', 'stapler', 'staple', app)
     run('/usr/bin/xcrun', 'stapler', 'validate', app)
     dr.check(team, str(app), str(saved), identity=identity)
+    verify_viewer(app, identity, digest)
     report = json.loads(run(binary, '--selftest'))
     require(report.get('selftest') == 'ok' and report.get('exit') == 0, 'selftest failed')
-    return app, sha(binary.read_bytes())
+    return app, sha(binary.read_bytes()), digest
 
 
 def bundle(app):
@@ -117,6 +147,13 @@ def bundle(app):
         'Contents/MacOS': {'Deskhand'},
         'Contents/_CodeSignature': {'CodeResources'},
     }
+    if os.path.lexists(app / 'Contents/Helpers'):
+        layout['Contents'].add('Helpers')
+        layout['Contents/Helpers'] = {'AgendaViewer.app'}
+        layout[VIEWER] = {'Contents'}
+        layout[VIEWER + '/Contents'] = {'MacOS', 'Info.plist', '_CodeSignature'}
+        layout[VIEWER + '/Contents/MacOS'] = {'AgendaViewer'}
+        layout[VIEWER + '/Contents/_CodeSignature'] = {'CodeResources'}
     h = hashlib.sha256()
 
     def visit(name):
@@ -153,7 +190,7 @@ def previous(dest, history, rule):
     require(raw.endswith(b'\n') and dest.is_dir(), 'previous release missing')
     last = json.loads(raw.splitlines()[-1])
     require(isinstance(last, dict) and
-            set(last) == {'time', 'commit', 'tree', 'sums', 'binary', 'bundle',
+            set(last) - {'viewer'} == {'time', 'commit', 'tree', 'sums', 'binary', 'bundle',
                           'dr', 'signer', 'notarized', 'previous'} and
             all(re.fullmatch('[0-9a-f]{40}', last[k]) for k in ('commit', 'tree')) and
             re.fullmatch('[0-9a-f]{64}', last['sums']) and
@@ -162,6 +199,11 @@ def previous(dest, history, rule):
             last['bundle'] == bundle(dest) and
             last['binary'] == sha((dest / 'Contents/MacOS/Deskhand').read_bytes()),
             'previous release mismatch')
+    if os.path.lexists(dest / 'Contents/Helpers'):
+        require(last.get('viewer') == sha((dest / VIEWER / EXEC).read_bytes()),
+                'previous viewer mismatch')
+    else:
+        require('viewer' not in last, 'previous viewer missing')
     return True
 
 
@@ -174,7 +216,7 @@ def release(sums, digest, saved, dr_digest, dry=False):
     profile = os.environ.get('NOTARY_PROFILE', '')
     require(profile.strip() and profile.isprintable() and not profile.startswith('-'),
             'set NOTARY_PROFILE to an existing notarytool Keychain profile name')
-    commit, tree, plist, swift = frozen(sums, digest)
+    commit, tree, plist, swift, info, src = frozen(sums, digest)
     root = Path(MANAGEMENT)
     out = root / 'screen-guard/deskhand'
     private(root, shared_root=True)
@@ -203,7 +245,7 @@ def release(sums, digest, saved, dr_digest, dry=False):
         safe_log(os.fstat(log.fileno()))
         stage = Path(tempfile.mkdtemp(dir=out, prefix='.stage-'))
         print(f'commit={commit} SUMS={digest} stage={stage}', flush=True)
-        app, binary = build(stage, identity, profile, saved, plist, swift)
+        app, binary, viewer = build(stage, identity, profile, saved, plist, swift, info, src)
         require(frozen(sums, digest)[0] == commit and sha(saved.read_bytes()) == dr_digest,
                 'inputs changed')
         digest_app = bundle(app)
@@ -214,9 +256,10 @@ def release(sums, digest, saved, dr_digest, dry=False):
         require(sha((dest / 'Contents/MacOS/Deskhand').read_bytes()) == binary,
                 'published binary changed')
         dr.check(team, str(dest), str(saved), identity=identity)
+        verify_viewer(dest, identity, viewer)
         now = datetime.now(timezone.utc).isoformat()
         record = dict(time=now, commit=commit, tree=tree, sums=digest, binary=binary,
-                      bundle=digest_app, dr=rule, signer=identity, notarized='yes',
+                      bundle=digest_app, viewer=viewer, dr=rule, signer=identity, notarized='yes',
                       previous=str(app) if replace else None)
         line = (json.dumps(record, sort_keys=True) + '\n').encode()
         require(log.write(line) == len(line), 'short release log write')

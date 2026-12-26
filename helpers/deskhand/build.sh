@@ -17,6 +17,12 @@ mkdir -p $app/Contents/MacOS
 cp $src/Info.plist $app/Contents/Info.plist
 swiftc -O -swift-version 5 -o $app/Contents/MacOS/Deskhand $src/Deskhand.swift \
   -framework AppKit -framework ApplicationServices -framework CoreGraphics
+child=$app/Contents/Helpers/AgendaViewer.app
+mkdir -p $child/Contents/MacOS
+cp $src/Viewer.plist $child/Contents/Info.plist
+swiftc -O -swift-version 5 -o $child/Contents/MacOS/AgendaViewer $src/AgendaViewer.swift
+/usr/bin/codesign --force --sign "$identity" --identifier local.synthetics.deskhand4.viewer $child
+/usr/bin/codesign --verify --strict $child
 /usr/bin/codesign --force --sign "$identity" --identifier local.synthetics.deskhand4 $app
 if (( $# == 1 )); then
   /usr/bin/codesign --verify --strict $app

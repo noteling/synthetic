@@ -31,6 +31,7 @@ class Signing(unittest.TestCase):
                 code = (SRC / name).read_text().replace("/usr/bin/python3", sys.executable).replace("/usr/bin/codesign", str(self.root / "codesign"))
                 (self.root / name).write_text(code)
         (self.root / "Info.plist").touch()
+        (self.root / "Viewer.plist").touch()
         for name, script in {
             "swiftc": '''while [ "$1" != -o ]; do shift; done
 printf '#!/bin/sh\\necho selftest >> "$LOG"\\n' > "$2"
@@ -54,6 +55,15 @@ if [ "$3" = -R ]; then exit "$RESULT"; fi''',
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertIn("<--sign><->", self.log.read_text())
         self.assertFalse(self.pin.exists())
+
+    def test_inside_out(self):
+        p = self.build(NAME)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        signs = [line for line in self.log.read_text().splitlines() if '<--sign>' in line]
+        self.assertEqual(len(signs), 2)
+        self.assertIn('local.synthetics.deskhand4.viewer', signs[0])
+        self.assertTrue(signs[0].endswith('/Contents/Helpers/AgendaViewer.app>'))
+        self.assertTrue(signs[1].endswith('/Deskhand.app>'))
 
     def test_first(self):
         p = self.build(NAME)

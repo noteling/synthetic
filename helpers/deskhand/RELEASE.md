@@ -59,3 +59,20 @@ the log and publication are **not** one transaction. Inspect in-progress,
 .stage-*, destination, log and Apple submission status manually; the new
 app may already be installed. A lock or incomplete history requires manual
 resolution before another release. Never launch a staging copy.
+
+### Nested AgendaViewer (Deskhand 1.4/5)
+
+Use release.py only, not build.sh (local development). The release builds
+both executables from the pinned blobs. Check the unsigned child against
+UNSIGNED in release.py; any rebuild drift requires new review. Sign
+Contents/Helpers/AgendaViewer.app first (local.synthetics.deskhand4.viewer,
+same Developer ID Application identity as parent, hardened runtime,
+timestamp, no entitlements). Verify strictly against the expected identifier,
+Apple anchor, certificate fields, OU and exact CN. Only then sign the parent,
+verify its original DR and submit the outer app archive. Recheck the nested
+signature and signed digest after staple and at destination. No deep signing.
+Compare the new viewer field in the release log against the installed
+Contents/Helpers/AgendaViewer.app/Contents/MacOS/AgendaViewer SHA256.
+Preserve previous stages including legacy single-bundle releases. Report
+both signed binary digests for separate repin review, never reuse a previous
+worker approval. No launch of the viewer during release.

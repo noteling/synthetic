@@ -41,7 +41,7 @@ class Release(unittest.TestCase):
         repo = self.root / 'repo'
         folder = repo / 'helpers/deskhand'
         folder.mkdir(parents=True)
-        for name in ('release.py', 'check_dr.py', 'Info.plist', 'Deskhand.swift'):
+        for name in ('release.py', 'check_dr.py', 'Info.plist', 'Deskhand.swift', 'AgendaViewer.swift', 'Viewer.plist'):
             (folder / name).write_bytes((HERE / name).read_bytes())
 
         def git(*args):
@@ -66,7 +66,9 @@ class Release(unittest.TestCase):
         self.rule = RULE
         self.payload = b'one'
         self.repo = repo
-        for patch in [mock.patch.object(r, 'MANAGEMENT', str(self.management)), mock.patch.object(r, 'ROOT', repo),
+        self.damage = ''
+        for patch in [mock.patch.object(r, 'UNSIGNED', sha(b'viewer'), create=True),
+                      mock.patch.object(r, 'MANAGEMENT', str(self.management)), mock.patch.object(r, 'ROOT', repo),
                       mock.patch.dict(os.environ, DESKHAND_SIGNER=NAME, NOTARY_PROFILE='fake',
                                       DESKHAND_ROOT=str(self.management)),
                       mock.patch.object(subprocess, 'run', self.fake)]:
@@ -83,7 +85,15 @@ class Release(unittest.TestCase):
         output = ''
         if 'swiftc' in args:
             self.compiler = args, kw.get('env') or {}
-            Path(args[args.index('-o') + 1]).write_bytes(self.payload)
+            target = Path(args[args.index('-o') + 1])
+            target.write_bytes(b'viewer' if target.name == 'AgendaViewer' and
+                               self.damage != 'compile' else self.payload)
+        if args[-1].endswith('AgendaViewer.app') and '--verify' in args and self.damage == 'unsigned':
+            return subprocess.CompletedProcess(args, 1, b'')
+        if 'staple' in args and self.damage in ('missing', 'swap'):
+            child = Path(args[-1]) / 'Contents/Helpers/AgendaViewer.app/Contents/MacOS/AgendaViewer'
+            if child.exists():
+                child.unlink() if self.damage == 'missing' else child.write_bytes(b'other')
         if '--sign' in args:
             sig = Path(args[-1]) / 'Contents/_CodeSignature'
             sig.mkdir()
@@ -264,6 +274,53 @@ class Release(unittest.TestCase):
         r.release(*self.args, dry=True)
         self.assertFalse(self.calls)
         self.assertEqual(list(self.out.iterdir()), [])
+
+    def test_order(self):
+        r.release(*self.args)
+        signs = [c for c in self.calls if '--sign' in c]
+        self.assertEqual([Path(c[-1]).name for c in signs], ['AgendaViewer.app', 'Deskhand.app'])
+        self.assertIn('local.synthetics.deskhand4.viewer', signs[0])
+        checks = [c for c in self.calls if '--verify' in c and c[-1].endswith('AgendaViewer.app')]
+        self.assertEqual(len(checks), 3)
+        for check in checks:
+            for token in ('--strict', f'subject.OU] = "{TEAM}"', NAME, 'local.synthetics.deskhand4.viewer',
+                          'anchor apple generic', dr.LEAF, dr.ISSUER):
+                self.assertIn(token, ' '.join(check))
+        self.assertLess(self.calls.index(checks[0]), self.calls.index(signs[1]))
+        self.assertEqual(json.loads((self.out / 'release.log').read_text()).get('viewer'), sha(b'viewer'))
+
+    def test_unsigned(self):
+        self.damage = 'unsigned'
+        self.refuse('codesign failed')
+        self.assertFalse(any('notarytool' in c for c in self.calls))
+
+    def test_compile(self):
+        self.damage = 'compile'
+        self.refuse('unsigned viewer')
+        self.assertFalse(any('--sign' in c for c in self.calls))
+
+    def test_missing(self):
+        self.damage = 'missing'
+        self.refuse('viewer changed')
+
+    def test_swap(self):
+        self.damage = 'swap'
+        self.refuse('viewer changed')
+
+    def test_legacy(self):
+        import shutil
+        r.release(*self.args)
+        history = self.out / 'release.log'
+        row = json.loads(history.read_text())
+        if (self.app / 'Contents/Helpers').exists():
+            shutil.rmtree(self.app / 'Contents/Helpers')
+        row.pop('viewer', None)
+        row['bundle'] = r.bundle(self.app)
+        history.write_text(json.dumps(row) + chr(10))
+        r.release(*self.args)
+        last = json.loads(history.read_text().splitlines()[-1])
+        self.assertEqual(r.bundle(Path(last['previous'])), row['bundle'])
+        self.assertEqual(last.get('viewer'), sha(b'viewer'))
 
     def test_publish(self):
         binary = self.app / 'Contents/MacOS/Deskhand'
