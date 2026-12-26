@@ -31,7 +31,7 @@ for fault in ["", "idle", "existing", "marker", "seal", "race", "lateIdle", "spa
     let expected = ["race":"existing","lateIdle":"idle","lateSeal":"seal"][fault] ?? fault
     check((report.first?.rawValue ?? "") == expected, "launch " + fault)
     if !ok {
-        _ = report.check(false, .focus)
+        _ = report.check(false, .minimized)
         check(report.first?.rawValue == expected, "first")
     }
     if ["idle","existing","seal"].contains(fault) { check(!trace.contains("m"), "early " + fault) }

@@ -1047,7 +1047,7 @@ enum OpenFailure: String {
     case initialActive, initialMissing, initialDifferent
     case recheckActive, recheckMissing, recheckDifferent
     case windowActive, windowMissing, windowDifferent
-    case trust, timeout, windows, count, owner, changed, subrole, identifier, focus
+    case trust, timeout, windows, count, owner, changed, subrole, identifier, minimized
     case tabsPresent, tabsEmpty, tabsError, documentPresent, documentEmpty, documentError
 }
 
@@ -1803,9 +1803,9 @@ private func agendaNodes(_ node: AXUIElement, _ key: String) -> [AXUIElement]? {
     return list as? [AXUIElement]
 }
 
-private func agendaFlag(_ node: AXUIElement, _ key: String) -> Bool {
+private func agendaFlag(_ node: AXUIElement, _ key: String, _ expected: Bool = true) -> Bool {
     guard let v = attr(node, key), CFGetTypeID(v) == CFBooleanGetTypeID() else { return false }
-    return v as? Bool == true
+    return (v as? Bool) == expected
 }
 
 private func agendaPID(_ node: AXUIElement, _ pid: pid_t) -> Bool {
@@ -1819,6 +1819,8 @@ private final class AgendaSession {
     var owner: NSRunningApplication?
     var root: AXUIElement?
     var original: AXUIElement?
+    var directNodes = [AXUIElement]()
+    var originalClose: AXUIElement?
     var written: AXUIElement?
 
     func quiet() -> Bool {
@@ -1838,7 +1840,7 @@ private final class AgendaSession {
         return child.turns.turn(child.report, quiet, site: .confirmWindow) && window() == w
     }
 
-    // The second turn invalidates even the first identity/focus sample.
+    // The second turn invalidates even the first identity/foreground sample.
     // window() and the entire ensuing frame/commit pass never pump.
     func refresh() -> Bool {
         child.turns.turn(child.report, quiet) && window() != nil &&
@@ -1854,7 +1856,7 @@ private final class AgendaSession {
               ok(original == nil || original == w, .changed),
               ok(str(w, "AXSubrole") == "AXStandardWindow", .subrole),
               isolated(w), ok(str(w, "AXIdentifier") == child.token, .identifier),
-              ok(attr(ax, "AXFocusedWindow").map { CFEqual($0, w) } == true, .focus),
+              ok(agendaFlag(w, "AXMinimized", false), .minimized),
               FrontSite.window.check(child.report, app.isActive,
                   child.front.same()),
               quiet() else { return nil }
@@ -1883,22 +1885,26 @@ private final class AgendaSession {
     }
 
     func observe() -> AgendaFrame<AXUIElement>? {
-        guard refresh(), let w = window(), let app = owner, let ax = root else { return nil }
+        guard refresh(), let w = window(), let app = owner else { return nil }
         var frame = AgendaFrame(window: w)
-        var nodes = [(AXUIElement, String, String)]()
+        var nodes = [(AXUIElement, String, String, AXUIElement)]()
+        var button: AXUIElement?
         var seen = Set<String>()
         var visited = [AXUIElement]()
         // Only the fixed two-level viewer layout. Complete all structural
         // checks (including later siblings) before requesting any AXValue.
-        func visit(_ el: AXUIElement, parent: String) -> Bool {
+        func visit(_ el: AXUIElement, parent: String, direct: AXUIElement) -> Bool {
             guard visited.count < 32, !visited.contains(el), quiet(), agendaPID(el, app.processIdentifier),
                   let role = str(el, "AXRole"), isolated(el),
-                  parent.isEmpty || bound(el, to: w) else { return false }
+                  parent.isEmpty || (bound(el, to: w) && directChild(el, direct)) else { return false }
             visited.append(el)
             var branch = "leaf"
             switch (parent, role) {
             case ("", "AXWindow"): branch = "window"
-            case ("window", "AXButton"), ("query", "AXButton"): break
+            case ("query", "AXButton"): break
+            case ("window", "AXButton"):
+                guard button == nil, closeControl(el, w) else { return false }
+                button = el
             case ("window", "AXStaticText") where attr(w, "AXTitleUIElement").map({ CFEqual($0, el) }) == true:
                 break
             default:
@@ -1912,22 +1918,25 @@ private final class AgendaSession {
                      ("results", "AXStaticText", "heading"), ("results", "AXStaticText", "hit-0"): break
                 default: return false
                 }
-                nodes.append((el, role, id))
+                nodes.append((el, role, id, direct))
             }
             let (status, raw) = fixtureRead(el, kAXChildrenAttribute)
             if status == .attributeUnsupported && ["leaf","query"].contains(branch) { return true }
             guard status == .success, let kids = raw as? [AXUIElement], kids.count <= 16 else { return false }
-            return kids.allSatisfy { visit($0, parent: branch) }
+            if el == w { directNodes = kids }
+            return kids.allSatisfy { visit($0, parent: branch, direct: el) }
         }
-        guard visit(w, parent: ""), window() == w else { return nil }
-        for (el, role, id) in nodes {
-            guard quiet(), agendaPID(el, app.processIdentifier), bound(el, to: w), isolated(el),
+        guard visit(w, parent: "", direct: w), let close = button,
+              originalClose == nil || originalClose == close, window() == w else { return nil }
+        originalClose = close
+        for (el, role, id, direct) in nodes {
+            guard quiet(), agendaPID(el, app.processIdentifier), bound(el, to: w), directChild(el, direct), isolated(el),
                   str(el, "AXRole") == role, str(el, "AXIdentifier") == id else { return nil }
             if id == "results" { frame.lists += 1; continue }
             if id == "query" {
                 guard str(el, "AXSubrole") == "AXSearchField" else { return nil }
                 frame.fields.append(el)
-                frame.eligible = eligible(el, ax)
+                frame.eligible = eligible(el, w)
             }
             guard window() == w, let text = fieldValue(el), text.utf8.count <= 128 else { return nil }
             switch id {
@@ -1941,33 +1950,45 @@ private final class AgendaSession {
         return frame
     }
 
-    // Check actual exposure, not just nonzero size on a hidden field.
-    func exposed(_ field: AXUIElement, _ ax: AXUIElement) -> Bool {
-        var point = CGPoint.zero
-        var size = CGSize.zero
-        var hit: AXUIElement?
-        guard let pos = attr(field, "AXPosition"), CFGetTypeID(pos) == AXValueGetTypeID(),
-              let dim = attr(field, "AXSize"), CFGetTypeID(dim) == AXValueGetTypeID(),
-              AXValueGetValue(pos as! AXValue, .cgPoint, &point),
-              AXValueGetValue(dim as! AXValue, .cgSize, &size),
-              size.width >= 2, size.height >= 2 else { return false }
-        let x = Float(point.x + size.width / 2), y = Float(point.y + size.height / 2)
-        return x.isFinite && y.isFinite &&
-            AXUIElementCopyElementAtPosition(ax, x, y, &hit) == .success && hit == field
+    func directChild(_ el: AXUIElement, _ parent: AXUIElement) -> Bool {
+        attr(el, "AXParent").map { CFEqual($0, parent) } == true
     }
 
-    func eligible(_ field: AXUIElement, _ ax: AXUIElement) -> Bool {
-        guard str(field, "AXRole") == "AXTextField", str(field, "AXSubrole") == "AXSearchField",
-              agendaFlag(field, "AXEnabled"), exposed(field, ax), valueSettable(field),
-              agendaFlag(field, "AXFocused"), let focus = attr(ax, "AXFocusedUIElement")
-        else { return false }
-        return CFEqual(focus, field)
+    func rectangle(_ el: AXUIElement) -> CGRect? {
+        var point = CGPoint.zero
+        var size = CGSize.zero
+        guard let pos = attr(el, "AXPosition"), CFGetTypeID(pos) == AXValueGetTypeID(),
+              let dim = attr(el, "AXSize"), CFGetTypeID(dim) == AXValueGetTypeID(),
+              AXValueGetValue(pos as! AXValue, .cgPoint, &point),
+              AXValueGetValue(dim as! AXValue, .cgSize, &size),
+              size.width >= 2, size.height >= 2,
+              point.x.isFinite, point.y.isFinite,
+              (point.x + size.width).isFinite, (point.y + size.height).isFinite else { return nil }
+        return CGRect(origin: point, size: size)
+    }
+
+    func inside(_ el: AXUIElement, _ w: AXUIElement) -> Bool {
+        guard let outer = rectangle(w), let inner = rectangle(el) else { return false }
+        return outer.contains(inner)
+    }
+
+    func eligible(_ field: AXUIElement, _ w: AXUIElement) -> Bool {
+        str(field, "AXRole") == "AXTextField" && str(field, "AXSubrole") == "AXSearchField" &&
+            str(field, "AXIdentifier") == "query" && directChild(field, w) &&
+            agendaFlag(field, "AXEnabled") && inside(field, w) && valueSettable(field) &&
+            agendaFlag(field, "AXFocused", false)
+    }
+
+    func closeControl(_ el: AXUIElement, _ w: AXUIElement) -> Bool {
+        str(el, "AXRole") == "AXButton" && str(el, "AXIdentifier") == "agenda-close" &&
+            bound(el, to: w) && directChild(el, w) && isolated(el) &&
+            agendaFlag(el, "AXEnabled") && inside(el, w)
     }
 
     func write(_ field: AXUIElement) -> Bool {
-        guard let ax = root, let frame = observe(), frame.slot, frame.fields == [field],
+        guard let frame = observe(), frame.slot, frame.fields == [field],
               frame.eligible, frame.value == "", frame.rows.isEmpty, frame.lists == 0,
-              eligible(field, ax), bound(field, to: frame.window), isolated(field),
+              eligible(field, frame.window), bound(field, to: frame.window), isolated(field),
               window() == frame.window, str(field, "AXSubrole") == "AXSearchField", fieldValue(field) == "",
               window() == frame.window, quiet() else { return false }
         written = field
@@ -1976,16 +1997,13 @@ private final class AgendaSession {
 
     func finish(_ w: AXUIElement) -> Bool {
         guard child.turns.allowEntry(child.report),
-              let before = attr(w, "AXCloseButton"), CFGetTypeID(before) == AXUIElementGetTypeID(),
+              let target = originalClose,
               let frame = observe(), frame.window == w, frame.slot, frame.eligible,
               frame.fields.count == 1, frame.fields.first == written, frame.value == "Cedar", frame.lists == 1, frame.namedResults,
-              frame.rows == ["Cedar 14:30 UTC ROOM7"], let button = attr(w, "AXCloseButton"),
-              CFGetTypeID(button) == AXUIElementGetTypeID(), CFEqual(before, button), let app = owner else { return false }
-        let target = button as! AXUIElement
-        guard agendaPID(target, app.processIdentifier), str(target, "AXRole") == "AXButton",
-              isolated(target), str(target, "AXSubrole") == "AXCloseButton",
-              agendaFlag(target, "AXEnabled"), let parent = attr(target, "AXWindow"), CFEqual(parent, w),
-              let current = attr(w, "AXCloseButton"), CFEqual(current, target),
+              frame.rows == ["Cedar 14:30 UTC ROOM7"], let app = owner,
+              agendaPID(target, app.processIdentifier), closeControl(target, w),
+              let kids = agendaNodes(w, kAXChildrenAttribute),
+              kids == directNodes,
               window() == w, child.pending(), quiet(), AXUIElementPerformAction(target, kAXPressAction as CFString) == .success
         else { return false }
         return child.confirm(quiet)

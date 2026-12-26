@@ -4,7 +4,7 @@ set -eu
 src=helpers/deskhand/Deskhand.swift
 echo "$PWD/$src"; shasum -a 256 "$src"
 {
-echo 'import Foundation'
+echo 'import Foundation; import ApplicationServices'
 sed -n '/^\/\/ BEGIN agenda policy/,/^\/\/ END agenda policy/p' "$src"
 sed -n '/^enum OpenFailure/,/^func launchViewer/{ /^func launchViewer/!p; }' "$src"
 grep -q '^final class OpenTrace' "$src" || echo 'final class OpenTrace { let first: String? = nil }'
@@ -16,7 +16,7 @@ cat <<'SWIFT'
 final class AXUIElement: NSObject {
     let role: String
     var children: [AXUIElement]
-    let processIdentifier = 1
+    let processIdentifier = 1, isActive = false
     init(_ role: String, _ children: [AXUIElement] = []) {
         self.role = role
         self.children = children
@@ -33,7 +33,20 @@ final class Adapter {
     let w = AXUIElement("AXWindow")
     var closeButton = AXUIElement("AXButton")
     var buttonReads = 0
-    func agendaFlag(_ node: AXUIElement, _ key: String) -> Bool { enabled }
+SWIFT
+sed -n '/^private func agendaFlag/,/^}/p' "$src"
+cat <<'SWIFT'
+    func AXUIElementCopyElementAtPosition(_ ax: AXUIElement, _ x: Float, _ y: Float, _ hit: inout AXUIElement?) -> Status {
+        hit = field; return .success
+    }
+    var originalClose: AXUIElement?
+    var directNodes = [AXUIElement]()
+    func valueSettable(_ field: AXUIElement) -> Bool { fault != "readonly" }
+    func agendaNodes(_ node: AXUIElement, _ key: String) -> [AXUIElement]? {
+        if key == "AXWindows" { return [w] }
+        if fault == "finalUnknown" { return node.children + [AXUIElement("AXOther")] }
+        return node.children
+    }
     func pending() -> Bool { fault != "earlyClose" }
     func confirm(_ quiet: () -> Bool) -> Bool { quiet() }
     var child: Adapter { self }
@@ -57,7 +70,9 @@ final class Adapter {
         if ["AXTabGroup","AXWindow","AXTab"].contains(fault) {
             body = AXUIElement(fault,[body])
         }
-        w.children = [field,body,tail]
+        w.children = [field,body,tail,closeButton]
+        if fault == "missingClose" { w.children.removeLast() }
+        if fault == "doubleClose" { w.children.append(AXUIElement("AXButton")) }
         if fault == "unknown" { w.children.append(AXUIElement("AXOther")) }
         if fault == "duplicateNode" { w.children.append(page) }
         if fault == "misplaced" { w.children.append(hit) }
@@ -70,10 +85,17 @@ final class Adapter {
         }
     }
     var checks = 0
-    func window() -> AXUIElement? { checks += 1; return w }
+    var original: AXUIElement? { w }
+    var front: Adapter { self }
+    let token = "token"
+    func same() -> Bool? { true }
+    func current(_ app: AXUIElement, _ quiet: () -> Bool) -> AXUIElement? { checks += 1; return app }
     var focused = true
     var enabled = true
-    func refresh() -> Bool { turns.turn(report, quiet) }
+    func refresh() -> Bool {
+        if written != nil { buttonReads += 1 }
+        return turns.turn(report, quiet)
+    }
     func quiet() -> Bool { true }
     var clock: UInt64 = 0
     lazy var turns = ViewerTurns(now: { [unowned self] in clock }, pump: { [unowned self] ns in
@@ -95,7 +117,10 @@ final class Adapter {
             if fault == "stop" { return false }
         }
         if buttonReads > 0 {
-            if fault == "swapClose" { closeButton = AXUIElement("AXButton") }
+            if ["swapClose","closeSwap"].contains(fault) {
+                closeButton = AXUIElement("AXButton")
+                w.children[3] = closeButton
+            }
             if fault == "disable" { enabled = false }
             if fault == "blurClose" { focused = false }
             if fault == "stopClose" { return false }
@@ -122,6 +147,32 @@ final class Adapter {
         return (.attributeUnsupported,nil)
     }
     func attr(_ node: AXUIElement, _ key: String) -> AnyObject? {
+        if key == "AXMinimized" { return fault == "missingMin" ? nil : (fault == "mini") as NSNumber }
+        if key == "AXFocusedWindow" { return w }
+        if node == w && key == "AXIdentifier" { return token as NSString }
+        if node == w && key == "AXSubrole" { return "AXStandardWindow" as NSString }
+        if key == "AXFocusedUIElement" { return field }
+        if key == "AXParent" {
+            if node == field && fault == "badParent" || node == closeButton && fault == "badCloseParent" { return group }
+            return node == hit || node == heading ? group : w
+        }
+        if key == "AXSize" {
+            var size = node == w ? CGSize(width:400,height:300) : CGSize(width:50,height:25)
+            if fault == "tiny" && node == field { size.width = 1 }
+            return AXValueCreate(.cgSize,&size)
+        }
+        if key == "AXPosition" {
+            var pos = CGPoint.zero
+            if node == field && fault == "outside" || node == closeButton && fault == "outsideClose" { pos.x = 351 }
+            if node == field && fault == "nan" { pos.x = .nan }
+            return AXValueCreate(.cgPoint,&pos)
+        }
+        if key == "AXEnabled" { return (enabled && !(node == field && fault == "disabled") && !(node == closeButton && fault == "disabledClose")) as NSNumber }
+        if key == "AXFocused" {
+            if fault == "unknownFocus" { return nil }
+            if fault == "numericFocus" { return NSNumber(value:0) }
+            return (!focused || fault == "active") as NSNumber
+        }
         if key == "AXCloseButton" {
             buttonReads += 1
             if fault == "closeSwap" && buttonReads > 1 { return AXUIElement("AXButton") }
@@ -137,6 +188,7 @@ final class Adapter {
             return w
         }
         if key == "AXIdentifier" {
+            if node.role == "AXButton" { return (fault == "wrongClose" ? "wrong" : "agenda-close") as NSString }
             if node == field { return "query" as NSString }
             if node == page { return "body-0" as NSString }
             if node == tail { return (fault == "duplicateID" ? "body-0" : "body-1") as NSString }
@@ -148,7 +200,7 @@ final class Adapter {
         return fixtureRead(node,key).1 as AnyObject?
     }
     func str(_ node: AXUIElement, _ key: String) -> String? { attr(node,key) as? String }
-    func eligible(_ node: AXUIElement, _ ax: AXUIElement) -> Bool { focused && fault != "decoy" }
+
     func fieldValue(_ node: AXUIElement) -> String? {
         if node == field { trace += "F"; return written == nil ? "" : "Cedar" }
         trace += "P"
@@ -164,7 +216,7 @@ final class Adapter {
         return true
     }
 SWIFT
-sed -n '/^    func window() -> AXUIElement? {/,/^    \/\/ Check actual exposure/p' "$src" | sed '1,/^    }$/d'
+sed -n '/^    func window() -> AXUIElement? {/,/^    func write(_ field: AXUIElement)/p' "$src" | sed '$d'
 sed -n '/^    func write(_ field: AXUIElement)/,/^    }$/p' "$src"
 sed -n '/^    func finish(_ w: AXUIElement)/,/^    }$/p' "$src"
 cat <<'SWIFT'
@@ -187,8 +239,13 @@ for fault in ["nested","slow","nestedClose","slowClose","swap","blur","stop","sw
     print(ok ? "PASS" : "FAIL", fault, a.trace)
     if !ok { bad = true }
 }
+for fault in ["mini","missingMin","outside","outsideClose","tiny","nan","wrongClose","disabledClose","missingClose","doubleClose","badParent","badCloseParent","active","unknownFocus","numericFocus","readonly","disabled"] {
+    let a = Adapter(fault)
+    _ = agendaTrial(start: { true }, observe: a.observe, quiet: a.quiet, write: a.write, close: a.finish, pause: {})
+    if a.trace.contains("W") { bad = true; print("FAIL",fault) }
+}
 for fault in ["ok","AXTabGroup","AXWindow","AXTab","late","tabs","AXSheet","unknown","duplicateID","duplicateNode","pid","windowDoc",
-              "misplaced","badHeading","echo","extraHit","closeSwap","earlyClose","lateHit","tabButton","doc","error",
+              "misplaced","badHeading","echo","extraHit","finalUnknown","closeSwap","earlyClose","lateHit","tabButton","doc","error",
               "foreign","foreignField","unbound","decoy","depth","width","budget","beforeWrite","changedDoc","changedWindow","changedField"] {
     let a = Adapter(fault)
     let r = agendaTrial(start: { true }, observe: a.observe, quiet: a.quiet, write: { field in
@@ -202,7 +259,7 @@ for fault in ["ok","AXTabGroup","AXWindow","AXTab","late","tabs","AXSheet","unkn
         return a.finish(w)
     }, pause: {})
     let ok = fault == "ok" ? (r.closed && r.setter == "verified" && a.trace.filter { $0 == "W" }.count == 1) :
-        ["badHeading","echo","extraHit","closeSwap","earlyClose","lateHit"].contains(fault) ? (a.trace.contains("W") && !a.trace.contains("C")) :
+        ["badHeading","echo","extraHit","finalUnknown","closeSwap","earlyClose","lateHit"].contains(fault) ? (a.trace.contains("W") && !a.trace.contains("C")) :
         fault == "beforeWrite" ? a.trace.hasSuffix("|") : a.trace.isEmpty
     print(ok ? "PASS" : "FAIL", fault, "reads/actions=[\(a.trace)]")
     if !ok { bad = true }
