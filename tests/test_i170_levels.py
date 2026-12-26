@@ -380,6 +380,37 @@ class T9Visibility(Base):
 
 
 class T10Pause(Base):
+    def test_aged_background_cannot_bypass_daily_limit(self):
+        self.check_waking_background(aged=True)
+
+    def test_unreadable_background_receipt_cannot_bypass_daily_limit(self):
+        self.check_waking_background(aged=False)
+
+    def check_waking_background(self, *, aged):
+        engine = Engine(self.home, Brain())
+        engine.pause_state = lambda store: {"reason": "daily_limit", "day": "2026-12-02", "limit_usd": 1.0,
+                                            "cost_usd": 2.0, "unknown_cost_runs": 0}
+        # Isolate the level gate from sender authorization.
+        engine._admissible_during_limit = lambda event, cfg: True
+        back = self.feed("fyi", level="background")
+        if aged:
+            self.age(back["id"], 14401)
+        with Store(self.home) as store:
+            if not aged:
+                store.db.execute("UPDATE events SET data=? WHERE id=?",
+                                 (json.dumps(dict(back, created_at="bad")), back["id"]))
+                store.db.commit()
+            self.assertTrue(store.event_wakes(store.event_pending()[0]))
+
+        self.assertIsNone(engine._step())
+        normal = self.feed("allowed sender")
+        engine._step()
+        self.assertEqual(self.last_run()["event_ids"], [normal["id"]])
+        with Store(self.home) as store:
+            pending = store.event_pending()
+            self.assertEqual([e["id"] for e in pending], [back["id"]])
+            self.assertTrue(store.event_wakes(pending[0]))
+
     def test_background_never_admitted_during_a_daily_limit_pause(self):
         engine = Engine(self.home, Brain())
         engine.pause_state = lambda store: {"reason": "daily_limit", "day": "2026-12-02", "limit_usd": 1.0,
