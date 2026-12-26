@@ -31,13 +31,15 @@ class Native(unittest.TestCase):
         return json.loads(buf.getvalue().splitlines()[-1])
 
     def test_open_classes(self):
-        for reason in ("front", "tabsEmpty", "documentError", "focus", "signature"):
+        for reason in ("initialInactive", "initialMissing", "initialDifferent",
+                       "recheckInactive", "recheckMissing", "recheckDifferent",
+                       "windowInactive", "windowMissing", "windowDifferent", "service", "tabsEmpty", "documentError", "focus", "signature"):
             row = self.exercise(exit=6, stage="open", failure=reason)
             self.assertEqual(row.get("failure"), reason)
-        for bad in ("secret", ["secret"], None, 1):
+        for bad in ("front", "windowActive", "secret", ["secret"], None, 1):
             self.assertNotIn("failure", self.exercise(exit=6, stage="open", failure=bad))
-        self.assertNotIn("failure", self.exercise(exit=6, stage="field", failure="front"))
-        self.assertNotIn("failure", self.exercise(True, failure="front"))
+        self.assertNotIn("failure", self.exercise(exit=6, stage="field", failure="initialInactive"))
+        self.assertNotIn("failure", self.exercise(True, failure="initialInactive"))
 
     def test_exact(self):
         self.exercise(True)
@@ -84,7 +86,7 @@ class Native(unittest.TestCase):
             with patch.object(t.os.path, "realpath", return_value="other"):
                 self.assertFalse(check())
 
-    def test_release8_child(self):
+    def test_release8_disabled(self):
         from pathlib import Path
         with patch.object(t.os.path, "realpath", side_effect=lambda p: p), patch.object(Path, "read_bytes"), \
                 patch.object(t.hashlib, "sha256") as digest, patch.object(t.subprocess, "run") as run:
@@ -92,8 +94,8 @@ class Native(unittest.TestCase):
             self.assertFalse(t.child_signed())
             run.assert_not_called()
             digest.return_value.hexdigest.return_value = CHILD
-            self.assertTrue(t.child_signed())
-            run.assert_called_once()
+            self.assertFalse(t.child_signed())
+            run.assert_not_called()
 
     def test_only_placed_parent(self):
         from pathlib import Path
@@ -103,7 +105,7 @@ class Native(unittest.TestCase):
         def fake(argv, **opts):
             Path(argv[7]).write_text(json.dumps(dict(exit=0, accessibility=True, screen_recording=True,
                 post_event=True, fixture_value=True, value_receipt=True, viewer=True)))
-        with patch.object(t, "child_signed", return_value=True), patch.object(t, "signed", return_value=True), \
+        with patch.object(t, "CHILD_SHA", CHILD), patch.object(t, "child_signed", return_value=True), patch.object(t, "signed", return_value=True), \
                 patch.object(t.d, "_lock"), patch.object(t.d, "helper_check", return_value=None), \
                 patch.object(t, "agenda_idle", return_value=True), patch.object(t.d.Launcher, "instances", return_value=set()), \
                 patch.object(t.subprocess, "run", side_effect=fake) as run, redirect_stdout(io.StringIO()):

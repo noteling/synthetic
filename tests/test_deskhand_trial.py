@@ -306,10 +306,10 @@ class Trial(unittest.TestCase):
                 self.assertFalse(t.main(APP, SHA, "agenda"))
                 self.assertFalse(t.main(APP, OLD_SHA, "viewer"))
                 self.assertFalse(t.main(APP, PREVIOUS_SHA, "viewer"))
-                with patch.object(t, "CHILD_SHA", ""):
-                    self.assertFalse(t.main(APP, SHA, "viewer"))
+                self.assertFalse(t.main(APP, SHA, "viewer"))
                 viewer.assert_not_called()
-                self.assertIs(t.main(APP, SHA, "viewer"), viewer.return_value)
+                with patch.object(t, "CHILD_SHA", "b"*64):
+                    self.assertIs(t.main(APP, SHA, "viewer"), viewer.return_value)
                 viewer.assert_called_once_with(dict(self.cfg, job=str(job.resolve())))
                 server.assert_not_called()
             with self.assertRaises(RuntimeError):

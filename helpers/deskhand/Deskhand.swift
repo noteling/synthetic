@@ -1043,7 +1043,10 @@ func selftest() -> Never {
 // BEGIN viewer supervision
 enum OpenFailure: String {
     case idle, existing, seal, marker, spawn, dead, signature, challenge
-    case missing, extra, path, bundle, pid, relaunch, exit, front, live
+    case missing, extra, path, bundle, pid, relaunch, exit, service, live
+    case initialInactive, initialMissing, initialDifferent
+    case recheckInactive, recheckMissing, recheckDifferent
+    case windowInactive, windowMissing, windowDifferent
     case trust, timeout, windows, count, owner, changed, subrole, identifier, focus
     case tabsPresent, tabsEmpty, tabsError, documentPresent, documentEmpty, documentError
 }
@@ -1054,6 +1057,75 @@ final class OpenTrace {
     func check(_ passed: Bool, _ failure: OpenFailure) -> Bool {
         if !passed && first == nil { first = failure }
         return passed
+    }
+}
+
+enum FrontSite {
+    case initial, recheck, window
+
+    func check(_ report: OpenTrace, _ active: Bool, _ same: Bool?) -> Bool {
+        let failures: (OpenFailure, OpenFailure, OpenFailure)
+        switch self {
+        case .initial: failures = (.initialInactive, .initialMissing, .initialDifferent)
+        case .recheck: failures = (.recheckInactive, .recheckMissing, .recheckDifferent)
+        case .window: failures = (.windowInactive, .windowMissing, .windowDifferent)
+        }
+        return report.check(active, failures.0) && report.check(same != nil, failures.1) &&
+            report.check(same == true, failures.2)
+    }
+}
+
+// Main thread only. A slice requests a timeout; callbacks can outlive it.
+// Never proceed after a nested attempt, activity, failed turn or overrun.
+final class ViewerTurns {
+    private let now: () -> UInt64
+    private let service: (UInt64) -> Bool
+    private var remaining = 240
+    private var budget: UInt64 = 3_500_000_000
+    private var busy = false
+    private var stopped = false
+
+    init(now: @escaping () -> UInt64 = { DispatchTime.now().uptimeNanoseconds },
+         service: @escaping (UInt64) -> Bool = { ns in
+             Thread.isMainThread &&
+                 CFRunLoopRunInMode(.defaultMode, Double(ns) / 1e9, false) == .timedOut
+         }) {
+        self.now = now
+        self.service = service
+    }
+
+    func allowEntry(_ report: OpenTrace) -> Bool {
+        guard !busy, !stopped else {
+            stopped = true
+            return report.check(false, .service)
+        }
+        return true
+    }
+
+    func turn(_ report: OpenTrace, _ quiet: () -> Bool, ns: UInt64 = 2_000_000) -> Bool {
+        func stop() -> Bool {
+            stopped = true
+            return report.check(false, .service)
+        }
+        guard allowEntry(report), remaining > 0, budget >= ns else { return stop() }
+        busy = true
+        defer { busy = false }
+        remaining -= 1
+        let start = now()
+        guard report.check(quiet(), .idle), !stopped, service(ns),
+              report.check(quiet(), .idle), !stopped else { return stop() }
+        let elapsed = now() &- start
+        guard elapsed <= 80_000_000, elapsed <= budget else { return stop() }
+        budget -= elapsed
+        return true
+    }
+
+    func settle(_ report: OpenTrace, _ quiet: () -> Bool) -> Bool {
+        let start = now()
+        repeat {
+            guard turn(report, quiet, ns: 20_000_000) else { return false }
+        } while now() &- start < 2_000_000_000
+        return true
     }
 }
 
@@ -1068,11 +1140,11 @@ func launchViewer(report: OpenTrace, quiet: () -> Bool, absent: () -> Bool, rese
 }
 
 func viewerBound(report: OpenTrace, count: Int, path: Bool, bundle: Bool, pid: Bool, same: Bool,
-                 running: Bool, front: Bool, live: () -> Bool, signed: () -> Bool,
+                 running: Bool, front: @autoclosure () -> Bool, live: () -> Bool, signed: () -> Bool,
                  quiet: () -> Bool, reserved: () -> Bool) -> Bool {
     let ok = report.check
     return ok(count == 1, .extra) && ok(path, .path) && ok(bundle, .bundle) &&
-        ok(pid, .pid) && ok(same, .relaunch) && ok(running, .exit) && ok(front, .front) &&
+        ok(pid, .pid) && ok(same, .relaunch) && ok(running, .exit) && front() &&
         ok(reserved(), .marker) && ok(live(), .live) && ok(signed(), .signature) &&
         ok(live(), .live) && ok(quiet(), .idle)
 }
@@ -1198,6 +1270,7 @@ final class SpawnRecord {
 private final class ViewerChild {
     private let record: SpawnRecord
     let report = OpenTrace()
+    let turns = ViewerTurns()
     let token = UUID().uuidString
     let expected: String
     private var marker = stat()
@@ -1300,8 +1373,13 @@ private final class ViewerChild {
     }
 
     func launch(_ quiet: () -> Bool) -> Bool {
-        launchViewer(report: report, quiet: quiet, absent: { self.apps().isEmpty }, reserve: {
-            self.record.prepare() && mkdir(viewerMarker, 0o700) == 0 && lstat(viewerMarker, &self.marker) == 0 && self.reserved()
+        var held = false
+        return launchViewer(report: report, quiet: quiet, absent: {
+            guard self.turns.turn(self.report, quiet), self.apps().isEmpty else { return false }
+            return !held || (self.report.check(self.reserved(), .marker) && self.report.check(self.sealed(), .seal))
+        }, reserve: {
+            held = true
+            return self.record.prepare() && mkdir(viewerMarker, 0o700) == 0 && lstat(viewerMarker, &self.marker) == 0 && self.reserved()
         }, sealed: sealed, spawn: recordedSpawn, live: live, signed: signed, send: {
             self.reserved() && Darwin.write(self.input, self.token, 36) == 36 && close(self.input) == 0
         })
@@ -1313,7 +1391,8 @@ private final class ViewerChild {
               viewerBound(report: report, count: list.count, path: app.executableURL?.path == viewerBin,
               bundle: app.bundleURL?.path == viewerPath && app.bundleIdentifier == viewerID,
               pid: app.processIdentifier == pid, same: owner == nil || owner == app,
-              running: !app.isTerminated, front: app.isActive && NSWorkspace.shared.frontmostApplication == app,
+              running: !app.isTerminated, front: (owner == nil ? FrontSite.initial : .recheck).check(
+                  report, app.isActive, NSWorkspace.shared.frontmostApplication.map { $0 == app }),
               live: live, signed: signed, quiet: quiet, reserved: reserved) else { return nil }
         return app
     }
@@ -1334,7 +1413,8 @@ private final class ViewerChild {
             ended = true
             var bytes = [UInt8](repeating: 0, count: 44)
             guard done == pid, read(output, &bytes, 44) == 43,
-                  read(output, &bytes[43], 1) == 0 else { return false }
+                  read(output, &bytes[43], 1) == 0,
+                  turns.turn(report, quiet), reserved(), record.matches(sample) else { return false }
             return viewerClosed(status, Data(bytes.prefix(43)), token, absent: apps().isEmpty, quiet: quiet())
         }
         return false
@@ -1434,14 +1514,21 @@ private final class AgendaSession {
 
     func start() -> Bool {
         guard child.report.check(AXIsProcessTrusted(), .trust), child.launch(quiet) else { return false }
-        timedSleep(2_000_000)
-        guard let app = child.current(nil, quiet) else { return false }
+        guard child.turns.settle(child.report, quiet),
+              let app = child.current(nil, quiet) else { return false }
         owner = app
         root = AXUIElementCreateApplication(app.processIdentifier)
         guard child.report.check(AXUIElementSetMessagingTimeout(root!, 0.4) == .success, .timeout),
-              let w = window() else { return false }
+              child.turns.turn(child.report, quiet), let w = window() else { return false }
         original = w
-        return true
+        return child.turns.turn(child.report, quiet) && window() == w
+    }
+
+    // The second turn invalidates even the first identity/focus sample.
+    // window() and the entire ensuing frame/commit pass never pump.
+    func refresh() -> Bool {
+        child.turns.turn(child.report, quiet) && window() != nil &&
+            child.turns.turn(child.report, quiet)
     }
 
     func window() -> AXUIElement? {
@@ -1454,7 +1541,8 @@ private final class AgendaSession {
               ok(str(w, "AXSubrole") == "AXStandardWindow", .subrole),
               isolated(w), ok(str(w, "AXIdentifier") == child.token, .identifier),
               ok(attr(ax, "AXFocusedWindow").map { CFEqual($0, w) } == true, .focus),
-              ok(app.isActive && NSWorkspace.shared.frontmostApplication == app, .front),
+              FrontSite.window.check(child.report, app.isActive,
+                  NSWorkspace.shared.frontmostApplication.map { $0 == app }),
               quiet() else { return nil }
         return w
     }
@@ -1481,7 +1569,7 @@ private final class AgendaSession {
     }
 
     func observe() -> AgendaFrame<AXUIElement>? {
-        guard let w = window(), let app = owner, let ax = root else { return nil }
+        guard refresh(), let w = window(), let app = owner, let ax = root else { return nil }
         var frame = AgendaFrame(window: w)
         var nodes = [(AXUIElement, String, String)]()
         var seen = Set<String>()
@@ -1573,10 +1661,12 @@ private final class AgendaSession {
     }
 
     func finish(_ w: AXUIElement) -> Bool {
-        guard let frame = observe(), frame.window == w, frame.slot, frame.eligible,
+        guard child.turns.allowEntry(child.report),
+              let before = attr(w, "AXCloseButton"), CFGetTypeID(before) == AXUIElementGetTypeID(),
+              let frame = observe(), frame.window == w, frame.slot, frame.eligible,
               frame.fields.count == 1, frame.fields.first == written, frame.value == "Cedar", frame.lists == 1, frame.namedResults,
               frame.rows == ["Cedar 14:30 UTC ROOM7"], let button = attr(w, "AXCloseButton"),
-              CFGetTypeID(button) == AXUIElementGetTypeID(), let app = owner else { return false }
+              CFGetTypeID(button) == AXUIElementGetTypeID(), CFEqual(before, button), let app = owner else { return false }
         let target = button as! AXUIElement
         guard agendaPID(target, app.processIdentifier), str(target, "AXRole") == "AXButton",
               isolated(target), str(target, "AXSubrole") == "AXCloseButton",

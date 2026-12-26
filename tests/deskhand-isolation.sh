@@ -8,6 +8,10 @@ echo 'import Foundation'
 sed -n '/^\/\/ BEGIN agenda policy/,/^\/\/ END agenda policy/p' "$src"
 sed -n '/^enum OpenFailure/,/^func launchViewer/{ /^func launchViewer/!p; }' "$src"
 grep -q '^final class OpenTrace' "$src" || echo 'final class OpenTrace { let first: String? = nil }'
+grep -q 'class ViewerTurns' "$src" || echo 'class ViewerTurns {
+    init(now: () -> UInt64, service: (UInt64) -> Bool) {}
+    func turn(_ report: OpenTrace, _ quiet: () -> Bool) -> Bool { true }
+}'
 cat <<'SWIFT'
 final class AXUIElement: NSObject {
     let role: String
@@ -27,9 +31,9 @@ final class Adapter {
     let root: AXUIElement? = AXUIElement("AXApplication")
     var written: AXUIElement?
     let w = AXUIElement("AXWindow")
-    let closeButton = AXUIElement("AXButton")
+    var closeButton = AXUIElement("AXButton")
     var buttonReads = 0
-    func agendaFlag(_ node: AXUIElement, _ key: String) -> Bool { true }
+    func agendaFlag(_ node: AXUIElement, _ key: String) -> Bool { enabled }
     func pending() -> Bool { fault != "earlyClose" }
     func confirm(_ quiet: () -> Bool) -> Bool { quiet() }
     var child: Adapter { self }
@@ -67,7 +71,37 @@ final class Adapter {
     }
     var checks = 0
     func window() -> AXUIElement? { checks += 1; return w }
+    var focused = true
+    var enabled = true
+    func refresh() -> Bool { turns.turn(report, quiet) }
     func quiet() -> Bool { true }
+    var clock: UInt64 = 0
+    lazy var turns = ViewerTurns(now: { [unowned self] in clock }, service: { [unowned self] ns in
+        clock += ns
+        return callback()
+    })
+    var nested = false
+    func callback() -> Bool {
+        if (written == nil && trace.contains("|") && fault == "slow") ||
+            (buttonReads > 0 && fault == "slowClose") { clock += 100_000_000 }
+        if !nested && ((written == nil && trace.contains("|") && fault == "nested") ||
+            (buttonReads > 0 && fault == "nestedClose")) {
+            nested = true
+            if written == nil { _ = write(field) } else { _ = finish(w) }
+        }
+        if written == nil && trace.contains("|") {
+            if fault == "swap" { w.children.removeFirst() }
+            if fault == "blur" { focused = false }
+            if fault == "stop" { return false }
+        }
+        if buttonReads > 0 {
+            if fault == "swapClose" { closeButton = AXUIElement("AXButton") }
+            if fault == "disable" { enabled = false }
+            if fault == "blurClose" { focused = false }
+            if fault == "stopClose" { return false }
+        }
+        return true
+    }
     func agendaPID(_ node: AXUIElement, _ pid: Int) -> Bool { node != tail || fault != "pid" }
     func fixtureRead(_ node: AXUIElement, _ key: String) -> (Status, Any?) {
         if key == "AXChildren" { return (.success,node.children) }
@@ -114,7 +148,7 @@ final class Adapter {
         return fixtureRead(node,key).1 as AnyObject?
     }
     func str(_ node: AXUIElement, _ key: String) -> String? { attr(node,key) as? String }
-    func eligible(_ node: AXUIElement, _ ax: AXUIElement) -> Bool { fault != "decoy" }
+    func eligible(_ node: AXUIElement, _ ax: AXUIElement) -> Bool { focused && fault != "decoy" }
     func fieldValue(_ node: AXUIElement) -> String? {
         if node == field { trace += "F"; return written == nil ? "" : "Cedar" }
         trace += "P"
@@ -143,6 +177,15 @@ for (fault, reason) in [("tabs","tabsPresent"),("errorTabs","tabsError"),("empty
         print("FAIL class", fault)
         bad = true
     }
+}
+for fault in ["nested","slow","nestedClose","slowClose","swap","blur","stop","swapClose","disable","blurClose","stopClose"] {
+    let a = Adapter(fault)
+    let r = agendaTrial(start: { true }, observe: a.observe, quiet: a.quiet, write: {
+        a.trace += "|"; return a.write($0)
+    }, close: a.finish, pause: {})
+    let ok = !r.closed && !a.trace.contains("C") && a.trace.contains("W") == ["slowClose","nestedClose","swapClose","disable","blurClose","stopClose"].contains(fault)
+    print(ok ? "PASS" : "FAIL", fault, a.trace)
+    if !ok { bad = true }
 }
 for fault in ["ok","AXTabGroup","AXWindow","AXTab","late","tabs","AXSheet","unknown","duplicateID","duplicateNode","pid","windowDoc",
               "misplaced","badHeading","echo","extraHit","closeSwap","earlyClose","lateHit","tabButton","doc","error",
