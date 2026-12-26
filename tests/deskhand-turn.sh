@@ -28,15 +28,15 @@ for fault in ["ok","busy","activity","nested","slow","failed","deadline","count"
     let r = OpenTrace()
     var gate: ViewerTurns!
     func quiet() -> Bool { fault != "busy" && !(fault == "activity" && calls > 0) && !(fault == "deadline" && t > 0) }
-    gate = ViewerTurns(now: { t }, service: { ns in
+    gate = ViewerTurns(now: { t }, pump: { ns in
         calls += 1
         if fault == "nested" && calls == 1 { _ = gate.turn(r, quiet) }
         t += fault == "slow" ? 200_000_000 : fault == "total" ? 50_000_000 : ns
-        return fault != "failed"
+        return fault != "failed" ? .timedOut : .stopped
     })
     var effect = false
     if fault == "settle" {
-        check(gate.settle(r, quiet) && t >= 2_000_000_000 && calls <= 120, fault)
+        check(gate.settle(r, quiet) && t >= 2_000_000_000 && calls == 200 && t == 2_000_000_000, fault)
         continue
     }
     let n = fault == "count" ? 300 : fault == "total" ? 90 : 1

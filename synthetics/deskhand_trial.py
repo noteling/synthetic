@@ -44,7 +44,7 @@ SHA = "f04382600478b3341e5a15b4433e2f13f47052af4f0d558644c3a2e8ce52d0f2"
 DR_SHA = "102b7f2bf78ce4102bf69d0f25a03eb7bd523298a6e92f88b07ff2a3d6243ea3"
 
 
-CHILD_SHA = "d78dd2e2242e0f62205eea3c0103520f209843eb78a740384903ea32ccc491b7"
+CHILD_SHA = ""  # Disabled pending independent review and new placement.
 
 
 def child_signed():
@@ -252,13 +252,18 @@ def run(cfg, root, url, opener):
 
 OPEN_FAILURES = frozenset("""
 idle existing seal marker spawn dead signature challenge
-missing extra path bundle pid relaunch exit service live
+missing extra path bundle pid relaunch exit live
 initialInactive initialMissing initialDifferent
 recheckInactive recheckMissing recheckDifferent
 windowInactive windowMissing windowDifferent
 trust timeout windows count owner changed subrole identifier focus
 tabsPresent tabsEmpty tabsError documentPresent documentEmpty documentError
-""".split())
+""".split()).union(
+    site + cause
+    for site in ("preReserve", "preSpawn", "settle", "firstWindow", "confirmWindow")
+    for cause in ("Nested Stopped Count Budget NonMain Finished CFStopped Handled Unknown "
+                  "PreQuiet Pump PostQuiet Combined Cumulative").split()
+)
 
 
 def agenda(cfg):

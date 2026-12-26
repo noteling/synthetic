@@ -76,9 +76,9 @@ final class Adapter {
     func refresh() -> Bool { turns.turn(report, quiet) }
     func quiet() -> Bool { true }
     var clock: UInt64 = 0
-    lazy var turns = ViewerTurns(now: { [unowned self] in clock }, service: { [unowned self] ns in
+    lazy var turns = ViewerTurns(now: { [unowned self] in clock }, pump: { [unowned self] ns in
         clock += ns
-        return callback()
+        return callback() ? .timedOut : .stopped
     })
     var nested = false
     func callback() -> Bool {

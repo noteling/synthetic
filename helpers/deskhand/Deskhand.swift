@@ -1043,7 +1043,7 @@ func selftest() -> Never {
 // BEGIN viewer supervision
 enum OpenFailure: String {
     case idle, existing, seal, marker, spawn, dead, signature, challenge
-    case missing, extra, path, bundle, pid, relaunch, exit, service, live
+    case missing, extra, path, bundle, pid, relaunch, exit, live
     case initialInactive, initialMissing, initialDifferent
     case recheckInactive, recheckMissing, recheckDifferent
     case windowInactive, windowMissing, windowDifferent
@@ -1052,10 +1052,21 @@ enum OpenFailure: String {
 }
 
 final class OpenTrace {
-    private(set) var first: OpenFailure?
+    struct Reason: CustomStringConvertible {
+        let rawValue: String
+        var description: String { rawValue }
+    }
+    private(set) var first: Reason?
+
+    func refuse(_ site: TurnSite?, _ cause: TurnCause) -> Bool {
+        if first == nil, let site = site {
+            first = Reason(rawValue: site.rawValue + cause.rawValue)
+        }
+        return false
+    }
 
     func check(_ passed: Bool, _ failure: OpenFailure) -> Bool {
-        if !passed && first == nil { first = failure }
+        if !passed && first == nil { first = Reason(rawValue: failure.rawValue) }
         return passed
     }
 }
@@ -1075,47 +1086,85 @@ enum FrontSite {
     }
 }
 
+enum TurnSite: String, CaseIterable {
+    case preReserve, preSpawn, settle, firstWindow, confirmWindow
+}
+
+enum TurnCause: String {
+    case nested = "Nested", stopped = "Stopped", count = "Count", budget = "Budget"
+    case nonMain = "NonMain", finished = "Finished", cfStopped = "CFStopped"
+    case handled = "Handled", unknown = "Unknown"
+    case preQuiet = "PreQuiet", pump = "Pump", postQuiet = "PostQuiet"
+    case combined = "Combined", cumulative = "Cumulative"
+}
+
 // Main thread only. A slice requests a timeout; callbacks can outlive it.
 // Never proceed after a nested attempt, activity, failed turn or overrun.
 final class ViewerTurns {
     private let now: () -> UInt64
-    private let service: (UInt64) -> Bool
+    private let main: () -> Bool
+    private let pump: (UInt64) -> CFRunLoopRunResult?
     private var remaining = 240
     private var budget: UInt64 = 3_500_000_000
-    private var busy = false
+    private var active: (OpenTrace, TurnSite?)?
     private var stopped = false
 
     init(now: @escaping () -> UInt64 = { DispatchTime.now().uptimeNanoseconds },
-         service: @escaping (UInt64) -> Bool = { ns in
-             Thread.isMainThread &&
-                 CFRunLoopRunInMode(.defaultMode, Double(ns) / 1e9, false) == .timedOut
+         main: @escaping () -> Bool = { Thread.isMainThread },
+         pump: @escaping (UInt64) -> CFRunLoopRunResult? = { ns in
+             CFRunLoopRunInMode(.defaultMode, Double(ns) / 1e9, false)
          }) {
         self.now = now
-        self.service = service
+        self.main = main
+        self.pump = pump
     }
 
-    func allowEntry(_ report: OpenTrace) -> Bool {
-        guard !busy, !stopped else {
+    func allowEntry(_ report: OpenTrace, site: TurnSite? = nil) -> Bool {
+        if let (outer, origin) = active {
             stopped = true
-            return report.check(false, .service)
+            return outer.refuse(origin, .nested)
         }
-        return true
+        return !stopped || report.refuse(site, .stopped)
     }
 
-    func turn(_ report: OpenTrace, _ quiet: () -> Bool, ns: UInt64 = 2_000_000) -> Bool {
-        func stop() -> Bool {
+    // Non-opening turns enforce the same limits but have no open diagnostic.
+    func turn(_ report: OpenTrace, _ quiet: () -> Bool, site: TurnSite? = nil,
+              ns: UInt64 = 2_000_000) -> Bool {
+        func stop(_ cause: TurnCause) -> Bool {
             stopped = true
-            return report.check(false, .service)
+            return report.refuse(site, cause)
         }
-        guard allowEntry(report), remaining > 0, budget >= ns else { return stop() }
-        busy = true
-        defer { busy = false }
+        guard allowEntry(report, site: site) else { return false }
+        guard remaining > 0 else { return stop(.count) }
+        guard budget >= ns else { return stop(.budget) }
+        active = (report, site)
+        defer { active = nil }
         remaining -= 1
         let start = now()
-        guard report.check(quiet(), .idle), !stopped, service(ns),
-              report.check(quiet(), .idle), !stopped else { return stop() }
-        let elapsed = now() &- start
-        guard elapsed <= 80_000_000, elapsed <= budget else { return stop() }
+        guard report.check(quiet(), .idle), !stopped else { stopped = true; return false }
+        guard main() else { return stop(.nonMain) }
+        let before = now()
+        let result = pump(ns)
+        let after = now()
+        guard !stopped else { return false }
+        switch result {
+        case .timedOut: break
+        case .finished: return stop(.finished)
+        case .stopped: return stop(.cfStopped)
+        case .handledSource: return stop(.handled)
+        default: return stop(.unknown)
+        }
+        guard report.check(quiet(), .idle), !stopped else { stopped = true; return false }
+        let end = now()
+        let elapsed = end &- start
+        let cap: UInt64 = 80_000_000
+        if elapsed > cap {
+            if before &- start > cap { return stop(.preQuiet) }
+            if after &- before > cap { return stop(.pump) }
+            if end &- after > cap { return stop(.postQuiet) }
+            return stop(.combined)
+        }
+        guard elapsed <= budget else { return stop(.cumulative) }
         budget -= elapsed
         return true
     }
@@ -1123,7 +1172,7 @@ final class ViewerTurns {
     func settle(_ report: OpenTrace, _ quiet: () -> Bool) -> Bool {
         let start = now()
         repeat {
-            guard turn(report, quiet, ns: 20_000_000) else { return false }
+            guard turn(report, quiet, site: .settle, ns: 10_000_000) else { return false }
         } while now() &- start < 2_000_000_000
         return true
     }
@@ -1375,7 +1424,7 @@ private final class ViewerChild {
     func launch(_ quiet: () -> Bool) -> Bool {
         var held = false
         return launchViewer(report: report, quiet: quiet, absent: {
-            guard self.turns.turn(self.report, quiet), self.apps().isEmpty else { return false }
+            guard self.turns.turn(self.report, quiet, site: held ? .preSpawn : .preReserve), self.apps().isEmpty else { return false }
             return !held || (self.report.check(self.reserved(), .marker) && self.report.check(self.sealed(), .seal))
         }, reserve: {
             held = true
@@ -1519,9 +1568,9 @@ private final class AgendaSession {
         owner = app
         root = AXUIElementCreateApplication(app.processIdentifier)
         guard child.report.check(AXUIElementSetMessagingTimeout(root!, 0.4) == .success, .timeout),
-              child.turns.turn(child.report, quiet), let w = window() else { return false }
+              child.turns.turn(child.report, quiet, site: .firstWindow), let w = window() else { return false }
         original = w
-        return child.turns.turn(child.report, quiet) && window() == w
+        return child.turns.turn(child.report, quiet, site: .confirmWindow) && window() == w
     }
 
     // The second turn invalidates even the first identity/focus sample.

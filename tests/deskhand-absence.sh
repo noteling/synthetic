@@ -14,11 +14,13 @@ final class Fake {
     var samples = 0
     var spawned = false
     var present = false
-    lazy var turns = ViewerTurns(service: { [unowned self] _ in
+    lazy var turns = ViewerTurns(pump: { [unowned self] _ in
         samples += 1
         present = (samples == 1 && fault == "early") || (samples == 2 && fault == "late") ||
             (ended && fault == "after")
-        return !(ended && fault == "service")
+        if samples == 1 && fault == "reserveFail" { return .finished }
+        if samples == 2 && fault == "spawnFail" { return .stopped }
+        return ended && fault == "service" ? .finished : .timedOut
     })
     func apps() -> [Int] { present ? [1] : [] }
     func sealed() -> Bool { !(samples == 2 && fault == "seal") }
@@ -50,10 +52,12 @@ sed -n '/^    func launch(_ quiet:/,/^    }$/p; /^    func confirm(_ quiet:/,/^ 
 cat <<'SWIFT'
 }
 var bad = false
-for fault in ["ok","early","late","marker","seal","receipt","after","service"] {
+for fault in ["reserveFail","spawnFail","ok","early","late","marker","seal","receipt","after","service"] {
     let child = Fake(fault)
     let shouldSpawn = ["ok","receipt","after","service"].contains(fault)
     let launched = child.launch({ true })
+    if fault == "reserveFail" && child.report.first?.rawValue != "preReserveFinished" { print("FAIL reserve reason"); bad = true }
+    if fault == "spawnFail" && child.report.first?.rawValue != "preSpawnCFStopped" { print("FAIL spawn reason"); bad = true }
     let closed = launched && child.confirm({ true })
     let ok = launched == shouldSpawn && child.spawned == shouldSpawn && closed == (fault == "ok")
     print(ok ? "PASS" : "FAIL", fault)
