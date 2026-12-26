@@ -6,6 +6,8 @@ echo "$PWD/$src"; shasum -a 256 "$src"
 {
 echo 'import Foundation'
 sed -n '/^\/\/ BEGIN agenda policy/,/^\/\/ END agenda policy/p' "$src"
+sed -n '/^enum OpenFailure/,/^func launchViewer/{ /^func launchViewer/!p; }' "$src"
+grep -q '^final class OpenTrace' "$src" || echo 'final class OpenTrace { let first: String? = nil }'
 cat <<'SWIFT'
 final class AXUIElement: NSObject {
     let role: String
@@ -18,8 +20,9 @@ final class AXUIElement: NSObject {
 }
 let agendaFile = "/fixture.pdf" // retained to exercise the old observer on base
 let kAXChildrenAttribute = "AXChildren"
-enum Status { case success, attributeUnsupported, failure }
+enum Status { case success, attributeUnsupported, failure, noValue }
 final class Adapter {
+    let report = OpenTrace()
     let owner: AXUIElement? = AXUIElement("AXApplication")
     let root: AXUIElement? = AXUIElement("AXApplication")
     var written: AXUIElement?
@@ -68,6 +71,9 @@ final class Adapter {
     func agendaPID(_ node: AXUIElement, _ pid: Int) -> Bool { node != tail || fault != "pid" }
     func fixtureRead(_ node: AXUIElement, _ key: String) -> (Status, Any?) {
         if key == "AXChildren" { return (.success,node.children) }
+        if key == "AXTabs" && fault == "emptyTabs" { return (.noValue,nil) }
+        if key == "AXTabs" && fault == "errorTabs" { return (.failure,nil) }
+        if key == "AXDocument" && fault == "emptyDoc" { return (.noValue,nil) }
         if key == "AXDocument" {
             if node == w && fault == "windowDoc" { return (.success,"doc") }
             if checks > 1 && node == field && fault == "changedDoc" { return (.success,"foreign") }
@@ -130,6 +136,14 @@ sed -n '/^    func finish(_ w: AXUIElement)/,/^    }$/p' "$src"
 cat <<'SWIFT'
 }
 var bad = false
+for (fault, reason) in [("tabs","tabsPresent"),("errorTabs","tabsError"),("emptyTabs","tabsEmpty"),
+                        ("windowDoc","documentPresent"),("emptyDoc","documentEmpty"),("error","documentError")] {
+    let a = Adapter(fault)
+    if a.isolated(fault == "error" ? a.tail : a.w) || a.report.first.map({ String(describing:$0) }) != reason {
+        print("FAIL class", fault)
+        bad = true
+    }
+}
 for fault in ["ok","AXTabGroup","AXWindow","AXTab","late","tabs","AXSheet","unknown","duplicateID","duplicateNode","pid","windowDoc",
               "misplaced","badHeading","echo","extraHit","closeSwap","earlyClose","lateHit","tabButton","doc","error",
               "foreign","foreignField","unbound","decoy","depth","width","budget","beforeWrite","changedDoc","changedWindow","changedField"] {

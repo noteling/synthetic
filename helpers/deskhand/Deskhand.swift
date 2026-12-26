@@ -1041,18 +1041,40 @@ func selftest() -> Never {
 
 // MARK: fixed native agenda
 // BEGIN viewer supervision
-func launchViewer(quiet: () -> Bool, absent: () -> Bool, reserve: () -> Bool,
-                  sealed: () -> Bool, spawn: () -> Bool, live: () -> Bool,
-                  signed: () -> Bool, send: () -> Bool) -> Bool {
-    quiet() && absent() && sealed() && reserve() && absent() && quiet() &&
-        spawn() && live() && sealed() && signed() && live() && quiet() && send()
+enum OpenFailure: String {
+    case idle, existing, seal, marker, spawn, dead, signature, challenge
+    case missing, extra, path, bundle, pid, relaunch, exit, front, live
+    case trust, timeout, windows, count, owner, changed, subrole, identifier, focus
+    case tabsPresent, tabsEmpty, tabsError, documentPresent, documentEmpty, documentError
 }
 
-func viewerBound(count: Int, path: Bool, bundle: Bool, pid: Bool, same: Bool,
+final class OpenTrace {
+    private(set) var first: OpenFailure?
+
+    func check(_ passed: Bool, _ failure: OpenFailure) -> Bool {
+        if !passed && first == nil { first = failure }
+        return passed
+    }
+}
+
+func launchViewer(report: OpenTrace, quiet: () -> Bool, absent: () -> Bool, reserve: () -> Bool,
+                  sealed: () -> Bool, spawn: () -> Bool, live: () -> Bool,
+                  signed: () -> Bool, send: () -> Bool) -> Bool {
+    let ok = report.check
+    return ok(quiet(), .idle) && ok(absent(), .existing) && ok(sealed(), .seal) &&
+        ok(reserve(), .marker) && ok(absent(), .existing) && ok(quiet(), .idle) &&
+        ok(spawn(), .spawn) && ok(live(), .dead) && ok(sealed(), .seal) &&
+        ok(signed(), .signature) && ok(live(), .dead) && ok(quiet(), .idle) && ok(send(), .challenge)
+}
+
+func viewerBound(report: OpenTrace, count: Int, path: Bool, bundle: Bool, pid: Bool, same: Bool,
                  running: Bool, front: Bool, live: () -> Bool, signed: () -> Bool,
                  quiet: () -> Bool, reserved: () -> Bool) -> Bool {
-    count == 1 && path && bundle && pid && same && running && front &&
-        reserved() && live() && signed() && live() && quiet()
+    let ok = report.check
+    return ok(count == 1, .extra) && ok(path, .path) && ok(bundle, .bundle) &&
+        ok(pid, .pid) && ok(same, .relaunch) && ok(running, .exit) && ok(front, .front) &&
+        ok(reserved(), .marker) && ok(live(), .live) && ok(signed(), .signature) &&
+        ok(live(), .live) && ok(quiet(), .idle)
 }
 
 func viewerClosed(_ status: Int32?, _ bytes: Data, _ token: String, absent: Bool, quiet: Bool) -> Bool {
@@ -1100,11 +1122,13 @@ private func verifiedHash(_ path: String, _ id: String, _ pid: pid_t) -> Data? {
 
 // Own the only waitpid. Never infer continuity from a PID after reap.
 private final class ViewerChild {
+    let report = OpenTrace()
     let token = UUID().uuidString
     let expected: String
     private var marker = stat()
     private var hash: Data?
     private var pid: pid_t = -1
+    private var lifetime: Int32 = -1 // sole writer; held until helper exits
     private var input: Int32 = -1
     private var output: Int32 = -1
     var launched: Bool { pid > 1 }
@@ -1147,16 +1171,20 @@ private final class ViewerChild {
     private func spawn() -> Bool {
         var challenge = [Int32](repeating: -1, count: 2)
         var callback = challenge
+        var lease = challenge
         var files: posix_spawn_file_actions_t?
         var options: posix_spawnattr_t?
         guard pipe(&challenge) == 0, pipe(&callback) == 0,
-              (challenge + callback).allSatisfy({ $0 > 2 }),
+              pipe(&lease) == 0, fcntl(lease[0], F_SETFL, O_NONBLOCK) == 0,
+              (challenge + callback + lease).allSatisfy({ $0 > 2 }),
               fcntl(challenge[1], F_SETNOSIGPIPE, 1) == 0,
               fcntl(callback[0], F_SETFL, O_NONBLOCK) == 0,
               posix_spawn_file_actions_init(&files) == 0, posix_spawnattr_init(&options) == 0,
               posix_spawnattr_setflags(&options, Int16(POSIX_SPAWN_CLOEXEC_DEFAULT)) == 0,
               posix_spawn_file_actions_adddup2(&files, challenge[0], 0) == 0,
               posix_spawn_file_actions_adddup2(&files, callback[1], 1) == 0,
+              // fd 3 may be challenge[0]; copy stdin and stdout first.
+              posix_spawn_file_actions_adddup2(&files, lease[0], 3) == 0,
               posix_spawn_file_actions_addopen(&files, 2, "/dev/null", O_WRONLY, 0) == 0,
               let path = strdup(viewerBin) else { return false }
         defer {
@@ -1171,11 +1199,12 @@ private final class ViewerChild {
         pid = child
         input = challenge[1]
         output = callback[0]
-        return close(challenge[0]) == 0 && close(callback[1]) == 0
+        lifetime = lease[1]
+        return close(challenge[0]) == 0 && close(callback[1]) == 0 && close(lease[0]) == 0
     }
 
     func launch(_ quiet: () -> Bool) -> Bool {
-        launchViewer(quiet: quiet, absent: { self.apps().isEmpty }, reserve: {
+        launchViewer(report: report, quiet: quiet, absent: { self.apps().isEmpty }, reserve: {
             mkdir(viewerMarker, 0o700) == 0 && lstat(viewerMarker, &self.marker) == 0 && self.reserved()
         }, sealed: sealed, spawn: spawn, live: live, signed: signed, send: {
             self.reserved() && Darwin.write(self.input, self.token, 36) == 36 && close(self.input) == 0
@@ -1184,7 +1213,8 @@ private final class ViewerChild {
 
     func current(_ owner: NSRunningApplication?, _ quiet: () -> Bool) -> NSRunningApplication? {
         let list = apps()
-        guard let app = list.first, viewerBound(count: list.count, path: app.executableURL?.path == viewerBin,
+        guard report.check(!list.isEmpty, .missing), let app = list.first,
+              viewerBound(report: report, count: list.count, path: app.executableURL?.path == viewerBin,
               bundle: app.bundleURL?.path == viewerPath && app.bundleIdentifier == viewerID,
               pid: app.processIdentifier == pid, same: owner == nil || owner == app,
               running: !app.isTerminated, front: app.isActive && NSWorkspace.shared.frontmostApplication == app,
@@ -1301,40 +1331,51 @@ private final class AgendaSession {
     var original: AXUIElement?
     var written: AXUIElement?
 
-    func quiet() -> Bool { ticks() - nativeStart < 15_000_000_000 && valueQuiet() }
+    func quiet() -> Bool {
+        child.report.check(ticks() - nativeStart < 15_000_000_000 && valueQuiet(), .idle)
+    }
 
     func start() -> Bool {
-        guard AXIsProcessTrusted(), child.launch(quiet) else { return false }
+        guard child.report.check(AXIsProcessTrusted(), .trust), child.launch(quiet) else { return false }
         timedSleep(2_000_000)
         guard let app = child.current(nil, quiet) else { return false }
         owner = app
         root = AXUIElementCreateApplication(app.processIdentifier)
-        guard AXUIElementSetMessagingTimeout(root!, 0.4) == .success, let w = window() else { return false }
+        guard child.report.check(AXUIElementSetMessagingTimeout(root!, 0.4) == .success, .timeout),
+              let w = window() else { return false }
         original = w
         return true
     }
 
     func window() -> AXUIElement? {
-        guard let app = owner, child.current(app, quiet) == app,
-              let ax = root, let windows = agendaNodes(ax, "AXWindows"), windows.count == 1,
-              let w = windows.first, agendaPID(w, app.processIdentifier),
-              original == nil || original == w, str(w, "AXSubrole") == "AXStandardWindow",
-              isolated(w), str(w, "AXIdentifier") == child.token,
-              let focused = attr(ax, "AXFocusedWindow"), CFEqual(focused, w),
-              app.isActive, NSWorkspace.shared.frontmostApplication == app, quiet() else { return nil }
+        let ok = child.report.check
+        guard let app = owner, child.current(app, quiet) == app, let ax = root else { return nil }
+        let list = agendaNodes(ax, "AXWindows")
+        guard ok(list != nil, .windows), let windows = list, ok(windows.count == 1, .count),
+              let w = windows.first, ok(agendaPID(w, app.processIdentifier), .owner),
+              ok(original == nil || original == w, .changed),
+              ok(str(w, "AXSubrole") == "AXStandardWindow", .subrole),
+              isolated(w), ok(str(w, "AXIdentifier") == child.token, .identifier),
+              ok(attr(ax, "AXFocusedWindow").map { CFEqual($0, w) } == true, .focus),
+              ok(app.isActive && NSWorkspace.shared.frontmostApplication == app, .front),
+              quiet() else { return nil }
         return w
     }
 
     // Unsupported optional metadata is normal. Unknown/error is not absence.
     func isolated(_ el: AXUIElement) -> Bool {
         let (tabs, _) = fixtureRead(el, "AXTabs")
-        guard tabs == .attributeUnsupported else { return false }
+        guard child.report.check(tabs == .attributeUnsupported,
+            tabs == .success ? .tabsPresent : tabs == .noValue ? .tabsEmpty : .tabsError)
+        else { return false }
         let (sub, raw) = fixtureRead(el, "AXSubrole")
         if sub != .attributeUnsupported {
             guard sub == .success, let name = raw as? String,
-                  !name.hasPrefix("AXTab") else { return false }
+                  !name.hasPrefix("AXTab") else { return child.report.check(false, .subrole) }
         }
-        return fixtureRead(el, "AXDocument").0 == .attributeUnsupported
+        let doc = fixtureRead(el, "AXDocument").0
+        return child.report.check(doc == .attributeUnsupported,
+            doc == .success ? .documentPresent : doc == .noValue ? .documentEmpty : .documentError)
     }
 
     func bound(_ el: AXUIElement, to w: AXUIElement) -> Bool {
@@ -1454,8 +1495,10 @@ func runViewer(_ digest: String) -> Never {
     let s = AgendaSession(digest)
     let r = agendaTrial(start: s.start, observe: s.observe, quiet: s.quiet,
                         write: s.write, close: s.finish, pause: { timedSleep(200_000) })
-    emit(r.closed ? .ok : .failed, ["launched": s.child.launched, "slot": r.slot, "setter": r.setter, "result": r.result,
-                                    "closed": r.closed, "stage": r.stage])
+    var row: [String: Any] = ["launched": s.child.launched, "slot": r.slot,
+        "setter": r.setter, "result": r.result, "closed": r.closed, "stage": r.stage]
+    if r.stage == "open", let first = s.child.report.first { row["failure"] = first.rawValue }
+    emit(r.closed ? .ok : .failed, row)
 }
 
 // MARK: main

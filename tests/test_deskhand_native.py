@@ -27,6 +27,15 @@ class Native(unittest.TestCase):
                          [["--preflight", "--viewer"]] + ([["--viewer", "b"*64]] if capability else []))
         return json.loads(buf.getvalue().splitlines()[-1])
 
+    def test_open_classes(self):
+        for reason in ("front", "tabsEmpty", "documentError", "focus", "signature"):
+            row = self.exercise(exit=6, stage="open", failure=reason)
+            self.assertEqual(row.get("failure"), reason)
+        for bad in ("secret", ["secret"], None, 1):
+            self.assertNotIn("failure", self.exercise(exit=6, stage="open", failure=bad))
+        self.assertNotIn("failure", self.exercise(exit=6, stage="field", failure="front"))
+        self.assertNotIn("failure", self.exercise(True, failure="front"))
+
     def test_exact(self):
         self.exercise(True)
         self.exercise(capability=False)
@@ -74,10 +83,13 @@ class Native(unittest.TestCase):
 
     def test_only_placed_parent(self):
         from pathlib import Path
+        with patch.object(t.os.path, "realpath", side_effect=lambda p:p), patch.object(Path, "read_bytes", return_value=b"") as read:
+            self.assertFalse(t.child_signed())
+            read.assert_not_called()
         def fake(argv, **opts):
             Path(argv[7]).write_text(json.dumps(dict(exit=0, accessibility=True, screen_recording=True,
                 post_event=True, fixture_value=True, value_receipt=True, viewer=True)))
-        with patch.object(t, "child_signed", return_value=True), patch.object(t, "signed", return_value=True), \
+        with patch.object(t, "CHILD_SHA", "b"*64), patch.object(t, "child_signed", return_value=True), patch.object(t, "signed", return_value=True), \
                 patch.object(t.d, "_lock"), patch.object(t.d, "helper_check", return_value=None), \
                 patch.object(t, "agenda_idle", return_value=True), patch.object(t.d.Launcher, "instances", return_value=set()), \
                 patch.object(t.subprocess, "run", side_effect=fake) as run, redirect_stdout(io.StringIO()):
@@ -85,7 +97,7 @@ class Native(unittest.TestCase):
             run.assert_not_called()
             self.assertFalse(t.agenda(dict(helper=t.APP)))
             self.assertEqual(run.call_count, 2)
-            for call, args in zip(run.call_args_list, [["--preflight", "--viewer"], ["--viewer", "6fa3e44889e77047190de4afe12d3d5fb5d9ef44af75a0c5275e906392653442"]]):
+            for call, args in zip(run.call_args_list, [["--preflight", "--viewer"], ["--viewer", "b"*64]]):
                 a = call.args[0]
                 self.assertEqual(a, ["/usr/bin/open", "-n", "-g", "-W", "-a", t.APP,
                                      "-o", a[7], "--stderr", a[9], "--args"] + args)

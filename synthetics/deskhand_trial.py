@@ -44,13 +44,13 @@ SHA = "1d733c0eec4efff47acfb668fd11544b5042bbefbef2789ce99da600c7b293b1"
 DR_SHA = "102b7f2bf78ce4102bf69d0f25a03eb7bd523298a6e92f88b07ff2a3d6243ea3"
 
 
-CHILD_SHA = "6fa3e44889e77047190de4afe12d3d5fb5d9ef44af75a0c5275e906392653442"
+CHILD_SHA = ""  # Disabled pending fresh signed placement and repin.
 
 
 def child_signed():
     app = APP + "/Contents/Helpers/AgendaViewer.app"
     binary = app + "/Contents/MacOS/AgendaViewer"
-    if (os.path.realpath(binary) != binary or
+    if (not CHILD_SHA or os.path.realpath(binary) != binary or
             hashlib.sha256(Path(binary).read_bytes()).hexdigest() != CHILD_SHA):
         return False
     rule = ('identifier "local.synthetics.deskhand4.viewer" and anchor apple generic and '
@@ -250,6 +250,14 @@ def run(cfg, root, url, opener):
     return True
 
 
+OPEN_FAILURES = frozenset("""
+idle existing seal marker spawn dead signature challenge
+missing extra path bundle pid relaunch exit front live
+trust timeout windows count owner changed subrole identifier focus
+tabsPresent tabsEmpty tabsError documentPresent documentEmpty documentError
+""".split())
+
+
 def agenda(cfg):
     """Fixed native trial. Missing response never proves a write did not occur."""
     with closing(d._lock()):
@@ -277,6 +285,10 @@ def agenda(cfg):
                     if r.get("stage") in ("open", "document", "field", "write", "readback",
                                           "results", "close", "complete"):
                         row["stage"] = r["stage"]
+                    reason = r.get("failure")
+                    if (code == 6 and row["stage"] == "open" and type(reason) is str
+                            and reason in OPEN_FAILURES):
+                        row["failure"] = reason
                     success = (success and row["stage"] == "complete" and row["setter"] == "verified"
                                and all(row.get(k) is True for k in ("launched", "slot", "result", "closed")))
                 row["ok"] = agenda_idle() and success

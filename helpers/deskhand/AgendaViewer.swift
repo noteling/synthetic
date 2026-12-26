@@ -24,6 +24,31 @@ func challenge(_ data: Data) -> String? {
     return token
 }
 
+// BEGIN lifetime
+// No traffic allowed. Only a nonblocking empty pipe with a writer is live.
+func lifetimeOpen(_ fd: Int32) -> Bool {
+    var s = stat()
+    let flags = fcntl(fd, F_GETFL)
+    guard flags >= 0, flags & O_NONBLOCK != 0, flags & O_ACCMODE == O_RDONLY,
+          fstat(fd, &s) == 0, s.st_mode & S_IFMT == S_IFIFO else { return false }
+    var byte: UInt8 = 0
+    return read(fd, &byte, 1) == -1 && errno == EAGAIN
+}
+
+// Independent of AppKit and the challenge read. No callback or close receipt
+// on failure. Parent policy has a shorter 15s budget.
+func watchLifetime(_ fd: Int32, seconds: UInt64) {
+    let start = DispatchTime.now().uptimeNanoseconds
+    Thread.detachNewThread {
+        while DispatchTime.now().uptimeNanoseconds - start < seconds * 1_000_000_000,
+              lifetimeOpen(fd) {
+            usleep(50_000)
+        }
+        _exit(2)
+    }
+}
+// END lifetime
+
 // BEGIN GUI
 private let home = "/Users/david/projects/synthetics/.synthetics/management/screen-guard/deskhand/Deskhand.app/Contents"
 private func trustedParent(_ pid: pid_t) -> Bool {
@@ -132,16 +157,20 @@ private final class NoRestore: NSObject, NSApplicationDelegate {
 }
 
 let parent = getppid()
+guard lifetimeOpen(3) else { _exit(2) }
+watchLifetime(3, seconds: 20)
 guard CommandLine.arguments.count == 1, pipeFD(0), pipeFD(1), trustedParent(parent),
       Bundle.main.executablePath == home + "/Helpers/AgendaViewer.app/Contents/MacOS/AgendaViewer",
       let token = challenge(FileHandle.standardInput.readData(ofLength: 37)),
       let lines = loadAgenda(), trustedParent(parent) else { exit(2) }
+guard lifetimeOpen(3) else { _exit(2) }
 let app = NSApplication.shared
 private let noRestore = NoRestore()
 app.delegate = noRestore
 NSWindow.allowsAutomaticWindowTabbing = false
 app.setActivationPolicy(.accessory)
 app.finishLaunching()
+guard lifetimeOpen(3) else { _exit(2) }
 private let viewer = Viewer(lines, token)
 app.activate()
 app.run()
