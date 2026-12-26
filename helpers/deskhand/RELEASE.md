@@ -21,7 +21,9 @@ incoming app. This is not protection against a malicious same-user process.
    history. Changing the pin requires owner clearance and fresh review,
    separate from AX and Screen Recording. Root, screen-guard and its deskhand
    subdirectory must already exist, canonical absolute directories owned by
-   the releasing user, 0700. Don't chmod existing shared directories. Leave
+   the releasing user. Root must not be group- or other-writable (0755 OK).
+   Both screen-guard and deskhand must be exactly 0700. Do not chmod
+   existing shared directories. Leave
    Deskhand.app absent on first install. Keep the original verified first.dr
    outside the install directory, with its separately saved SHA256.
 3. Export NOTARY_PROFILE (existing notarytool Keychain **profile name only**)

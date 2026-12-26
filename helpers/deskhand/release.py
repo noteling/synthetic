@@ -62,12 +62,13 @@ def frozen(sums, digest):
     return commit, pin.splitlines()[1].decode(), blob('Info.plist'), blob('Deskhand.swift')
 
 
-def private(path):
+def private(path, *, shared_root=False):
     require(path.is_absolute() and path.is_dir(), 'expected absolute private directory')
     info = path.lstat()
     require(path.is_absolute() and path.resolve(strict=True) == path and
             stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and
-            stat.S_IMODE(info.st_mode) == 0o700, 'expected canonical private directory')
+            (not (info.st_mode & 0o022) if shared_root else stat.S_IMODE(info.st_mode) == 0o700),
+            'expected canonical private directory')
 
 
 def publish(app, dest, replace):
@@ -176,7 +177,8 @@ def release(sums, digest, saved, dr_digest, dry=False):
     commit, tree, plist, swift = frozen(sums, digest)
     root = Path(MANAGEMENT)
     out = root / 'screen-guard/deskhand'
-    for folder in (root, out.parent, out):
+    private(root, shared_root=True)
+    for folder in (out.parent, out):
         private(folder)
     require(saved.is_absolute() and saved.resolve(strict=True) == saved and saved.is_file()
             and out not in saved.parents and sha(saved.read_bytes()) == dr_digest,

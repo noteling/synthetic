@@ -218,7 +218,22 @@ class Release(unittest.TestCase):
 
     def test_mode(self):
         self.management.chmod(0o755)
-        self.refuse('private')
+        r.release(*self.args, dry=True)
+        self.assertFalse(self.calls)
+        self.assertEqual(list(self.out.iterdir()), [])
+        for folder in (self.out.parent, self.out):
+            with self.subTest(folder=folder):
+                folder.chmod(0o755)
+                self.refuse('private')
+                folder.chmod(0o700)
+
+    def test_root_write(self):
+        for mode in (0o775, 0o757):
+            with self.subTest(mode=oct(mode)):
+                self.management.chmod(mode)
+                self.refuse('private')
+                self.assertFalse(self.calls)
+                self.assertEqual(list(self.out.iterdir()), [])
 
     def test_unknown(self):
         self.app.mkdir()
