@@ -211,6 +211,11 @@ class Native(unittest.TestCase):
         rows = trace()[1][:3]
         rows[-1][5:12] = [94000000, 175000000, 3, "PostQuiet", 3325000000, 6, 0]
         pumps = ["PostQuiet", rows]
+        # A stale 10ms gap across seven intervals cannot span 90ms.
+        bad = self.exercise(exit=6, pumps=pumps, stage="open", failure="settlePump")
+        self.assertNotIn("pumps", bad)
+        self.assertEqual(bad["failure"], "settlePump")
+        rows[-1][18:22] = [80000000, 5, 6, 10000000]
         row = self.exercise(exit=6, pumps=pumps, stage="open", failure="settlePump")
         self.assertEqual(row.get("pumps"), pumps)
         self.assertEqual(row.get("failure"), "settlePump")
