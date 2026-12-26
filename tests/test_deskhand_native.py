@@ -85,7 +85,7 @@ class Native(unittest.TestCase):
             run.assert_not_called()
             self.assertFalse(t.agenda(dict(helper=t.APP)))
             self.assertEqual(run.call_count, 2)
-            for call, args in zip(run.call_args_list, [["--preflight", "--viewer"], ["--viewer", t.CHILD_SHA]]):
+            for call, args in zip(run.call_args_list, [["--preflight", "--viewer"], ["--viewer", "6fa3e44889e77047190de4afe12d3d5fb5d9ef44af75a0c5275e906392653442"]]):
                 a = call.args[0]
                 self.assertEqual(a, ["/usr/bin/open", "-n", "-g", "-W", "-a", t.APP,
                                      "-o", a[7], "--stderr", a[9], "--args"] + args)

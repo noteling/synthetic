@@ -12,7 +12,8 @@ from synthetics import deskhand_trial as t
 
 
 APP = "/Users/david/projects/synthetics/.synthetics/management/screen-guard/deskhand/Deskhand.app"
-SHA = "5d94075d85ef5f3294303851e55eb8958c003164b7f48cc6e006a1c2e3b1c96a"
+SHA = "1d733c0eec4efff47acfb668fd11544b5042bbefbef2789ce99da600c7b293b1"
+OLD_SHA = "5d94075d85ef5f3294303851e55eb8958c003164b7f48cc6e006a1c2e3b1c96a"
 
 
 class Trial(unittest.TestCase):
@@ -302,11 +303,12 @@ class Trial(unittest.TestCase):
             with patch.object(t, "agenda") as viewer:
                 self.assertFalse(t.main(APP, SHA))
                 self.assertFalse(t.main(APP, SHA, "agenda"))
-                self.assertFalse(t.main(APP, SHA, "viewer"))
+                self.assertFalse(t.main(APP, OLD_SHA, "viewer"))
+                with patch.object(t, "CHILD_SHA", ""):
+                    self.assertFalse(t.main(APP, SHA, "viewer"))
                 viewer.assert_not_called()
-                with patch.object(t, "CHILD_SHA", "b"*64, create=True):
-                    self.assertIs(t.main(APP, SHA, "viewer"), viewer.return_value)
-                    viewer.assert_called_once_with(self.cfg)
+                self.assertIs(t.main(APP, SHA, "viewer"), viewer.return_value)
+                viewer.assert_called_once_with(self.cfg)
                 server.assert_not_called()
             with self.assertRaises(RuntimeError):
                 t.main(APP, SHA, "safari")
