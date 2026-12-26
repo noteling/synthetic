@@ -123,7 +123,7 @@ def run(cfg, root, url, opener):
     def invoke(args):
         fill = args[0] == "--fixture-fill"
         if fill:
-            diagnostic.update(exit=-1, done=None, field=None)
+            diagnostic.update(exit=-1, done=None, field=None, status="unknown")
         try:
             report = d._launch(cfg)(args)
         finally:
@@ -140,7 +140,12 @@ def run(cfg, root, url, opener):
             diagnostic["exit"] = code
             if code and isinstance(why, str) and why in STOP_CODES:
                 diagnostic["reason"] = why
-        if diagnostic.get("reason") == "fixture_changed" and code == 5:
+        if fill and "reason" in diagnostic:
+            status = report.get("status")
+            if ((code == 6 and status in ("write_uncertain", "acted_then_stopped")) or
+                    (code in (2, 3, 4, 5) and status == "not_attempted")):
+                diagnostic["status"] = status
+        if diagnostic.get("reason") == "fixture_changed" and code in (5, 6):
             cause, point = report.get("fixture_input"), report.get("fixture_point")
             if cause in FIXTURE_INPUTS and point in FIXTURE_POINTS.get(args[0], ()):
                 diagnostic.update(fixture_input=cause, fixture_point=point)
@@ -166,16 +171,22 @@ def run(cfg, root, url, opener):
     def perform(action):
         if action == "preflight":
             r = invoke(["--preflight"])
-            return all(r.get(k) is True for k in ("accessibility", "post_event", "screen_recording", "fixture_value"))
+            return all(r.get(k) is True for k in ("accessibility", "post_event", "screen_recording",
+                                                   "fixture_value", "value_receipt"))
         if action == "open":
             opener(url)
             return True
         if action == "click":
             return invoke(["--fixture-click", url]).get("revealed") is True
         if action == "fill":
-            fields = invoke(["--fixture-fill", url])["fields"]
-            return (fields == [{"method": "AXValue", "read_back_ok": True}] and
-                    fields[0]["read_back_ok"] is True)
+            r = invoke(["--fixture-fill", url])
+            fields = r.get("fields")
+            if (r.get("status") != "verified" or fields != [{"method": "AXValue", "read_back_ok": True}]
+                    or fields[0]["read_back_ok"] is not True):
+                return False
+            # Used only if an after-check stops this step.
+            diagnostic["status"] = "acted_then_stopped"
+            return True
         if action == "capture":
             r = invoke(["--capture-display", "--out", path])
             return (r.get("display") == "main" and r.get("path") == path and

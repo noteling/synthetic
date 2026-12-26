@@ -35,7 +35,7 @@ struct Policy {
     let labels: Set<String>
     let typeChars: Set<Character>
     let typeMax: Int
-    var forms = false   // a browser: only --fields, --fill and --capture (docs/forms.md); never --open/--press/--type
+    var forms = false   // a browser: only --fields and --capture (docs/forms.md); never --open/--press/--type
 }
 
 let POLICIES: [String: Policy] = [
@@ -60,8 +60,25 @@ let MAX_DEPTH = 12
 
 enum Exit: Int32 { case ok = 0, usage = 2, notFound = 3, noPermission = 4, refused = 5, failed = 6 }
 
-func emit(_ code: Exit, _ fields: [String: Any] = [:]) -> Never {
+// One command per process. Even a nested refusal must preserve write history.
+enum ValuePhase { case untouched, attempted, verified }
+var valuePhase = ValuePhase.untouched
+
+func emit(_ requested: Exit, _ fields: [String: Any] = [:]) -> Never {
+    var code = requested
     var out = fields
+    if CommandLine.arguments.dropFirst().first == "--fixture-fill" {
+        switch valuePhase {
+        case .untouched:
+            out["status"] = "not_attempted"
+        case .attempted:
+            code = .failed
+            out["status"] = "write_uncertain"
+        case .verified:
+            if code != .ok { code = .failed }
+            out["status"] = code == .ok ? "verified" : "acted_then_stopped"
+        }
+    }
     let end = ticks()
     let typing = typingNS + (typingStart.map { end - $0 } ?? 0)
     out["timing"] = ["native_ms": (end - nativeStart) / 1_000_000,
@@ -246,7 +263,7 @@ func layer0Windows(pid: pid_t) -> [[String: Any]] {
 
 func preflight() -> Never {
     emit(.ok, ["accessibility": AXIsProcessTrusted(), "screen_recording": CGPreflightScreenCaptureAccess(),
-               "fixture_value": true, "post_event": CGPreflightPostEventAccess()])
+               "fixture_value": true, "value_receipt": true, "post_event": CGPreflightPostEventAccess()])
 }
 
 func openApp(_ bundle: String) -> Never {
@@ -310,6 +327,7 @@ func typingTargetOK(_ bundle: String, _ app: NSRunningApplication) -> String? {
     return nil
 }
 
+#if false // No key posting in this release. Extracted fake regressions only.
 func type(_ bundle: String, _ text: String) -> Never {
     guard textAllowed(bundle, text) else { refuse(.usage, "text_not_allowed") }
     requireTrust()
@@ -337,6 +355,7 @@ func type(_ bundle: String, _ text: String) -> Never {
     }
     emit(.ok, ["typed": typed])
 }
+#endif
 
 func read(_ bundle: String) -> Never {
     requireTrust()
@@ -572,6 +591,7 @@ func fields(_ bundle: String) -> Never {
                "secure_visible": page.secureVisible, "secure_hidden": page.secureHidden])
 }
 
+#if false // No key posting in this release. Extracted fake regressions only.
 func post(_ source: CGEventSource?, tap: CGEventTapLocation, key: UInt16, flags: CGEventFlags = [], text: String? = nil) -> Bool {
     guard let down = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: true),
           let up = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: false) else { return false }
@@ -591,6 +611,7 @@ func post(_ source: CGEventSource?, tap: CGEventTapLocation, key: UInt16, flags:
     timedSleep(8_000)
     return true
 }
+#endif
 
 /// Before every key: the checks Deskhand's --type makes, and the focus is still on the field being filled.
 func fillTargetOK(_ bundle: String, _ app: NSRunningApplication, _ target: AXUIElement) -> String? {
@@ -600,12 +621,11 @@ func fillTargetOK(_ bundle: String, _ app: NSRunningApplication, _ target: AXUIE
     return nil
 }
 
+#if false // No key posting in this release. Extracted fake regressions only.
 func fill(_ bundle: String, _ host: String, _ plan: [FillField], verify: ((AXUIElement, FixturePoint) -> Void)? = nil) -> Never {
     requireTrust()
     if !CGPreflightPostEventAccess() { refuse(.noPermission, "no_post_event") }
     let app = runningApp(bundle)
-    // Legacy isolated typing path retained for regression tests only.
-    // --fixture-fill never calls fill.
     let fixture = verify != nil
     let tap: CGEventTapLocation = fixture ? .cgSessionEventTap : .cghidEventTap
     let source = CGEventSource(stateID: fixture ? .privateState : .hidSystemState)
@@ -668,6 +688,7 @@ func fill(_ bundle: String, _ host: String, _ plan: [FillField], verify: ((AXUIE
     }
     emit(.ok, ["host": host, "fields": done])
 }
+#endif
 
 // MARK: fixed Safari self-test. Never accept a caller-selected label, payload or arbitrary host.
 func fixtureURL(_ url: String) -> Bool {
@@ -816,7 +837,7 @@ struct Fixture {
     }
 }
 
-// Fixed fixture only. A successful AX call is not a readback.
+// Only the fixed fixture uses this setter. Other non-key commands remain available.
 func valueQuiet() -> Bool {
     guard let anyEvent = CGEventType(rawValue: UInt32.max) else { return false }
     let age = hardwareIdle()
@@ -884,10 +905,12 @@ func fixtureStep(_ url: String, _ click: Bool) -> Never {
     guard fieldValue(target) == "" else { refuse(.refused, "not_empty") }
     verifyValue(.afterFocus)
     guard valueQuiet() else { refuse(.refused, "not_idle") }
+    valuePhase = .attempted
     guard valueWrite(target) else { refuse(.failed, "write_uncertain") }
     verifyValue(.readback)
     guard valueQuiet() else { refuse(.refused, "not_idle") }
     guard fieldValue(target) == "Cedar" else { refuse(.failed, "value_mismatch") }
+    valuePhase = .verified
     verifyValue(.readback)
     guard valueQuiet() else { refuse(.refused, "not_idle") }
     emit(.ok, ["fields": [["method": "AXValue", "read_back_ok": true]]])
@@ -1021,6 +1044,7 @@ let args = Array(CommandLine.arguments.dropFirst())
 
 guard let command = args.first else { refuse(.usage, "no_command") }
 switch command {
+case "--fill", "--type": refuse(.refused, "typing_disabled")
 case "--fixture-click", "--fixture-fill":
     guard args.count == 2 else { refuse(.usage, "bad_arguments") }
     fixtureStep(args[1], command == "--fixture-click")
@@ -1038,12 +1062,8 @@ default:
     case "--read" where args.count == 2 && !forms: read(bundle)
     case "--dump" where args.count == 2 && !forms: dump(bundle)
     case "--press" where args.count == 4 && args[2] == "--label" && !forms: press(bundle, args[3])
-    case "--type" where args.count == 4 && args[2] == "--text" && !forms: type(bundle, args[3])
     case "--capture" where args.count == 4 && args[2] == "--out": capture(bundle, args[3])
     case "--fields" where args.count == 2 && forms: fields(bundle)
-    case "--fill" where forms:
-        guard let (host, plan) = parseFill(args) else { refuse(.usage, "bad_fill") }
-        fill(bundle, host, plan)
     default: refuse(.usage, "bad_arguments")
     }
 }

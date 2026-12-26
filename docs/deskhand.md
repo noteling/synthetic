@@ -148,7 +148,18 @@ test general typing or prove page event delivery. AX reads and the write
 are not atomic: changes can race checks, and even a failed call may have
 changed the field. Inspect manually on any uncertainty.
 
-Offline checks: run `sh tests/deskhand-value.sh` (real fill branch
+This candidate also requires value_receipt at preflight. Both general
+--fill and --type refuse with 5 typing_disabled (key paths compiled out).
+Other non-key commands are not disabled. Fixture fill status:
+not_attempted before setter entry (original exit), write_uncertain from
+entry until exact readback (6), acted_then_stopped on later failure (6);
+reason retains the cause. Success needs 0 verified and exact fields.
+Worker input/idle stops after verified success retain helper exit 0 with
+acted_then_stopped. Missing receipt after invocation means unknown.
+Never infer no action from a timeout or repeat a stopped command.
+
+Offline checks: run `sh tests/deskhand-block.sh` (stubbed dispatch),
+`sh tests/deskhand-value.sh` (real fill branch
 against recording doubles) and the Deskhand Python tests. The old
 deskhand-input.sh exercises legacy typing directly, not fixture dispatch.
 

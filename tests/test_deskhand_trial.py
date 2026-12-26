@@ -40,8 +40,8 @@ class Trial(unittest.TestCase):
             data = d.PNG + b"raw screen"
             Path(args[-1]).write_bytes(data)
             return dict(exit=0, path=args[-1], display="main", sha256=hashlib.sha256(data).hexdigest())
-        return dict(exit=0, accessibility=True, screen_recording=True, post_event=True, fixture_value=True,
-                    revealed=True, fields=[dict(read_back_ok=True, method="AXValue")], ignored="Cedar")
+        return dict(exit=0, accessibility=True, screen_recording=True, post_event=True, fixture_value=True, value_receipt=True,
+                    revealed=True, status="verified", fields=[dict(read_back_ok=True, method="AXValue")], ignored="Cedar")
 
     def trial(self, success=False):
         buf = io.StringIO()
@@ -54,6 +54,36 @@ class Trial(unittest.TestCase):
         for secret in ("Cedar", "private-url", "raw screen"):
             self.assertNotIn(secret, buf.getvalue())
         return [json.loads(line) for line in buf.getvalue().splitlines()]
+
+    def test_write_outcome(self):
+        self.bad = "--fixture-fill"
+        for code, status, cause, expected in (
+                (5, "not_attempted", "focus_moved", "not_attempted"),
+                (6, "write_uncertain", "not_idle", "write_uncertain"),
+                (6, "acted_then_stopped", "fixture_changed", "acted_then_stopped"),
+                (6, "not_attempted", "not_idle", "unknown"),
+                (5, "acted_then_stopped", "not_idle", "unknown"),
+                (6, "Cedar", "not_idle", "unknown"),
+                (6, "write_uncertain", "Cedar", "unknown"),
+                (-1, None, "timeout", "unknown"),
+                (0, None, None, "unknown")):
+            with self.subTest(code=code, status=status, cause=cause):
+                self.lock.reset_mock()
+                self.failure = dict(exit=code, reason=cause, fixture_input="window", fixture_point="readback")
+                if status:
+                    self.failure["status"] = status
+                row = self.trial()[-1]
+                self.assertEqual((row["action"], row.get("exit"), row.get("status")), ("fill", code, expected))
+                self.assertEqual(row.get("reason"), None if cause == "Cedar" else cause)
+                if cause == "fixture_changed":
+                    self.assertEqual(row.get("fixture_input"), "window")
+                self.assertNotIn("--capture-display", self.calls)
+
+    def test_verified_fill_then_input(self):
+        self.sample.side_effect = [(600, 0, 0)] * 7 + [(600, 1, 0)]
+        row = self.trial()[-1]
+        self.assertEqual((row["action"], row["stage"], row.get("status")),
+                         ("fill", "input_after", "acted_then_stopped"))
 
     def test_fixture_refusal_site(self):
         for action in ("click", "fill"):
@@ -106,7 +136,7 @@ class Trial(unittest.TestCase):
 
     def test_nonzero_with_all_grants(self):
         self.bad = "--preflight"
-        self.failure = dict(exit=5, accessibility=True, post_event=True, fixture_value=True, screen_recording=True)
+        self.failure = dict(exit=5, accessibility=True, post_event=True, fixture_value=True, value_receipt=True, screen_recording=True)
         row = self.trial()[-1]
         self.assertEqual((row["action"], row["stage"], row["exit"]), ("preflight", "perform", 5))
         self.open.assert_not_called()
@@ -132,6 +162,18 @@ class Trial(unittest.TestCase):
         self.assertEqual(self.trial()[-1]["action"], "preflight")
         self.open.assert_not_called()
 
+    def test_value1_helper(self):
+        self.bad = "--preflight"
+        self.failure = dict(exit=0, accessibility=True, screen_recording=True, post_event=True, fixture_value=True)
+        self.assertEqual(self.trial()[-1]["action"], "preflight")
+        self.open.assert_not_called()
+
+    def test_missing_receipt(self):
+        self.bad = "--fixture-fill"
+        self.failure = dict(exit=0, fields=[dict(read_back_ok=True, method="AXValue")])
+        self.assertEqual(self.trial()[-1].get("status"), "unknown")
+        self.assertNotIn("--capture-display", self.calls)
+
     def test_value_only(self):
         self.bad = "--fixture-fill"
         for field in (dict(read_back_ok=True), dict(read_back_ok=True, method="keys"),
@@ -139,7 +181,7 @@ class Trial(unittest.TestCase):
             with self.subTest(field=field):
                 self.calls.clear()
                 self.lock.reset_mock()
-                self.failure = dict(exit=0, fields=[field])
+                self.failure = dict(exit=0, status="verified", fields=[field])
                 self.assertEqual(self.trial()[-1]["action"], "fill")
                 self.assertEqual(self.calls, ["--preflight", "--fixture-click", self.bad])
 
@@ -283,7 +325,7 @@ class Trial(unittest.TestCase):
         self.bad = "--preflight"
         for grant in ("accessibility", "post_event", "screen_recording"):
             self.lock.reset_mock()
-            self.failure = dict(exit=0, accessibility=True, post_event=True, fixture_value=True, screen_recording=True)
+            self.failure = dict(exit=0, accessibility=True, post_event=True, fixture_value=True, value_receipt=True, screen_recording=True)
             self.failure[grant] = False
             self.assertEqual(self.trial()[-1]["action"], "preflight")
             self.open.assert_not_called()

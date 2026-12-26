@@ -8,26 +8,24 @@ src=helpers/deskhand/Deskhand.swift
 echo "$PWD/$src"; shasum -a 256 "$src"; swiftc --version
 cat > "$tmp/main.swift" <<'SWIFT'
 import Foundation
-let scenario = CommandLine.arguments[1]
+let scenario = CommandLine.arguments[2]
 var trace = [String]()
 func fail(_ name: String) -> Bool {
     trace.append(name)
     return scenario == name + String(trace.filter { $0 == name }.count)
 }
-enum Code { case ok, refused, failed, noPermission }
-func refuse(_ code: Code, _ why: String) -> Never { print("stop", trace.joined()); exit(0) }
-func emit(_ code: Code, _ fields: [String:Any]) -> Never {
-    let data = fields["fields"] as! [[String:Any]]
-    precondition(data.count == 1 && data[0].count == 2 && data[0]["method"] as? String == "AXValue"
-                 && data[0]["read_back_ok"] as? Bool == true)
-    print("ok", trace.joined()); exit(0)
-}
+SWIFT
+sed -n '/^func ticks()/,/^var typingStart/p
+/^enum Exit:/,/^\/\/ MARK: argument/p' "$src" | sed '/var out = fields/a\
+    out["trace"] = trace.joined()
+' >> "$tmp/main.swift"
+cat >> "$tmp/main.swift" <<'SWIFT'
 func CFEqual(_ a:Int,_ b:Int) -> Bool { a == b }
 let app = 1, bundle = "com.apple.Safari", target = 42
 struct Fixture {
     func check(_ point: FixturePoint, _ prior: Int) -> Int {
         precondition(prior == target)
-        if fail("T") { refuse(.refused,"changed") }
+        if fail("T") { refuse(.refused,"fixture_changed") }
         return target
     }
 }
@@ -84,19 +82,35 @@ sed -n '/^func valueQuiet(/,/^}/p
 sed -n '/^enum FixturePoint {/,/^}/p' "$src" >> "$tmp/main.swift"
 sed -n '/^func fixtureStep(/,/^}/p' "$src" | sed '1,/^        emit(.ok, \["revealed"/d' | tail -n +2 | sed '$d' >> "$tmp/main.swift"
 swiftc -swift-version 5 "$tmp/main.swift" -o "$tmp/test"
-rc=0
-check() {
-    result=$("$tmp/test" "$1")
-    echo "$1: $result expected $2"
-    [ "$result" = "$2" ] || rc=1
-}
-check success 'ok PTFSRTFQWTFQRTFQ'
-for name in io age unknown hid combined; do check "$name" 'stop PTFSRTFQ'; done
-check readonly 'stop PTFS'
-check occupied 'stop PTFSR'
-check wrong 'stop PTFSRTFQWTFQR'
-for pair in P1:P T1:PT F1:PTF S1:PTFS R1:PTFSR T2:PTFSRT F2:PTFSRTF Q1:PTFSRTFQ W1:PTFSRTFQW T3:PTFSRTFQWT F3:PTFSRTFQWTF Q2:PTFSRTFQWTFQ R2:PTFSRTFQWTFQR T4:PTFSRTFQWTFQRT F4:PTFSRTFQWTFQRTF Q3:PTFSRTFQWTFQRTFQ; do
-    check "${pair%:*}" "stop ${pair#*:}"
-done
-echo END rc=$rc
-exit "$rc"
+python3 -IB - "$tmp/test" <<'PYTEST'
+import json, subprocess, sys
+trace = 'PTFSRTFQWTFQRTFQ'
+failed = False
+def check(name, path, cause, code=5):
+    global failed
+    p = subprocess.run([sys.argv[1],"--fixture-fill",name],capture_output=True)
+    r = json.loads(p.stdout)
+    if not code:
+        assert r["fields"] == [{"method":"AXValue","read_back_ok":True}]
+    status = ("verified" if not code else "acted_then_stopped" if "WTFQR" in path and
+              cause != "value_mismatch" else "write_uncertain" if "W" in path else "not_attempted")
+    if code and "W" in path:
+        code = 6
+    got = (r.get("trace"),p.returncode,r.get("exit"),r.get("status"),r.get("reason"))
+    expected = (path,code,code,status,cause)
+    print(name,":",got,"expected",expected)
+    failed |= got != expected
+check("success",trace,None,0)
+for name in ("io","age","unknown","hid","combined"):
+    check(name,trace[:8],"not_idle")
+check("readonly",trace[:4],"not_settable")
+check("occupied",trace[:5],"not_empty")
+check("wrong",trace[:13],"value_mismatch")
+for i,c in enumerate(trace,1):
+    name = c + str(trace[:i].count(c))
+    why = dict(P="no_post_event",T="fixture_changed",F="focus_moved",S="not_settable",
+               R="not_empty" if i<9 else "value_mismatch",Q="not_idle",W="write_uncertain")[c]
+    check(name,trace[:i],why,4 if c=="P" else 5)
+print("END failed=",failed)
+sys.exit(int(failed))
+PYTEST
