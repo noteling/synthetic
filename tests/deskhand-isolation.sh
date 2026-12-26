@@ -16,8 +16,7 @@ final class AXUIElement: NSObject {
         self.children = children
     }
 }
-let agendaFile = "/fixture.pdf"
-let document = URL(fileURLWithPath: agendaFile).absoluteString
+let agendaFile = "/fixture.pdf" // retained to exercise the old observer on base
 let kAXChildrenAttribute = "AXChildren"
 enum Status { case success, attributeUnsupported, failure }
 final class Adapter {
@@ -25,18 +24,37 @@ final class Adapter {
     let root: AXUIElement? = AXUIElement("AXApplication")
     var written: AXUIElement?
     let w = AXUIElement("AXWindow")
+    let closeButton = AXUIElement("AXButton")
+    var buttonReads = 0
+    func agendaFlag(_ node: AXUIElement, _ key: String) -> Bool { true }
+    func pending() -> Bool { fault != "earlyClose" }
+    func confirm(_ quiet: () -> Bool) -> Bool { quiet() }
+    var child: Adapter { self }
+    func AXUIElementGetTypeID() -> CFTypeID { CFGetTypeID(closeButton) }
+    var kAXPressAction: String { "AXPress" }
+    func AXUIElementPerformAction(_ node: AXUIElement, _ key: CFString) -> Status {
+        trace += "C"
+        return .success
+    }
     let field = AXUIElement("AXTextField")
     let page = AXUIElement("AXStaticText")
-    let tail = AXUIElement("AXGroup")
+    let tail = AXUIElement("AXStaticText")
+    let heading = AXUIElement("AXStaticText")
+    let hit = AXUIElement("AXStaticText")
+    let group = AXUIElement("AXGroup")
     let fault: String
     var trace = ""
     init(_ fault: String) {
         self.fault = fault
-        var body = AXUIElement("AXScrollArea", [page])
+        var body = page
         if ["AXTabGroup","AXWindow","AXTab"].contains(fault) {
             body = AXUIElement(fault,[body])
         }
-        w.children = [AXUIElement("AXToolbar",[field]), body, tail]
+        w.children = [field,body,tail]
+        if fault == "unknown" { w.children.append(AXUIElement("AXOther")) }
+        if fault == "duplicateNode" { w.children.append(page) }
+        if fault == "misplaced" { w.children.append(hit) }
+        if fault == "AXSheet" { w.children.append(AXUIElement("AXSheet")) }
         if fault == "late" { tail.children = [AXUIElement("AXTabGroup")] }
         if fault == "depth" { tail.children = [tail] }
         if fault == "width" { tail.children = Array(repeating: page, count: 257) }
@@ -47,11 +65,11 @@ final class Adapter {
     var checks = 0
     func window() -> AXUIElement? { checks += 1; return w }
     func quiet() -> Bool { true }
-    func agendaPID(_ node: AXUIElement, _ pid: Int) -> Bool { true }
+    func agendaPID(_ node: AXUIElement, _ pid: Int) -> Bool { node != tail || fault != "pid" }
     func fixtureRead(_ node: AXUIElement, _ key: String) -> (Status, Any?) {
         if key == "AXChildren" { return (.success,node.children) }
         if key == "AXDocument" {
-            if node == w { return (.success,document) }
+            if node == w && fault == "windowDoc" { return (.success,"doc") }
             if checks > 1 && node == field && fault == "changedDoc" { return (.success,"foreign") }
             if node == tail && fault == "doc" { return (.success,"file:///other.pdf") }
             if node == tail && fault == "error" { return (.failure,nil) }
@@ -64,6 +82,12 @@ final class Adapter {
         return (.attributeUnsupported,nil)
     }
     func attr(_ node: AXUIElement, _ key: String) -> AnyObject? {
+        if key == "AXCloseButton" {
+            buttonReads += 1
+            if fault == "closeSwap" && buttonReads > 1 { return AXUIElement("AXButton") }
+            return closeButton
+        }
+        if key == "AXSubrole" && node == closeButton { return "AXCloseButton" as NSString }
         if key == "AXWindow" {
             if checks > 1 && node == field && fault == "changedWindow" { return nil }
             if node == page && fault == "unbound" { return nil }
@@ -71,6 +95,14 @@ final class Adapter {
                 return AXUIElement("AXWindow")
             }
             return w
+        }
+        if key == "AXIdentifier" {
+            if node == field { return "query" as NSString }
+            if node == page { return "body-0" as NSString }
+            if node == tail { return (fault == "duplicateID" ? "body-0" : "body-1") as NSString }
+            if node == group { return "results" as NSString }
+            if node == heading { return "heading" as NSString }
+            if node == hit { return "hit-0" as NSString }
         }
         if key == "AXRole" { return node.role as NSString }
         return fixtureRead(node,key).1 as AnyObject?
@@ -80,16 +112,26 @@ final class Adapter {
     func fieldValue(_ node: AXUIElement) -> String? {
         if node == field { trace += "F"; return written == nil ? "" : "Cedar" }
         trace += "P"
-        return "Cedar 14:30 UTC ROOM7\nMaple 16:00 UTC ROOM9"
+        if node == heading { return fault == "badHeading" ? "Other" : "Search Results" }
+        if node == hit && fault == "echo" { return "Cedar" }
+        return node == page ? "Maple 16:00 UTC ROOM9" : "Cedar 14:30 UTC ROOM7"
     }
-    func valueWrite(_ field: AXUIElement) -> Bool { trace += "W"; return true }
+    func valueWrite(_ field: AXUIElement) -> Bool {
+        trace += "W"
+        group.children = [heading,hit]
+        if fault == "extraHit" { group.children.append(hit) }
+        w.children.append(group)
+        return true
+    }
 SWIFT
 sed -n '/^    func window() -> AXUIElement? {/,/^    \/\/ Check actual exposure/p' "$src" | sed '1,/^    }$/d'
 sed -n '/^    func write(_ field: AXUIElement)/,/^    }$/p' "$src"
+sed -n '/^    func finish(_ w: AXUIElement)/,/^    }$/p' "$src"
 cat <<'SWIFT'
 }
 var bad = false
-for fault in ["ok","AXTabGroup","AXWindow","AXTab","late","tabs","tabButton","doc","error",
+for fault in ["ok","AXTabGroup","AXWindow","AXTab","late","tabs","AXSheet","unknown","duplicateID","duplicateNode","pid","windowDoc",
+              "misplaced","badHeading","echo","extraHit","closeSwap","earlyClose","lateHit","tabButton","doc","error",
               "foreign","foreignField","unbound","decoy","depth","width","budget","beforeWrite","changedDoc","changedWindow","changedField"] {
     let a = Adapter(fault)
     let r = agendaTrial(start: { true }, observe: a.observe, quiet: a.quiet, write: { field in
@@ -98,8 +140,12 @@ for fault in ["ok","AXTabGroup","AXWindow","AXTab","late","tabs","tabButton","do
             a.tail.children = [AXUIElement("AXWindow")]
         }
         return a.write(field)
-    }, close: { _ in a.trace += "C"; return true }, pause: {})
-    let ok = fault == "ok" ? (r.setter == "verified" && a.trace.filter { $0 == "W" }.count == 1) :
+    }, close: { w in
+        if fault == "lateHit" { a.group.children = [a.heading] }
+        return a.finish(w)
+    }, pause: {})
+    let ok = fault == "ok" ? (r.closed && r.setter == "verified" && a.trace.filter { $0 == "W" }.count == 1) :
+        ["badHeading","echo","extraHit","closeSwap","earlyClose","lateHit"].contains(fault) ? (a.trace.contains("W") && !a.trace.contains("C")) :
         fault == "beforeWrite" ? a.trace.hasSuffix("|") : a.trace.isEmpty
     print(ok ? "PASS" : "FAIL", fault, "reads/actions=[\(a.trace)]")
     if !ok { bad = true }

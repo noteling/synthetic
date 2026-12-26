@@ -2,23 +2,12 @@
 set -eu
 src=helpers/deskhand/Deskhand.swift
 echo "$PWD/$src"; shasum -a 256 "$src"
-grep -q '^case "--agenda":' "$src" || { echo "FAIL fixed agenda dispatch absent"; exit 1; }
+grep -q '^case "--viewer":' "$src" || { echo "FAIL fixed agenda dispatch absent"; exit 1; }
 {
 echo 'import Foundation'
 sed -n '/^\/\/ BEGIN agenda policy/,/^\/\/ END agenda policy/p' "$src"
 cat <<'SWIFT'
-let body = ["AXWindow","AXScrollArea"]
-let results = body + ["AXOutline","AXRow"]
-precondition(agendaText(body) == .page)
-precondition(agendaText(results) == .hit)
-precondition(agendaText(["AXWindow","AXToolbar"]) == .ignore)
-precondition(agendaText(["AXWindow","AXScrollArea","AXTable"]) == .ignore)
-precondition(agendaText(["AXWindow","AXToolbar"] + results) == .ignore)
-precondition(agendaText(["AXWindow","AXRow"] + body) == .ignore)
-precondition(agendaResult("AXTable","Search Results"))
-precondition(!agendaResult("AXTable","Thumbnails"))
-precondition(!agendaResult("AXGroup","Search Results"))
-for fault in ["ok","busy","launch","slot","duplicate","decoy","stale","identity","focus","quiet",
+for fault in ["merged","ok","busy","launch","slot","duplicate","decoy","stale","identity","focus","quiet",
               "write","noop","timeout","unnamed","multiple","wrong","echo","close","after","drift"] {
     var actions = ""
     var sample = 0
@@ -31,6 +20,7 @@ for fault in ["ok","busy","launch","slot","duplicate","decoy","stale","identity"
         let after = actions.contains("W")
         var frame = AgendaFrame(window: 1)
         frame.pages = ["Cedar 14:30 UTC ROOM7", "Maple 16:00 UTC ROOM9"]
+        if fault == "merged" { frame.pages = [frame.pages.joined(separator: "\n")] }
         if fault == "slot" { frame.pages.reverse(); frame.pages.removeLast() }
         if fault == "duplicate" { frame.pages += frame.pages }
         if fault == "decoy" { frame.pages = [] }
@@ -57,7 +47,7 @@ for fault in ["ok","busy","launch","slot","duplicate","decoy","stale","identity"
         ["write","noop","timeout","unnamed","multiple","wrong","echo","drift"].contains(fault) ? "OW" : "O"
     print(fault,actions,receipt)
     precondition(actions == expected && receipt.closed == (fault == "ok"), fault)
-    precondition(receipt.slot == !["busy","launch","slot","duplicate","decoy"].contains(fault), fault)
+    precondition(receipt.slot == !["busy","launch","slot","duplicate","decoy","merged"].contains(fault), fault)
     if ["timeout","unnamed"].contains(fault) { precondition(receipt.setter == "verified" && !receipt.result) }
     if ["write","noop","drift"].contains(fault) { precondition(receipt.setter == "uncertain") }
 }
