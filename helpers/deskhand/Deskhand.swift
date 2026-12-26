@@ -1217,36 +1217,40 @@ private final class AgendaSession {
         return w
     }
 
+    // Unsupported optional metadata is normal. Unknown/error is not absence.
+    func isolated(_ el: AXUIElement) -> Bool {
+        let (tabs, _) = fixtureRead(el, "AXTabs")
+        guard tabs == .attributeUnsupported else { return false }
+        let (sub, raw) = fixtureRead(el, "AXSubrole")
+        if sub != .attributeUnsupported {
+            guard sub == .success, let name = raw as? String,
+                  !name.hasPrefix("AXTab") else { return false }
+        }
+        let (status, doc) = fixtureRead(el, "AXDocument")
+        return status == .attributeUnsupported ||
+            (status == .success && doc as? String == URL(fileURLWithPath: agendaFile).absoluteString)
+    }
+
+    func bound(_ el: AXUIElement, to w: AXUIElement) -> Bool {
+        guard let parent = attr(el, "AXWindow") else { return false }
+        return CFEqual(parent, w)
+    }
+
     func observe() -> AgendaFrame<AXUIElement>? {
         guard let w = window(), let app = owner, let ax = root else { return nil }
         var frame = AgendaFrame(window: w)
-        var count = 0
-        var rowTexts = [[String]]()
+        var nodes = [(AXUIElement, String, [String])]()
+        // Validate the entire shape, including later siblings, before reading
+        // any text, title, description or value. No traversal into other tabs.
         func visit(_ el: AXUIElement, _ path: [String]) -> Bool {
-            count += 1
-            guard count <= 512, path.count < 18, quiet(), agendaPID(el, app.processIdentifier),
-                  let role = str(el, "AXRole"), !["AXSheet","AXDialog","AXPopover","AXWebArea"].contains(role)
-            else { return false }
-            let toolbar = path.contains("AXToolbar")
-            if agendaLists.contains(role) {
-                frame.lists += 1
-                frame.namedResults = agendaResult(role, str(el, "AXDescription") ?? str(el, "AXTitle"))
+            guard nodes.count < 512, path.count < 18, quiet(), agendaPID(el, app.processIdentifier),
+                  let role = str(el, "AXRole"), (role == "AXWindow") == path.isEmpty,
+                  !["AXSheet","AXDialog","AXPopover","AXWebArea","AXTabGroup","AXTab","AXTabButton"].contains(role),
+                  isolated(el), path.isEmpty || bound(el, to: w) else { return false }
+            if role == "AXTextField" && path.contains("AXToolbar") {
+                guard str(el, "AXSubrole") == "AXSearchField" else { return false }
             }
-            if role == "AXRow" && path.contains(where: agendaLists.contains) { rowTexts.append([]) }
-            if role == "AXTextField" && toolbar {
-                frame.fields.append(el)
-                frame.value = fieldValue(el)
-                frame.eligible = eligible(el, ax)
-            }
-            if role == "AXStaticText" || role == "AXTextArea" {
-                if agendaText(path) == .hit {
-                    guard let text = fieldValue(el), text.utf8.count <= 256, !rowTexts.isEmpty else { return false }
-                    rowTexts[rowTexts.count - 1].append(text)
-                } else if agendaText(path) == .page {
-                    guard let text = fieldValue(el), text.utf8.count <= 512 else { return false }
-                    frame.pages.append(text)
-                }
-            }
+            nodes.append((el, role, path))
             let (status, raw) = fixtureRead(el, kAXChildrenAttribute)
             if status == .attributeUnsupported && ["AXStaticText","AXButton","AXImage","AXTextField",
                 "AXTextArea","AXScrollBar","AXSplitter"].contains(role) { return true }
@@ -1254,6 +1258,38 @@ private final class AgendaSession {
             return kids.allSatisfy { visit($0, path + [role]) }
         }
         guard visit(w, []), window() == w else { return nil }
+        var rowTexts = [[String]]()
+        for (el, role, path) in nodes {
+            guard quiet() else { return nil }
+            let textNode = role == "AXStaticText" || role == "AXTextArea"
+            if agendaLists.contains(role) || (role == "AXTextField" && path.contains("AXToolbar")) ||
+                (textNode && agendaText(path) != .ignore) {
+                guard bound(el, to: w), isolated(el), str(el, "AXRole") == role,
+                      window() == w else { return nil }
+            }
+            let toolbar = path.contains("AXToolbar")
+            if agendaLists.contains(role) {
+                frame.lists += 1
+                frame.namedResults = agendaResult(role, str(el, "AXDescription") ?? str(el, "AXTitle"))
+            }
+            if role == "AXRow" && path.contains(where: agendaLists.contains) { rowTexts.append([]) }
+            if role == "AXTextField" && toolbar {
+                guard str(el, "AXSubrole") == "AXSearchField" else { return nil }
+                frame.fields.append(el)
+                frame.value = fieldValue(el)
+                frame.eligible = eligible(el, ax)
+            }
+            if role == "AXStaticText" || role == "AXTextArea" {
+                if agendaText(path) == .hit {
+                    guard let text = fieldValue(el), text.utf8.count <= 256, !rowTexts.isEmpty else { return nil }
+                    rowTexts[rowTexts.count - 1].append(text)
+                } else if agendaText(path) == .page {
+                    guard let text = fieldValue(el), text.utf8.count <= 512 else { return nil }
+                    frame.pages.append(text)
+                }
+            }
+        }
+        guard window() == w else { return nil }
         frame.rows = rowTexts.map { $0.joined(separator: " ") }
         return frame
     }
@@ -1282,8 +1318,11 @@ private final class AgendaSession {
     }
 
     func write(_ field: AXUIElement) -> Bool {
-        guard let ax = root, window() != nil, eligible(field, ax), fieldValue(field) == "",
-              window() != nil, quiet() else { return false }
+        guard let ax = root, let frame = observe(), frame.slot, frame.fields == [field],
+              frame.eligible, frame.value == "", frame.rows.isEmpty, frame.lists == 0,
+              eligible(field, ax), bound(field, to: frame.window), isolated(field),
+              window() == frame.window, str(field, "AXSubrole") == "AXSearchField", fieldValue(field) == "",
+              window() == frame.window, quiet() else { return false }
         written = field
         return valueWrite(field)
     }
