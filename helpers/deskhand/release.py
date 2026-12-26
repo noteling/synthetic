@@ -1,0 +1,231 @@
+"""Manager-only macOS release. Read RELEASE.md before running with python3 -IB."""
+import ctypes
+from datetime import datetime, timezone
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+import sys
+import tempfile
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+MANAGEMENT = '/Users/david/projects/synthetics/.synthetics/management'
+DEFAULT = 'Developer ID Application: Yang Lu (99DTFK53X4)'
+sys.path.insert(0, str(HERE))
+import check_dr as dr
+
+
+def require(condition, reason):
+    if not condition:
+        raise SystemExit(reason)
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def run(*args):
+    # Never relay tool diagnostics (especially notarytool), even on failure.
+    p = subprocess.run(args, cwd=ROOT, stdin=subprocess.DEVNULL,
+                       capture_output=True, check=False)
+    require(p.returncode == 0, f'{Path(args[0]).name} failed ({p.returncode})')
+    return p.stdout
+
+
+def git(*args):
+    return run('/usr/bin/git', '--no-replace-objects', '--no-optional-locks',
+               '-c', 'core.fsmonitor=false', *args)
+
+
+def frozen(sums, digest):
+    manifest = sums.read_bytes()
+    require(sha(manifest) == digest, 'SUMS digest mismatch')
+    pin = sums.with_name('pin').read_bytes()
+    require(manifest.splitlines().count(sha(pin).encode() + b'  pin') == 1,
+            'review pin absent or changed')
+    require((ROOT / '.git').is_dir() and
+            git('rev-parse', '--show-toplevel').rstrip() == bytes(ROOT), 'wrong repository')
+    require(not git('status', '--porcelain=v1', '--untracked-files=all',
+                    '--ignore-submodules=none'), 'dirty source tree')
+    require(git('rev-parse', 'HEAD', 'HEAD^{tree}') == pin, 'unreviewed HEAD')
+    commit = pin.splitlines()[0].decode()
+
+    def blob(name):
+        return git('cat-file', 'blob', f'{commit}:helpers/deskhand/{name}')
+
+    for name in ('release.py', 'check_dr.py'):
+        require(blob(name) == (HERE / name).read_bytes(), 'unexpected release tooling')
+    return commit, pin.splitlines()[1].decode(), blob('Info.plist'), blob('Deskhand.swift')
+
+
+def private(path):
+    require(path.is_absolute() and path.is_dir(), 'expected absolute private directory')
+    info = path.lstat()
+    require(path.is_absolute() and path.resolve(strict=True) == path and
+            stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and
+            stat.S_IMODE(info.st_mode) == 0o700, 'expected canonical private directory')
+
+
+def publish(app, dest, replace):
+    # Darwin RENAME_SWAP preserves previous bundle; RENAME_EXCL for first release.
+    rename = ctypes.CDLL(None, use_errno=True).renamex_np
+    rename.argtypes = ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint
+    rename.restype = ctypes.c_int
+    if rename(bytes(app), bytes(dest), 2 if replace else 4):
+        err = ctypes.get_errno()
+        raise OSError(err, os.strerror(err))
+
+
+def build(stage, identity, profile, saved, plist, swift):
+    app = stage / 'Deskhand.app'
+    binary = app / 'Contents/MacOS/Deskhand'
+    binary.parent.mkdir(parents=True)
+    (app / 'Contents/Info.plist').write_bytes(plist)
+    source = stage / 'Deskhand.swift'
+    source.write_bytes(swift)
+    run('/usr/bin/xcrun', 'swiftc', '-O', '-swift-version', '5', '-o', binary, source,
+        '-framework', 'AppKit', '-framework', 'ApplicationServices', '-framework', 'CoreGraphics')
+    run(dr.CODESIGN, '--force', '--options', 'runtime', '--timestamp', '--sign', identity,
+        '--identifier', 'local.synthetics.deskhand4', app)
+    team = identity[-11:-1]
+    dr.check(team, str(app), str(saved), identity=identity)
+    archive = stage / 'Deskhand.zip'
+    run('/usr/bin/ditto', '-c', '-k', '--keepParent', app, archive)
+    result = run('/usr/bin/xcrun', 'notarytool', 'submit', archive, '--keychain-profile',
+                 profile, '--wait', '--output-format', 'json')
+    require(json.loads(result).get('status') == 'Accepted', 'notary result not Accepted')
+    run('/usr/bin/xcrun', 'stapler', 'staple', app)
+    run('/usr/bin/xcrun', 'stapler', 'validate', app)
+    dr.check(team, str(app), str(saved), identity=identity)
+    report = json.loads(run(binary, '--selftest'))
+    require(report.get('selftest') == 'ok' and report.get('exit') == 0, 'selftest failed')
+    return app, sha(binary.read_bytes())
+
+
+def bundle(app):
+    # Same digest definition as the diag6 placement tool.
+    layout = {
+        '': {'Contents'},
+        'Contents': {'MacOS', 'Info.plist', '_CodeSignature'},
+        'Contents/MacOS': {'Deskhand'},
+        'Contents/_CodeSignature': {'CodeResources'},
+    }
+    h = hashlib.sha256()
+
+    def visit(name):
+        path = app / name
+        info = path.lstat()
+        h.update(name.encode() + b'\0' + str(info.st_mode).encode() + b'\0')
+        if name in layout:
+            require(stat.S_ISDIR(info.st_mode), 'unexpected bundle directory')
+            # Permit a regular stapled ticket, never an arbitrary extra file.
+            if name == 'Contents' and os.path.lexists(path / 'CodeResources'):
+                layout[name].add('CodeResources')
+            require(set(os.listdir(path)) == layout[name],
+                    'unexpected bundle layout')
+            for entry in sorted(layout[name]):
+                visit(str(Path(name) / entry))
+        else:
+            require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, 'unexpected file')
+            h.update(hashlib.sha256(path.read_bytes()).digest())
+    visit('')
+    return h.hexdigest()
+
+
+def safe_log(info):
+    require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and
+            info.st_uid == os.getuid() and not info.st_mode & 0o077, 'unsafe log')
+
+
+def previous(dest, history, rule):
+    if not os.path.lexists(history):
+        require(not os.path.lexists(dest), 'not a previous team release')
+        return False
+    safe_log(history.lstat())
+    raw = history.read_bytes()
+    require(raw.endswith(b'\n') and dest.is_dir(), 'previous release missing')
+    last = json.loads(raw.splitlines()[-1])
+    require(isinstance(last, dict) and
+            set(last) == {'time', 'commit', 'tree', 'sums', 'binary', 'bundle',
+                          'dr', 'signer', 'notarized', 'previous'} and
+            all(re.fullmatch('[0-9a-f]{40}', last[k]) for k in ('commit', 'tree')) and
+            re.fullmatch('[0-9a-f]{64}', last['sums']) and
+            re.fullmatch(dr.NAME, last['signer']), 'invalid previous release log')
+    require(last['notarized'] == 'yes' and last['dr'] == rule and
+            last['bundle'] == bundle(dest) and
+            last['binary'] == sha((dest / 'Contents/MacOS/Deskhand').read_bytes()),
+            'previous release mismatch')
+    return True
+
+
+def release(sums, digest, saved, dr_digest, dry=False):
+    identity = os.environ.get('DESKHAND_SIGNER', DEFAULT)
+    require(re.fullmatch(dr.NAME, identity) and identity.isprintable(), 'invalid or missing signer')
+    profile = os.environ.get('NOTARY_PROFILE', '')
+    require(profile.strip() and profile.isprintable() and not profile.startswith('-'),
+            'set NOTARY_PROFILE to an existing notarytool Keychain profile name')
+    commit, tree, plist, swift = frozen(sums, digest)
+    root = Path(os.environ.get('DESKHAND_ROOT', MANAGEMENT))
+    out = root / 'screen-guard/deskhand'
+    for folder in (root, out.parent, out):
+        private(folder)
+    require(saved.is_absolute() and saved.resolve(strict=True) == saved and saved.is_file()
+            and out not in saved.parents and sha(saved.read_bytes()) == dr_digest,
+            'expected original external first.dr and SHA256')
+    team = identity[-11:-1]
+    rule = saved.read_text().removesuffix('\n')
+    dr.validate(rule, team)
+    lock = out / 'in-progress'
+    dest = out / 'Deskhand.app'
+    history = out / 'release.log'
+    require(not os.path.lexists(lock), 'release pending; manual review required')
+    replace = previous(dest, history, rule)
+    if dry:
+        print(f'DRY ONLY commit={commit} tree={tree} SUMS={digest} replace={replace} dest={dest}')
+        return
+    lock.touch(mode=0o600, exist_ok=False)
+    require(previous(dest, history, rule) == replace, 'previous release changed')
+    if replace:
+        dr.check(team, str(dest), str(saved))
+    flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK
+    with os.fdopen(os.open(history, flags, 0o600), 'ab', buffering=0) as log:
+        safe_log(os.fstat(log.fileno()))
+        stage = Path(tempfile.mkdtemp(dir=out, prefix='.stage-'))
+        print(f'commit={commit} SUMS={digest} stage={stage}', flush=True)
+        app, binary = build(stage, identity, profile, saved, plist, swift)
+        require(frozen(sums, digest)[0] == commit and sha(saved.read_bytes()) == dr_digest,
+                'inputs changed')
+        digest_app = bundle(app)
+        if replace:
+            require(previous(dest, history, rule), 'previous release changed')
+        publish(app, dest, replace)
+        require(bundle(dest) == digest_app, 'published bundle changed')
+        require(sha((dest / 'Contents/MacOS/Deskhand').read_bytes()) == binary,
+                'published binary changed')
+        dr.check(team, str(dest), str(saved), identity=identity)
+        now = datetime.now(timezone.utc).isoformat()
+        record = dict(time=now, commit=commit, tree=tree, sums=digest, binary=binary,
+                      bundle=digest_app, dr=rule, signer=identity, notarized='yes',
+                      previous=str(app) if replace else None)
+        line = (json.dumps(record, sort_keys=True) + '\n').encode()
+        require(log.write(line) == len(line), 'short release log write')
+        os.fsync(log.fileno())
+    lock.unlink()
+    print(line.decode(), end='')
+
+
+if __name__ == '__main__':
+    dry = sys.argv[1:2] == ['--dry-run']
+    if dry:
+        del sys.argv[1]
+    require(len(sys.argv) == 5, 'usage: release.py [--dry-run] SHA256SUMS SUMS_SHA FIRST_DR DR_SHA')
+    os.umask(0o077)
+    os.environ['PATH'] = '/usr/bin:/bin:/usr/sbin:/sbin'
+    try:
+        release(Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3]), sys.argv[4], dry)
+    except Exception as exc:
+        sys.exit(f'{type(exc).__name__}: STOP; inspect stage, installed app and log manually')
