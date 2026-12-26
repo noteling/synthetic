@@ -12,7 +12,8 @@ from synthetics import deskhand_trial as t
 
 
 APP = "/Users/david/projects/synthetics/.synthetics/management/screen-guard/deskhand/Deskhand.app"
-SHA = "56a01982056486efe6aa0e58832e92de72793e4c9dab05340343b65bd607d9c6"
+SHA = "f04382600478b3341e5a15b4433e2f13f47052af4f0d558644c3a2e8ce52d0f2"
+RELEASE8_SHA = "56a01982056486efe6aa0e58832e92de72793e4c9dab05340343b65bd607d9c6"
 PREVIOUS_SHA = "1d733c0eec4efff47acfb668fd11544b5042bbefbef2789ce99da600c7b293b1"
 OLD_SHA = "5d94075d85ef5f3294303851e55eb8958c003164b7f48cc6e006a1c2e3b1c96a"
 
@@ -306,10 +307,11 @@ class Trial(unittest.TestCase):
                 self.assertFalse(t.main(APP, SHA, "agenda"))
                 self.assertFalse(t.main(APP, OLD_SHA, "viewer"))
                 self.assertFalse(t.main(APP, PREVIOUS_SHA, "viewer"))
-                self.assertFalse(t.main(APP, SHA, "viewer"))
+                self.assertFalse(t.main(APP, RELEASE8_SHA, "viewer"))
+                with patch.object(t, "CHILD_SHA", ""):
+                    self.assertFalse(t.main(APP, SHA, "viewer"))
                 viewer.assert_not_called()
-                with patch.object(t, "CHILD_SHA", "b"*64):
-                    self.assertIs(t.main(APP, SHA, "viewer"), viewer.return_value)
+                self.assertIs(t.main(APP, SHA, "viewer"), viewer.return_value)
                 viewer.assert_called_once_with(dict(self.cfg, job=str(job.resolve())))
                 server.assert_not_called()
             with self.assertRaises(RuntimeError):

@@ -6,7 +6,8 @@ from unittest.mock import Mock, patch
 from synthetics import deskhand_trial as t
 
 
-CHILD = "ded20f451c9f2c3febdb29dc1adf8e12cb16462abe59011c72404e9270c25706"
+CHILD = "d78dd2e2242e0f62205eea3c0103520f209843eb78a740384903ea32ccc491b7"
+PREVIOUS_CHILD = "ded20f451c9f2c3febdb29dc1adf8e12cb16462abe59011c72404e9270c25706"
 
 
 class Native(unittest.TestCase):
@@ -86,16 +87,19 @@ class Native(unittest.TestCase):
             with patch.object(t.os.path, "realpath", return_value="other"):
                 self.assertFalse(check())
 
-    def test_release8_disabled(self):
+    def test_release9_child(self):
         from pathlib import Path
         with patch.object(t.os.path, "realpath", side_effect=lambda p: p), patch.object(Path, "read_bytes"), \
                 patch.object(t.hashlib, "sha256") as digest, patch.object(t.subprocess, "run") as run:
             digest.return_value.hexdigest.return_value = "6fa3e44889e77047190de4afe12d3d5fb5d9ef44af75a0c5275e906392653442"
             self.assertFalse(t.child_signed())
             run.assert_not_called()
-            digest.return_value.hexdigest.return_value = CHILD
+            digest.return_value.hexdigest.return_value = PREVIOUS_CHILD
             self.assertFalse(t.child_signed())
             run.assert_not_called()
+            digest.return_value.hexdigest.return_value = CHILD
+            self.assertTrue(t.child_signed())
+            run.assert_called_once()
 
     def test_only_placed_parent(self):
         from pathlib import Path
@@ -105,7 +109,7 @@ class Native(unittest.TestCase):
         def fake(argv, **opts):
             Path(argv[7]).write_text(json.dumps(dict(exit=0, accessibility=True, screen_recording=True,
                 post_event=True, fixture_value=True, value_receipt=True, viewer=True)))
-        with patch.object(t, "CHILD_SHA", CHILD), patch.object(t, "child_signed", return_value=True), patch.object(t, "signed", return_value=True), \
+        with patch.object(t, "child_signed", return_value=True), patch.object(t, "signed", return_value=True), \
                 patch.object(t.d, "_lock"), patch.object(t.d, "helper_check", return_value=None), \
                 patch.object(t, "agenda_idle", return_value=True), patch.object(t.d.Launcher, "instances", return_value=set()), \
                 patch.object(t.subprocess, "run", side_effect=fake) as run, redirect_stdout(io.StringIO()):
