@@ -145,6 +145,40 @@ class Native(unittest.TestCase):
                 self.assertEqual(a, ["/usr/bin/open", "-n", "-g", "-W", "-a", t.APP,
                                      "-o", a[7], "--stderr", a[9], "--args"] + args)
 
+    def test_multiple_settle(self):
+        for count in (2, 1000000):
+            pumps = trace(225)
+            for row in pumps[1][2:227]:
+                row[12] = row[17] = count
+                row[19:22] = [6, 1, 0]
+            wire = json.dumps(dict(exit=0, pumps=pumps))
+            self.assertEqual(self.exercise(True, **t.d.parse(wire)).get("pumps"), pumps)
+            prefix = ["idle", pumps[1][:3]]
+            self.assertEqual(t._pumps(prefix, False), prefix)
+
+    def test_pass_scope(self):
+        for lane in range(8):
+            pumps = trace()
+            row = next(r for r in pumps[1] if r[1] == lane)
+            for a, b in [(1, 1), (2, 2), (0, 0), (2, 1), (1, 2), (1000001, 1000001)]:
+                row[12], row[17] = a, b
+                for edge in [(6, 1), (6, 3), (3, 1), (0, 2), (2, 7), (4, 3), (2, 5),
+                             (0, 1), (6, 7), (2, 3), (4, 5)]:
+                    row[19:22] = [*edge, row[18] if edge == (4, 5) else 0]
+                    valid = (a == b == 1 or lane == 2 and a == b == 2) and (
+                        edge in [(0, 1), (6, 7), (2, 3), (4, 5)] or a == 2 and edge == (6, 1))
+                    with self.subTest(lane=lane, counts=(a, b), edge=edge):
+                        self.assertEqual(bool(t._pumps(pumps, True)), valid)
+
+    def test_multi_faults(self):
+        pumps = trace()
+        row = pumps[1][2]
+        row[12] = row[17] = 2
+        for col, value in [(22, 1), (15, 2), (10, 2), (8, "Pump"), (12, "secret")]:
+            old, row[col] = row[col], value
+            self.assertNotIn("pumps", self.exercise(pumps=pumps))
+            row[col] = old
+
     def test_pump_transport(self):
         pumps = trace(225)
         wire = json.dumps(dict(exit=0, pumps=pumps))

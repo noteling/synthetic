@@ -249,3 +249,19 @@ before character zero), before_key (zero-based key_index 1–4), and
 readback (before reading the result). A point marks a check, not proof
 of key delivery. Neither the fixture URL nor any field content is logged.
 Missing diagnostic fields, including from v4b, are not evidence of success.
+
+### Private agenda viewer settle (disabled trial)
+
+Only the private two-second settle uses repeated zero-timeout default-mode
+polls. Each 10 ms request still has one pre/post quiet pair, one continuous
+wall and CPU measurement and one debit. A poll must have one observer entry
+and exit; only timeout can continue. The 23-field receipt aggregates activity
+counts, so a nonnested site 2 row may have multiple equal entry and exit
+counts and a longest gap from exit to the next entry (6 → 1). Per-pass
+ordering is checked in the helper, not inferred from aggregate counts.
+Other sites still make a single blocking call.
+
+Expect nearly one CPU core during settle. This can interfere with other
+work, including the viewer itself. The 80 ms pump and combined limits
+still apply; a pump veto can collect further settle diagnostics but never
+authorizes action. No fallback, retry, installation or launch is implied.

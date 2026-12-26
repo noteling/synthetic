@@ -295,7 +295,8 @@ def _pumps(value, complete):
                 or nested not in (0, 1) or not 0 <= gap <= after-before
                 or not 0 <= left <= 6 or not 1 <= right <= 7 or not 0 <= wait <= after-before
                 or not all(0 <= n <= 1000000 for n in row[12:18])
-                or (not nested and (entry != 1 or leave != 1 or sleep != wake))
+                or (not nested and (not entry or entry != leave or sleep != wake
+                                    or (site != 2 and entry != 1)))
                 or (wait and not (sleep and wake))
                 or (left and not row[11+left]) or (right < 7 and not row[11+right])):
             return
@@ -313,9 +314,13 @@ def _pumps(value, complete):
             # default when no positive delta ever selected a longest gap.
             if duration - wait > (intervals - sleep) * gap:
                 return
-            if duration and ((left == 0) != (right == 1)
-                             or (left == 6) != (right == 7)
-                             or (left == 4) != (right == 5)):
+            # Swift checks each pass. Only its exit -> next entry can
+            # be an interior boundary, never a wait.
+            between = site == 2 and entry >= 2 and (left, right) == (6, 1)
+            if duration and (left == 4) != (right == 5):
+                return
+            if duration and not between and (
+                    (left == 0) != (right == 1) or (left == 6) != (right == 7)):
                 return
         if end == -1:
             if guard != "Nested" and (cf == 3 or guard != _CF[cf]):

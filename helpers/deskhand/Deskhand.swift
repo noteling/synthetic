@@ -1129,7 +1129,43 @@ final class PumpPhases {
         observer = nil
     }
 
+    private var spinning = false
+    private var completed = 0
+    private var openPass = false
+    private var floor: UInt64 = 0
+
+    // Keep last (the last activity boundary) across polls. The clock
+    // floor also includes poll checks, without splitting the gap.
+    func spin(_ ns: UInt64, now: () -> UInt64, stopped: () -> Bool) -> CFRunLoopRunResult? {
+        spinning = true
+        let start = now()
+        guard observer != nil, start >= last else { invalid = true; return nil }
+        floor = start
+        for _ in 0..<1_000_000 {
+            guard recording, !openPass, phase == (completed == 0 ? 0 : 6),
+                  counts[0] == completed, counts[5] == completed else {
+                nested = true; return nil
+            }
+            openPass = true
+            let result = CFRunLoopRunInMode(.defaultMode, 0, false)
+            guard openPass, phase == 6, counts[0] == completed + 1,
+                  counts[5] == completed + 1 else {
+                nested = true; return result
+            }
+            openPass = false
+            completed += 1
+            guard result == .timedOut, !nested, !invalid, !stopped() else { return result }
+            let current = now()
+            guard current >= floor, current >= last else { invalid = true; return nil }
+            floor = current
+            if current - start >= ns || nested || invalid || stopped() { return result }
+        }
+        invalid = true
+        return nil
+    }
+
     func begin(_ t: UInt64) {
+        spinning = false; completed = 0; openPass = false
         for i in counts.indices { counts[i] = 0 }
         last = t; phase = 0; gap = 0; wait = 0
         left = 0; right = 7; nested = false; invalid = false
@@ -1137,6 +1173,7 @@ final class PumpPhases {
     }
 
     private func advance(_ next: Int, _ t: UInt64) {
+        if spinning && t < floor { invalid = true }
         guard t >= last else { invalid = true; return }
         let delta = t - last
         if delta > gap { gap = delta; left = phase; right = next }
@@ -1157,7 +1194,11 @@ final class PumpPhases {
         case .exit: next = 6
         default: invalid = true; return
         }
-        if (phase == 0) != (next == 1) || phase == 6 { nested = true }
+        if spinning {
+            let expecting = counts[0] == completed
+            if !openPass || counts[5] != completed || expecting != (next == 1)
+                || (expecting && phase != (completed == 0 ? 0 : 6)) { nested = true }
+        } else if (phase == 0) != (next == 1) || phase == 6 { nested = true }
         if counts[next-1] >= 1_000_000 { invalid = true; return }
         counts[next-1] += 1
         advance(next,t)
@@ -1165,7 +1206,10 @@ final class PumpPhases {
 
     func end(_ t: UInt64) {
         recording = false
-        if observer != nil && (phase != 6 || counts[0] != 1 || counts[5] != 1) { nested = true }
+        if spinning {
+            if observer == nil || openPass || completed == 0 || phase != 6
+                || counts[0] != completed || counts[5] != completed { nested = true }
+        } else if observer != nil && (phase != 6 || counts[0] != 1 || counts[5] != 1) { nested = true }
         advance(7,t)
     }
 
@@ -1183,7 +1227,7 @@ enum LaterSite: Int { case refresh = 5, refreshed, reap }
 final class ViewerTurns {
     private let now: () -> UInt64
     private let main: () -> Bool
-    private let pump: (UInt64) -> CFRunLoopRunResult?
+    private let pump: ((UInt64) -> CFRunLoopRunResult?)?
     private var budget: UInt64 = 3_500_000_000
     private var active: (OpenTrace, TurnSite?)?
     private var stopped = false
@@ -1197,9 +1241,7 @@ final class ViewerTurns {
 
     init(now: @escaping () -> UInt64 = { DispatchTime.now().uptimeNanoseconds },
          main: @escaping () -> Bool = { Thread.isMainThread },
-         pump: @escaping (UInt64) -> CFRunLoopRunResult? = { ns in
-             CFRunLoopRunInMode(.defaultMode, Double(ns) / 1e9, false)
-         }) {
+         pump: ((UInt64) -> CFRunLoopRunResult?)? = nil) {
         self.now = now; self.main = main; self.pump = pump
     }
 
@@ -1248,7 +1290,14 @@ final class ViewerTurns {
         guard before >= start else { return stop(.clock) }
         phases.begin(before)
         let cpuStart = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
-        let result = pump(ns)
+        let result: CFRunLoopRunResult?
+        if let fake = pump {
+            result = fake(ns)
+        } else if settling {
+            result = phases.spin(ns, now: now, stopped: { self.stopped })
+        } else {
+            result = CFRunLoopRunInMode(.defaultMode, Double(ns) / 1e9, false)
+        }
         let cpuEnd = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
         let after = now()
         phases.end(after)
