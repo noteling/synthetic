@@ -40,11 +40,11 @@ PAGE = b"""<!doctype html><title>Deskhand</title>
 
 
 APP = "/Users/david/projects/synthetics/.synthetics/management/screen-guard/deskhand/Deskhand.app"
-SHA = "f04382600478b3341e5a15b4433e2f13f47052af4f0d558644c3a2e8ce52d0f2"
+SHA = "66e0a9067bb2cc71ecd216d36883d7ce4128f22419d03e657072b4407ed08e5c"
 DR_SHA = "102b7f2bf78ce4102bf69d0f25a03eb7bd523298a6e92f88b07ff2a3d6243ea3"
 
 
-CHILD_SHA = ""  # Disabled pending independent review and new placement.
+CHILD_SHA = "bc1387f96e20e426a47aa9cbfb7dbb4aab97df2ba2329169fb2f8ca4642df7b6"
 
 
 def child_signed():

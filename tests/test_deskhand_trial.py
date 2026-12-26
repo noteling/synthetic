@@ -12,7 +12,12 @@ from synthetics import deskhand_trial as t
 
 
 APP = "/Users/david/projects/synthetics/.synthetics/management/screen-guard/deskhand/Deskhand.app"
-SHA = "f04382600478b3341e5a15b4433e2f13f47052af4f0d558644c3a2e8ce52d0f2"
+SHA = "66e0a9067bb2cc71ecd216d36883d7ce4128f22419d03e657072b4407ed08e5c"
+CHILD = "bc1387f96e20e426a47aa9cbfb7dbb4aab97df2ba2329169fb2f8ca4642df7b6"
+DR = "102b7f2bf78ce4102bf69d0f25a03eb7bd523298a6e92f88b07ff2a3d6243ea3"
+RELEASE12_CHILD = "0bace10b3a0f3808e7891348da43cd90eaf8a615e0c84f1f238c0bc436b40abe"
+RELEASE12_SHA = "b55183747756cef8426b90eaf955552bcc9c2b2e6f8c52ab8ef28010980e09f6"
+RELEASE9_SHA = "f04382600478b3341e5a15b4433e2f13f47052af4f0d558644c3a2e8ce52d0f2"
 RELEASE8_SHA = "56a01982056486efe6aa0e58832e92de72793e4c9dab05340343b65bd607d9c6"
 PREVIOUS_SHA = "1d733c0eec4efff47acfb668fd11544b5042bbefbef2789ce99da600c7b293b1"
 OLD_SHA = "5d94075d85ef5f3294303851e55eb8958c003164b7f48cc6e006a1c2e3b1c96a"
@@ -305,17 +310,40 @@ class Trial(unittest.TestCase):
             with patch.object(t, "agenda") as viewer:
                 self.assertFalse(t.main(APP, SHA))
                 self.assertFalse(t.main(APP, SHA, "agenda"))
-                self.assertFalse(t.main(APP, OLD_SHA, "viewer"))
-                self.assertFalse(t.main(APP, PREVIOUS_SHA, "viewer"))
-                self.assertFalse(t.main(APP, RELEASE8_SHA, "viewer"))
-                self.assertFalse(t.main(APP, SHA, "viewer"))
+                for stale in (OLD_SHA, PREVIOUS_SHA, RELEASE8_SHA, RELEASE9_SHA, RELEASE12_SHA):
+                    self.assertFalse(t.main(APP, stale, "viewer"))
+                self.assertFalse(t.main(APP + "/", SHA, "viewer"))
+                with patch.object(t, "CHILD_SHA", ""):
+                    self.assertFalse(t.main(APP, SHA, "viewer"))
                 viewer.assert_not_called()
-                with patch.object(t, "CHILD_SHA", "b"*64):
-                    self.assertIs(t.main(APP, SHA, "viewer"), viewer.return_value)
+                self.assertIs(t.main(APP, SHA, "viewer"), viewer.return_value)
                 viewer.assert_called_once_with(dict(self.cfg, job=str(job.resolve())))
+                server.assert_not_called()
+            for stale in (RELEASE9_SHA, RELEASE12_SHA):
+                self.assertFalse(t.main(APP, stale, "safari"))
                 server.assert_not_called()
             with self.assertRaises(RuntimeError):
                 t.main(APP, SHA, "safari")
+
+    def test_viewer_pins(self):
+        # Only the exact pair and original DR may reach even mocked preflight.
+        for dr, child, allowed in ((DR, RELEASE12_CHILD, False), (DR, "a"*64, False),
+                                   ("c"*64, CHILD, False), (DR, CHILD, True)):
+            with self.subTest(dr=dr, child=child), redirect_stdout(io.StringIO()), \
+                    patch.object(d, "_lock"), patch.object(d, "helper_check", return_value=None), \
+                    patch.object(t.os.path, "realpath", side_effect=lambda p: p), \
+                    patch.object(Path, "read_bytes", return_value=b"viewer"), \
+                    patch.object(t.subprocess, "run") as codesign, \
+                    patch.object(t.hashlib, "sha256") as digest, \
+                    patch.object(t, "agenda_idle", return_value=True), patch.object(d, "Launcher") as launch:
+                codesign.return_value.stdout = b"Executable=x\ndesignated => fixture\n"
+                digest.return_value.hexdigest.side_effect = [dr, child]
+                launch.return_value.return_value = {"exit": 1}
+                self.assertIs(t.agenda(self.cfg), False)
+                if allowed:
+                    launch.return_value.assert_called_once_with(["--preflight", "--viewer"])
+                else:
+                    launch.assert_not_called()
 
     def test_sources(self):
         quiet = (600, 0, 0)
