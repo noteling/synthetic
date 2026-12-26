@@ -91,6 +91,41 @@ class Trial(unittest.TestCase):
                 self.assertNotIn("fixture_input", row)
                 self.assertNotIn("fixture_point", row)
 
+    def test_wrong_capture_digest(self):
+        launch = self.launch
+
+        def wrong_digest(args):
+            report = launch(args)
+            if args[0] == "--capture-display":
+                report["sha256"] = "0" * 64
+            return report
+
+        with patch.object(self, "launch", wrong_digest):
+            row = self.trial()[-1]
+        self.assertEqual((row["action"], row["stage"], row["exit"]), ("capture", "perform", 0))
+
+    def test_nonzero_with_all_grants(self):
+        self.bad = "--preflight"
+        self.failure = dict(exit=5, accessibility=True, post_event=True, screen_recording=True)
+        row = self.trial()[-1]
+        self.assertEqual((row["action"], row["stage"], row["exit"]), ("preflight", "perform", 5))
+        self.open.assert_not_called()
+        self.assertEqual(self.calls, ["--preflight"])
+
+    def test_signature_verification_failure(self):
+        self.signed.side_effect = t.signed
+        with patch.object(t.os.path, "realpath", side_effect=lambda p: p), \
+                patch.object(t, "DR_SHA", hashlib.sha256(b"fixture\n").hexdigest()), \
+                patch.object(t.subprocess, "run") as run:
+            run.side_effect = [Mock(stdout=b"Executable=x\ndesignated => fixture\n"),
+                               t.subprocess.CalledProcessError(1, "codesign")]
+            row = self.trial()[-1]
+        self.assertEqual(row["stage"], "helper_check")
+        self.assertEqual(self.calls, [])
+        self.assertEqual([c.args[0][1] for c in run.call_args_list], ["-dr-", "--verify"])
+        for call in run.call_args_list:
+            self.assertIs(call.kwargs.get("check"), True)
+
     def test_steps(self):
         rows = self.trial(True)
         self.assertEqual([r["action"] for r in rows], ["preflight", "open", "click", "fill", "capture"])
