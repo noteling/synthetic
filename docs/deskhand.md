@@ -131,15 +131,19 @@ worker procedure below, not live opt-in, for diag4.
 3. Read-only first phase: open Calculator and `--dump` to confirm the labels and the display.
 4. The first live plan goes by one reply from the owner. App grants are proposed only after it passed.
 
-### v4b worker acceptance (manager only, not a new MCP action)
+### Release4 worker acceptance (manager only, not a new MCP action)
 
 Grant only the placed Deskhand.app shown as Deskhand 4 (`local.synthetics.deskhand4`).
 From the reviewed checkout, after verifying the placed bundle, owner grants and
 self-test authorization, run from the manager worker using absolute paths:
 
-    synthetics job start --work WORK -- /absolute/python3 -m synthetics.deskhand_trial /absolute/deskhand-v4b/Deskhand.app BINARY_SHA256
+    synthetics job start --work WORK -- /absolute/python3 -m synthetics.deskhand_trial /Users/david/projects/synthetics/.synthetics/management/screen-guard/deskhand/Deskhand.app 46df171b58655f9a1b18e8f95141c48902174eec2febc080a78220e708c2e0c1
 
-Use the digest of Contents/MacOS/Deskhand, not the digest of the manifest.
+The binary digest and exact path are fixed. Each step also checks the
+designated requirement against the pinned first.dr digest and verifies
+the strict signature. Do not change the app or its directories during use.
+The first row is a distinct non-prompting --preflight invocation; all
+three grants must be true. No permission requests or repair steps.
 Keep v2 and the live opt-in unchanged. The worker must import the reviewed
 module (job cwd is inherited). The job uses the Darwin stdout file path to
 locate its private job directory; a terminal or pipe isn't a supported target.
@@ -159,10 +163,28 @@ capture_path. The URL, field contents and raw helper output are not logged.
 The Swift selftest and Python fixture tests do not establish Safari AX behavior,
 TCC attribution, or that synthetic keys preserve HID idle on the installed OS.
 
-With the unchanged v4b app, stopped rows record stage (helper_check,
-idle_before, perform or idle_after), the helper exit when available, and
+For release4, stopped rows record stage (helper_check,
+idle_before, input_before, perform, input_after or idle_after), the helper exit when available, and
 the exact recognized refusal reason. Exit -1 denotes a launcher failure.
-A successful fill followed by an idle stop has exit 0 and stage idle_after.
+A successful fill followed by an input or idle stop has helper exit 0
+but is inconclusive. The job stops nonzero.
+
+Both IOHIDSystem HIDIdleTime and CG HID any-input age must reach
+600 seconds. Any nonzero HID or combined flags stop the worker, even
+non-modifier bits. No attribution or exception for synthetic events.
+Fill records both raw flag words and HID seconds before its launcher
+call and immediately on return (null for unknown). On failure field=0
+and done=[] are the only valid single-field stop values; null means
+unavailable. Exit -1 is a launcher failure, not a known child status.
+
+Limit: the worker checks per invocation, NOT per key pair. Launch,
+focus and delivery race owner input. Inside fill the helper checks
+HIDIdleTime and fixture identity between pairs, not both flags.
+Neutral A-up is posted before after_cmd_a, but delivery is not
+guaranteed: a kill between events can prevent posting it, and a
+post has no delivery receipt. Never send repair keys or retry.
+Backlog for a later signed release: check both flag sources and
+HID age immediately before each fixture pair, never inside a pair.
 A perform stop with fixture_changed alone cannot distinguish an idle reset
 from a changed window, page, URL or target. Neither case permits retry.
 

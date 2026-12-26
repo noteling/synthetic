@@ -11,6 +11,10 @@ from synthetics import deskhand as d
 from synthetics import deskhand_trial as t
 
 
+APP = "/Users/david/projects/synthetics/.synthetics/management/screen-guard/deskhand/Deskhand.app"
+SHA = "46df171b58655f9a1b18e8f95141c48902174eec2febc080a78220e708c2e0c1"
+
+
 class Trial(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -20,9 +24,11 @@ class Trial(unittest.TestCase):
         self.lock = Mock()
         self.idle = Mock(return_value=600)
         self.open = Mock()
-        self.cfg = dict(helper="/fake", sha256="a"*64)
         self.pin = Mock(return_value=None)
         self.bad = None
+        self.sample = Mock(return_value=(600, 0, 0))
+        self.signed = Mock(return_value=True)
+        self.cfg = dict(helper=APP, sha256=SHA)
 
     def launch(self, args):
         self.lock.close.assert_not_called()
@@ -41,6 +47,7 @@ class Trial(unittest.TestCase):
         buf = io.StringIO()
         with patch.object(d, "_lock", return_value=self.lock), patch.object(d, "_idle", self.idle), \
                 patch.object(d, "helper_check", self.pin), patch.object(d, "_launch", return_value=self.launch), \
+                patch.object(t, "sample", self.sample, create=True), patch.object(t, "signed", self.signed, create=True), \
                 redirect_stdout(buf):
             self.assertEqual(t.run(self.cfg, self.root, "private-url", self.open), success)
         self.lock.close.assert_called_once()
@@ -87,7 +94,13 @@ class Trial(unittest.TestCase):
     def test_steps(self):
         rows = self.trial(True)
         self.assertEqual([r["action"] for r in rows], ["preflight", "open", "click", "fill", "capture"])
-        self.assertTrue(all(set(r) == {"action", "target", "result", "ms", "capture_path"} for r in rows))
+        for r in rows:
+            keys = {"action", "target", "result", "ms", "capture_path"}
+            if r["action"] == "fill":
+                keys.update(("before", "after"))
+                self.assertEqual(r.get("before"), dict(hid_seconds=600, hid=0, combined=0))
+                self.assertEqual(r.get("after"), r["before"])
+            self.assertEqual(set(r), keys)
         self.assertTrue(Path(rows[-1]["capture_path"]).is_file())
         self.assertEqual(self.calls, ["--preflight", "--fixture-click", "--fixture-fill", "--capture-display"])
 
@@ -184,12 +197,92 @@ class Trial(unittest.TestCase):
         with patch.object(t.fcntl, "fcntl", return_value=bytes(log)), \
                 patch.object(t.os, "fstat", return_value=log.stat()), \
                 patch.object(t, "ThreadingHTTPServer", side_effect=RuntimeError) as server:
-            for folder in ("deskhand-v4", "deskhand-v4b"):
-                with self.subTest(folder=folder):
-                    app = str(self.root / folder / "Deskhand.app")
-                    if folder == "deskhand-v4":
-                        self.assertFalse(t.main(app, "a"*64))
-                        server.assert_not_called()
-                    else:
-                        with self.assertRaises(RuntimeError):
-                            t.main(app, "a"*64)
+
+            for app, sha in ((str(self.root / "deskhand-v4b/Deskhand.app"), SHA),
+                             (APP, "a"*64), (APP + "/", SHA)):
+                self.assertFalse(t.main(app, sha))
+                server.assert_not_called()
+            with self.assertRaises(RuntimeError):
+                t.main(APP, SHA)
+
+    def test_sources(self):
+        quiet = (600, 0, 0)
+        for sample in [(599, 0, 0), (float("inf"), 0, 0), (float("nan"), 0, 0),
+                       (600, 1<<20, 0), (600, 0, 1<<20), RuntimeError("Cedar")]:
+            for index in range(10):
+                with self.subTest(index=index, sample=sample):
+                    self.lock.reset_mock()
+                    self.calls.clear()
+                    self.open.reset_mock()
+                    self.sample.side_effect = [quiet]*index + [sample]
+                    row = self.trial()[-1]
+                    self.assertEqual(row["stage"], "input_after" if index%2 else "input_before")
+                    self.assertEqual(len(self.calls)+self.open.call_count, (index+1)//2)
+
+    def test_signature_changed(self):
+        self.signed.side_effect = [True]*3+[False]
+        self.trial()
+        self.assertEqual(self.calls, ["--preflight", "--fixture-click"])
+
+    def test_grants(self):
+        self.bad = "--preflight"
+        for grant in ("accessibility", "post_event", "screen_recording"):
+            self.lock.reset_mock()
+            self.failure = dict(exit=0, accessibility=True, post_event=True, screen_recording=True)
+            self.failure[grant] = False
+            self.assertEqual(self.trial()[-1]["action"], "preflight")
+            self.open.assert_not_called()
+
+    def test_dr(self):
+        dr = ('identifier "local.synthetics.deskhand4" and anchor apple generic and '
+              'certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and '
+              'certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and '
+              'certificate leaf[subject.OU] = "99DTFK53X4"')
+        with patch.object(t.os.path, "realpath", side_effect=lambda p: p), patch.object(t.subprocess, "run") as run:
+            run.return_value.stdout = ("Executable=x\ndesignated => "+dr+"\n").encode()
+            signed = getattr(t, "signed", lambda: False)
+            self.assertTrue(signed())
+            self.assertEqual(run.call_args.args[0], ["/usr/bin/codesign", "--verify", "--strict", "-R", "="+dr, APP])
+            run.return_value.stdout = run.return_value.stdout.replace(b"99D", b"88D")
+            self.assertFalse(signed())
+
+    def test_redirect(self):
+        with patch.object(t.os.path, "realpath", return_value="/elsewhere"), patch.object(t.subprocess, "run") as run:
+            self.assertFalse(t.signed())
+            run.assert_not_called()
+
+    def test_sampler(self):
+        with patch.object(t.ctypes, "CDLL") as load:
+            cg = load.return_value
+            age = cg.CGEventSourceSecondsSinceLastEventType
+            flags = cg.CGEventSourceFlagsState
+            age.return_value = 601.125
+            flags.side_effect = [1, 2]
+            self.assertEqual(t.sample(), (601.125, 1, 2))
+            age.assert_called_once_with(1, 0xffffffff)
+            self.assertEqual([c.args for c in flags.call_args_list], [(1,), (0,)])
+            self.assertIs(age.restype, t.ctypes.c_double)
+            self.assertIs(flags.restype, t.ctypes.c_uint64)
+
+    def test_fill_failure_samples(self):
+        self.bad = "--fixture-fill"
+        for report in (dict(exit=-1, reason="timeout"), dict(exit=6, done=[], field=0),
+                       dict(exit=5, done=["Cedar"], field=True)):
+            self.lock.reset_mock()
+            self.calls.clear()
+            self.failure = report
+            self.sample.side_effect = [(600, 0, 0)]*6 + [(601, 0, 0), (0, 1, 2)]
+            row = self.trial()[-1]
+            self.assertEqual(row.get("exit"), report["exit"])
+            self.assertEqual(row.get("before"), dict(hid_seconds=601, hid=0, combined=0))
+            self.assertEqual(row.get("after"), dict(hid_seconds=0, hid=1, combined=2))
+            self.assertEqual(row["field"], 0 if report["exit"] == 6 else None)
+            self.assertEqual(row["done"], [] if report["exit"] == 6 else None)
+            self.assertEqual(self.calls, ["--preflight", "--fixture-click", "--fixture-fill"])
+
+    def test_any_flag(self):
+        self.sample.side_effect = [(600, 0, 0)]*6 + [(600, 0, 256)]
+        row = self.trial()[-1]
+        self.assertEqual(row["stage"], "input_before")
+        self.assertEqual(row.get("before"), dict(hid_seconds=600, hid=0, combined=256))
+        self.assertNotIn("--fixture-fill", self.calls)

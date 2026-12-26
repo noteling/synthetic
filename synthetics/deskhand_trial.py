@@ -1,4 +1,7 @@
 """Owner-coordinated Deskhand worker self-test only. No general browser action API."""
+import ctypes
+import hashlib
+import math
 import fcntl
 import json
 import os
@@ -36,6 +39,55 @@ PAGE = b"""<!doctype html><title>Deskhand</title>
 <input hidden type="text" aria-label="Sample note" placeholder="Sample note" autocomplete="off">"""
 
 
+APP = "/Users/david/projects/synthetics/.synthetics/management/screen-guard/deskhand/Deskhand.app"
+SHA = "46df171b58655f9a1b18e8f95141c48902174eec2febc080a78220e708c2e0c1"
+DR_SHA = "102b7f2bf78ce4102bf69d0f25a03eb7bd523298a6e92f88b07ff2a3d6243ea3"
+
+
+def signed():
+    binary = os.path.join(APP, d.BINARY)
+    if os.path.realpath(binary) != binary:
+        return False
+    opts = dict(stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                check=True, timeout=10)
+    tool = "/usr/bin/codesign"
+    lines = subprocess.run([tool, "-dr-", APP], **opts).stdout.splitlines()
+    prefix = b"designated => "
+    if len(lines) != 2 or not lines[0].startswith(b"Executable=") or not lines[1].startswith(prefix):
+        return False
+    dr = lines[1][len(prefix):]
+    if hashlib.sha256(dr + b"\n").hexdigest() != DR_SHA:
+        return False
+    subprocess.run([tool, "--verify", "--strict", "-R", "=" + dr.decode("ascii"), APP], **opts)
+    return True
+
+
+def sample():
+    cg = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+    seconds = cg.CGEventSourceSecondsSinceLastEventType
+    seconds.argtypes = (ctypes.c_int32, ctypes.c_uint32)
+    seconds.restype = ctypes.c_double
+    flags = cg.CGEventSourceFlagsState
+    flags.argtypes = (ctypes.c_int32,)
+    flags.restype = ctypes.c_uint64
+    # kCGEventSourceStateHIDSystemState=1, CombinedSessionState=0, AnyInputEvent.
+    return seconds(1, 0xffffffff), flags(1), flags(0)
+
+
+def reading():
+    try:
+        age, hid, combined = sample()
+        if math.isfinite(age):
+            return dict(hid_seconds=age, hid=hid, combined=combined)
+    except Exception:
+        pass
+    return None
+
+
+def quiet(value):
+    return value is not None and value["hid_seconds"] >= 600 and not (value["hid"] | value["combined"])
+
+
 class Fixture(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -65,10 +117,24 @@ def run(cfg, root, url, opener):
     path = str(root / "main.png")
 
     def idle():
-        return (d._idle() or 0) >= 600
+        age = d._idle() or 0
+        return math.isfinite(age) and age >= 600
 
     def invoke(args):
-        report = d._launch(cfg)(args)
+        fill = args[0] == "--fixture-fill"
+        if fill:
+            diagnostic.update(exit=-1, done=None, field=None)
+        try:
+            report = d._launch(cfg)(args)
+        finally:
+            if fill:
+                readings["after"] = reading()
+        if fill:
+            # One field only: no completed prior fields on a stop.
+            if report.get("done") == []:
+                diagnostic["done"] = []
+            if type(report.get("field")) is int and report["field"] == 0:
+                diagnostic["field"] = 0
         code, why = report.get("exit"), report.get("reason")
         if type(code) is int and code in (-1, 0, 2, 3, 4, 5, 6):
             diagnostic["exit"] = code
@@ -93,7 +159,7 @@ def run(cfg, root, url, opener):
             sample = d._idle()
             if sample is not None:
                 diagnostic["idle_on_stop"] = "ready" if sample >= 600 else "below"
-        if code != 0:
+        if type(code) is not int or code != 0:
             raise ValueError
         return report
 
@@ -115,16 +181,25 @@ def run(cfg, root, url, opener):
                     d._check_capture(SimpleNamespace(workspace=root), path, r)[0])
         return False
 
+    def check_input(side):
+        if action != "fill":
+            return quiet(reading())
+        if side == "before":
+            readings[side] = reading()
+        return quiet(readings[side])
+
     with closing(d._lock()):
         for action, target in (("preflight", "Deskhand"), ("open", "Safari fixture"),
                                ("click", "Reveal sample"), ("fill", "Sample note"), ("capture", "main")):
             start = time.monotonic()
             diagnostic = {}
+            readings = {}
             stage = "helper_check"
             try:
-                for stage, check in (("helper_check", lambda: d.helper_check(cfg) is None),
-                                     ("idle_before", idle), ("perform", lambda: perform(action)),
-                                     ("idle_after", idle)):
+                for stage, check in (("helper_check", lambda: d.helper_check(cfg) is None and signed()),
+                                     ("idle_before", idle), ("input_before", lambda: check_input("before")),
+                                     ("perform", lambda: perform(action)),
+                                     ("input_after", lambda: check_input("after")), ("idle_after", idle)):
                     if not check():
                         break
                 else:
@@ -135,6 +210,7 @@ def run(cfg, root, url, opener):
             row = dict(action=action, target=target, result="ok" if ok else "stopped",
                        ms=int((time.monotonic()-start)*1000),
                        capture_path=path if action == "capture" else None)
+            row.update(readings)
             if not ok:
                 row.update(stage=stage, **diagnostic)
             print(json.dumps(row), flush=True)
@@ -150,7 +226,7 @@ def main(app, sha):
     root = log.parent
     if (not os.path.samestat(log.stat(), os.fstat(1)) or log.name != "log.txt" or not root.name.startswith("job-") or
             root.parent.name != "jobs" or root.stat().st_mode & 0o077 or
-            not Path(app).is_absolute() or Path(app).parts[-2:] != ("deskhand-v4b", "Deskhand.app")):
+            app != APP or sha != SHA):
         return False
     with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
         server.authority = "127.0.0.1:%d" % server.server_port
