@@ -12,7 +12,7 @@ from synthetics import deskhand_trial as t
 
 
 APP = "/Users/david/projects/synthetics/.synthetics/management/screen-guard/deskhand/Deskhand.app"
-SHA = "99fa5ea50ea8fc4fc414da84b28d5b0f487ac54fa52d05df357d6b8cf74b9915"
+SHA = "5d94075d85ef5f3294303851e55eb8958c003164b7f48cc6e006a1c2e3b1c96a"
 
 
 class Trial(unittest.TestCase):
