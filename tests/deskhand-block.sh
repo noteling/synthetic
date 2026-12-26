@@ -10,6 +10,8 @@ echo 'import Foundation'
 sed -n '/^func ticks()/,/^var typingStart/p
 /^enum Exit:/,/^\/\/ MARK: argument/p' "$src"
 cat <<'SWIFT'
+func parentVerified() -> Bool { fatalError("unexpected parent check") }
+func runViewer(_ digest:String,_ job:String) -> Never { fatalError("unexpected viewer") }
 func policyFor(_ s:String) -> Int? { 1 }
 func isForms(_ s:String) -> Bool { s != "com.apple.calculator" }
 func parseFill(_ a:[String]) -> (String,Int)? { ("localhost",1) }
