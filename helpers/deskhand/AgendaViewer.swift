@@ -1,0 +1,147 @@
+import AppKit
+import PDFKit
+import CryptoKit
+import Security
+
+private let agendaBytes = Data(base64Encoded: "JVBERi0xLjQKMSAwIG9iago8PCAvVHlwZSAvQ2F0YWxvZyAvUGFnZXMgMiAwIFIgPj4KZW5kb2JqCjIgMCBvYmoKPDwgL1R5cGUgL1BhZ2VzIC9LaWRzIFszIDAgUl0gL0NvdW50IDEgPj4KZW5kb2JqCjMgMCBvYmoKPDwgL1R5cGUgL1BhZ2UgL1BhcmVudCAyIDAgUiAvTWVkaWFCb3ggWzAgMCA2MTIgNzkyXSAvUmVzb3VyY2VzIDw8IC9Gb250IDw8IC9GMSA0IDAgUiA+PiA+PiAvQ29udGVudHMgNSAwIFIgPj4KZW5kb2JqCjQgMCBvYmoKPDwgL1R5cGUgL0ZvbnQgL1N1YnR5cGUgL1R5cGUxIC9CYXNlRm9udCAvSGVsdmV0aWNhID4+CmVuZG9iago1IDAgb2JqCjw8IC9MZW5ndGggODkgPj4Kc3RyZWFtCkJUIC9GMSAxOCBUZiA3MiA2ODAgVGQgKE1hcGxlIDE2OjAwIFVUQyBST09NOSkgVGogMCAtNDAgVGQgKENlZGFyIDE0OjMwIFVUQyBST09NNykgVGogRVQKZW5kc3RyZWFtCmVuZG9iagp4cmVmCjAgNgowMDAwMDAwMDAwIDY1NTM1IGYgCjAwMDAwMDAwMDkgMDAwMDAgbiAKMDAwMDAwMDA1OCAwMDAwMCBuIAowMDAwMDAwMTE1IDAwMDAwIG4gCjAwMDAwMDAyNDEgMDAwMDAgbiAKMDAwMDAwMDMxMSAwMDAwMCBuIAp0cmFpbGVyCjw8IC9TaXplIDYgL1Jvb3QgMSAwIFIgPj4Kc3RhcnR4cmVmCjQ0OQolJUVPRgo=")!
+private let agendaDigest = "b1b99acb20236747b6efc086d5eef80b5aba28f806715bb3f95247b51a25fc23"
+
+func loadAgenda(_ data: Data = agendaBytes) -> [String]? {
+    guard SHA256.hash(data: data).map({ String(format: "%02x", $0) }).joined() == agendaDigest,
+          let pdf = PDFDocument(data: data), pdf.pageCount == 1,
+          let text = pdf.page(at: 0)?.string else { return nil }
+    let lines = text.split(whereSeparator: { $0.isNewline }).map(String.init)
+    return lines.count == 2 ? lines : nil
+}
+
+func matches(_ lines: [String], _ query: String) -> [String] {
+    query.isEmpty ? [] : lines.filter { $0.contains(query) }
+}
+
+func challenge(_ data: Data) -> String? {
+    guard data.count == 36, let token = String(data: data, encoding: .ascii),
+          UUID(uuidString: token)?.uuidString == token else { return nil }
+    return token
+}
+
+// BEGIN GUI
+private let home = "/Users/david/projects/synthetics/.synthetics/management/screen-guard/deskhand/Deskhand.app/Contents"
+private func trustedParent(_ pid: pid_t) -> Bool {
+    var path = [CChar](repeating: 0, count: 4096)
+    var code: SecCode?
+    var req: SecRequirement?
+    let rule = #"anchor apple generic and identifier "local.synthetics.deskhand4" and certificate leaf[subject.OU] = "99DTFK53X4" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate 1[field.1.2.840.113635.100.6.2.6] exists"#
+    return pid > 1 && pid == getppid() &&
+        proc_pidpath(pid, &path, 4096) > 0 && String(cString: path) == home + "/MacOS/Deskhand" &&
+        SecCodeCopyGuestWithAttributes(nil, [kSecGuestAttributePid: pid] as CFDictionary, [], &code) == errSecSuccess &&
+        code != nil && SecRequirementCreateWithString(rule as CFString, [], &req) == errSecSuccess &&
+        req != nil && SecCodeCheckValidity(code!, [], req) == errSecSuccess && getppid() == pid
+}
+
+private func pipeFD(_ fd: Int32) -> Bool {
+    var s = stat()
+    return fstat(fd, &s) == 0 && s.st_mode & S_IFMT == S_IFIFO
+}
+
+private final class LocalEditor: NSTextView {
+    override var readablePasteboardTypes: [NSPasteboard.PasteboardType] { [] }
+    override var writablePasteboardTypes: [NSPasteboard.PasteboardType] { [] }
+}
+
+private final class Viewer: NSObject, NSWindowDelegate {
+    let token: String
+    let lines: [String]
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 410, height: 250),
+                          styleMask: [.titled, .closable], backing: .buffered, defer: false)
+    let field = NSSearchField(frame: NSRect(x: 20, y: 126, width: 370, height: 26))
+    let editor = LocalEditor()
+    var previous = ""
+    var results: NSView?
+
+    init(_ lines: [String], _ token: String) {
+        self.lines = lines
+        self.token = token
+        super.init()
+        window.delegate = self
+        window.title = "Deskhand Agenda"
+        window.setAccessibilityIdentifier(token)
+        window.isRestorable = false
+        window.isReleasedWhenClosed = false
+        window.tabbingMode = .disallowed
+        let body = window.contentView!
+        for (i, line) in lines.enumerated() {
+            label(body, line, "body-\(i)", 206 - i * 26)
+        }
+        editor.isFieldEditor = true
+        editor.isRichText = false
+        field.recentsAutosaveName = nil
+        field.maximumRecents = 0
+        field.searchMenuTemplate = nil
+        field.setAccessibilityIdentifier("query")
+        body.addSubview(field)
+        window.initialFirstResponder = field
+        window.center()
+        window.makeKeyAndOrderFront(nil)
+        window.makeFirstResponder(field)
+        for view in [body, field, editor] { view.unregisterDraggedTypes() }
+        // AX assignment need not send a textDidChange notification.
+        Timer.scheduledTimer(withTimeInterval: 0.04, repeats: true) { [weak self] _ in self?.refresh() }
+    }
+
+    func windowWillReturnFieldEditor(_ sender: NSWindow, to client: Any?) -> Any? {
+        client as? NSSearchField === field ? editor : nil
+    }
+
+    func label(_ parent: NSView, _ line: String, _ id: String, _ y: Int) {
+        let text = NSTextField(labelWithString: line)
+        text.frame = NSRect(x: 20, y: y, width: 370, height: 22)
+        text.setAccessibilityIdentifier(id)
+        parent.addSubview(text)
+    }
+
+    func refresh() {
+        let query = field.stringValue
+        guard query != previous else { return }
+        previous = query
+        results?.removeFromSuperview()
+        results = nil
+        let hits = matches(lines, query)
+        guard !hits.isEmpty else { return }
+        let group = NSView(frame: NSRect(x: 0, y: 10, width: 410, height: 106))
+        group.setAccessibilityElement(true)
+        group.setAccessibilityRole(.group)
+        group.setAccessibilityIdentifier("results")
+        group.setAccessibilityLabel("Search Results")
+        label(group, "Search Results", "heading", 80)
+        for (i, line) in hits.enumerated() { label(group, line, "hit-\(i)", 54 - i * 26) }
+        window.contentView!.addSubview(group)
+        results = group
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        guard notification.object as? NSWindow === window else { exit(2) }
+        let receipt = "closed:" + token
+        guard Darwin.write(STDOUT_FILENO, receipt, receipt.utf8.count) == receipt.utf8.count else { exit(2) }
+        DispatchQueue.main.async { NSApp.terminate(nil) }
+    }
+}
+
+private final class NoRestore: NSObject, NSApplicationDelegate {
+    func applicationShouldSaveApplicationState(_ app: NSApplication) -> Bool { false }
+    func applicationShouldRestoreApplicationState(_ app: NSApplication) -> Bool { false }
+}
+
+let parent = getppid()
+guard CommandLine.arguments.count == 1, pipeFD(0), pipeFD(1), trustedParent(parent),
+      Bundle.main.executablePath == home + "/Helpers/AgendaViewer.app/Contents/MacOS/AgendaViewer",
+      let token = challenge(FileHandle.standardInput.readData(ofLength: 37)),
+      let lines = loadAgenda(), trustedParent(parent) else { exit(2) }
+let app = NSApplication.shared
+private let noRestore = NoRestore()
+app.delegate = noRestore
+NSWindow.allowsAutomaticWindowTabbing = false
+app.setActivationPolicy(.accessory)
+app.finishLaunching()
+private let viewer = Viewer(lines, token)
+app.activate()
+app.run()
