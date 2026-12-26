@@ -1,5 +1,5 @@
 #!/bin/zsh
-# See docs/deskhand.md. OUT_DIR [APPLE_DEVELOPMENT_IDENTITY [FIRST_DR]]
+# See docs/deskhand.md. OUT_DIR [DEVELOPER_ID_APPLICATION_IDENTITY [FIRST_DR]]
 set -eu
 umask 022
 src=${0:A:h}

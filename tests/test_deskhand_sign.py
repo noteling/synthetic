@@ -1,22 +1,25 @@
 """Offline: execute copies with compiler/signature tools replaced by stubs."""
 import os
+import sys
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
 
 SRC = Path(__file__).resolve().parents[1] / "helpers/deskhand"
-NAME = "Apple Development: Fixture Person (0123456789)"
+NAME = "Developer ID Application: Fixture Person (99ABCD1234)"
 ID = 'identifier "local.synthetics.deskhand4"'
 ANCHOR = "anchor apple generic"
-LEAF = 'certificate leaf[subject.CN] = "' + NAME + '"'
-CA = "certificate 1[field.1.2.840.113635.100.6.2.1] /* exists */"
-DR = " and ".join([ID, ANCHOR, LEAF, CA])
+OU = "certificate leaf[subject.OU] = 99ABCD1234"
+LEAF = "certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */"
+CA = "certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */"
+DR = " and ".join([ID, ANCHOR, CA, LEAF, OU])
 
 
 @unittest.skipUnless(Path("/bin/zsh").exists(), "macOS helper")
 class Signing(unittest.TestCase):
     def setUp(self):
+        self.addCleanup(os.umask, os.umask(0o022))
         temp = tempfile.TemporaryDirectory(dir=os.getcwd())
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
@@ -25,7 +28,7 @@ class Signing(unittest.TestCase):
         self.log = self.root / "log"
         for name in ("build.sh", "check_dr.py"):
             if (SRC / name).exists():
-                code = (SRC / name).read_text().replace("/usr/bin/codesign", str(self.root / "codesign"))
+                code = (SRC / name).read_text().replace("/usr/bin/python3", sys.executable).replace("/usr/bin/codesign", str(self.root / "codesign"))
                 (self.root / name).write_text(code)
         (self.root / "Info.plist").touch()
         for name, script in {
@@ -59,8 +62,33 @@ if [ "$3" = -R ]; then exit "$RESULT"; fi''',
         self.assertIn(DR, p.stdout)
         self.assertEqual(self.pin.read_text(), DR + "\n")
 
+    def test_exact_cn(self):
+        p = self.build(NAME)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn(f'<-R><=certificate leaf[subject.CN] = "{NAME}">', self.log.read_text())
+
+    def test_pin_exists(self):
+        self.pin.parent.mkdir()
+        self.pin.write_text("original")
+        self.assertNotEqual(self.build(NAME).returncode, 0)
+        self.assertEqual(self.pin.read_text(), "original")
+        self.assertNotIn("selftest", self.log.read_text())
+
+    def test_old_identity(self):
+        p = self.build(NAME.replace("Developer ID Application", "Apple Development"))
+        self.assertNotEqual(p.returncode, 0)
+        self.assertFalse(self.log.exists())
+
+    def test_short_team(self):
+        self.assertNotEqual(self.build(NAME.replace("1234", "123")).returncode, 0)
+        self.assertFalse(self.log.exists())
+
+    def test_quoted(self):
+        p = self.build(NAME, dr=DR.replace("99ABCD1234", '"99ABCD1234"'))
+        self.assertEqual(p.returncode, 0, p.stderr)
+
     def test_partial(self):
-        p = self.build("Apple Development: F")
+        p = self.build("Developer ID Application: F")
         self.assertNotEqual(p.returncode, 0)
         self.assertFalse(self.log.exists())
         self.assertFalse(self.pin.exists())
@@ -68,13 +96,13 @@ if [ "$3" = -R ]; then exit "$RESULT"; fi''',
     def test_wrong_later(self):
         saved = self.root / "saved"
         saved.write_text(DR)
-        p = self.build(NAME, saved, dr=DR.replace("Person", "Other"))
+        p = self.build(NAME, saved, dr=DR.replace("99ABCD1234", "99ABCD1235"))
         self.assertNotEqual(p.returncode, 0)
         self.assertNotIn("selftest", self.log.read_text())
 
     def test_wrong_saved(self):
         saved = self.root / "saved"
-        saved.write_text(DR.replace("Person", "Other"))
+        saved.write_text(DR.replace("99ABCD1234", "99ABCD1235"))
         p = self.build(NAME, saved)
         self.assertNotEqual(p.returncode, 0)
         self.assertNotIn("selftest", self.log.read_text())
@@ -82,7 +110,7 @@ if [ "$3" = -R ]; then exit "$RESULT"; fi''',
     def test_later(self):
         saved = self.root / "saved"
         saved.write_text(DR + "\n")
-        p = self.build(NAME, saved, dr=" and ".join([ANCHOR, ID, LEAF, CA]), result=3)
+        p = self.build(NAME, saved, dr=" and ".join([ANCHOR, ID, CA, LEAF, OU]), result=3)
         self.assertNotEqual(p.returncode, 0)
         self.assertIn(f"<--verify><--strict><-R><={DR}><{self.app}>", self.log.read_text())
         self.assertNotIn("selftest", self.log.read_text())
@@ -116,7 +144,8 @@ def refusal(dr):
 
 
 for case, value in {
-    "wrong_first": DR.replace("Person", "Other"),
+    "wrong_first": DR.replace("99ABCD1234", "99ABCD1235"),
+    "extra": DR + " and always",
     "hash": DR + ' and cdhash H"abcd"',
     "id": DR.replace("deskhand4", "deskhand"),
     "anchor": DR.replace(ANCHOR, "always"),

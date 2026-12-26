@@ -101,23 +101,22 @@ The helper repeats the allow-list (bundle, labels, characters, length) as a seco
 
 ### Signed diag4 — owner steps (only after approval)
 
-1. Sign in to your Apple account in Xcode → Settings → Accounts.
-2. Select your team → Manage Certificates → + → Apple Development; keep the private key on this Mac.
-3. Run the reviewed signed build command below once with the full identity and a fresh private output directory.
-4. At the expected codesign Keychain prompt choose **Allow**, never **Always Allow**.
-5. After manager verification and placement, grant that Deskhand 4 Accessibility and Screen Recording once in System Settings.
+1. Use an existing Developer ID Application identity with its private key on this Mac.
+2. Run the reviewed signed build once in a fresh private output directory.
+3. At the expected codesign Keychain prompt choose **Allow**, never **Always Allow**.
+4. After manager verification and placement, grant that Deskhand 4 Accessibility and Screen Recording once in System Settings.
 
-First signed build: `helpers/deskhand/build.sh OUT_DIR "Apple Development: FULL NAME (ID)"`.
-Use the complete name including the ten-character uppercase alphanumeric ID.
-Partial selectors are rejected before signing. Since codesign can resolve a different
-identity, both current and saved leaf CN must match the argument exactly before
-pinning or self-test. Only use output after exit 0. Keep OUT_DIR/first.dr with its checksum under manager control
+First signed build: `helpers/deskhand/build.sh OUT_DIR "Developer ID Application: FULL NAME (XXXXXXXXXX)"`.
+Use the complete name including the ten-character uppercase alphanumeric team.
+Partial selectors are rejected before signing. The build separately checks the signed
+leaf CN against the full selector. The default requirement pins the team, not the name.
+Only use output after exit 0. Keep OUT_DIR/first.dr with its checksum under manager control
 outside the app; it contains certificate identity information. For every later signed build
 use a fresh directory and append the absolute path to the **original verified first.dr**
 as argument three. Never rebaseline to make a failure pass.
 
 The build prints `codesign -dr-`, accepts only the expected identifier, generic Apple anchor,
-Apple Development leaf CN and WWDR issuer conjunction, and checks the signature against
+Developer ID intermediate and application leaf markers and matching team OU, and checks the signature against
 the first requirement with `codesign --verify --strict -R` before self-test. Unknown syntax,
 including other certificate templates, stops for review. No self-signed certificate or trust
 changes. Check the selected identity and binary SHA-256 before placement. A matching
