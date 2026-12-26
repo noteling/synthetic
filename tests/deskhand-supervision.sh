@@ -40,13 +40,13 @@ for fault in ["", "idle", "existing", "marker", "seal", "race", "lateIdle", "spa
     check(trace.contains("c") == ["","challenge"].contains(fault), "challenge " + fault)
 }
 SWIFT
-grep -q recheckInactive "$src" || { echo 'print("FAIL unsplit front"); exit(1)'; exit; }
+grep -q recheckActive "$src" || { echo 'print("FAIL unsplit front"); exit(1)'; exit; }
 cat <<'SWIFT'
-for fault in ["","extra","path","bundle","pid","relaunch","exit","recheckInactive","live","signature","idle","marker"] {
+for fault in ["","extra","path","bundle","pid","relaunch","exit","recheckActive","live","signature","idle","marker"] {
     let report = OpenTrace()
     let ok = viewerBound(report: report, count: fault == "extra" ? 2 : 1, path: fault != "path",
         bundle: fault != "bundle", pid: fault != "pid", same: fault != "relaunch",
-        running: fault != "exit", front: report.check(fault != "recheckInactive", .recheckInactive), live: { fault != "live" },
+        running: fault != "exit", front: report.check(fault != "recheckActive", .recheckActive), live: { fault != "live" },
         signed: { fault != "signature" }, quiet: { fault != "idle" }, reserved: { fault != "marker" })
     check(ok == fault.isEmpty, "bound " + fault)
     check((report.first?.rawValue ?? "") == fault, "current " + fault)

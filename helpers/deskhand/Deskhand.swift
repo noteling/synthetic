@@ -1042,11 +1042,11 @@ func selftest() -> Never {
 // MARK: fixed native agenda
 // BEGIN viewer supervision
 enum OpenFailure: String {
-    case idle, existing, seal, marker, spawn, dead, signature, challenge
+    case foreground, idle, existing, seal, marker, spawn, dead, signature, challenge
     case missing, extra, path, bundle, pid, relaunch, exit, live
-    case initialInactive, initialMissing, initialDifferent
-    case recheckInactive, recheckMissing, recheckDifferent
-    case windowInactive, windowMissing, windowDifferent
+    case initialActive, initialMissing, initialDifferent
+    case recheckActive, recheckMissing, recheckDifferent
+    case windowActive, windowMissing, windowDifferent
     case trust, timeout, windows, count, owner, changed, subrole, identifier, focus
     case tabsPresent, tabsEmpty, tabsError, documentPresent, documentEmpty, documentError
 }
@@ -1077,11 +1077,11 @@ enum FrontSite {
     func check(_ report: OpenTrace, _ active: Bool, _ same: Bool?) -> Bool {
         let failures: (OpenFailure, OpenFailure, OpenFailure)
         switch self {
-        case .initial: failures = (.initialInactive, .initialMissing, .initialDifferent)
-        case .recheck: failures = (.recheckInactive, .recheckMissing, .recheckDifferent)
-        case .window: failures = (.windowInactive, .windowMissing, .windowDifferent)
+        case .initial: failures = (.initialActive, .initialMissing, .initialDifferent)
+        case .recheck: failures = (.recheckActive, .recheckMissing, .recheckDifferent)
+        case .window: failures = (.windowActive, .windowMissing, .windowDifferent)
         }
-        return report.check(active, failures.0) && report.check(same != nil, failures.1) &&
+        return report.check(!active, failures.0) && report.check(same != nil, failures.1) &&
             report.check(same == true, failures.2)
     }
 }
@@ -1525,7 +1525,62 @@ final class SpawnRecord {
 }
 // END spawn record
 
+// Main-thread sampling plus a sticky notification latch. NSRunningApplication
+// equality binds a running instance, not a reusable PID. Never inspect the
+// external app's AX tree or serialize its identity. Notifications and samples
+// cannot rule out an unobserved transient.
+private final class ExternalFront {
+    private final class Latch: @unchecked Sendable {
+        private let lock = NSLock()
+        private var changed = false
+        func fail() {
+            lock.lock(); defer { lock.unlock() }
+            changed = true
+        }
+        var intact: Bool {
+            lock.lock(); defer { lock.unlock() }
+            return !changed
+        }
+    }
+
+    private let latch = Latch()
+    private var observers = [NSObjectProtocol]()
+    private let baseline: NSRunningApplication?
+
+    init() {
+        let center = NSWorkspace.shared.notificationCenter
+        let flag = latch
+        for name in [NSWorkspace.didActivateApplicationNotification,
+                     NSWorkspace.didDeactivateApplicationNotification] {
+            observers.append(center.addObserver(forName: name, object: nil, queue: nil) { _ in
+                flag.fail()
+            })
+        }
+        baseline = NSWorkspace.shared.frontmostApplication
+    }
+
+    deinit {
+        for token in observers { NSWorkspace.shared.notificationCenter.removeObserver(token) }
+    }
+
+    func same() -> Bool? {
+        guard let first = baseline, let app = NSWorkspace.shared.frontmostApplication,
+              let id = app.bundleIdentifier, !id.isEmpty else {
+            latch.fail()
+            return nil
+        }
+        guard app == first, !app.isTerminated, app.isActive,
+              app.processIdentifier > 1, app.processIdentifier != getpid(),
+              id != parentID, id != viewerID else {
+            latch.fail()
+            return false
+        }
+        return latch.intact
+    }
+}
+
 private final class ViewerChild {
+    let front = ExternalFront()
     private let record: SpawnRecord
     let report = OpenTrace()
     let turns = ViewerTurns()
@@ -1650,7 +1705,7 @@ private final class ViewerChild {
               bundle: app.bundleURL?.path == viewerPath && app.bundleIdentifier == viewerID,
               pid: app.processIdentifier == pid, same: owner == nil || owner == app,
               running: !app.isTerminated, front: (owner == nil ? FrontSite.initial : .recheck).check(
-                  report, app.isActive, NSWorkspace.shared.frontmostApplication.map { $0 == app }),
+                  report, app.isActive, front.same()),
               live: live, signed: signed, quiet: quiet, reserved: reserved) else { return nil }
         return app
     }
@@ -1767,7 +1822,8 @@ private final class AgendaSession {
     var written: AXUIElement?
 
     func quiet() -> Bool {
-        child.report.check(ticks() - nativeStart < 15_000_000_000 && valueQuiet(), .idle)
+        child.report.check(child.front.same() == true, .foreground) &&
+            child.report.check(ticks() - nativeStart < 15_000_000_000 && valueQuiet(), .idle)
     }
 
     func start() -> Bool {
@@ -1800,7 +1856,7 @@ private final class AgendaSession {
               isolated(w), ok(str(w, "AXIdentifier") == child.token, .identifier),
               ok(attr(ax, "AXFocusedWindow").map { CFEqual($0, w) } == true, .focus),
               FrontSite.window.check(child.report, app.isActive,
-                  NSWorkspace.shared.frontmostApplication.map { $0 == app }),
+                  child.front.same()),
               quiet() else { return nil }
         return w
     }
@@ -1939,11 +1995,16 @@ private final class AgendaSession {
 func runViewer(_ digest: String, _ job: String) -> Never {
     let s = AgendaSession(digest, job)
     s.child.turns.install()
-    let r = agendaTrial(start: s.start, observe: s.observe, quiet: s.quiet,
+    var r = agendaTrial(start: s.start, observe: s.observe, quiet: s.quiet,
                         write: s.write, close: s.finish, pause: { timedSleep(200_000) })
+    let pumps = s.child.turns.finish()
+    if r.closed && !s.quiet() {
+        r.closed = false
+        r.stage = "close"
+    }
     var row: [String: Any] = ["launched": s.child.launched, "slot": r.slot,
         "setter": r.setter, "result": r.result, "closed": r.closed, "stage": r.stage]
-    row["pumps"] = s.child.turns.finish()
+    row["pumps"] = pumps
     if r.stage == "open", let first = s.child.report.first { row["failure"] = first.rawValue }
     emit(r.closed ? .ok : .failed, row)
 }

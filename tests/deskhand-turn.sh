@@ -12,8 +12,8 @@ func check(_ ok: Bool, _ test: String) {
     if !ok { print("FAIL", test); bad = true }
 }
 for site in [FrontSite.initial, .recheck, .window] {
-    for (active, same, suffix) in [(false, nil as Bool?, "Inactive"), (false,true,"Inactive"), (true,nil,"Missing"),
-                                   (true,false,"Different"), (true,true,"")] {
+    for (active, same, suffix) in [(true, nil as Bool?, "Active"), (true,true,"Active"), (false,nil,"Missing"),
+                                   (false,false,"Different"), (false,true,"")] {
         let report = OpenTrace()
         check(site.check(report, active, same) == suffix.isEmpty, "front " + suffix)
         if !suffix.isEmpty {
