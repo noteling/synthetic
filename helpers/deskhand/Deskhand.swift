@@ -576,12 +576,15 @@ func post(_ source: CGEventSource?, tap: CGEventTapLocation, key: UInt16, flags:
     guard let down = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: true),
           let up = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: false) else { return false }
     for event in [down, up] {
-        event.flags = flags
         if let t = text {
             let units = Array(t.utf16)
             event.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
         }
     }
+    // Command belongs to A-down only. Finish with neutral A-up even if
+    // the next fixture check refuses. Never check or exit mid-pair.
+    down.flags = flags
+    up.flags = []
     down.post(tap: tap)
     timedSleep(8_000)
     up.post(tap: tap)
