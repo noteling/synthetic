@@ -231,7 +231,49 @@ def run(cfg, root, url, opener):
     return True
 
 
-def main(app, sha):
+def agenda(cfg):
+    """Fixed native trial. Missing response never proves a write did not occur."""
+    with closing(d._lock()):
+        for command in ("--preflight", "--agenda"):
+            row = dict(action=command, ok=False, stage="guard", setter="unknown")
+            try:
+                if d.helper_check(cfg) is not None or not signed() or not agenda_idle():
+                    return False
+                row["stage"] = "launch"
+                r = d._launch(cfg)([command])
+                code = r.get("exit")
+                success = type(code) is int and code == 0
+                if command == "--preflight":
+                    success = success and all(r.get(k) is True for k in (
+                        "accessibility", "screen_recording", "post_event",
+                        "fixture_value", "value_receipt", "agenda"))
+                elif type(code) is int and code in (0, 6):
+                    for key in ("slot", "result", "closed"):
+                        if type(r.get(key)) is bool:
+                            row[key] = r[key]
+                    if r.get("setter") in ("untouched", "uncertain", "verified"):
+                        row["setter"] = r["setter"]
+                    if r.get("stage") in ("open", "document", "field", "write", "readback",
+                                          "results", "close", "complete"):
+                        row["stage"] = r["stage"]
+                    success = (success and row["stage"] == "complete" and row["setter"] == "verified"
+                               and all(row.get(k) is True for k in ("slot", "result", "closed")))
+                row["ok"] = agenda_idle() and success
+                if not row["ok"]:
+                    return False
+            except Exception:
+                return False
+            finally:
+                print(json.dumps(row), flush=True)
+    return True
+
+
+def agenda_idle():
+    age = d._idle()
+    return age is not None and math.isfinite(age) and age >= 600 and quiet(reading())
+
+
+def main(app, sha, mode="safari"):
     # jobrun passes no job ID. Locate its already-open log, not the caller's cwd.
     raw = fcntl.fcntl(1, fcntl.F_GETPATH, bytes(1024))
     log = Path(os.fsdecode(raw.split(b"\0", 1)[0])).resolve(strict=True)
@@ -239,6 +281,10 @@ def main(app, sha):
     if (not os.path.samestat(log.stat(), os.fstat(1)) or log.name != "log.txt" or not root.name.startswith("job-") or
             root.parent.name != "jobs" or root.stat().st_mode & 0o077 or
             app != APP or sha != SHA):
+        return False
+    if mode == "agenda":
+        return agenda(dict(helper=app, sha256=sha))
+    if mode != "safari":
         return False
     with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
         server.authority = "127.0.0.1:%d" % server.server_port

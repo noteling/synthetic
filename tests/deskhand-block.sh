@@ -16,7 +16,7 @@ func parseFill(_ a:[String]) -> (String,Int)? { ("localhost",1) }
 func fill(_ b:String,_ h:String,_ p:Int) -> Never { refuse(.failed,"would_fill") }
 func type(_ b:String,_ t:String) -> Never { refuse(.failed,"would_type") }
 SWIFT
-sed -n '/^let args = Array(CommandLine/,$p' "$src" | sed -E 's/(fixtureStep|capture|preflight|selftest|openApp|read|dump|press|fields)\(.*$/fatalError()/'
+sed -n '/^let args = Array(CommandLine/,$p' "$src" | sed -E 's/(runAgenda|fixtureStep|capture|preflight|selftest|openApp|read|dump|press|fields)\(.*$/fatalError()/'
 } > "$tmp/main.swift"
 swiftc -swift-version 5 "$tmp/main.swift" -o "$tmp/test"
 python3 -IB - "$tmp/test" <<'PY'

@@ -10,6 +10,7 @@ import IOKit
 import ApplicationServices
 import CoreGraphics
 import CryptoKit
+import Security
 import Foundation
 
 // Monotonic durations only. One command per process. Include interrupted
@@ -263,7 +264,7 @@ func layer0Windows(pid: pid_t) -> [[String: Any]] {
 
 func preflight() -> Never {
     emit(.ok, ["accessibility": AXIsProcessTrusted(), "screen_recording": CGPreflightScreenCaptureAccess(),
-               "fixture_value": true, "value_receipt": true, "post_event": CGPreflightPostEventAccess()])
+               "agenda": true, "fixture_value": true, "value_receipt": true, "post_event": CGPreflightPostEventAccess()])
 }
 
 func openApp(_ bundle: String) -> Never {
@@ -1038,12 +1039,272 @@ func selftest() -> Never {
     emit(.ok, ["selftest": "ok", "checks": checks])
 }
 
-// MARK: main
+// MARK: fixed native agenda
 
+// BEGIN agenda policy
+private let agendaLists = ["AXOutline", "AXTable", "AXList"]
+enum AgendaText { case page, hit, ignore }
+func agendaText(_ path: [String]) -> AgendaText {
+    guard !path.contains("AXToolbar") else { return .ignore }
+    if let index = path.firstIndex(where: agendaLists.contains) {
+        return path.dropFirst(index + 1).contains("AXRow") ? .hit : .ignore
+    }
+    return path.contains("AXScrollArea") && !path.contains("AXRow") ? .page : .ignore
+}
+
+func agendaResult(_ role: String, _ label: String?) -> Bool {
+    agendaLists.contains(role) && label == "Search Results"
+}
+
+struct AgendaFrame<Node: Equatable> {
+    var window: Node
+    var pages = [String]()
+    var fields = [Node]()
+    var eligible = false
+    var value: String?
+    var rows = [String]()
+    var lists = 0
+
+    var slot: Bool {
+        pages.flatMap { $0.split(whereSeparator: { $0.isNewline }).map(String.init) }.sorted()
+            == ["Cedar 14:30 UTC ROOM7", "Maple 16:00 UTC ROOM9"]
+    }
+}
+
+struct AgendaReceipt {
+    var stage = "open"
+    var slot = false
+    var setter = "untouched"
+    var result = false
+    var closed = false
+}
+
+func agendaTrial<Node: Equatable>(start: () -> Bool, observe: () -> AgendaFrame<Node>?,
+    quiet: () -> Bool, write: (Node) -> Bool, close: (Node) -> Bool, pause: () -> Void) -> AgendaReceipt {
+    var r = AgendaReceipt()
+    guard quiet(), start(), quiet() else { return r }
+    r.stage = "document"
+    guard let a = observe(), a.slot, quiet() else { return r }
+    r.slot = true
+    r.stage = "field"
+    func stable(_ b: AgendaFrame<Node>) -> Bool {
+        b.window == a.window && b.fields == a.fields && b.eligible && b.slot
+    }
+    func empty(_ b: AgendaFrame<Node>) -> Bool {
+        stable(b) && b.value == "" && b.rows.isEmpty && b.lists == 0
+    }
+    guard a.fields.count == 1, empty(a), let b = observe(), empty(b), quiet() else { return r }
+    r.stage = "write"
+    r.setter = "uncertain"
+    guard write(a.fields[0]), quiet() else { return r }
+    r.stage = "readback"
+    for _ in 0..<6 {
+        pause()
+        guard quiet(), let c = observe(), stable(c), c.value == "Cedar", quiet() else { return r }
+        r.setter = "verified"
+        r.stage = "results"
+        if c.rows.isEmpty { continue }
+        guard c.lists == 1, c.rows == ["Cedar 14:30 UTC ROOM7"] else { return r }
+        r.result = true
+        r.stage = "close"
+        guard quiet(), close(a.window), quiet() else { return r }
+        r.closed = true
+        r.stage = "complete"
+        break
+    }
+    return r
+}
+// END agenda policy
+
+private let agendaBytes = Data(base64Encoded: "JVBERi0xLjQKMSAwIG9iago8PCAvVHlwZSAvQ2F0YWxvZyAvUGFnZXMgMiAwIFIgPj4KZW5kb2JqCjIgMCBvYmoKPDwgL1R5cGUgL1BhZ2VzIC9LaWRzIFszIDAgUl0gL0NvdW50IDEgPj4KZW5kb2JqCjMgMCBvYmoKPDwgL1R5cGUgL1BhZ2UgL1BhcmVudCAyIDAgUiAvTWVkaWFCb3ggWzAgMCA2MTIgNzkyXSAvUmVzb3VyY2VzIDw8IC9Gb250IDw8IC9GMSA0IDAgUiA+PiA+PiAvQ29udGVudHMgNSAwIFIgPj4KZW5kb2JqCjQgMCBvYmoKPDwgL1R5cGUgL0ZvbnQgL1N1YnR5cGUgL1R5cGUxIC9CYXNlRm9udCAvSGVsdmV0aWNhID4+CmVuZG9iago1IDAgb2JqCjw8IC9MZW5ndGggODkgPj4Kc3RyZWFtCkJUIC9GMSAxOCBUZiA3MiA2ODAgVGQgKE1hcGxlIDE2OjAwIFVUQyBST09NOSkgVGogMCAtNDAgVGQgKENlZGFyIDE0OjMwIFVUQyBST09NNykgVGogRVQKZW5kc3RyZWFtCmVuZG9iagp4cmVmCjAgNgowMDAwMDAwMDAwIDY1NTM1IGYgCjAwMDAwMDAwMDkgMDAwMDAgbiAKMDAwMDAwMDA1OCAwMDAwMCBuIAowMDAwMDAwMTE1IDAwMDAwIG4gCjAwMDAwMDAyNDEgMDAwMDAgbiAKMDAwMDAwMDMxMSAwMDAwMCBuIAp0cmFpbGVyCjw8IC9TaXplIDYgL1Jvb3QgMSAwIFIgPj4Kc3RhcnR4cmVmCjQ0OQolJUVPRgo=")!
+private let agendaDigest = "b1b99acb20236747b6efc086d5eef80b5aba28f806715bb3f95247b51a25fc23"
+
+private let agendaDir = "/private/tmp/deskhand-native-r1"
+private let agendaFile = agendaDir + "/Agenda.pdf"
+private let previewPath = "/System/Applications/Preview.app"
+private let previewID = "com.apple.Preview"
+
+private func pinnedPreview() -> Bool {
+    var build = [CChar](repeating: 0, count: 128)
+    var length = build.count
+    var code: SecStaticCode?
+    var requirement: SecRequirement?
+    return sysctlbyname("kern.osversion", &build, &length, nil, 0) == 0 &&
+        String(cString: build) == "25G83" &&
+        SecStaticCodeCreateWithPath(URL(fileURLWithPath: previewPath) as CFURL, [], &code) == errSecSuccess &&
+        SecRequirementCreateWithString("anchor apple and identifier \"com.apple.Preview\"" as CFString,
+                                       [], &requirement) == errSecSuccess &&
+        requirement != nil && SecStaticCodeCheckValidity(code!, [], requirement) == errSecSuccess
+}
+
+private func agendaApps() -> [NSRunningApplication] {
+    NSRunningApplication.runningApplications(withBundleIdentifier: previewID)
+}
+
+private func agendaNodes(_ node: AXUIElement, _ key: String) -> [AXUIElement]? {
+    guard let list = attr(node, key) as? [AnyObject], list.count <= 256,
+          list.allSatisfy({ CFGetTypeID($0) == AXUIElementGetTypeID() }) else { return nil }
+    return list as? [AXUIElement]
+}
+
+private func agendaFlag(_ node: AXUIElement, _ key: String) -> Bool {
+    guard let v = attr(node, key), CFGetTypeID(v) == CFBooleanGetTypeID() else { return false }
+    return v as? Bool == true
+}
+
+private func agendaPID(_ node: AXUIElement, _ pid: pid_t) -> Bool {
+    var actual: pid_t = -1
+    return AXUIElementGetPid(node, &actual) == .success && actual == pid
+}
+
+private final class AgendaSession {
+    var file = stat()
+    var owner: NSRunningApplication?
+    var root: AXUIElement?
+    var original: AXUIElement?
+    var written: AXUIElement?
+
+    func quiet() -> Bool { ticks() - nativeStart < 15_000_000_000 && valueQuiet() }
+
+    func pinned() -> Bool {
+        var current = stat()
+        var dir = stat()
+        guard lstat(agendaDir, &dir) == 0, dir.st_uid == geteuid(), dir.st_mode == S_IFDIR | 0o700,
+              lstat(agendaFile, &current) == 0, current.st_uid == geteuid(),
+              current.st_mode == S_IFREG | 0o400, current.st_nlink == 1,
+              current.st_dev == file.st_dev, current.st_ino == file.st_ino,
+              current.st_size == agendaBytes.count,
+              let bytes = try? Data(contentsOf: URL(fileURLWithPath: agendaFile))
+        else { return false }
+        return SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined() == agendaDigest
+    }
+
+    func start() -> Bool {
+        guard AXIsProcessTrusted(), pinnedPreview(), agendaApps().isEmpty,
+              mkdir(agendaDir, 0o700) == 0 else { return false }
+        do { try agendaBytes.write(to: URL(fileURLWithPath: agendaFile), options: .withoutOverwriting) }
+        catch { return false }
+        guard chmod(agendaFile, 0o400) == 0, lstat(agendaFile, &file) == 0, pinned() else { return false }
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+        task.arguments = ["-a", previewPath, agendaFile]
+        task.standardOutput = FileHandle.nullDevice
+        task.standardError = FileHandle.nullDevice
+        guard agendaApps().isEmpty, quiet() else { return false }
+        do { try task.run() } catch { return false }
+        task.waitUntilExit()
+        guard task.terminationStatus == 0, quiet() else { return false }
+        timedSleep(2_000_000)
+        let apps = agendaApps()
+        guard quiet(), apps.count == 1, apps[0].bundleURL?.path == previewPath,
+              apps[0].executableURL?.path == previewPath + "/Contents/MacOS/Preview" else { return false }
+        owner = apps[0]
+        root = AXUIElementCreateApplication(apps[0].processIdentifier)
+        guard AXUIElementSetMessagingTimeout(root!, 0.4) == .success, let w = window() else { return false }
+        original = w
+        return true
+    }
+
+    func window() -> AXUIElement? {
+        guard quiet(), pinned(), let app = owner, !app.isTerminated, agendaApps() == [app],
+              let ax = root, let windows = agendaNodes(ax, "AXWindows"), windows.count == 1,
+              let w = windows.first, agendaPID(w, app.processIdentifier),
+              original == nil || original == w, str(w, "AXSubrole") == "AXStandardWindow",
+              str(w, "AXDocument") == URL(fileURLWithPath: agendaFile).absoluteString,
+              let focused = attr(ax, "AXFocusedWindow"), CFEqual(focused, w),
+              app.isActive, NSWorkspace.shared.frontmostApplication == app else { return nil }
+        return w
+    }
+
+    func observe() -> AgendaFrame<AXUIElement>? {
+        guard let w = window(), let app = owner, let ax = root else { return nil }
+        var frame = AgendaFrame(window: w)
+        var count = 0
+        var namedResults = false
+        var rowTexts = [[String]]()
+        func visit(_ el: AXUIElement, _ path: [String]) -> Bool {
+            count += 1
+            guard count <= 512, path.count < 18, quiet(), agendaPID(el, app.processIdentifier),
+                  let role = str(el, "AXRole"), !["AXSheet","AXDialog","AXPopover","AXWebArea"].contains(role)
+            else { return false }
+            let toolbar = path.contains("AXToolbar")
+            if agendaLists.contains(role) {
+                frame.lists += 1
+                namedResults = agendaResult(role, str(el, "AXDescription") ?? str(el, "AXTitle"))
+            }
+            if role == "AXRow" && path.contains(where: agendaLists.contains) { rowTexts.append([]) }
+            if role == "AXTextField" && toolbar {
+                frame.fields.append(el)
+                frame.value = fieldValue(el)
+                frame.eligible = eligible(el, ax)
+            }
+            if role == "AXStaticText" || role == "AXTextArea" {
+                if agendaText(path) == .hit {
+                    guard let text = fieldValue(el), text.utf8.count <= 256, !rowTexts.isEmpty else { return false }
+                    rowTexts[rowTexts.count - 1].append(text)
+                } else if agendaText(path) == .page {
+                    guard let text = fieldValue(el), text.utf8.count <= 512 else { return false }
+                    frame.pages.append(text)
+                }
+            }
+            let (status, raw) = fixtureRead(el, kAXChildrenAttribute)
+            if status == .attributeUnsupported && ["AXStaticText","AXButton","AXImage","AXTextField",
+                "AXTextArea","AXScrollBar","AXSplitter"].contains(role) { return true }
+            guard status == .success, let kids = raw as? [AXUIElement], kids.count <= 256 else { return false }
+            return kids.allSatisfy { visit($0, path + [role]) }
+        }
+        guard visit(w, []), window() == w else { return nil }
+        if frame.lists > 0 && !namedResults { frame.eligible = false }
+        frame.rows = rowTexts.map { $0.joined(separator: " ") }
+        return frame
+    }
+
+    func eligible(_ field: AXUIElement, _ ax: AXUIElement) -> Bool {
+        guard str(field, "AXRole") == "AXTextField", str(field, "AXSubrole") == "AXSearchField",
+              agendaFlag(field, "AXEnabled"), fixtureVisible(field), valueSettable(field),
+              agendaFlag(field, "AXFocused"), let focus = attr(ax, "AXFocusedUIElement")
+        else { return false }
+        return CFEqual(focus, field)
+    }
+
+    func write(_ field: AXUIElement) -> Bool {
+        guard let ax = root, window() != nil, eligible(field, ax), fieldValue(field) == "",
+              window() != nil, quiet() else { return false }
+        written = field
+        return valueWrite(field)
+    }
+
+    func finish(_ w: AXUIElement) -> Bool {
+        guard let frame = observe(), frame.window == w, frame.slot, frame.eligible,
+              frame.fields.count == 1, frame.fields.first == written, frame.value == "Cedar", frame.lists == 1,
+              frame.rows == ["Cedar 14:30 UTC ROOM7"], let button = attr(w, "AXCloseButton"),
+              CFGetTypeID(button) == AXUIElementGetTypeID(), let app = owner else { return false }
+        let target = button as! AXUIElement
+        guard agendaPID(target, app.processIdentifier), str(target, "AXSubrole") == "AXCloseButton",
+              agendaFlag(target, "AXEnabled"), let parent = attr(target, "AXWindow"), CFEqual(parent, w),
+              window() == w, quiet(), AXUIElementPerformAction(target, kAXPressAction as CFString) == .success
+        else { return false }
+        timedSleep(500_000)
+        return quiet() && agendaNodes(root!, "AXWindows")?.isEmpty == true
+    }
+}
+
+func runAgenda() -> Never {
+    let s = AgendaSession()
+    let r = agendaTrial(start: s.start, observe: s.observe, quiet: s.quiet,
+                        write: s.write, close: s.finish, pause: { timedSleep(200_000) })
+    emit(r.closed ? .ok : .failed, ["slot": r.slot, "setter": r.setter, "result": r.result,
+                                    "closed": r.closed, "stage": r.stage])
+}
+
+// MARK: main
 let args = Array(CommandLine.arguments.dropFirst())
 
 guard let command = args.first else { refuse(.usage, "no_command") }
 switch command {
+case "--agenda":
+    guard args.count == 1 else { refuse(.usage, "bad_arguments") }
+    runAgenda()
 case "--fill", "--type": refuse(.refused, "typing_disabled")
 case "--fixture-click", "--fixture-fill":
     guard args.count == 2 else { refuse(.usage, "bad_arguments") }
