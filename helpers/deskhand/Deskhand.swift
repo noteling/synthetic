@@ -811,7 +811,22 @@ func fixtureStep(_ url: String, _ click: Bool) -> Never {
     let bundle = "com.apple.Safari"
     let app = runningApp(bundle)
     let window = frontWindow(bundle, app)
-    guard let area = topWebArea(window) else { refuse(.refused, "no_page") }
+    // Only wait for first exposure on click. Never replace a candidate,
+    // repeat an action, or poll past a failed Fixture.check.
+    var candidate = topWebArea(window)
+    if click {
+        for _ in 0..<5 {
+            if candidate != nil { break }
+            timedSleep(500_000)
+            guard hardwareIdle() >= 600 else { refuse(.refused, "not_idle") }
+            let current = frontWindow(bundle, app)
+            guard CFEqual(window, current) else {
+                refuse(.refused, "fixture_changed", FixturePoint.initial.diagnostic("window"))
+            }
+            candidate = topWebArea(current)
+        }
+    }
+    guard let area = candidate else { refuse(.refused, "no_page") }
     let fixture = Fixture(url: url, app: app, window: window, web: area, clicking: click)
     let target = fixture.check(.initial)
     if click {

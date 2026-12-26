@@ -180,7 +180,14 @@ also reports fixture_input and fixture_point. A missing final web area
 (missing_web_area) prevents the combined check. Otherwise report its
 first failing input in order: url, window, web_area, prior_target,
 hardware_idle (includes an unavailable reading). Later predicates may
-also have failed. No new AX or idle reads are made by the helper.
+also have failed.
+
+Before the first click candidate only, if the web area is absent, the
+helper waits up to five additional 500 ms intervals. Each new lookup
+requires ten minutes HID idle and the same focused front Safari window
+(a window change reports initial/window). This cannot prove tab continuity.
+Once an area appears, the usual full fixture checks apply without polling.
+No action is retried. Fill acquisition is unchanged.
 
 Both actions start at initial. Click rechecks before_press and after_press.
 Fill rechecks before_focus, after_focus, after_cmd_a (the same check as
