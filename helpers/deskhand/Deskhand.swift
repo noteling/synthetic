@@ -1040,6 +1040,177 @@ func selftest() -> Never {
 }
 
 // MARK: fixed native agenda
+// BEGIN viewer supervision
+func launchViewer(quiet: () -> Bool, absent: () -> Bool, reserve: () -> Bool,
+                  sealed: () -> Bool, spawn: () -> Bool, live: () -> Bool,
+                  signed: () -> Bool, send: () -> Bool) -> Bool {
+    quiet() && absent() && sealed() && reserve() && absent() && quiet() &&
+        spawn() && live() && sealed() && signed() && live() && quiet() && send()
+}
+
+func viewerBound(count: Int, path: Bool, bundle: Bool, pid: Bool, same: Bool,
+                 running: Bool, front: Bool, live: () -> Bool, signed: () -> Bool,
+                 quiet: () -> Bool, reserved: () -> Bool) -> Bool {
+    count == 1 && path && bundle && pid && same && running && front &&
+        reserved() && live() && signed() && live() && quiet()
+}
+
+func viewerClosed(_ status: Int32?, _ bytes: Data, _ token: String, absent: Bool, quiet: Bool) -> Bool {
+    status == 0 && bytes == Data(("closed:" + token).utf8) && absent && quiet
+}
+
+private let parentID = "local.synthetics.deskhand4"
+private let viewerID = parentID + ".viewer"
+private let parentPath = "/Users/david/projects/synthetics/.synthetics/management/screen-guard/deskhand/Deskhand.app"
+private let viewerPath = parentPath + "/Contents/Helpers/AgendaViewer.app"
+private let viewerBin = viewerPath + "/Contents/MacOS/AgendaViewer"
+private let viewerMarker = "/private/tmp/deskhand-viewer-r1"
+
+private func verifiedHash(_ path: String, _ id: String, _ pid: pid_t) -> Data? {
+    let rule = "anchor apple generic and identifier \"\(id)\" and certificate leaf[subject.OU] = \"99DTFK53X4\" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate 1[field.1.2.840.113635.100.6.2.6] exists"
+    var req: SecRequirement?
+    var code: SecStaticCode?
+    let url = URL(fileURLWithPath: path)
+    guard url.resolvingSymlinksInPath().path == path,
+          SecRequirementCreateWithString(rule as CFString, [], &req) == errSecSuccess,
+          let req else { return nil }
+    if pid == 0 {
+        guard SecStaticCodeCreateWithPath(url as CFURL, [], &code) == errSecSuccess,
+              let disk = code,
+              SecStaticCodeCheckValidity(disk, SecCSFlags(rawValue: kSecCSStrictValidate | kSecCSCheckAllArchitectures), req) == errSecSuccess
+        else { return nil }
+    } else {
+        var name = [CChar](repeating: 0, count: 4096)
+        var guest: SecCode?
+        guard pid > 1, proc_pidpath(pid, &name, 4096) > 0, String(cString: name) == path,
+              SecCodeCopyGuestWithAttributes(nil, [kSecGuestAttributePid: pid] as CFDictionary, [], &guest) == errSecSuccess,
+              let guest, SecCodeCheckValidity(guest, [], req) == errSecSuccess,
+              SecCodeCopyStaticCode(guest, [], &code) == errSecSuccess else { return nil }
+    }
+    var info: CFDictionary?
+    guard let code, SecCodeCopySigningInformation(code, [], &info) == errSecSuccess,
+          let hash = (info as NSDictionary?)?[kSecCodeInfoUnique] as? Data, !hash.isEmpty else { return nil }
+    return hash
+}
+
+// Own the only waitpid. Never infer continuity from a PID after reap.
+private final class ViewerChild {
+    let token = UUID().uuidString
+    let expected: String
+    private var marker = stat()
+    private var hash: Data?
+    private var pid: pid_t = -1
+    private var input: Int32 = -1
+    private var output: Int32 = -1
+    var launched: Bool { pid > 1 }
+    init(_ digest: String) { expected = digest }
+
+    func apps() -> [NSRunningApplication] {
+        NSRunningApplication.runningApplications(withBundleIdentifier: viewerID)
+    }
+
+    func reserved() -> Bool {
+        var s = stat()
+        return lstat(viewerMarker, &s) == 0 && s.st_mode == S_IFDIR | 0o700 &&
+            s.st_uid == geteuid() && s.st_dev == marker.st_dev && s.st_ino == marker.st_ino
+    }
+
+    private func sealed() -> Bool {
+        guard let outer = verifiedHash(parentPath, parentID, 0),
+              verifiedHash(parentPath + "/Contents/MacOS/Deskhand", parentID, getpid()) == outer,
+              let nested = verifiedHash(viewerPath, viewerID, 0),
+              hash == nil || hash == nested,
+              let data = try? Data(contentsOf: URL(fileURLWithPath: viewerBin)),
+              SHA256.hash(data: data).map({ String(format: "%02x", $0) }).joined() == expected
+        else { return false }
+        hash = nested
+        return true
+    }
+
+    private var ended = false
+    private func live() -> Bool {
+        var status: Int32 = 0
+        guard launched, !ended, waitpid(pid, &status, WNOHANG) == 0 else { ended = true; return false }
+        return true
+    }
+
+    private func signed() -> Bool {
+        guard let hash else { return false }
+        return verifiedHash(viewerBin, viewerID, pid) == hash
+    }
+
+    // One-shot helper exits on every failure, releasing all pipe ends.
+    private func spawn() -> Bool {
+        var challenge = [Int32](repeating: -1, count: 2)
+        var callback = challenge
+        var files: posix_spawn_file_actions_t?
+        var options: posix_spawnattr_t?
+        guard pipe(&challenge) == 0, pipe(&callback) == 0,
+              (challenge + callback).allSatisfy({ $0 > 2 }),
+              fcntl(challenge[1], F_SETNOSIGPIPE, 1) == 0,
+              fcntl(callback[0], F_SETFL, O_NONBLOCK) == 0,
+              posix_spawn_file_actions_init(&files) == 0, posix_spawnattr_init(&options) == 0,
+              posix_spawnattr_setflags(&options, Int16(POSIX_SPAWN_CLOEXEC_DEFAULT)) == 0,
+              posix_spawn_file_actions_adddup2(&files, challenge[0], 0) == 0,
+              posix_spawn_file_actions_adddup2(&files, callback[1], 1) == 0,
+              posix_spawn_file_actions_addopen(&files, 2, "/dev/null", O_WRONLY, 0) == 0,
+              let path = strdup(viewerBin) else { return false }
+        defer {
+            free(path)
+            posix_spawn_file_actions_destroy(&files)
+            posix_spawnattr_destroy(&options)
+        }
+        var argv: [UnsafeMutablePointer<CChar>?] = [path, nil]
+        var env: [UnsafeMutablePointer<CChar>?] = [nil]
+        var child: pid_t = -1
+        guard posix_spawn(&child, viewerBin, &files, &options, &argv, &env) == 0 else { return false }
+        pid = child
+        input = challenge[1]
+        output = callback[0]
+        return close(challenge[0]) == 0 && close(callback[1]) == 0
+    }
+
+    func launch(_ quiet: () -> Bool) -> Bool {
+        launchViewer(quiet: quiet, absent: { self.apps().isEmpty }, reserve: {
+            mkdir(viewerMarker, 0o700) == 0 && lstat(viewerMarker, &self.marker) == 0 && self.reserved()
+        }, sealed: sealed, spawn: spawn, live: live, signed: signed, send: {
+            self.reserved() && Darwin.write(self.input, self.token, 36) == 36 && close(self.input) == 0
+        })
+    }
+
+    func current(_ owner: NSRunningApplication?, _ quiet: () -> Bool) -> NSRunningApplication? {
+        let list = apps()
+        guard let app = list.first, viewerBound(count: list.count, path: app.executableURL?.path == viewerBin,
+              bundle: app.bundleURL?.path == viewerPath && app.bundleIdentifier == viewerID,
+              pid: app.processIdentifier == pid, same: owner == nil || owner == app,
+              running: !app.isTerminated, front: app.isActive && NSWorkspace.shared.frontmostApplication == app,
+              live: live, signed: signed, quiet: quiet, reserved: reserved) else { return nil }
+        return app
+    }
+
+    func pending() -> Bool {
+        var byte: UInt8 = 0
+        return read(output, &byte, 1) == -1 && errno == EAGAIN
+    }
+
+    func confirm(_ quiet: () -> Bool) -> Bool {
+        guard launched, !ended else { return false }
+        var status: Int32 = 0
+        for _ in 0..<40 {
+            guard quiet(), reserved() else { return false }
+            let done = waitpid(pid, &status, WNOHANG)
+            if done == 0 { timedSleep(50_000); continue }
+            ended = true
+            var bytes = [UInt8](repeating: 0, count: 44)
+            guard done == pid, read(output, &bytes, 44) == 43,
+                  read(output, &bytes[43], 1) == 0 else { return false }
+            return viewerClosed(status, Data(bytes.prefix(43)), token, absent: apps().isEmpty, quiet: quiet())
+        }
+        return false
+    }
+}
+// END viewer supervision
+
 
 // BEGIN agenda policy
 private let agendaLists = ["AXOutline", "AXTable", "AXList"]
