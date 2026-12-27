@@ -24,6 +24,7 @@ final class Fake {
     var child: Fake { self }
     var owner: Int?, original: Int?, root: Int?
     func launch(_ quiet: () -> Bool) -> Bool { true }
+    func live() -> Bool { true }
     func current(_ app: Int?, _ quiet: () -> Bool) -> Int? { effects += 1; return 1 }
     func window() -> Int? { effects += 1; return 1 }
     func AXIsProcessTrusted() -> Bool { true }

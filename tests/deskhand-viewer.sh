@@ -27,6 +27,11 @@ SWIFT
 if grep -Eq 'activate\(|makeKey|makeFirstResponder|initialFirstResponder|super.accessibilityPerformPress' "$v"; then
     echo 'FAIL active viewer or default press'; exit 1
 fi
+# setActivationPolicy returns false when LSUIElement already made it accessory.
+if grep 'setActivationPolicy(' "$v" | grep -vq '^_ = app.setActivationPolicy(.accessory)$'; then
+    echo 'FAIL no-op activation policy treated as failure'; exit 1
+fi
+grep -q '^guard app.activationPolicy() == .accessory else' "$v" || { echo 'FAIL resulting policy unchecked'; exit 1; }
 {
 sed '/^\/\/ BEGIN GUI/,$d' "$v"
 cat <<'SWIFT'

@@ -5,6 +5,7 @@ import math
 import fcntl
 import json
 import os
+import re
 import secrets
 import subprocess
 import sys
@@ -269,7 +270,8 @@ tabsPresent tabsEmpty tabsError documentPresent documentEmpty documentError
 _CF = {0: "Unknown", 1: "Finished", 2: "CFStopped", 3: "ok", 4: "Handled"}
 _GUARDS = set(_CF.values()) | {"Nested", "idle", "Trace", "Clock", "PreQuiet",
                                "Pump", "PostQuiet", "Combined", "Cumulative"}
-_TERMINALS = _GUARDS | {"NonMain", "Budget", "Count", "window"}
+_TERMINALS = _GUARDS | {"NonMain", "Budget", "Count", "window", "dead"}
+_CHILD = re.compile(r"none|running|unknown|(exit|signal):(0|[1-9][0-9]{0,2})")
 
 
 def _pumps(value, complete):
@@ -369,6 +371,8 @@ def _pumps(value, complete):
         return  # another settle turn after the window
     if 3 in sites and rows[2+turns][3] - rows[1][6] < 2000000000:
         return  # not even the entire intervening interval covers settle
+    if terminal == "dead" and sites[-1:] != [2]:
+        return  # only the settle loop stops on child death
     if (terminal == "window" and not veto) or (veto and terminal == "ok"):
         return
     if complete and (terminal != "ok" or sites[-1:] != [7]):
@@ -411,10 +415,14 @@ def agenda(cfg):
                     if (code == 6 and row["stage"] == "open" and type(reason) is str
                             and reason in OPEN_FAILURES):
                         row["failure"] = reason
+                    child = r.get("child")
+                    if type(child) is str and _CHILD.fullmatch(child):
+                        row["child"] = child
                     pumps = _pumps(r.get("pumps"), success)
                     if pumps is not None:
                         row["pumps"] = pumps
                     success = (success and pumps is not None and row["stage"] == "complete" and row["setter"] == "verified"
+                               and row.get("child") == "exit:0"
                                and all(row.get(k) is True for k in ("launched", "slot", "result", "closed")))
                 row["ok"] = agenda_idle() and success
                 if not row["ok"]:

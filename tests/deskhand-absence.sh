@@ -33,6 +33,7 @@ final class Fake {
     func matches(_ n: Int) -> Bool { !(ended && samples == 3 && fault == "receipt") }
     var launched: Bool { spawned }
     var ended = false
+    var fate = "running"
     let token = UUID().uuidString
     let pid = 10
     let output = 0
@@ -59,6 +60,7 @@ for fault in ["reserveFail","spawnFail","ok","early","late","marker","seal","rec
     if fault == "reserveFail" && child.report.first?.rawValue != "preReserveFinished" { print("FAIL reserve reason"); bad = true }
     if fault == "spawnFail" && child.report.first?.rawValue != "preSpawnCFStopped" { print("FAIL spawn reason"); bad = true }
     let closed = launched && child.confirm({ true })
+    if closed && child.fate != "exit:0" { print("FAIL close fate"); bad = true }
     let ok = launched == shouldSpawn && child.spawned == shouldSpawn && closed == (fault == "ok")
     print(ok ? "PASS" : "FAIL", fault)
     if !ok { bad = true }

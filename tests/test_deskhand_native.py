@@ -1,6 +1,8 @@
 import io
 import json
+import re
 import unittest
+from pathlib import Path
 from contextlib import redirect_stdout
 from unittest.mock import Mock, patch
 from synthetics import deskhand_trial as t
@@ -28,7 +30,7 @@ class Native(unittest.TestCase):
         pre = dict(exit=0, accessibility=True, screen_recording=True, post_event=True,
                    fixture_value=True, value_receipt=True, agenda=True, schema=capability, viewer=True)
         result = dict(exit=0, launched=True, slot=True, setter="verified", result=True, closed=True,
-                      stage="complete", schema="passive18", pumps=trace(), text="secret")
+                      stage="complete", schema="passive18", pumps=trace(), child="exit:0", text="secret")
         result.update(changes)
         if capability is None:
             del pre["schema"]
@@ -58,6 +60,36 @@ class Native(unittest.TestCase):
             self.assertNotIn("failure", self.exercise(exit=6, stage="open", failure=bad))
         self.assertNotIn("failure", self.exercise(exit=6, stage="field", failure="initialActive"))
         self.assertNotIn("failure", self.exercise(True, failure="initialActive"))
+
+    def test_child_fate(self):
+        for fate in ("none", "running", "unknown", "exit:0", "exit:24", "exit:255", "signal:9"):
+            for stage in ("open", "write"):
+                self.assertEqual(self.exercise(exit=6, stage=stage, child=fate).get("child"), fate)
+        for bad in ("exit:", "exit:024", "exit:1000", "exit:24 ", "exit:24\n", "signal:x", "secret", ["exit:0"], None, 24, True):
+            self.assertNotIn("child", self.exercise(exit=6, stage="open", child=bad))
+        # A complete receipt without a clean reaped child is not a pass.
+        for bad in ("none", "running", "unknown", "exit:24", "signal:9", None):
+            self.exercise(child=bad)
+
+    def test_child_death_trace(self):
+        for count in (1, 2, 7):
+            rows = trace()[1][:2+count]
+            row = self.exercise(exit=6, stage="open", failure="dead", child="exit:24", pumps=["dead", rows])
+            self.assertEqual((row.get("pumps"), row["failure"], row["child"]), (["dead", rows], "dead", "exit:24"))
+        for n in (0, 1, 2, 203, 204):
+            self.assertIsNone(t._pumps(["dead", trace()[1][:n]], False))
+        self.exercise(pumps=["dead", trace()[1]])
+
+    def test_viewer_exit_codes(self):
+        root = Path(__file__).parents[1]
+        source = (root / "helpers/deskhand/AgendaViewer.swift").read_text()
+        sites = re.findall(r"\b_?exit\(([^)]*)\)", source)
+        self.assertGreater(len(sites), 20)
+        self.assertEqual(len(sites), len(set(sites)), "exit status reused")
+        codes = sorted(map(int, sites))
+        self.assertTrue(all(9 < c < 126 for c in codes), codes)
+        listed = re.findall(r"^\| (\d+) \|", (root / "docs/deskhand.md").read_text(), re.M)
+        self.assertEqual(sorted(map(int, listed)), codes)
 
     def test_turn_reasons(self):
         for site in ("preReserve", "preSpawn", "settle", "firstWindow", "confirmWindow"):

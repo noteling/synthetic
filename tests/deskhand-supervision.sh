@@ -51,6 +51,28 @@ for fault in ["","extra","path","bundle","pid","relaunch","exit","recheckActive"
     check(ok == fault.isEmpty, "bound " + fault)
     check((report.first?.rawValue ?? "") == fault, "current " + fault)
 }
+final class Current {
+    struct NSRunningApplication: Equatable {
+        var executableURL: URL?, bundleURL: URL?, bundleIdentifier: String?
+        var processIdentifier: pid_t = 1, isTerminated = false, isActive = false
+    }
+    struct Front { func same() -> Bool? { true } }
+    let front = Front(), report = OpenTrace(), pid: pid_t = 1
+    let viewerBin = "", viewerPath = "", viewerID = ""
+    let alive: Bool
+    init(_ alive: Bool) { self.alive = alive }
+    func apps() -> [NSRunningApplication] { [] }
+    func live() -> Bool { alive }
+    func signed() -> Bool { true }
+    func reserved() -> Bool { true }
+SWIFT
+sed -n '/^    func current(_ owner:/,/^    }$/p' "$src"
+cat <<'SWIFT'
+}
+for alive in [true,false] {
+    let c = Current(alive)
+    check(c.current(nil, { true }) == nil && c.report.first?.rawValue == (alive ? "missing" : "dead"), "absent alive=\(alive)")
+}
 let token = UUID().uuidString
 for fault in ["","crash","missing","old","extra","wrong","left","idle","timeout"] {
     let receipt = fault == "missing" ? "" : (fault == "old" ? "closed:" : "pass18:") + token + (fault == "extra" ? "x" : "")

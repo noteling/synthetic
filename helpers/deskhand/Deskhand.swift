@@ -1373,11 +1373,13 @@ final class ViewerTurns {
         return true
     }
 
-    func settle(_ report: OpenTrace, _ quiet: () -> Bool) -> Bool {
+    // alive is sampled between turns, outside their measured intervals.
+    func settle(_ report: OpenTrace, _ quiet: () -> Bool, alive: () -> Bool = { true }) -> Bool {
         guard allowEntry(report, site: .settle) else { return false }
         let start = now()
         repeat {
             guard measure(report, quiet, .settle, 10_000_000, .refresh, settling: true) else { return false }
+            guard report.check(alive(), .dead) else { stopped = true; terminal = "dead"; return false }
             let t = now()
             guard t >= lastEnd && t >= start else {
                 stopped = true; terminal = "Clock"
@@ -1412,6 +1414,13 @@ func viewerBound(report: OpenTrace, count: Int, path: Bool, bundle: Bool, pid: B
 
 func viewerClosed(_ status: Int32?, _ bytes: Data, _ token: String, absent: Bool, quiet: Bool) -> Bool {
     status == 0 && bytes == Data(("pass18:" + token).utf8) && absent && quiet
+}
+
+// Exact wait result only. The viewer's exit codes are listed in docs/deskhand.md.
+func childFate(_ reaped: Bool, _ status: Int32) -> String {
+    let low = status & 0x7f
+    guard reaped, low != 0x7f else { return "unknown" }
+    return low == 0 ? "exit:\((status >> 8) & 0xff)" : "signal:\(low)"
 }
 
 private let parentID = "local.synthetics.deskhand4"
@@ -1620,10 +1629,26 @@ private final class ViewerChild {
     }
 
     private var ended = false
-    private func live() -> Bool {
+    private(set) var fate = "none"
+    func live() -> Bool {
         var status: Int32 = 0
-        guard launched, !ended, waitpid(pid, &status, WNOHANG) == 0 else { ended = true; return false }
-        return true
+        guard launched, !ended else { return false }
+        let done = waitpid(pid, &status, WNOHANG)
+        if done == 0 { fate = "running"; return true }
+        ended = true
+        fate = childFate(done == pid, status)
+        return false
+    }
+
+    // After a stop only: a viewer refusing on its own may still be exiting.
+    // Observe for about 200 ms by the clock, as sleeps can overrun when throttled.
+    // Never signal it.
+    func lastFate() -> String {
+        let start = DispatchTime.now().uptimeNanoseconds
+        while live(), DispatchTime.now().uptimeNanoseconds - start < 200_000_000 {
+            timedSleep(20_000)
+        }
+        return fate
     }
 
     private func signed() -> Bool {
@@ -1702,6 +1727,7 @@ private final class ViewerChild {
     }
 
     func current(_ owner: NSRunningApplication?, _ quiet: () -> Bool) -> NSRunningApplication? {
+        guard report.check(live(), .dead) else { return nil }
         let list = apps()
         guard report.check(!list.isEmpty, .missing), let app = list.first,
               viewerBound(report: report, count: list.count, path: app.executableURL?.path == viewerBin,
@@ -1727,6 +1753,7 @@ private final class ViewerChild {
             let done = waitpid(pid, &status, WNOHANG)
             if done == 0 { timedSleep(50_000); continue }
             ended = true
+            fate = childFate(done == pid, status)
             var bytes = [UInt8](repeating: 0, count: 44)
             guard done == pid, read(output, &bytes, 44) == 43,
                   read(output, &bytes[43], 1) == 0,
@@ -1833,7 +1860,7 @@ private final class AgendaSession {
 
     func start() -> Bool {
         guard child.report.check(AXIsProcessTrusted(), .trust), child.launch(quiet) else { return false }
-        guard child.turns.settle(child.report, quiet),
+        guard child.turns.settle(child.report, quiet, alive: child.live),
               let app = child.current(nil, quiet) else { return false }
         owner = app
         root = AXUIElementCreateApplication(app.processIdentifier)
@@ -2026,6 +2053,7 @@ func runViewer(_ digest: String, _ job: String) -> Never {
     var row: [String: Any] = ["schema": "passive18", "launched": s.child.launched, "slot": r.slot,
         "setter": r.setter, "result": r.result, "closed": r.closed, "stage": r.stage]
     row["pumps"] = pumps
+    row["child"] = r.closed ? s.child.fate : s.child.lastFate()
     if r.stage == "open", let first = s.child.report.first { row["failure"] = first.rawValue }
     emit(r.closed ? .ok : .failed, row)
 }

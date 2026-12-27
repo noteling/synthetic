@@ -24,6 +24,7 @@ func challenge(_ data: Data) -> String? {
     return token
 }
 
+// Every exit site has its own status, listed in docs/deskhand.md. Never reuse one.
 // BEGIN lifetime
 // No traffic allowed. Only a nonblocking empty pipe with a writer is live.
 func lifetimeOpen(_ fd: Int32) -> Bool {
@@ -40,11 +41,11 @@ func lifetimeOpen(_ fd: Int32) -> Bool {
 func watchLifetime(_ fd: Int32, seconds: UInt64) {
     let start = DispatchTime.now().uptimeNanoseconds
     Thread.detachNewThread {
-        while DispatchTime.now().uptimeNanoseconds - start < seconds * 1_000_000_000,
-              lifetimeOpen(fd) {
+        while DispatchTime.now().uptimeNanoseconds - start < seconds * 1_000_000_000 {
+            guard lifetimeOpen(fd) else { _exit(11) }
             usleep(50_000)
         }
-        _exit(2)
+        _exit(10)
     }
 }
 // END lifetime
@@ -108,7 +109,7 @@ private final class Query: NSSearchField {
     override var acceptsFirstResponder: Bool { false }
     var assign: ((String?) -> Void)?
     override func setAccessibilityValue(_ value: Any?) {
-        guard let assign = assign else { _exit(2) }
+        guard let assign = assign else { _exit(28) }
         assign(value as? String)
     }
 }
@@ -156,23 +157,23 @@ private final class Viewer: NSObject, NSWindowDelegate {
         body.addSubview(close)
         field.assign = { [weak self] value in
             guard let s = self, s.passive(), s.field.stringValue.isEmpty,
-                  s.actions.assign(value), let query = value else { _exit(2) }
+                  s.actions.assign(value), let query = value else { _exit(29) }
             s.field.stringValue = query
             s.refresh()
-            guard s.passive() else { _exit(2) }
+            guard s.passive() else { _exit(30) }
         }
         close.press = { [weak self] in
             guard let s = self, s.passive(), s.field.stringValue == "Cedar",
-                  s.results != nil, s.actions.press() else { _exit(2) }
+                  s.results != nil, s.actions.press() else { _exit(31) }
             s.window.close()
-            guard s.actions.clean, s.passive() else { _exit(2) }
+            guard s.actions.clean, s.passive() else { _exit(32) }
             return true
         }
         window.ignoresMouseEvents = true
         window.center()
         for view in [body, field, editor, close] { view.unregisterDraggedTypes() }
         window.order(.below, relativeTo: 0)
-        guard passive() else { _exit(2) }
+        guard passive() else { _exit(27) }
     }
 
     func passive() -> Bool {
@@ -211,11 +212,11 @@ private final class Viewer: NSObject, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
-        guard notification.object as? NSWindow === window, passive(), actions.receipt() else { _exit(2) }
+        guard notification.object as? NSWindow === window, passive(), actions.receipt() else { _exit(33) }
         let receipt = "pass18:" + token
-        guard Darwin.write(STDOUT_FILENO, receipt, receipt.utf8.count) == receipt.utf8.count else { exit(2) }
+        guard Darwin.write(STDOUT_FILENO, receipt, receipt.utf8.count) == receipt.utf8.count else { _exit(34) }
         DispatchQueue.main.async {
-            guard self.actions.clean, self.passive() else { _exit(2) }
+            guard self.actions.clean, self.passive() else { _exit(35) }
             NSApp.terminate(nil)
         }
     }
@@ -227,25 +228,31 @@ private final class NoRestore: NSObject, NSApplicationDelegate {
 }
 
 let parent = getppid()
-guard lifetimeOpen(3) else { _exit(2) }
+guard lifetimeOpen(3) else { _exit(12) }
 watchLifetime(3, seconds: 20)
-guard CommandLine.arguments.count == 1, pipeFD(0), pipeFD(1), trustedParent(parent),
-      Bundle.main.executablePath == home + "/Helpers/AgendaViewer.app/Contents/MacOS/AgendaViewer",
-      let token = challenge(FileHandle.standardInput.readData(ofLength: 37)),
-      let lines = loadAgenda(), trustedParent(parent) else { exit(2) }
-guard lifetimeOpen(3) else { _exit(2) }
+guard CommandLine.arguments.count == 1 else { _exit(13) }
+guard pipeFD(0), pipeFD(1) else { _exit(14) }
+guard trustedParent(parent) else { _exit(15) }
+guard Bundle.main.executablePath == home + "/Helpers/AgendaViewer.app/Contents/MacOS/AgendaViewer" else { _exit(16) }
+guard let token = challenge(FileHandle.standardInput.readData(ofLength: 37)) else { _exit(17) }
+guard let lines = loadAgenda() else { _exit(18) }
+guard trustedParent(parent) else { _exit(19) }
+guard lifetimeOpen(3) else { _exit(20) }
 // Fatal even after emitting the callback: parent requires clean wait status.
-for name in [NSApplication.didBecomeActiveNotification, NSWindow.didBecomeKeyNotification,
-             NSWindow.didBecomeMainNotification] {
-    _ = NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { _ in _exit(2) }
-}
+_ = NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: nil) { _ in _exit(21) }
+_ = NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: nil, queue: nil) { _ in _exit(22) }
+_ = NotificationCenter.default.addObserver(forName: NSWindow.didBecomeMainNotification, object: nil, queue: nil) { _ in _exit(23) }
 let app = NSApplication.shared
 private let noRestore = NoRestore()
 app.delegate = noRestore
 NSWindow.allowsAutomaticWindowTabbing = false
-guard app.setActivationPolicy(.accessory), !app.isActive else { _exit(2) }
+// LSUIElement already makes this accessory, and setting the current policy
+// returns false. Require the resulting policy, not the return value.
+_ = app.setActivationPolicy(.accessory)
+guard app.activationPolicy() == .accessory else { _exit(24) }
+guard !app.isActive else { _exit(25) }
 app.finishLaunching()
-guard lifetimeOpen(3) else { _exit(2) }
+guard lifetimeOpen(3) else { _exit(26) }
 private let viewer = Viewer(lines, token)
 app.run()
-_exit(2)
+_exit(36)

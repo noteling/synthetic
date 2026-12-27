@@ -253,6 +253,51 @@ readback (before reading the result). A point marks a check, not proof
 of key delivery. Neither the fixture URL nor any field content is logged.
 Missing diagnostic fields, including from v4b, are not evidence of success.
 
+### Private agenda viewer exit status
+
+The helper reaps the viewer itself and reports `child`: `none` (not
+spawned), `running` (still alive about 200 ms after a stop), `exit:N`,
+`signal:N` or `unknown`. The settle loop samples it between turns and stops with
+failure `dead` as soon as the viewer has exited. A pass requires `exit:0`.
+An earlier failure still wins, for example a pump veto. `child` can also be
+a consequence: closing the lease when the helper stops makes the viewer exit 11.
+
+Each viewer exit site has one status:
+
+| Exit | Site |
+|---|---|
+| 10 | 20 s lifetime limit |
+| 11 | parent lease lost while running |
+| 12 | no parent lease at start |
+| 13 | unexpected arguments |
+| 14 | stdin or stdout is not a pipe |
+| 15 | parent path or signature refused |
+| 16 | wrong executable path |
+| 17 | bad challenge |
+| 18 | agenda PDF refused |
+| 19 | parent refused on the second check |
+| 20 | lease lost before AppKit |
+| 21 | app became active |
+| 22 | a window became key |
+| 23 | a window became main |
+| 24 | activation policy is not accessory |
+| 25 | app already active at start |
+| 26 | lease lost after finishLaunching |
+| 27 | not passive when the window was ordered in |
+| 28 | value set before the viewer was ready |
+| 29 | value refused (not passive, not empty, wrong or repeated) |
+| 30 | not passive after the value was set |
+| 31 | close refused (not passive, no result or repeated) |
+| 32 | not cleanly closed after close |
+| 33 | unexpected window close |
+| 34 | close receipt not written |
+| 35 | not passive after the close receipt |
+| 36 | run loop returned |
+
+LSUIElement already makes the viewer accessory. AppKit returns false when
+asked for the policy already in force, so check the resulting policy, not
+the return value of setActivationPolicy.
+
 ### Private agenda viewer settle (disabled trial)
 
 Only the private two-second settle uses repeated zero-timeout default-mode

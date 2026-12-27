@@ -42,6 +42,8 @@ final class Opening {
     func quiet() -> Bool { true }
     func window() -> Int? { windows += 1; return 1 }
     func launch(_ q: () -> Bool) -> Bool { true }
+    var dies = 0
+    func live() -> Bool { dies == 0 || calls < dies }
     func current(_ app: Int?, _ q: () -> Bool) -> Int? { owners += 1; return 1 }
     func AXIsProcessTrusted() -> Bool { true }
     func AXUIElementCreateApplication(_ pid: Int32) -> Int { 1 }
@@ -56,6 +58,13 @@ for (n, owners, windows, reason) in [(200,0,0,"settleFinished"), (201,1,0,"first
     let o = Opening(n)
     check(o.start() == (n == 0) && o.owners == owners && o.windows == windows &&
         (o.report.first?.rawValue ?? "") == reason, "start " + reason)
+}
+for n in [1,3,200] {
+    let o = Opening(0)
+    o.dies = n
+    check(!o.start() && o.calls == n && o.owners == 0 && o.windows == 0 &&
+        o.report.first?.rawValue == "dead" && o.turns.vectors.count == n && o.turns.terminal == "dead", "death \(n)")
+    check(!o.turns.turn(OpenTrace(), { true }) && o.calls == n, "death poison")
 }
 for site in TurnSite.allCases {
     for cause in ["Nested","Stopped","Count","Budget","NonMain","Finished","CFStopped","Handled",
