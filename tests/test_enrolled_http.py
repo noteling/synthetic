@@ -231,7 +231,7 @@ class EnrolledHTTP(DeskBase):
         capture.write_humans(self.home, dict(default_human="other", senders=["other"]))
         self.api(self.send, data, 404)
         self.manifest.unlink()
-        self.api(self.send, data, 401)
+        self.api(self.send, data, 503)  # can't check, not ended: test_desk_keep
         with Store(self.home) as store:
             self.assertFalse(store.event_pending())
 

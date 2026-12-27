@@ -90,6 +90,12 @@ class Refused(Exception):
         self.status = status
 
 
+class Unavailable(Refused):
+    """The session can't be checked right now. Not the same as ended: a client keeps its login and retries."""
+    def __init__(self):
+        super().__init__(503, "Desk can't check this session right now; try again.")
+
+
 def refuse_in_session(command):
     if os.environ.get(SESSION_ENV):
         raise SystemExit("answer-desk %s is the human's own operation and is refused inside an employee session "
@@ -235,7 +241,10 @@ def _redeem_locked(root, code, now, manifest, keep):
     if hmac.compare_digest(_sha(salt + "-".join(typed[i:i + 5] for i in range(0, len(typed), 5))), expected):
         path.unlink(missing_ok=True)
         cookie = secrets.token_hex(32)
-        sessions = _sessions(root, now)
+        try:
+            sessions = _sessions(root, now)
+        except Unavailable:
+            sessions = {}  # the owner's new code replaces a session file nothing can read
         record = dict(expires=now + SESSION_SECONDS, human=pairing["human"], manifest=manifest)
         if keep:
             record.update(expires=now + KEEP_SECONDS, keep=True)
@@ -251,8 +260,15 @@ def _redeem_locked(root, code, now, manifest, keep):
 
 
 def _sessions(root, now):
-    value = _read_private(state_dir(root) / "sessions.json") or {}
-    sessions = value.get("sessions") if isinstance(value.get("sessions"), dict) else {}
+    """The live sessions. A missing file means none (logout-all); one that can't be read says nothing."""
+    try:
+        sessions = json.loads((state_dir(root) / "sessions.json").read_text(encoding="utf-8"))["sessions"]
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError, KeyError, TypeError):
+        raise Unavailable from None
+    if not isinstance(sessions, dict):
+        raise Unavailable
     active = {}
     for digest, record in sessions.items():
         expires = record.get("expires") if isinstance(record, dict) else record
@@ -262,7 +278,8 @@ def _sessions(root, now):
 
 
 def _principal(root, cookie, now=None, *, manifest=None):
-    """Return None for absent/expired, empty string for a live but unbound legacy session."""
+    """Return None for absent/expired, empty string for a live but unbound legacy session.
+    Raise Unavailable when the session file or the enrollment can't be read."""
     if not desk_policy.legacy():
         return None
     now = time.time() if now is None else now
@@ -272,7 +289,13 @@ def _principal(root, cookie, now=None, *, manifest=None):
             if hmac.compare_digest(digest, known):
                 human = record.get("human") if isinstance(record, dict) else None
                 pinned = record.get("manifest") if isinstance(record, dict) else None
-                if pinned != manifest or not _matches(root, manifest, human):
+                if pinned != manifest:
+                    return None
+                try:
+                    scope = desk_enrollment.load(root, manifest)
+                except (OSError, TypeError, ValueError):
+                    raise Unavailable from None
+                if scope is not None and scope.human != human:
                     return None
                 if isinstance(human, str) and human:
                     return human
@@ -281,7 +304,10 @@ def _principal(root, cookie, now=None, *, manifest=None):
 
 
 def valid_session(root, cookie, now=None, *, manifest=None):
-    return bool(_principal(root, cookie, now, manifest=manifest))
+    try:
+        return bool(_principal(root, cookie, now, manifest=manifest))
+    except Unavailable:
+        return False
 
 
 def renew(root, cookie, now=None):
@@ -483,11 +509,11 @@ class Scope:
             try:
                 enrollment = desk_enrollment.load(root, manifest)
                 if enrollment.human != human:
-                    raise ValueError
+                    raise Refused(401, "Not paired; please pair again.")
                 self.members = {m.home.name: m for m in enrollment.members}
                 self.read_only_questions = enrollment.members[0].owner_questions is not None
             except (OSError, TypeError, ValueError):
-                raise Refused(401, "Not paired; please pair again.") from None
+                raise Unavailable from None
         self.root, self.key_file, self.human = root, key_file, human
 
     def home(self, slug):
@@ -1005,7 +1031,7 @@ def make_handler(root, key_file, *, manifest=None, sources=(desk_feed.local,)):
                 raise Refused(401, "Not paired; please pair again.")
             try:
                 renew(root, cookie)
-            except OSError:
+            except (OSError, Unavailable):
                 pass  # still valid until its current end; the next request tries again
             self.scope = Scope(root, key_file, human, manifest)
             self.scope.session = _sha(cookie)

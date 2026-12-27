@@ -61,6 +61,10 @@ is set, so an employee session can't pair or serve. The desk binds to `127.0.0.1
   (written at most once a day). There is no fixed last day, so a session in regular use lasts
   until Disconnect, `logout-all`, or a setup step that clears sessions or changes enrollment.
   Whoever holds the cookie has the session, so use `logout-all` if this Mac account may be compromised.
+- 401 means the session is over or was never valid for this setup. If `sessions.json` or the
+  enrollment can't be read (for example during maintenance) the answer is 503 instead: the session
+  may still be good, so a client keeps it and retries. A missing `sessions.json` is 401, because
+  that is what `logout-all` leaves.
 
 ## Every request
 
