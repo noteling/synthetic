@@ -288,7 +288,7 @@ class Trial(unittest.TestCase):
 
     def test_build_identity(self):
         import plistlib
-        src = Path(t.__file__).resolve().parents[1] / "helpers" / "deskhand"
+        src = Path(t.__file__).resolve().parents[1] / "helpers" / "deskhand4"
         info = plistlib.loads((src / "Info.plist").read_bytes())
         for key, expected in (("CFBundleIdentifier", "local.synthetics.deskhand4"),
                               ("CFBundleDisplayName", "Deskhand 4"), ("CFBundleName", "Deskhand 4")):

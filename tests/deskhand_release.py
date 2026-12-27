@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-HERE = Path(__file__).resolve().parents[1] / 'helpers/deskhand'
+HERE = Path(__file__).resolve().parents[1] / 'helpers/deskhand4'
 sys.path.insert(0, str(HERE))
 import release as r
 import check_dr as dr
@@ -39,7 +39,7 @@ class Release(unittest.TestCase):
         self.out.mkdir(mode=0o700)
         self.app = self.out / 'Deskhand.app'
         repo = self.root / 'repo'
-        folder = repo / 'helpers/deskhand'
+        folder = repo / 'helpers/deskhand4'
         folder.mkdir(parents=True)
         for name in ('release.py', 'check_dr.py', 'Info.plist', 'Deskhand.swift', 'AgendaViewer.swift', 'Viewer.plist'):
             (folder / name).write_bytes((HERE / name).read_bytes())

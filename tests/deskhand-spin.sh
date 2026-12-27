@@ -1,7 +1,7 @@
 #!/bin/sh
 # Deterministic default-path extraction. Never service the real run loop.
 set -eu
-s=helpers/deskhand/Deskhand.swift
+s=helpers/deskhand4/Deskhand.swift
 pwd; shasum -a256 "$s"
 umask 077
 tmp=$(mktemp -d "$PWD/.spin.XXXXXXXX")

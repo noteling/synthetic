@@ -4,7 +4,7 @@ set -eu
 umask 077
 tmp=$(mktemp -d "$PWD/.block.XXXXXXXX")
 trap 'rm -rf "$tmp"' EXIT
-src=helpers/deskhand/Deskhand.swift
+src=helpers/deskhand4/Deskhand.swift
 {
 echo 'import Foundation'
 sed -n '/^func ticks()/,/^var typingStart/p

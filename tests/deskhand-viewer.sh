@@ -1,7 +1,7 @@
 #!/bin/sh
 # Only the pure model + handshake parser. Never run the app.
 set -eu
-v=helpers/deskhand/AgendaViewer.swift
+v=helpers/deskhand4/AgendaViewer.swift
 pwd
 test -f "$v" || { echo 'FAIL: no private viewer to extract and filter agenda'; exit 1; }
 shasum -a 256 "$v"

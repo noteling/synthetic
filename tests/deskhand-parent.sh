@@ -1,6 +1,6 @@
 #!/bin/sh
 set -eu
-s=helpers/deskhand/Deskhand.swift
+s=helpers/deskhand4/Deskhand.swift
 echo "$PWD/$s"; shasum -a 256 "$s"
 for arg in --passive18 --preflight; do
 for fault in ok path disk live mismatch; do

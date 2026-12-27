@@ -1,7 +1,7 @@
 #!/bin/sh
 # Exercise the production observer and writer with synthetic AX metadata.
 set -eu
-src=helpers/deskhand/Deskhand.swift
+src=helpers/deskhand4/Deskhand.swift
 echo "$PWD/$src"; shasum -a 256 "$src"
 {
 echo 'import Foundation; import ApplicationServices'

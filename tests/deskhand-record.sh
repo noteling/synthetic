@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 umask 077
-s=helpers/deskhand/Deskhand.swift
+s=helpers/deskhand4/Deskhand.swift
 pwd; shasum -a 256 "$s"
 d=$(mktemp -d "$PWD/.record.XXXXXXXX")
 trap 'rm -rf "$d"' EXIT

@@ -1,6 +1,6 @@
 #!/bin/sh
 set -eu
-src=helpers/deskhand/Deskhand.swift
+src=helpers/deskhand4/Deskhand.swift
 echo "$PWD/$src"; shasum -a 256 "$src"
 grep -Fq 'if args == ["--preflight", "--passive18"] { row["schema"] = "passive18" }' "$src"
 grep -Fq '"schema": "passive18", "launched"' "$src"

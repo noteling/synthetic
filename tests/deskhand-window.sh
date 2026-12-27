@@ -2,8 +2,8 @@
 # Production AgendaSession against the real AppKit viewer window, in one
 # process. The window is never ordered in: no display, focus or AX trust needed.
 set -eu
-src=helpers/deskhand/Deskhand.swift
-v=helpers/deskhand/AgendaViewer.swift
+src=helpers/deskhand4/Deskhand.swift
+v=helpers/deskhand4/AgendaViewer.swift
 echo "$PWD/$src"; shasum -a 256 "$src" "$v"
 dir=$(mktemp -d); trap 'rm -rf "$dir"' EXIT
 {

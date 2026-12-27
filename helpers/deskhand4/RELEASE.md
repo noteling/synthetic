@@ -34,7 +34,7 @@ incoming app. This is not protection against a malicious same-user process.
    certificate constraints, different OU). No automatic enrollment or migration.
 4. From the clone, with the four nonsecret inputs supplied by the manager:
 
-       /usr/bin/python3 -IB helpers/deskhand/release.py --dry-run "$KIT/SHA256SUMS" "$REVIEWED_SHA" "$FIRST_DR" "$DR_SHA"
+       /usr/bin/python3 -IB helpers/deskhand4/release.py --dry-run "$KIT/SHA256SUMS" "$REVIEWED_SHA" "$FIRST_DR" "$DR_SHA"
 
    Dry run reads settings, pins, local Git and destination history only. No
    write, build, credential lookup, signature validation or network. Check

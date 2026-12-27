@@ -104,13 +104,13 @@ class Native(unittest.TestCase):
 
     def test_viewer_exit_codes(self):
         root = Path(__file__).parents[1]
-        source = (root / "helpers/deskhand/AgendaViewer.swift").read_text()
+        source = (root / "helpers/deskhand4/AgendaViewer.swift").read_text()
         sites = re.findall(r"\b_?exit\(([^)]*)\)", source)
         self.assertGreater(len(sites), 20)
         self.assertEqual(len(sites), len(set(sites)), "exit status reused")
         codes = sorted(map(int, sites))
         self.assertTrue(all(9 < c < 126 for c in codes), codes)
-        listed = re.findall(r"^\| (\d+) \|", (root / "docs/deskhand.md").read_text(), re.M)
+        listed = re.findall(r"^\| (\d+) \|", (root / "docs/deskhand4.md").read_text(), re.M)
         self.assertEqual(sorted(map(int, listed)), codes)
 
     def test_turn_reasons(self):

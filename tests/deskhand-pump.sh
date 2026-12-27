@@ -1,6 +1,6 @@
 #!/bin/sh
 set -eu
-s=helpers/deskhand/Deskhand.swift
+s=helpers/deskhand4/Deskhand.swift
 pwd; shasum -a 256 "$s"
 {
 echo 'import Foundation'

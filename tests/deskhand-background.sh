@@ -1,6 +1,6 @@
 #!/bin/sh
 set -eu
-src=helpers/deskhand/Deskhand.swift
+src=helpers/deskhand4/Deskhand.swift
 echo "$PWD/$src"; shasum -a 256 "$src"
 grep -q 'class ExternalFront' "$src" || { echo 'FAIL no monitoring before spawn'; exit 1; }
 {
