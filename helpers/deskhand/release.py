@@ -17,7 +17,7 @@ MANAGEMENT = '/Users/david/projects/synthetics/.synthetics/management'
 VIEWER = 'Contents/Helpers/AgendaViewer.app'
 EXEC = 'Contents/MacOS/AgendaViewer'
 ID = 'local.synthetics.deskhand4.viewer'
-UNSIGNED = '3b4399025523198bfb6ea417deb38ce9f5a3e8ba960ab4e47147250f71e74311'
+UNSIGNED = '8837344ddb6f1a3827795f5022af497d6c75580068db1b9bb390a38772c974e3'
 DEFAULT = 'Developer ID Application: Yang Lu (99DTFK53X4)'
 sys.path.insert(0, str(HERE))
 import check_dr as dr

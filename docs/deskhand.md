@@ -259,8 +259,9 @@ The helper reaps the viewer itself and reports `child`: `none` (not
 spawned), `running` (still alive about 200 ms after a stop), `exit:N`,
 `signal:N` or `unknown`. The settle loop samples it between turns and stops with
 failure `dead` as soon as the viewer has exited. A pass requires `exit:0`.
-An earlier failure still wins, for example a pump veto. `child` can also be
-a consequence: closing the lease when the helper stops makes the viewer exit 11.
+An earlier failure still wins, for example a pump veto. `child` is read before
+the helper exits, and only that exit closes the lease. A reported `exit:11`
+therefore means the lease check failed while the helper was still running.
 
 Each viewer exit site has one status:
 
