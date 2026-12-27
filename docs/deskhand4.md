@@ -18,17 +18,20 @@ so macOS grants them permissions separately.
 installed, signed helper. The helper:
 
 1. checks Chrome's signature and starts a **separate** copy in the background with an empty temporary profile;
-2. works only with the process that start returned. It never reads or quits a copy that was already running;
+2. works only with a process that was started with our temporary profile as its argument. It never reads or quits
+   any other copy, whenever that one started;
 3. waits for our loopback page and its one field. `probe` stops here. `fill` sets the field's value once, then needs
    both the exact value and the page's own mirror of it, which its `input` event writes;
-4. records what Chrome exposes, asks that one copy to quit and confirms that it and its child processes are gone.
+4. records what Chrome exposes, asks that one copy to quit and confirms that it and its direct child processes are gone.
 
 The switches keep Chrome from using the Keychain or asking about first run, the default browser, sync or device
 discovery. The helper checks that they reached the process. Chrome 159 contains the main ones by name; how they
 behave with this launch method is **not tested yet**. The first `probe` tests that.
 
-Around each step the helper checks that the front app never changed, that no new system question is on screen, and
-that nobody has used the Mac for ten minutes. An unreadable check stops the try.
+Around each step the helper checks that the front app never changed, that no system question is on screen, and that
+nobody has used the Mac for ten minutes. An unreadable check stops the try. A question that is already open stops it
+before Chrome starts. So does a page tree too large to read to its end, at 1500 nodes or 40 levels. The result records
+whether the screen was locked.
 
 `synthetics/deskhand_chrome.py` is the worker. Its run folder (0700) holds `go.json` (0600): the manager's GO event,
 the approved helper SHA-256 and a time window. Run each try as a job:
@@ -39,9 +42,10 @@ the approved helper SHA-256 and a time window. Run each try as a job:
 - Each try takes and drops the screen lock and writes `try-N.json`. A refusal before the try starts uses none.
 - Only `page`, `settle`, `launch` (seconds) and `ax` can change between tries, within fixed limits.
 - After an ordinary failure (`failure`) another try is allowed if our Chrome is confirmed gone.
-- The kit ends on any `end` reason (`foreground`, `prompt`, `otherPage`, `otherProcess`, `notNew`, `identity`,
-  `launchUnknown`, `notQuit`, `childrenLeft`, `othersChanged`), a missing or unclear answer, or a crash. Nothing is
-  killed or retried; the profile stays for inspection.
+- The kit ends on any `end` reason (`foreground`, `prompt`, `promptUnreadable`, `otherPage`, `otherProcess`, `notNew`,
+  `notOurs`, `identity`, `launchUnknown`, `launchRefused`, `exitedEarly`, `notQuit`, `childrenLeft`,
+  `othersChanged`), a missing or unclear answer, or a crash. Nothing is killed or retried; the profile stays for
+  inspection.
 - `setter: uncertain` means the value may have been set. It is only our page, and the next try starts fresh.
 
 `sh tests/deskhand-chrome.sh` and `tests/test_deskhand_chrome.py` run offline. They use synthetic elements and a

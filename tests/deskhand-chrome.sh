@@ -46,7 +46,8 @@ final class World: ChromeWorld {
     }
     func launch() -> ChromeStop? {
         trace += "L"
-        if fault == "refused" { return .fail("launchRefused") }
+        if fault == "unsigned" { return .fail("chromeSignature") }
+        if fault == "refused" { return .end(.launchRefused) }
         if fault == "unknown" { return .end(.launchUnknown) }
         if fault == "notNew" { return .end(.notNew) }
         bound = true
@@ -91,7 +92,8 @@ let rows: [(String, String, String, String, String?, ChromeEnd?, String)] = [
     ("idleFirst", "fill", "launch", "untouched", "notIdle", nil, "QS"),
     ("idleLater", "fill", "page", "untouched", "notIdle", nil, "LRQS"),
     ("front", "fill", "page", "untouched", nil, .foreground, "LQS"),
-    ("refused", "fill", "launch", "untouched", "launchRefused", nil, "LQS"),
+    ("unsigned", "fill", "launch", "untouched", "chromeSignature", nil, "LQS"),
+    ("refused", "fill", "launch", "untouched", nil, .launchRefused, "LQS"),
     ("unknown", "fill", "launch", "untouched", nil, .launchUnknown, "LQS"),
     ("notNew", "fill", "launch", "untouched", nil, .notNew, "LQS"),
     ("identity", "fill", "launch", "untouched", nil, .identity, "LQS"),
@@ -202,7 +204,7 @@ let options = ChromeOptions(["fill", url, "/p", "5", "1", "5", "attribute"], pro
 var bad = 0
 func expect(_ ok: Bool, _ what: String) { if !ok { bad += 1; print("FAIL", what) } }
 for fault in ["ok", "none", "secure", "fixed", "hidden", "disabled", "label", "two", "omnibox", "foreign", "file", "blank",
-              "settings", "strange", "strangeOther", "dup"] {
+              "settings", "strange", "strangeOther", "dup", "deep", "many"] {
     readsInsideOther = 0
     let input = AXUIElement("AXTextField", ["AXTitle": fault == "label" ? "Other" : "Sample note", "AXValue": "", "AXEnabled": fault != "disabled"])
     if fault == "secure" { input.a["AXSubrole"] = "AXSecureTextField" }
@@ -221,10 +223,13 @@ for fault in ["ok", "none", "secure", "fixed", "hidden", "disabled", "label", "t
     if fault == "strange" { input.pid = 8 }
     if fault == "strangeOther" { trap.pid = 8; kids.insert(trap, at: 0) }
     if fault == "dup" { kids.append(AXUIElement("AXWebArea", ["AXURL": url], [])) }
+    // A tree that isn't read to its end can hide a second field or page.
+    if fault == "deep" { kids.append((0..<WEB_DEPTH).reduce(AXUIElement("AXGroup")) { inner, _ in AXUIElement("AXGroup", [:], [inner]) }) }
+    if fault == "many" { kids += (0..<1500).map { _ in AXUIElement("AXGroup") } }
     let r = Reader(options, [AXUIElement("AXWindow", ["AXTitle": "t"], kids)])
     let v = r.view(record: true)
     let ends: [String: ChromeStop] = ["foreign": .end(.otherPage), "file": .end(.otherPage), "strange": .end(.otherProcess),
-                                      "strangeOther": .end(.otherProcess)]
+                                      "strangeOther": .end(.otherProcess), "deep": .fail("treeCut"), "many": .fail("treeCut")]
     expect(v.stop == ends[fault], "\(fault) stop \(String(describing: v.stop))")
     expect(readsInsideOther == 0, "\(fault) read inside something else")
     if v.stop != nil { continue }
@@ -244,7 +249,8 @@ SWIFT
 } > "$dir/b/main.swift"
 swiftc -swift-version 5 -o "$dir/b/run" "$dir/b/main.swift"; offline "$dir/b/run"; "$dir/b/run"
 
-# A windowless app of our own. "stay" ignores the first quit request.
+# A windowless app of our own. "stay" ignores the first quit request. "crash"
+# starts a child and dies without it.
 id=local.synthetics.deskhand4.stand$$
 mkdir -p "$dir/Stand.app/Contents/MacOS"
 cat > "$dir/Stand.app/Contents/Info.plist" <<X
@@ -258,6 +264,15 @@ final class D: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ s: NSApplication) -> NSApplication.TerminateReply {
         FileManager.default.fileExists(atPath: Bundle.main.bundlePath + "/../stay") ? .terminateCancel : .terminateNow
     }
+}
+let side = Bundle.main.bundlePath + "/../"
+if FileManager.default.fileExists(atPath: side + "crash") {
+    let child = Process()
+    child.executableURL = URL(fileURLWithPath: "/bin/sleep")
+    child.arguments = ["47"]
+    try! child.run()
+    try! String(child.processIdentifier).write(toFile: side + "child", atomically: true, encoding: .utf8)
+    DispatchQueue.main.asyncAfter(deadline: .now() + 2) { _exit(9) }
 }
 let d = D(); NSApplication.shared.delegate = d
 DispatchQueue.main.asyncAfter(deadline: .now() + 60) { exit(0) }
@@ -298,10 +313,23 @@ sed -n '/^func layer0Windows(/,/^}/p' "$src"
 echo 'func labelSources(_ el: AXUIElement) -> [String: String] { [:] }; func isSecure(_ el: AXUIElement) -> Bool { true }; func isVisible(_ el: AXUIElement) -> Bool { false }'
 # A stand-in for the front app: the real one may change while tests run.
 echo 'final class ExternalFront { func same() -> Bool? { true } }'
+cat <<X
+let standID = "$id"
+X
+cat <<'SWIFT'
+// Never the real window list: a real question may be open while tests run.
+func standWindows() -> [[String: Any]]? {
+    let what = CommandLine.arguments[1]
+    if what.hasSuffix("Later") && NSRunningApplication.runningApplications(withBundleIdentifier: standID).isEmpty { return [] }
+    if what.hasPrefix("nolist") { return nil }
+    return what.hasPrefix("prompt") ? [["kCGWindowOwnerName": "universalAccessAuthWarn", "kCGWindowNumber": 5]] : []
+}
+SWIFT
 policy
 sed -n '/^\/\/ END chrome policy/,/^func runChrome(/{ /^func runChrome(/!p; }' "$src" |
     sed -e "s#\"/Applications/Google Chrome.app\"#\"$dir/Stand.app\"#" -e "s#\"com.google.Chrome\"#\"$id\"#" -e 's#MacOS/Google Chrome#MacOS/Stand#' \
-        -e 's#AXUIElementCreateApplication(pid)#AXUIElement()#'
+        -e 's#AXUIElementCreateApplication(pid)#AXUIElement()#' -e 's#CGWindowListCopyWindowInfo(\[.optionOnScreenOnly\], kCGNullWindowID)#standWindows()#' \
+        -e 's#answer.put(app)$#answer.put(CommandLine.arguments[1] == "silent" ? nil : app)#'
 cat <<'SWIFT'
 let fault = CommandLine.arguments[1]
 let profile = CommandLine.arguments[2]
@@ -313,6 +341,27 @@ if fault == "already" {
     // Even if macOS handed back the copy that was already running, never take it.
     let other = NSRunningApplication.runningApplications(withBundleIdentifier: chromeID)[0]
     print("already", a.take(other) == .end(.notNew), a.bound)
+    exit(0)
+}
+if fault == "late" {
+    // Someone else's copy starts after our list was taken and is what macOS hands back.
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+    p.arguments = ["-n", "-g", "-a", chromePath]
+    try! p.run()
+    p.waitUntilExit()
+    sleep(1)
+    let other = NSRunningApplication.runningApplications(withBundleIdentifier: chromeID)[0]
+    let stop = a.take(other), quit = a.quit()
+    print("late", stop.map { "\($0)" } ?? "taken", a.bound, quit.count, kill(other.processIdentifier, 0) == 0)
+    exit(0)
+}
+if fault == "gone" {
+    // It dies after the last check, so its children can't be listed any more.
+    let stop = a.launch()
+    kill(NSRunningApplication.runningApplications(withBundleIdentifier: chromeID)[0].processIdentifier, SIGKILL)
+    sleep(1)
+    print("gone", stop == nil, a.quit().map { "\($0)" })
     exit(0)
 }
 let r = chromeTry(o, a)
@@ -342,6 +391,22 @@ expect second 'stage page failure noWindow end - bound true quit true others 1 e
 kill "$first"
 touch "$dir/stay"; expect stays 'end notQuit bound true quit false'; rm "$dir/stay"
 pid=$(pgrep -f "^$dir/Stand.app/Contents/MacOS/Stand") && kill $pid
+# A copy that isn't ours is neither taken nor quit, even if it started after our list.
+expect late 'late end(.*notOurs) false 0 true'
+pid=$(pgrep -f "^$dir/Stand.app/Contents/MacOS/Stand") && kill $pid || { echo 'FAIL quit a copy that is not ours'; bad=1; }
+sleep 1
+# macOS reports no app, but our copy did start: find it by its profile and end the kit.
+expect silent 'stage launch failure - end launchRefused bound true quit true'
+[ "$(count)" = 0 ] || { echo 'FAIL left running after a refused launch'; bad=1; }
+touch "$dir/crash"; expect crash 'stage page failure - end exitedEarly bound true quit false'; rm "$dir/crash"
+kill "$(cat "$dir/child")" || { echo 'FAIL no child to leave behind'; bad=1; }
+expect gone 'gone true .*exitedEarly'
+expect promptFirst 'stage launch failure promptOpen end - bound false quit true'
+expect nolistFirst 'stage launch failure promptUnreadable end - bound false quit true'
+expect promptLater 'end prompt bound true quit true'
+expect nolistLater 'end promptUnreadable bound true quit true'
+[ "$(count)" = 0 ] || { echo 'FAIL left running after a question'; bad=1; }
+mv "$dir/Stand.app" "$dir/Away.app"; expect missing 'stage launch failure - end launchRefused bound false quit false'; mv "$dir/Away.app" "$dir/Stand.app"
 mkdir -m 700 "$dir/profile-2"; touch "$dir/profile-2/x"
 [ "$("$dir/c/run" used "$dir/profile-2")" = options ] || { echo 'FAIL used profile accepted'; bad=1; }
 mkdir -m 755 "$dir/profile-3"; [ "$("$dir/c/run" open "$dir/profile-3")" = options ] || { echo 'FAIL shared profile accepted'; bad=1; }

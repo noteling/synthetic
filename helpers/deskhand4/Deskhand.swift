@@ -2130,7 +2130,8 @@ let chromeMirror = "Mirror: Cedar"
 
 // What ends the whole kit. Anything else is an ordinary failure of one try.
 enum ChromeEnd: String {
-    case foreground, prompt, otherPage, otherProcess, notNew, identity, launchUnknown, notQuit, childrenLeft, othersChanged
+    case foreground, prompt, promptUnreadable, otherPage, otherProcess, notNew, notOurs, identity, launchUnknown,
+         launchRefused, exitedEarly, notQuit, childrenLeft, othersChanged
 }
 
 enum ChromeStop: Equatable {
@@ -2342,14 +2343,12 @@ private final class ChromeApp: ChromeWorld {
     private var field: AXUIElement?
     private var written: AXUIElement?
     private let others: [ProcessMark]
-    private let prompts: Set<Int>
     private(set) var nodes = [[String: Any]]()
     private(set) var info = [String: Any]()
 
     init(_ options: ChromeOptions) {
         self.options = options
         others = ChromeApp.instances().compactMap { ProcessMark($0.processIdentifier) }
-        prompts = ChromeApp.promptWindows()
     }
 
     var bound: Bool { app != nil }
@@ -2368,11 +2367,19 @@ private final class ChromeApp: ChromeWorld {
         NSRunningApplication.runningApplications(withBundleIdentifier: chromeID)
     }
 
-    // Window numbers only, for owners that show system questions.
-    private static func promptWindows() -> Set<Int> {
-        let list = (CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]]) ?? []
-        return Set(list.filter { prompters.contains($0[kCGWindowOwnerName as String] as? String ?? "") }
-            .compactMap { $0[kCGWindowNumber as String] as? Int })
+    // Owner names only. Any open system question counts, also one that was there
+    // before us: a new one could wait behind it. Before the launch it stops only this try.
+    private func question() -> ChromeStop? {
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]]
+        else { return asked ? .end(.promptUnreadable) : .fail("promptUnreadable") }
+        guard list.contains(where: { ChromeApp.prompters.contains($0[kCGWindowOwnerName as String] as? String ?? "") })
+        else { return nil }
+        return asked ? .end(.prompt) : .fail("promptOpen")
+    }
+
+    // Our profile folder is new and unique, so this argument marks the copy we started.
+    private func ours(_ pid: pid_t) -> Bool {
+        processArguments(pid)?.dropFirst().contains("--user-data-dir=" + options.profile) == true
     }
 
     func settled() -> ChromeStop? {
@@ -2384,14 +2391,14 @@ private final class ChromeApp: ChromeWorld {
             }
             return .end(.foreground)
         }
-        return ChromeApp.promptWindows().isSubset(of: prompts) ? nil : .end(.prompt)
+        return question()
     }
 
     func check() -> ChromeStop? {
         if let stop = settled() { return stop }
         guard valueQuiet() else { return .fail("notIdle") }
         guard seconds() < 90 else { return .fail("deadline") }
-        if let mark = mark, !mark.alive { return .fail("exitedEarly") }
+        if let mark = mark, !mark.alive { return .end(.exitedEarly) }
         return nil
     }
 
@@ -2399,6 +2406,7 @@ private final class ChromeApp: ChromeWorld {
         let pid = opened.processIdentifier
         // Never touch or quit an instance that was already there.
         guard !others.contains(where: { $0.pid == pid }), let started = ProcessMark(pid) else { return .end(.notNew) }
+        guard ours(pid), started.alive else { return .end(.notOurs) }
         app = opened
         mark = started
         return nil
@@ -2407,6 +2415,8 @@ private final class ChromeApp: ChromeWorld {
     func launch() -> ChromeStop? {
         guard let disk = verifiedHash(chromePath, chromeID, 0, team: chromeTeam) else { return .fail("chromeSignature") }
         info["others"] = others.count
+        // The key is missing while the screen is unlocked.
+        info["locked"] = (CGSessionCopyCurrentDictionary() as? [String: Any]).map { $0["CGSSessionScreenIsLocked"] as? Bool ?? false } ?? "unknown"
         let how = NSWorkspace.OpenConfiguration()
         how.activates = false
         how.createsNewApplicationInstance = true
@@ -2423,7 +2433,7 @@ private final class ChromeApp: ChromeWorld {
         let limit = seconds() + Double(options.launch)
         while answer.value == nil && seconds() < limit { pump(0.05) }
         guard let reply = answer.value else { return .end(.launchUnknown) }
-        guard let opened = reply else { return .fail("launchRefused") }
+        guard let opened = reply else { return .end(.launchRefused) }
         if let stop = bind(opened) { return stop }
         let pid = opened.processIdentifier
         guard verifiedHash(chromePath + "/Contents/MacOS/Google Chrome", chromeID, pid, team: chromeTeam) == disk
@@ -2484,12 +2494,12 @@ private final class ChromeApp: ChromeWorld {
         }
         var hits = [AXUIElement]()
         var level = windows.map { ($0, false) }
-        var depth = 0, seen = 0
+        var depth = 0, seen = 0, cut = false
         while !level.isEmpty && depth < WEB_DEPTH {
             var next = [(AXUIElement, Bool)]()
             for (el, page) in level {
                 guard seen < 1500, seconds() < 100 else {
-                    if record { info["cut"] = true }
+                    cut = true
                     level = []
                     next = []
                     break
@@ -2521,6 +2531,8 @@ private final class ChromeApp: ChromeWorld {
             level = next
             depth += 1
         }
+        // An unread part could hold another page or field.
+        if cut || !level.isEmpty { out.stop = .fail("treeCut") }
         out.fields = hits.count
         field = hits.count == 1 ? hits[0] : nil
         if let el = field {
@@ -2552,15 +2564,18 @@ private final class ChromeApp: ChromeWorld {
 
     func quit() -> [ChromeStop] {
         var left = [ChromeStop]()
-        if asked && app == nil && answer.value == nil {
-            // The open may still be on its way. Quit it if it appears.
-            for _ in 0..<100 where answer.value == nil { pump(0.1) }
-            if let reply = answer.value, let late = reply { _ = bind(late) }
+        if asked && app == nil {
+            // Our copy may still be on its way, or have started unreported. Quit it if it appears.
+            for _ in 0..<100 where app == nil {
+                if let late = ChromeApp.instances().first(where: { ours($0.processIdentifier) }) { _ = bind(late) } else { pump(0.1) }
+            }
             if app == nil { left.append(.end(.launchUnknown)) }
         }
         if let app = app, let mark = mark {
             let helpers = descendants(mark.pid)
             info["children"] = helpers.count
+            // Once it is dead its children can't be listed, so they may still run.
+            if !mark.alive { left.append(.end(.exitedEarly)) }
             if mark.alive { info["quitAsked"] = app.terminate() }
             for _ in 0..<150 where mark.alive { pump(0.1) }
             if mark.alive { left.append(.end(.notQuit)) }
