@@ -4,7 +4,7 @@ set -eu
 umask 077
 tmp=$(mktemp -d "$PWD/.value.XXXXXXXX")
 trap 'rm -rf "$tmp"' EXIT
-src=helpers/deskhand/Deskhand.swift
+src=helpers/deskhand4/Deskhand.swift
 echo "$PWD/$src"; shasum -a 256 "$src"; swiftc --version
 cat > "$tmp/main.swift" <<'SWIFT'
 import Foundation

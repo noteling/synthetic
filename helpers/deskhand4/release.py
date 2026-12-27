@@ -59,7 +59,7 @@ def frozen(sums, digest):
     commit = pin.splitlines()[0].decode()
 
     def blob(name):
-        return git('cat-file', 'blob', f'{commit}:helpers/deskhand/{name}')
+        return git('cat-file', 'blob', f'{commit}:helpers/deskhand4/{name}')
 
     for name in ('release.py', 'check_dr.py'):
         require(blob(name) == (HERE / name).read_bytes(), 'unexpected release tooling')

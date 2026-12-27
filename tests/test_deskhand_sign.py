@@ -6,7 +6,7 @@ import subprocess
 import tempfile
 import unittest
 
-SRC = Path(__file__).resolve().parents[1] / "helpers/deskhand"
+SRC = Path(__file__).resolve().parents[1] / "helpers/deskhand4"
 NAME = "Developer ID Application: Fixture Person (99ABCD1234)"
 ID = 'identifier "local.synthetics.deskhand4"'
 ANCHOR = "anchor apple generic"

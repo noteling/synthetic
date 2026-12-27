@@ -4,8 +4,8 @@ set -eu
 umask 077
 d=$(mktemp -d "$PWD/.life.XXXXXXXX")
 trap 'rm -rf "$d"' EXIT
-p=helpers/deskhand/Deskhand.swift
-v=helpers/deskhand/AgendaViewer.swift
+p=helpers/deskhand4/Deskhand.swift
+v=helpers/deskhand4/AgendaViewer.swift
 echo "$PWD"; shasum -a 256 "$p" "$v"
 grep -q 'guard lifetimeOpen(3)' "$v" || { echo 'FAIL no lifetime gate before GUI'; exit 1; }
 {

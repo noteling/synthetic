@@ -4,13 +4,11 @@
 // to the worker's Python. Every command prints exactly one JSON line and exits; 0 means every check held.
 //
 // The allow-list below is a second fence: the engine checks the same rules first. Never free-form coordinates,
-// main display only via the separate self-test command, never Return in Calculator.
+// never a full-screen or display capture, never Return in Calculator.
 import AppKit
-import IOKit
 import ApplicationServices
 import CoreGraphics
 import CryptoKit
-import Security
 import Foundation
 
 // Monotonic durations only. One command per process. Include interrupted
@@ -36,7 +34,7 @@ struct Policy {
     let labels: Set<String>
     let typeChars: Set<Character>
     let typeMax: Int
-    var forms = false   // a browser: only --fields and --capture (docs/forms.md); never --open/--press/--type
+    var forms = false   // a browser: only --fields, --fill and --capture (docs/forms.md); never --open/--press/--type
 }
 
 let POLICIES: [String: Policy] = [
@@ -61,25 +59,8 @@ let MAX_DEPTH = 12
 
 enum Exit: Int32 { case ok = 0, usage = 2, notFound = 3, noPermission = 4, refused = 5, failed = 6 }
 
-// One command per process. Even a nested refusal must preserve write history.
-enum ValuePhase { case untouched, attempted, verified }
-var valuePhase = ValuePhase.untouched
-
-func emit(_ requested: Exit, _ fields: [String: Any] = [:]) -> Never {
-    var code = requested
+func emit(_ code: Exit, _ fields: [String: Any] = [:]) -> Never {
     var out = fields
-    if CommandLine.arguments.dropFirst().first == "--fixture-fill" {
-        switch valuePhase {
-        case .untouched:
-            out["status"] = "not_attempted"
-        case .attempted:
-            code = .failed
-            out["status"] = "write_uncertain"
-        case .verified:
-            if code != .ok { code = .failed }
-            out["status"] = code == .ok ? "verified" : "acted_then_stopped"
-        }
-    }
     let end = ticks()
     let typing = typingNS + (typingStart.map { end - $0 } ?? 0)
     out["timing"] = ["native_ms": (end - nativeStart) / 1_000_000,
@@ -263,10 +244,8 @@ func layer0Windows(pid: pid_t) -> [[String: Any]] {
 // MARK: commands
 
 func preflight() -> Never {
-    var row: [String: Any] = ["accessibility": AXIsProcessTrusted(), "screen_recording": CGPreflightScreenCaptureAccess(),
-               "fixture_value": true, "value_receipt": true, "post_event": CGPreflightPostEventAccess()]
-    if args == ["--preflight", "--passive18"] { row["schema"] = "passive18" }
-    emit(.ok, row)
+    emit(.ok, ["accessibility": AXIsProcessTrusted(), "screen_recording": CGPreflightScreenCaptureAccess(),
+               "post_event": CGPreflightPostEventAccess()])
 }
 
 func openApp(_ bundle: String) -> Never {
@@ -330,7 +309,6 @@ func typingTargetOK(_ bundle: String, _ app: NSRunningApplication) -> String? {
     return nil
 }
 
-#if false // No key posting in this release. Extracted fake regressions only.
 func type(_ bundle: String, _ text: String) -> Never {
     guard textAllowed(bundle, text) else { refuse(.usage, "text_not_allowed") }
     requireTrust()
@@ -358,7 +336,6 @@ func type(_ bundle: String, _ text: String) -> Never {
     }
     emit(.ok, ["typed": typed])
 }
-#endif
 
 func read(_ bundle: String) -> Never {
     requireTrust()
@@ -388,46 +365,27 @@ func dump(_ bundle: String) -> Never {
     emit(.ok, ["items": items])
 }
 
-enum CaptureTarget {
-    case window(Int, pid_t)
-    case mainDisplay
-
-    func arguments(_ out: String) -> [String] {
-        switch self {
-        case .window(let id, _): return ["-x", "-o", "-t", "png", "-l", String(id), out]
-        case .mainDisplay: return ["-x", "-m", "-t", "png", out]
-        }
-    }
-}
-
-func capture(_ bundle: String?, _ out: String) -> Never {
+func capture(_ bundle: String, _ out: String) -> Never {
     guard outAllowed(out) else { refuse(.usage, "out_not_allowed") }
     if !CGPreflightScreenCaptureAccess() { refuse(.noPermission, "no_screen_recording") }
-    let target: CaptureTarget
-    if let bundle = bundle {
-        let app = runningApp(bundle)
-        var windows = layer0Windows(pid: app.processIdentifier)
-        if isForms(bundle) {
-            // A browser may have several windows: take its front one (the list is front to back), and only while the
-            // browser itself is frontmost, so the page just filled is the one captured.
-            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier else {
-                refuse(.refused, "not_frontmost")
-            }
-            windows = Array(windows.prefix(1))
+    let app = runningApp(bundle)
+    var windows = layer0Windows(pid: app.processIdentifier)
+    if isForms(bundle) {
+        // A browser may have several windows: take its front one (the list is front to back), and only while the
+        // browser itself is frontmost, so the page just filled is the one captured.
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier else {
+            refuse(.refused, "not_frontmost")
         }
-        if windows.count != 1 { refuse(.refused, "window_not_unique", ["windows": windows.count]) }
-        guard let number = windows[0][kCGWindowNumber as String] as? Int else { refuse(.failed, "no_window_number") }
-        target = .window(number, app.processIdentifier)
-    } else {
-        target = .mainDisplay
+        windows = Array(windows.prefix(1))
     }
+    if windows.count != 1 { refuse(.refused, "window_not_unique", ["windows": windows.count]) }
+    guard let number = windows[0][kCGWindowNumber as String] as? Int else { refuse(.failed, "no_window_number") }
     let task = Process()
     task.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-    task.arguments = target.arguments(out)
+    task.arguments = ["-x", "-o", "-t", "png", "-l", String(number), out]
     task.standardInput = FileHandle.nullDevice
     task.standardOutput = FileHandle.nullDevice
     task.standardError = FileHandle.nullDevice
-    if bundle == nil && hardwareIdle() < 600 { refuse(.refused, "not_idle") }
     do { try task.run() } catch { refuse(.failed, "capture_failed") }
     task.waitUntilExit()
     var st = stat()
@@ -436,15 +394,8 @@ func capture(_ bundle: String?, _ out: String) -> Never {
         refuse(.failed, "capture_failed")
     }
     let sha = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
-    var result: [String: Any] = ["path": out, "sha256": sha, "width": size.0, "height": size.1]
-    switch target {
-    case .window(let id, let pid):
-        result["window_id"] = id
-        result["pid"] = Int(pid)
-    case .mainDisplay:
-        result["display"] = "main"
-    }
-    emit(.ok, result)
+    emit(.ok, ["path": out, "sha256": sha, "width": size.0, "height": size.1, "window_id": number,
+               "pid": Int(app.processIdentifier)])
 }
 
 // MARK: forms (browsers): --fields, --fill. docs/forms.md
@@ -594,27 +545,22 @@ func fields(_ bundle: String) -> Never {
                "secure_visible": page.secureVisible, "secure_hidden": page.secureHidden])
 }
 
-#if false // No key posting in this release. Extracted fake regressions only.
-func post(_ source: CGEventSource?, tap: CGEventTapLocation, key: UInt16, flags: CGEventFlags = [], text: String? = nil) -> Bool {
+func post(_ source: CGEventSource?, key: UInt16, flags: CGEventFlags = [], text: String? = nil) -> Bool {
     guard let down = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: true),
           let up = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: false) else { return false }
     for event in [down, up] {
+        event.flags = flags
         if let t = text {
             let units = Array(t.utf16)
             event.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
         }
     }
-    // Command belongs to A-down only. Finish with neutral A-up even if
-    // the next fixture check refuses. Never check or exit mid-pair.
-    down.flags = flags
-    up.flags = []
-    down.post(tap: tap)
+    down.post(tap: .cghidEventTap)
     timedSleep(8_000)
-    up.post(tap: tap)
+    up.post(tap: .cghidEventTap)
     timedSleep(8_000)
     return true
 }
-#endif
 
 /// Before every key: the checks Deskhand's --type makes, and the focus is still on the field being filled.
 func fillTargetOK(_ bundle: String, _ app: NSRunningApplication, _ target: AXUIElement) -> String? {
@@ -624,18 +570,11 @@ func fillTargetOK(_ bundle: String, _ app: NSRunningApplication, _ target: AXUIE
     return nil
 }
 
-#if false // No key posting in this release. Extracted fake regressions only.
-func fill(_ bundle: String, _ host: String, _ plan: [FillField], verify: ((AXUIElement, FixturePoint) -> Void)? = nil) -> Never {
+func fill(_ bundle: String, _ host: String, _ plan: [FillField]) -> Never {
     requireTrust()
     if !CGPreflightPostEventAccess() { refuse(.noPermission, "no_post_event") }
     let app = runningApp(bundle)
-    let fixture = verify != nil
-    let tap: CGEventTapLocation = fixture ? .cgSessionEventTap : .cghidEventTap
-    let source = CGEventSource(stateID: fixture ? .privateState : .hidSystemState)
-    if fixture {
-        guard let isolated = source else { refuse(.failed, "event_failed") }
-        isolated.localEventsSuppressionInterval = 0
-    }
+    let source = CGEventSource(stateID: .hidSystemState)
     var done: [[String: Any]] = []
     for (index, field) in plan.enumerated() {
         func stop(_ code: Exit, _ why: String, _ extra: [String: Any] = [:]) -> Never {
@@ -652,27 +591,23 @@ func fill(_ bundle: String, _ host: String, _ plan: [FillField], verify: ((AXUIE
         if found.count > 1 { stop(.refused, "not_unique_field", ["count": found.count]) }
         let target = found[0]
         guard str(target, kAXRoleAttribute) == field.role else { stop(.refused, "role_changed") }
-        verify?(target, .beforeFocus)
         let prior = str(target, kAXValueAttribute) ?? ""
         AXUIElementSetAttributeValue(target, kAXFocusedAttribute as CFString, kCFBooleanTrue)
         timedSleep(150_000)
-        verify?(target, .afterFocus)
         if let why = fillTargetOK(bundle, app, target) { stop(.refused, why == "focus_moved" ? "focus_failed" : why) }
         typingStart = ticks()
         // Select the field's text (Cmd-A inside a focused field), then type over it; an empty value deletes it.
-        guard post(source, tap: tap, key: 0, flags: .maskCommand) else { stop(.failed, "event_failed") }
+        guard post(source, key: 0, flags: .maskCommand) else { stop(.failed, "event_failed") }
         var typed = 0
         if field.text.isEmpty {
             if !prior.isEmpty {
-                verify?(target, .afterCommandA)
                 if let why = fillTargetOK(bundle, app, target) { stop(.refused, why, ["typed": typed]) }
-                guard post(source, tap: tap, key: 51) else { stop(.failed, "event_failed") }
+                guard post(source, key: 51) else { stop(.failed, "event_failed") }
             }
         } else {
             for ch in field.text {
-                verify?(target, .beforeKey(typed))
                 if let why = fillTargetOK(bundle, app, target) { stop(.refused, why, ["typed": typed]) }
-                let ok = ch == "\n" ? post(source, tap: tap, key: 36) : post(source, tap: tap, key: 0, text: String(ch))
+                let ok = ch == "\n" ? post(source, key: 36) : post(source, key: 0, text: String(ch))
                 guard ok else { stop(.failed, "event_failed", ["typed": typed]) }
                 typed += 1
             }
@@ -680,7 +615,6 @@ func fill(_ bundle: String, _ host: String, _ plan: [FillField], verify: ((AXUIE
         if let start = typingStart { typingNS += ticks() - start }
         typingStart = nil
         timedSleep(150_000)
-        verify?(target, .readback)
         let after = normalizeReadBack(str(target, kAXValueAttribute) ?? "")
         if after != normalizeReadBack(field.text) {
             stop(.failed, "value_mismatch", ["typed": typed, "read_len": after.count])
@@ -691,234 +625,6 @@ func fill(_ bundle: String, _ host: String, _ plan: [FillField], verify: ((AXUIE
     }
     emit(.ok, ["host": host, "fields": done])
 }
-#endif
-
-// MARK: fixed Safari self-test. Never accept a caller-selected label, payload or arbitrary host.
-func fixtureURL(_ url: String) -> Bool {
-    guard url.range(of: #"\Ahttp://127\.0\.0\.1:[1-9][0-9]{3,4}/deskhand/[0-9a-f]{32}\z"#,
-                    options: .regularExpression) != nil,
-          let port = URL(string: url)?.port else { return false }
-    return (1024...65535).contains(port)
-}
-
-// Preserve fixtureSafe's predicate order and report only the first failed input.
-func fixtureFailure(_ expected: String, _ actual: String, _ sameWindow: Bool, _ sameWeb: Bool,
-                    _ sameTarget: Bool, _ idle: Double) -> String? {
-    guard fixtureURL(expected) && actual == expected else { return "url" }
-    guard sameWindow else { return "window" }
-    guard sameWeb else { return "web_area" }
-    guard sameTarget else { return "prior_target" }
-    guard idle >= 600 else { return "hardware_idle" }
-    return nil
-}
-
-enum FixturePoint {
-    case initial, beforePress, afterPress, beforeFocus, afterFocus, afterCommandA, beforeKey(Int), readback
-
-    func diagnostic(_ input: String) -> [String: Any] {
-        let point: String
-        var fields: [String: Any] = ["fixture_input": input]
-        switch self {
-        case .initial: point = "initial"
-        case .beforePress: point = "before_press"
-        case .afterPress: point = "after_press"
-        case .beforeFocus: point = "before_focus"
-        case .afterFocus: point = "after_focus"
-        case .afterCommandA, .beforeKey(0): point = "after_cmd_a"
-        case .beforeKey(let index):
-            point = "before_key"
-            fields["key_index"] = index
-        case .readback: point = "readback"
-        }
-        fields["fixture_point"] = point
-        return fields
-    }
-}
-
-func hardwareIdle() -> Double {
-    let service = IOServiceGetMatchingService(0, IOServiceMatching("IOHIDSystem"))
-    guard service != 0 else { return -1 }
-    defer { IOObjectRelease(service) }
-    guard let value = IORegistryEntryCreateCFProperty(service, "HIDIdleTime" as CFString, nil, 0)?
-        .takeRetainedValue() as? NSNumber else { return -1 }
-    return value.doubleValue / 1e9
-}
-
-// Unlike general inspection, never treat a failed read as evidence of absence.
-enum FixtureError: Error { case unreadable }
-
-func fixtureHit<Node>(_ area: Node, _ clicking: Bool,
-                      read: (Node, String) -> (AXError, Any?),
-                      visible: (Node) -> Bool) throws -> Node? {
-    func optional<T>(_ node: Node, _ key: String, _: T.Type) throws -> T? {
-        let (status, raw) = read(node, key)
-        if status == .attributeUnsupported || status == .noValue { return nil }
-        guard status == .success, let value = raw as? T else { throw FixtureError.unreadable }
-        return value
-    }
-    func descendants(_ node: Node, required: Bool) throws -> [Node] {
-        if let nodes = try optional(node, kAXChildrenAttribute, [Node].self) { return nodes }
-        if required { throw FixtureError.unreadable }
-        return []
-    }
-    let wanted = clicking ? "Reveal sample" : "Sample note"
-    let role = clicking ? "AXButton" : "AXTextField"
-    var pending = try descendants(area, required: true)
-    var count = 0
-    var hit: Node?
-    while let el = pending.popLast() {
-        count += 1
-        guard count <= 64, let kind = try optional(el, kAXRoleAttribute, String.self),
-              try optional(el, kAXSubroleAttribute, String.self) != kAXSecureTextFieldSubrole else { return nil }
-        if kind == role || kind == "AXStaticText" {
-            var keys = [kAXTitleAttribute, kAXDescriptionAttribute]
-            if kind == role {
-                // The fixture uses inline names only; never dereference a linked label.
-                guard hit == nil, visible(el),
-                      try optional(el, kAXEnabledAttribute, Bool.self) == true,
-                      try optional(el, kAXTitleUIElementAttribute, Any.self) == nil else { return nil }
-                keys.append(kAXPlaceholderValueAttribute)
-                hit = el
-            } else {
-                keys.append(kAXValueAttribute)
-            }
-            let labels = try keys.compactMap { try optional(el, $0, String.self) }
-                .map(normalizeLabel).filter { !$0.isEmpty }
-            guard !labels.isEmpty, labels.allSatisfy({ $0 == wanted }) else { return nil }
-        } else if kind != "AXGroup" { return nil }
-        pending += try descendants(el, required: kind == "AXGroup")
-    }
-    return hit
-}
-
-func fixtureRead(_ el: AXUIElement, _ key: String) -> (AXError, Any?) {
-    var raw: AnyObject?
-    let status = AXUIElementCopyAttributeValue(el, key as CFString, &raw)
-    if status == .success, key == kAXChildrenAttribute {
-        guard let list = raw as? [AnyObject],
-              list.allSatisfy({ CFGetTypeID($0) == AXUIElementGetTypeID() })
-        else { return (.failure, nil) }
-    }
-    if status == .success, key == kAXEnabledAttribute {
-        guard let flag = raw, CFGetTypeID(flag) == CFBooleanGetTypeID() else { return (.failure, nil) }
-    }
-    return (status, raw)
-}
-
-func fixtureVisible(_ el: AXUIElement) -> Bool {
-    guard let raw = attr(el, kAXSizeAttribute), CFGetTypeID(raw) == AXValueGetTypeID() else { return false }
-    var size = CGSize.zero
-    return AXValueGetValue(raw as! AXValue, .cgSize, &size) && size.width >= 2 && size.height >= 2
-}
-
-// Require the entire tiny fixture tree, not a prefix or a first hit. Refuse frames,
-// extra controls and login prompts. Only an empty landing button OR the revealed input.
-struct Fixture {
-    let url: String
-    let app: NSRunningApplication
-    let window, web: AXUIElement
-    let clicking: Bool
-
-    func check(_ point: FixturePoint, _ prior: AXUIElement? = nil) -> AXUIElement {
-        let current = frontWindow("com.apple.Safari", app)
-        guard let area = topWebArea(current) else { refuse(.refused, "fixture_changed", point.diagnostic("missing_web_area")) }
-        guard let hit = try? fixtureHit(area, clicking, read: fixtureRead, visible: fixtureVisible)
-        else { refuse(.refused, "bad_tree") }
-        let (status, raw) = fixtureRead(area, "AXURL")
-        guard status == .success else { refuse(.refused, "no_url") }
-        let actual = (raw as? URL)?.absoluteString ?? raw as? String ?? ""
-        let same = prior.map { CFEqual($0, hit) } ?? true
-        let last = frontWindow("com.apple.Safari", app)
-        guard let lastArea = topWebArea(last) else {
-            refuse(.refused, "fixture_changed", point.diagnostic("missing_web_area"))
-        }
-        if let input = fixtureFailure(url, actual, CFEqual(window, current) && CFEqual(window, last),
-                                      CFEqual(web, area) && CFEqual(web, lastArea), same, hardwareIdle()) {
-            refuse(.refused, "fixture_changed", point.diagnostic(input))
-        }
-        return hit
-    }
-}
-
-// Only the fixed fixture uses this setter. Other non-key commands remain available.
-func valueQuiet() -> Bool {
-    guard let anyEvent = CGEventType(rawValue: UInt32.max) else { return false }
-    let age = hardwareIdle()
-    let hid = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: anyEvent)
-    // Ignore only non-coalesced (0x100): it describes movement events, not a held key.
-    let flags = CGEventSource.flagsState(.hidSystemState).rawValue |
-        CGEventSource.flagsState(.combinedSessionState).rawValue
-    return age.isFinite && age >= 600 && hid.isFinite && hid >= 600 && flags & ~0x100 == 0
-}
-
-func valueSettable(_ target: AXUIElement) -> Bool {
-    var writable = DarwinBoolean(false)
-    return AXUIElementIsAttributeSettable(target, kAXValueAttribute as CFString, &writable) == .success &&
-        writable.boolValue
-}
-
-func fieldValue(_ target: AXUIElement) -> String? {
-    str(target, kAXValueAttribute)
-}
-
-func valueWrite(_ target: AXUIElement) -> Bool {
-    AXUIElementSetAttributeValue(target, kAXValueAttribute as CFString, "Cedar" as CFString) == .success
-}
-
-func fixtureStep(_ url: String, _ click: Bool) -> Never {
-    guard fixtureURL(url) else { refuse(.usage, "not_fixture") }
-    requireTrust()
-    let bundle = "com.apple.Safari"
-    let app = runningApp(bundle)
-    let window = frontWindow(bundle, app)
-    // Only wait for first exposure on click. Never replace a candidate,
-    // repeat an action, or poll past a failed Fixture.check.
-    var candidate = topWebArea(window)
-    if click {
-        for _ in 0..<5 {
-            if candidate != nil { break }
-            timedSleep(500_000)
-            guard hardwareIdle() >= 600 else { refuse(.refused, "not_idle") }
-            let current = frontWindow(bundle, app)
-            guard CFEqual(window, current) else {
-                refuse(.refused, "fixture_changed", FixturePoint.initial.diagnostic("window"))
-            }
-            candidate = topWebArea(current)
-        }
-    }
-    guard let area = candidate else { refuse(.refused, "no_page") }
-    let fixture = Fixture(url: url, app: app, window: window, web: area, clicking: click)
-    let target = fixture.check(.initial)
-    if click {
-        _ = fixture.check(.beforePress, target)
-        guard AXUIElementPerformAction(target, kAXPressAction as CFString) == .success else {
-            refuse(.failed, "press_uncertain")
-        }
-        timedSleep(400_000)
-        _ = Fixture(url: url, app: app, window: window, web: area, clicking: false).check(.afterPress)
-        emit(.ok, ["revealed": true])
-    }
-    // Reveal focuses the field. Never send keys or try to repair focus.
-    guard CGPreflightPostEventAccess() else { refuse(.noPermission, "no_post_event") }
-    func verifyValue(_ point: FixturePoint) {
-        _ = fixture.check(point, target)
-        if let why = fillTargetOK(bundle, app, target) { refuse(.refused, why) }
-    }
-    verifyValue(.afterFocus)
-    guard valueSettable(target) else { refuse(.refused, "not_settable") }
-    guard fieldValue(target) == "" else { refuse(.refused, "not_empty") }
-    verifyValue(.afterFocus)
-    guard valueQuiet() else { refuse(.refused, "not_idle") }
-    valuePhase = .attempted
-    guard valueWrite(target) else { refuse(.failed, "write_uncertain") }
-    verifyValue(.readback)
-    guard valueQuiet() else { refuse(.refused, "not_idle") }
-    guard fieldValue(target) == "Cedar" else { refuse(.failed, "value_mismatch") }
-    valuePhase = .verified
-    verifyValue(.readback)
-    guard valueQuiet() else { refuse(.refused, "not_idle") }
-    emit(.ok, ["fields": [["method": "AXValue", "read_back_ok": true]]])
-}
 
 // MARK: self-test (no AX, no events, no screen): the build script runs it
 
@@ -928,56 +634,6 @@ func selftest() -> Never {
         checks += 1
         if !ok { refuse(.failed, "selftest_failed", ["check": what]) }
     }
-    let url = "http://127.0.0.1:50123/deskhand/" + String(repeating: "a", count: 32)
-    // Valid hit visited first, then a sibling that could hide a second control.
-    func dispatches(_ node: Int, _ key: String, _ failure: AXError, _ raw: Any? = nil) -> Int {
-        var sent = 0
-        func read(_ n: Int, _ k: String) -> (AXError, Any?) {
-            if n == node && k == key { return (failure, raw) }
-            switch k {
-            case kAXChildrenAttribute:
-                if n == 0 { return (.success, [1, 2]) }
-                if n == 1 { return (.success, [Int]()) }
-            case kAXRoleAttribute: return (.success, n == 1 ? "AXGroup" : "AXButton")
-            case kAXEnabledAttribute: return (.success, true)
-            case kAXTitleAttribute: return (.success, "Reveal sample")
-            default: break
-            }
-            return (.attributeUnsupported, nil)
-        }
-        if let _ = try? fixtureHit(0, true, read: read, visible: { _ in true }) { sent += 1 }
-        return sent
-    }
-    expect(dispatches(2, "AXSubrole", .noValue) == 1, "optional leaf")
-    expect(dispatches(1, "AXChildren", .cannotComplete) == 0, "sibling timeout")
-    expect(dispatches(1, "AXChildren", .noValue) == 0, "missing group")
-    expect(dispatches(2, "AXSubrole", .invalidUIElement) == 0, "security read")
-    expect(dispatches(2, "AXSubrole", .success, 5) == 0, "security type")
-    expect(dispatches(2, "AXSubrole", .success, "AXSecureTextField") == 0, "secure control")
-    expect(dispatches(1, "AXChildren", .success, [2]) == 0, "duplicate")
-    expect(dispatches(1, "AXRole", .success, "AXWebArea") == 0, "nested area")
-    expect(dispatches(2, "AXDescription", .cannotComplete) == 0, "label timeout")
-    expect(fixtureURL(url), "fixture")
-    for bad in [url + "?next", url + "#x", url + "/login", url + "\n",
-                url.replacingOccurrences(of: "50123", with: "0"),
-                url.replacingOccurrences(of: ":50123", with: ":50123@evil.com"),
-                url.replacingOccurrences(of: "127.0.0.1", with: "127.0.0.1.example")] {
-        expect(!fixtureURL(bad), "strict URL")
-    }
-    expect(FixturePoint.beforeKey(0).diagnostic("window")["fixture_point"] as? String == "after_cmd_a",
-           "first key shares Cmd-A check")
-    let later = FixturePoint.beforeKey(4).diagnostic("hardware_idle")
-    expect(later["fixture_input"] as? String == "hardware_idle" &&
-           later["fixture_point"] as? String == "before_key" && later["key_index"] as? Int == 4, "later key")
-    expect(fixtureFailure(url, url, true, true, true, 600) == nil, "ready")
-    expect(fixtureFailure(url, url+"x", true, true, true, 600) == "url", "navigation")
-    expect(fixtureFailure(url, url, false, true, true, 600) == "window", "window")
-    expect(fixtureFailure(url, url, true, false, true, 600) == "web_area", "tab")
-    expect(fixtureFailure(url, url, true, true, false, 600) == "prior_target", "target")
-    expect(fixtureFailure(url, url, true, true, true, 599) == "hardware_idle", "activity")
-    expect(fixtureFailure(url, url, true, true, true, .nan) == "hardware_idle", "invalid idle")
-    expect(fixtureFailure(url, url, false, false, false, -1) == "window", "first failure")
-    expect(fixtureFailure("", "", true, true, true, 600) == "url", "invalid URL")
     let calc = "com.apple.calculator"
     expect(policyFor("com.apple.Terminal") == nil, "terminal not allowed")
     expect(labelAllowed(calc, "7") && labelAllowed(calc, "All Clear"), "labels allowed")
@@ -988,10 +644,6 @@ func selftest() -> Never {
     expect(!textAllowed(calc, "4a") && !textAllowed(calc, "") && !textAllowed(calc, String(repeating: "1", count: 17)),
            "chars and length")
     expect(POLICIES.values.allSatisfy { $0.typeChars.allSatisfy { KEYS[$0] != nil } }, "every allowed char has a key")
-    expect(CaptureTarget.mainDisplay.arguments("/a.png") == ["-x", "-m", "-t", "png", "/a.png"],
-           "only main monitor")
-    expect(CaptureTarget.window(42, 7).arguments("/a.png") == ["-x", "-o", "-t", "png", "-l", "42", "/a.png"],
-           "window stays window-only")
     expect(!outAllowed("shots/a.png") && !outAllowed("/tmp/a.jpg") && !outAllowed("/tmp/../tmp/a.png"), "out rules")
     expect(!outAllowed("/nonexistent-folder-deskhand/a.png"), "out folder must exist")
     expect(normalizeDisplay("\u{200E}1,234\u{200F}") == "1234" && normalizeDisplay("\u{2212}7") == "-7", "normalize")
@@ -1042,1102 +694,13 @@ func selftest() -> Never {
     emit(.ok, ["selftest": "ok", "checks": checks])
 }
 
-// MARK: fixed native agenda
-// BEGIN viewer supervision
-enum OpenFailure: String {
-    case foreground, idle, existing, seal, marker, spawn, dead, signature, challenge
-    case missing, extra, path, bundle, pid, relaunch, exit, live
-    case initialActive, initialMissing, initialDifferent
-    case recheckActive, recheckMissing, recheckDifferent
-    case windowActive, windowMissing, windowDifferent
-    case trust, timeout, windows, count, owner, changed, subrole, identifier, minimized
-    case tabsPresent, tabsEmpty, tabsError, documentPresent, documentEmpty, documentError
-}
-
-final class OpenTrace {
-    struct Reason: CustomStringConvertible {
-        let rawValue: String
-        var description: String { rawValue }
-    }
-    private(set) var first: Reason?
-    // First refused node check or subrole, as site or site:value. Fixed words,
-    // AX names and AX status only, never text from the window.
-    private(set) var detail: String?
-
-    func note(_ passed: Bool, _ value: @autoclosure () -> String) -> Bool {
-        if !passed && first == nil && detail == nil { detail = value() }
-        return passed
-    }
-
-    func refuse(_ site: TurnSite?, _ cause: TurnCause) -> Bool {
-        if first == nil, let site = site {
-            first = Reason(rawValue: site.rawValue + cause.rawValue)
-        }
-        return false
-    }
-
-    func check(_ passed: Bool, _ failure: OpenFailure) -> Bool {
-        if !passed && first == nil { first = Reason(rawValue: failure.rawValue) }
-        return passed
-    }
-}
-
-enum FrontSite {
-    case initial, recheck, window
-
-    func check(_ report: OpenTrace, _ active: Bool, _ same: Bool?) -> Bool {
-        let failures: (OpenFailure, OpenFailure, OpenFailure)
-        switch self {
-        case .initial: failures = (.initialActive, .initialMissing, .initialDifferent)
-        case .recheck: failures = (.recheckActive, .recheckMissing, .recheckDifferent)
-        case .window: failures = (.windowActive, .windowMissing, .windowDifferent)
-        }
-        return report.check(!active, failures.0) && report.check(same != nil, failures.1) &&
-            report.check(same == true, failures.2)
-    }
-}
-
-enum TurnSite: String, CaseIterable {
-    case preReserve, preSpawn, settle, firstWindow, confirmWindow
-}
-
-enum TurnCause: String {
-    case nested = "Nested", stopped = "Stopped", count = "Count", budget = "Budget"
-    case nonMain = "NonMain", finished = "Finished", cfStopped = "CFStopped"
-    case handled = "Handled", unknown = "Unknown"
-    case preQuiet = "PreQuiet", pump = "Pump", postQuiet = "PostQuiet"
-    case clock = "Clock", trace = "Trace"
-    case combined = "Combined", cumulative = "Cumulative"
-}
-
-// CF activity boundaries, not callback identities. No logging or allocation
-// from the observer; 0 and 7 bound the measured call.
-final class PumpPhases {
-    private var observer: CFRunLoopObserver?
-    private var recording = false
-    private var last: UInt64 = 0
-    private var phase = 0
-    private var counts = [Int](repeating: 0, count: 6)
-    private(set) var gap: UInt64 = 0, wait: UInt64 = 0
-    private(set) var left = 0, right = 7
-    private(set) var nested = false
-    private(set) var invalid = false
-
-    func install() -> Bool {
-        _ = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
-        guard Thread.isMainThread, observer == nil,
-              let o = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.allActivities.rawValue,
-                  true, 0, { [weak self] _, a in
-                      self?.mark(a, DispatchTime.now().uptimeNanoseconds)
-                  }) else { return false }
-        observer = o
-        CFRunLoopAddObserver(CFRunLoopGetMain(), o, .defaultMode)
-        return CFRunLoopContainsObserver(CFRunLoopGetMain(), o, .defaultMode)
-    }
-
-    func remove() {
-        if let o = observer { CFRunLoopObserverInvalidate(o) }
-        observer = nil
-    }
-
-    private var spinning = false
-    private var completed = 0
-    private var openPass = false
-    private var floor: UInt64 = 0
-
-    // Keep last (the last activity boundary) across polls. The clock
-    // floor also includes poll checks, without splitting the gap.
-    func spin(_ ns: UInt64, now: () -> UInt64, stopped: () -> Bool) -> CFRunLoopRunResult? {
-        spinning = true
-        let start = now()
-        guard observer != nil, start >= last else { invalid = true; return nil }
-        floor = start
-        for _ in 0..<1_000_000 {
-            guard recording, !openPass, phase == (completed == 0 ? 0 : 6),
-                  counts[0] == completed, counts[5] == completed else {
-                nested = true; return nil
-            }
-            openPass = true
-            let result = CFRunLoopRunInMode(.defaultMode, 0, false)
-            guard openPass, phase == 6, counts[0] == completed + 1,
-                  counts[5] == completed + 1 else {
-                nested = true; return result
-            }
-            openPass = false
-            completed += 1
-            guard result == .timedOut, !nested, !invalid, !stopped() else { return result }
-            let current = now()
-            guard current >= floor, current >= last else { invalid = true; return nil }
-            floor = current
-            if current - start >= ns || nested || invalid || stopped() { return result }
-        }
-        invalid = true
-        return nil
-    }
-
-    func begin(_ t: UInt64) {
-        spinning = false; completed = 0; openPass = false
-        for i in counts.indices { counts[i] = 0 }
-        last = t; phase = 0; gap = 0; wait = 0
-        left = 0; right = 7; nested = false; invalid = false
-        recording = true
-    }
-
-    private func advance(_ next: Int, _ t: UInt64) {
-        if spinning && t < floor { invalid = true }
-        guard t >= last else { invalid = true; return }
-        let delta = t - last
-        if delta > gap { gap = delta; left = phase; right = next }
-        if phase == 4 && next == 5 { wait += delta }
-        if (phase == 4) != (next == 5) { nested = true }
-        phase = next; last = t
-    }
-
-    func mark(_ a: CFRunLoopActivity, _ t: UInt64) {
-        guard recording else { return }
-        let next: Int
-        switch a {
-        case .entry: next = 1
-        case .beforeTimers: next = 2
-        case .beforeSources: next = 3
-        case .beforeWaiting: next = 4
-        case .afterWaiting: next = 5
-        case .exit: next = 6
-        default: invalid = true; return
-        }
-        if spinning {
-            let expecting = counts[0] == completed
-            if !openPass || counts[5] != completed || expecting != (next == 1)
-                || (expecting && phase != (completed == 0 ? 0 : 6)) { nested = true }
-        } else if (phase == 0) != (next == 1) || phase == 6 { nested = true }
-        if counts[next-1] >= 1_000_000 { invalid = true; return }
-        counts[next-1] += 1
-        advance(next,t)
-    }
-
-    func end(_ t: UInt64) {
-        recording = false
-        if spinning {
-            if observer == nil || openPass || completed == 0 || phase != 6
-                || counts[0] != completed || counts[5] != completed { nested = true }
-        } else if observer != nil && (phase != 6 || counts[0] != 1 || counts[5] != 1) { nested = true }
-        advance(7,t)
-    }
-
-    func save(in row: inout [Any]) {
-        for i in counts.indices { row[12+i] = counts[i] }
-        row[18] = gap; row[19] = left; row[20] = right
-        row[21] = wait; row[22] = nested ? 1 : 0
-    }
-}
-
-enum LaterSite: Int { case refresh = 5, refreshed, reap }
-
-// Only the private settle loop can keep measuring after a pump veto.
-// Public entry and every action remain poisoned independently of OpenTrace.
-final class ViewerTurns {
-    private let now: () -> UInt64
-    private let main: () -> Bool
-    private let pump: ((UInt64) -> CFRunLoopRunResult?)?
-    private var budget: UInt64 = 3_500_000_000
-    private var active: (OpenTrace, TurnSite?)?
-    private var stopped = false
-    private var veto = false
-    private var lastEnd: UInt64 = 0
-    private let phases = PumpPhases()
-    private var storage = (0..<240).map { _ in [Any](repeating: 0, count: 23) }
-    private var count = 0
-    var vectors: [[Any]] { Array(storage.prefix(count)) }
-    private(set) var terminal = "ok"
-
-    init(now: @escaping () -> UInt64 = { DispatchTime.now().uptimeNanoseconds },
-         main: @escaping () -> Bool = { Thread.isMainThread },
-         pump: ((UInt64) -> CFRunLoopRunResult?)? = nil) {
-        self.now = now; self.main = main; self.pump = pump
-    }
-
-    func install() {
-        if !phases.install() { stopped = true; terminal = "Trace" }
-    }
-
-    func finish() -> [Any] {
-        phases.remove()
-        return [terminal, vectors]
-    }
-
-    func allowEntry(_ report: OpenTrace, site: TurnSite? = nil) -> Bool {
-        if let (outer, origin) = active {
-            stopped = true
-            terminal = "Nested"
-            return outer.refuse(origin, .nested)
-        }
-        return (!stopped && !veto) || report.refuse(site, .stopped)
-    }
-
-    func turn(_ report: OpenTrace, _ quiet: () -> Bool, site: TurnSite? = nil,
-              ns: UInt64 = 2_000_000, later: LaterSite = .refresh) -> Bool {
-        allowEntry(report, site: site) && measure(report, quiet, site, ns, later, settling: false)
-    }
-
-    private func measure(_ report: OpenTrace, _ quiet: () -> Bool, _ site: TurnSite?,
-                         _ ns: UInt64, _ later: LaterSite, settling: Bool) -> Bool {
-        func stop(_ cause: TurnCause) -> Bool {
-            stopped = true
-            terminal = cause.rawValue
-            return report.refuse(site, cause)
-        }
-        guard count < 240 else { return stop(.count) }
-        guard budget >= ns else { return stop(.budget) }
-        active = (report, site)
-        defer { active = nil }
-        let start = now()
-        guard start >= lastEnd else { return stop(.clock) }
-        guard report.check(quiet(), .idle), !stopped else {
-            if !stopped { stopped = true; terminal = "idle" }
-            return false
-        }
-        guard main() else { return stop(.nonMain) }
-        let before = now()
-        guard before >= start else { return stop(.clock) }
-        phases.begin(before)
-        let cpuStart = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
-        let result: CFRunLoopRunResult?
-        if let fake = pump {
-            result = fake(ns)
-        } else if settling {
-            result = phases.spin(ns, now: now, stopped: { self.stopped })
-        } else {
-            result = CFRunLoopRunInMode(.defaultMode, Double(ns) / 1e9, false)
-        }
-        let cpuEnd = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
-        let after = now()
-        phases.end(after)
-        let cpu: Any = cpuEnd >= cpuStart && cpuStart > 0 ? (cpuEnd - cpuStart) as Any : -1
-        var post = false
-        var end = after
-        var bits = 0
-        var outcome = "ok"
-        defer {
-            if !post && after >= before {
-                let elapsed = after - start
-                if before - start > 80_000_000 { bits |= 1 }
-                if after - before > 80_000_000 { bits |= 2 }
-                if elapsed > 80_000_000 && bits == 0 { bits |= 8 }
-                if elapsed > budget { bits |= 16 }
-                budget -= min(elapsed, budget)
-            }
-            let lane = site.flatMap { TurnSite.allCases.firstIndex(of: $0) } ?? later.rawValue
-            let stamp: Any = post ? end as Any : -1
-            storage[count][0] = count
-            storage[count][1] = lane
-            storage[count][2] = ns
-            storage[count][3] = start
-            storage[count][4] = before
-            storage[count][5] = after
-            storage[count][6] = stamp
-            storage[count][7] = result?.rawValue ?? 0
-            storage[count][8] = stopped ? terminal : outcome
-            storage[count][9] = budget
-            storage[count][10] = bits
-            storage[count][11] = cpu
-            phases.save(in: &storage[count])
-            count += 1
-        }
-        guard !stopped else { return false }
-        guard after >= before else { return stop(.clock) }
-        switch result {
-        case .timedOut: break
-        case .finished: return stop(.finished)
-        case .stopped: return stop(.cfStopped)
-        case .handledSource: return stop(.handled)
-        default: return stop(.unknown)
-        }
-        let idle = report.check(quiet(), .idle)
-        end = now()
-        post = true
-        guard end >= after else { return stop(.clock) }
-        lastEnd = end
-        let elapsed = end - start
-        let cap: UInt64 = 80_000_000
-        if before - start > cap { bits |= 1 }
-        if after - before > cap { bits |= 2 }
-        if end - after > cap { bits |= 4 }
-        if elapsed > cap && bits == 0 { bits |= 8 }
-        if elapsed > budget { bits |= 16 }
-        budget -= min(elapsed, budget)
-        guard !stopped else { return false }
-        guard idle else { stopped = true; terminal = "idle"; return false }
-        if bits & 1 != 0 { return stop(.preQuiet) }
-        if bits & 2 != 0 {
-            if !settling { return stop(.pump) }
-            veto = true
-            _ = report.refuse(site, .pump)
-            outcome = "Pump"
-        }
-        if bits & 4 != 0 { return stop(.postQuiet) }
-        if bits & 8 != 0 { return stop(.combined) }
-        if bits & 16 != 0 { return stop(.cumulative) }
-        if phases.invalid || phases.nested { return stop(.trace) }
-        return true
-    }
-
-    // alive is sampled between turns, outside their measured intervals.
-    func settle(_ report: OpenTrace, _ quiet: () -> Bool, alive: () -> Bool = { true }) -> Bool {
-        guard allowEntry(report, site: .settle) else { return false }
-        let start = now()
-        repeat {
-            guard measure(report, quiet, .settle, 10_000_000, .refresh, settling: true) else { return false }
-            guard report.check(alive(), .dead) else { stopped = true; terminal = "dead"; return false }
-            let t = now()
-            guard t >= lastEnd && t >= start else {
-                stopped = true; terminal = "Clock"
-                return report.refuse(.settle, .clock)
-            }
-            if t - start >= 2_000_000_000 { break }
-        } while true
-        if veto { stopped = true; terminal = "window"; return false }
-        return true
-    }
-}
-
-func launchViewer(report: OpenTrace, quiet: () -> Bool, absent: () -> Bool, reserve: () -> Bool,
-                  sealed: () -> Bool, spawn: () -> Bool, live: () -> Bool,
-                  signed: () -> Bool, send: () -> Bool) -> Bool {
-    let ok = report.check
-    return ok(quiet(), .idle) && ok(absent(), .existing) && ok(sealed(), .seal) &&
-        ok(reserve(), .marker) && ok(absent(), .existing) && ok(quiet(), .idle) &&
-        ok(spawn(), .spawn) && ok(live(), .dead) && ok(sealed(), .seal) &&
-        ok(signed(), .signature) && ok(live(), .dead) && ok(quiet(), .idle) && ok(send(), .challenge)
-}
-
-func viewerBound(report: OpenTrace, count: Int, path: Bool, bundle: Bool, pid: Bool, same: Bool,
-                 running: Bool, front: @autoclosure () -> Bool, live: () -> Bool, signed: () -> Bool,
-                 quiet: () -> Bool, reserved: () -> Bool) -> Bool {
-    let ok = report.check
-    return ok(count == 1, .extra) && ok(path, .path) && ok(bundle, .bundle) &&
-        ok(pid, .pid) && ok(same, .relaunch) && ok(running, .exit) && front() &&
-        ok(reserved(), .marker) && ok(live(), .live) && ok(signed(), .signature) &&
-        ok(live(), .live) && ok(quiet(), .idle)
-}
-
-func viewerClosed(_ status: Int32?, _ bytes: Data, _ token: String, absent: Bool, quiet: Bool) -> Bool {
-    status == 0 && bytes == Data(("pass18:" + token).utf8) && absent && quiet
-}
-
-// Exact wait result only. The viewer's exit codes are listed in docs/deskhand.md.
-func childFate(_ reaped: Bool, _ status: Int32) -> String {
-    let low = status & 0x7f
-    guard reaped, low != 0x7f else { return "unknown" }
-    return low == 0 ? "exit:\((status >> 8) & 0xff)" : "signal:\(low)"
-}
-
-private let parentID = "local.synthetics.deskhand4"
-private let viewerID = parentID + ".viewer"
-private let parentPath = "/Users/david/projects/synthetics/.synthetics/management/screen-guard/deskhand/Deskhand.app"
-private let viewerPath = parentPath + "/Contents/Helpers/AgendaViewer.app"
-private let viewerBin = viewerPath + "/Contents/MacOS/AgendaViewer"
-private let viewerMarker = "/private/tmp/deskhand-viewer-r1"
-
-private func parentVerified() -> Bool {
-    guard let outer = verifiedHash(parentPath, parentID, 0) else { return false }
-    return verifiedHash(parentPath + "/Contents/MacOS/Deskhand", parentID, getpid()) == outer
-}
-
-private func verifiedHash(_ path: String, _ id: String, _ pid: pid_t) -> Data? {
-    let rule = "anchor apple generic and identifier \"\(id)\" and certificate leaf[subject.OU] = \"99DTFK53X4\" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate 1[field.1.2.840.113635.100.6.2.6] exists"
-    var req: SecRequirement?
-    var code: SecStaticCode?
-    let url = URL(fileURLWithPath: path)
-    guard url.resolvingSymlinksInPath().path == path,
-          SecRequirementCreateWithString(rule as CFString, [], &req) == errSecSuccess,
-          let req else { return nil }
-    if pid == 0 {
-        guard SecStaticCodeCreateWithPath(url as CFURL, [], &code) == errSecSuccess,
-              let disk = code,
-              SecStaticCodeCheckValidity(disk, SecCSFlags(rawValue: kSecCSStrictValidate | kSecCSCheckAllArchitectures), req) == errSecSuccess
-        else { return nil }
-    } else {
-        var name = [CChar](repeating: 0, count: 4096)
-        var guest: SecCode?
-        guard pid > 1, proc_pidpath(pid, &name, 4096) > 0, String(cString: name) == path,
-              SecCodeCopyGuestWithAttributes(nil, [kSecGuestAttributePid: pid] as CFDictionary, [], &guest) == errSecSuccess,
-              let guest, SecCodeCheckValidity(guest, [], req) == errSecSuccess,
-              SecCodeCopyStaticCode(guest, [], &code) == errSecSuccess else { return nil }
-    }
-    var info: CFDictionary?
-    guard let code, SecCodeCopySigningInformation(code, [], &info) == errSecSuccess,
-          let hash = (info as NSDictionary?)?[kSecCodeInfoUnique] as? Data, !hash.isEmpty else { return nil }
-    return hash
-}
-
-// Own the only waitpid. Never infer continuity from a PID after reap.
-// BEGIN spawn record
-struct SpawnIdentity: Encodable, Equatable {
-    var pid: Int32
-    var sec, usec: UInt64
-    var executable: String
-    var dev: dev_t
-    var ino: ino_t
-    let lstartUTC: String
-
-    init(pid: Int32, sec: UInt64, usec: UInt64, executable: String, dev: dev_t, ino: ino_t) {
-        self.pid = pid
-        self.sec = sec
-        self.usec = usec
-        self.executable = executable
-        self.dev = dev
-        self.ino = ino
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.timeZone = TimeZone(secondsFromGMT: 0)
-        f.dateFormat = "yyyy-MM-dd'T'HH:mm:ss"
-        lstartUTC = f.string(from: Date(timeIntervalSince1970: Double(sec))) +
-            String(format: ".%06lluZ", usec)
-    }
-}
-
-// One exclusive append, never reopen for writing. Keep the descriptor to
-// detect replacement, compare exact bytes (including newline), not parsed JSON.
-final class SpawnRecord {
-    private let dir: String
-    private var path: String { dir + "/viewer-spawn.jsonl" }
-    private var fd: Int32 = -1
-    private var bytes = Data()
-    private(set) var original: SpawnIdentity?
-
-    init(_ dir: String) { self.dir = dir }
-    deinit { if fd >= 0 { close(fd) } }
-
-    func prepare() -> Bool {
-        var s = stat()
-        guard fd < 0, dir.range(of: #"/jobs/job-[0-9a-f]{32}\z"#, options: .regularExpression) != nil,
-              let canonical = realpath(dir, nil) else { return false }
-        defer { free(canonical) }
-        guard String(cString: canonical) == dir, lstat(dir, &s) == 0,
-              s.st_mode == S_IFDIR | 0o700, s.st_uid == geteuid() else { return false }
-        fd = open(path, O_RDWR | O_CLOEXEC | O_CREAT | O_EXCL | O_APPEND | O_NOFOLLOW, 0o600)
-        return fd >= 0 && intact(0)
-    }
-
-    private func intact(_ n: Int) -> Bool {
-        var a = stat(), b = stat()
-        return fd >= 0 && fstat(fd, &a) == 0 && lstat(path, &b) == 0 &&
-            a.st_ino == b.st_ino && a.st_dev == b.st_dev && a.st_uid == geteuid() &&
-            a.st_mode == S_IFREG | 0o600 && a.st_nlink == 1 && a.st_size == n
-    }
-
-    func append(_ value: SpawnIdentity) -> Bool {
-        guard original == nil, intact(0), var line = try? JSONEncoder().encode(value) else { return false }
-        line.append(10)
-        let written = line.withUnsafeBytes { Darwin.write(fd, $0.baseAddress, $0.count) }
-        guard written == line.count, fsync(fd) == 0 else { return false }
-        bytes = line
-        original = value
-        return matches(value)
-    }
-
-    func matches(_ value: SpawnIdentity) -> Bool {
-        guard original == value, intact(bytes.count) else { return false }
-        var copy = Data(count: bytes.count + 1)
-        let n = copy.withUnsafeMutableBytes { pread(fd, $0.baseAddress, $0.count, 0) }
-        return n == bytes.count && copy.prefix(n) == bytes && intact(n)
-    }
-}
-// END spawn record
-
-// Main-thread sampling plus a sticky notification latch. NSRunningApplication
-// equality binds a running instance, not a reusable PID. Never inspect the
-// external app's AX tree or serialize its identity. Notifications and samples
-// cannot rule out an unobserved transient.
-private final class ExternalFront {
-    private final class Latch: @unchecked Sendable {
-        private let lock = NSLock()
-        private var changed = false
-        func fail() {
-            lock.lock(); defer { lock.unlock() }
-            changed = true
-        }
-        var intact: Bool {
-            lock.lock(); defer { lock.unlock() }
-            return !changed
-        }
-    }
-
-    private let latch = Latch()
-    private var observers = [NSObjectProtocol]()
-    private let baseline: NSRunningApplication?
-
-    init() {
-        let center = NSWorkspace.shared.notificationCenter
-        let flag = latch
-        for name in [NSWorkspace.didActivateApplicationNotification,
-                     NSWorkspace.didDeactivateApplicationNotification] {
-            observers.append(center.addObserver(forName: name, object: nil, queue: nil) { _ in
-                flag.fail()
-            })
-        }
-        baseline = NSWorkspace.shared.frontmostApplication
-    }
-
-    deinit {
-        for token in observers { NSWorkspace.shared.notificationCenter.removeObserver(token) }
-    }
-
-    func same() -> Bool? {
-        guard let first = baseline, let app = NSWorkspace.shared.frontmostApplication,
-              let id = app.bundleIdentifier, !id.isEmpty else {
-            latch.fail()
-            return nil
-        }
-        guard app == first, !app.isTerminated, app.isActive,
-              app.processIdentifier > 1, app.processIdentifier != getpid(),
-              id != parentID, id != viewerID else {
-            latch.fail()
-            return false
-        }
-        return latch.intact
-    }
-}
-
-private final class ViewerChild {
-    let front = ExternalFront()
-    private let record: SpawnRecord
-    let report = OpenTrace()
-    let turns = ViewerTurns()
-    let token = UUID().uuidString
-    let expected: String
-    private var marker = stat()
-    private var hash: Data?
-    private var pid: pid_t = -1
-    private var lifetime: Int32 = -1 // sole writer; held until helper exits
-    private var input: Int32 = -1
-    private var output: Int32 = -1
-    var launched: Bool { pid > 1 }
-    init(_ digest: String, _ job: String) { expected = digest; record = SpawnRecord(job) }
-
-    func apps() -> [NSRunningApplication] {
-        NSRunningApplication.runningApplications(withBundleIdentifier: viewerID)
-    }
-
-    func reserved() -> Bool {
-        var s = stat()
-        return lstat(viewerMarker, &s) == 0 && s.st_mode == S_IFDIR | 0o700 &&
-            s.st_uid == geteuid() && s.st_dev == marker.st_dev && s.st_ino == marker.st_ino
-    }
-
-    private func sealed() -> Bool {
-        guard parentVerified(),
-              let nested = verifiedHash(viewerPath, viewerID, 0),
-              hash == nil || hash == nested,
-              let data = try? Data(contentsOf: URL(fileURLWithPath: viewerBin)),
-              SHA256.hash(data: data).map({ String(format: "%02x", $0) }).joined() == expected
-        else { return false }
-        hash = nested
-        return true
-    }
-
-    private var ended = false
-    private(set) var fate = "none"
-    func live() -> Bool {
-        var status: Int32 = 0
-        guard launched, !ended else { return false }
-        let done = waitpid(pid, &status, WNOHANG)
-        if done == 0 { fate = "running"; return true }
-        ended = true
-        fate = childFate(done == pid, status)
-        return false
-    }
-
-    // After a stop only: a viewer refusing on its own may still be exiting.
-    // Observe for about 200 ms by the clock, as sleeps can overrun when throttled.
-    // Never signal it.
-    func lastFate() -> String {
-        let start = DispatchTime.now().uptimeNanoseconds
-        while live(), DispatchTime.now().uptimeNanoseconds - start < 200_000_000 {
-            timedSleep(20_000)
-        }
-        return fate
-    }
-
-    private func signed() -> Bool {
-        guard let hash else { return false }
-        return verifiedHash(viewerBin, viewerID, pid) == hash
-    }
-
-    private func identity() -> SpawnIdentity? {
-        var info = proc_bsdinfo()
-        var name = [CChar](repeating: 0, count: 4096)
-        let size = Int32(MemoryLayout.size(ofValue: info))
-        guard launched, !ended, reserved(),
-              proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size,
-              info.pbi_pid == UInt32(pid), info.pbi_ppid == UInt32(getpid()),
-              info.pbi_start_tvsec > 0, info.pbi_start_tvusec < 1_000_000,
-              proc_pidpath(pid, &name, 4096) > 0, String(cString: name) == viewerBin
-        else { return nil }
-        return SpawnIdentity(pid: pid, sec: info.pbi_start_tvsec, usec: info.pbi_start_tvusec,
-                             executable: viewerBin, dev: marker.st_dev, ino: marker.st_ino)
-    }
-
-    private func recordedSpawn() -> Bool {
-        let ready = spawn()
-        // Even if pipe teardown failed, try to record before any waitpid.
-        guard let sample = identity(), record.append(sample) else { return false }
-        return ready
-    }
-
-    // One-shot helper exits on every failure, releasing all pipe ends.
-    private func spawn() -> Bool {
-        var challenge = [Int32](repeating: -1, count: 2)
-        var callback = challenge
-        var lease = challenge
-        var files: posix_spawn_file_actions_t?
-        var options: posix_spawnattr_t?
-        guard pipe(&challenge) == 0, pipe(&callback) == 0,
-              pipe(&lease) == 0, fcntl(lease[0], F_SETFL, O_NONBLOCK) == 0,
-              (challenge + callback + lease).allSatisfy({ $0 > 2 }),
-              fcntl(challenge[1], F_SETNOSIGPIPE, 1) == 0,
-              fcntl(callback[0], F_SETFL, O_NONBLOCK) == 0,
-              posix_spawn_file_actions_init(&files) == 0, posix_spawnattr_init(&options) == 0,
-              posix_spawnattr_setflags(&options, Int16(POSIX_SPAWN_CLOEXEC_DEFAULT)) == 0,
-              posix_spawn_file_actions_adddup2(&files, challenge[0], 0) == 0,
-              posix_spawn_file_actions_adddup2(&files, callback[1], 1) == 0,
-              // fd 3 may be challenge[0]; copy stdin and stdout first.
-              posix_spawn_file_actions_adddup2(&files, lease[0], 3) == 0,
-              posix_spawn_file_actions_addopen(&files, 2, "/dev/null", O_WRONLY, 0) == 0,
-              let path = strdup(viewerBin) else { return false }
-        defer {
-            free(path)
-            posix_spawn_file_actions_destroy(&files)
-            posix_spawnattr_destroy(&options)
-        }
-        var argv: [UnsafeMutablePointer<CChar>?] = [path, nil]
-        var env: [UnsafeMutablePointer<CChar>?] = [nil]
-        var child: pid_t = -1
-        guard posix_spawn(&child, viewerBin, &files, &options, &argv, &env) == 0 else { return false }
-        pid = child
-        input = challenge[1]
-        output = callback[0]
-        lifetime = lease[1]
-        return close(challenge[0]) == 0 && close(callback[1]) == 0 && close(lease[0]) == 0
-    }
-
-    func launch(_ quiet: () -> Bool) -> Bool {
-        var held = false
-        return launchViewer(report: report, quiet: quiet, absent: {
-            guard self.turns.turn(self.report, quiet, site: held ? .preSpawn : .preReserve), self.apps().isEmpty else { return false }
-            return !held || (self.report.check(self.reserved(), .marker) && self.report.check(self.sealed(), .seal))
-        }, reserve: {
-            held = true
-            return self.record.prepare() && mkdir(viewerMarker, 0o700) == 0 && lstat(viewerMarker, &self.marker) == 0 && self.reserved()
-        }, sealed: sealed, spawn: recordedSpawn, live: live, signed: signed, send: {
-            self.reserved() && Darwin.write(self.input, self.token, 36) == 36 && close(self.input) == 0
-        })
-    }
-
-    func current(_ owner: NSRunningApplication?, _ quiet: () -> Bool) -> NSRunningApplication? {
-        guard report.check(live(), .dead) else { return nil }
-        let list = apps()
-        guard report.check(!list.isEmpty, .missing), let app = list.first,
-              viewerBound(report: report, count: list.count, path: app.executableURL?.path == viewerBin,
-              bundle: app.bundleURL?.path == viewerPath && app.bundleIdentifier == viewerID,
-              pid: app.processIdentifier == pid, same: owner == nil || owner == app,
-              running: !app.isTerminated, front: (owner == nil ? FrontSite.initial : .recheck).check(
-                  report, app.isActive, front.same()),
-              live: live, signed: signed, quiet: quiet, reserved: reserved) else { return nil }
-        return app
-    }
-
-    func pending() -> Bool {
-        var byte: UInt8 = 0
-        guard let sample = identity(), record.matches(sample) else { return false }
-        return read(output, &byte, 1) == -1 && errno == EAGAIN
-    }
-
-    func confirm(_ quiet: () -> Bool) -> Bool {
-        guard launched, !ended, let sample = record.original else { return false }
-        var status: Int32 = 0
-        for _ in 0..<40 {
-            guard quiet(), reserved(), record.matches(sample) else { return false }
-            let done = waitpid(pid, &status, WNOHANG)
-            if done == 0 { timedSleep(50_000); continue }
-            ended = true
-            fate = childFate(done == pid, status)
-            var bytes = [UInt8](repeating: 0, count: 44)
-            guard done == pid, read(output, &bytes, 44) == 43,
-                  read(output, &bytes[43], 1) == 0,
-                  turns.turn(report, quiet, later: .reap), reserved(), record.matches(sample) else { return false }
-            return viewerClosed(status, Data(bytes.prefix(43)), token, absent: apps().isEmpty, quiet: quiet())
-        }
-        return false
-    }
-}
-// END viewer supervision
-
-
-// BEGIN agenda policy
-struct AgendaFrame<Node: Equatable> {
-    var window: Node
-    var pages = [String]()
-    var fields = [Node]()
-    var eligible = false
-    var value: String?
-    var rows = [String]()
-    var lists = 0
-    var namedResults = false
-
-    var slot: Bool {
-        pages.sorted() == ["Cedar 14:30 UTC ROOM7", "Maple 16:00 UTC ROOM9"]
-    }
-}
-
-struct AgendaReceipt {
-    var stage = "open"
-    var slot = false
-    var setter = "untouched"
-    var result = false
-    var closed = false
-}
-
-func agendaTrial<Node: Equatable>(start: () -> Bool, observe: () -> AgendaFrame<Node>?,
-    quiet: () -> Bool, write: (Node) -> Bool, close: (Node) -> Bool, pause: () -> Void) -> AgendaReceipt {
-    var r = AgendaReceipt()
-    guard quiet(), start(), quiet() else { return r }
-    r.stage = "document"
-    guard let a = observe(), a.slot, quiet() else { return r }
-    r.slot = true
-    r.stage = "field"
-    func stable(_ b: AgendaFrame<Node>) -> Bool {
-        b.window == a.window && b.fields == a.fields && b.eligible && b.slot
-    }
-    func empty(_ b: AgendaFrame<Node>) -> Bool {
-        stable(b) && b.value == "" && b.rows.isEmpty && b.lists == 0
-    }
-    guard a.fields.count == 1, empty(a), let b = observe(), empty(b), quiet() else { return r }
-    r.stage = "write"
-    r.setter = "uncertain"
-    guard write(a.fields[0]), quiet() else { return r }
-    r.stage = "readback"
-    for _ in 0..<6 {
-        pause()
-        guard quiet(), let c = observe(), stable(c), c.value == "Cedar", quiet() else { return r }
-        r.setter = "verified"
-        r.stage = "results"
-        if c.rows.isEmpty { continue }
-        guard c.lists == 1, c.namedResults, c.rows == ["Cedar 14:30 UTC ROOM7"] else { return r }
-        r.result = true
-        r.stage = "close"
-        guard quiet(), close(a.window), quiet() else { return r }
-        r.closed = true
-        r.stage = "complete"
-        break
-    }
-    return r
-}
-// END agenda policy
-
-private func agendaNodes(_ node: AXUIElement, _ key: String) -> [AXUIElement]? {
-    guard let list = attr(node, key) as? [AnyObject], list.count <= 256,
-          list.allSatisfy({ CFGetTypeID($0) == AXUIElementGetTypeID() }) else { return nil }
-    return list as? [AXUIElement]
-}
-
-private func agendaFlag(_ node: AXUIElement, _ key: String, _ expected: Bool = true) -> Bool {
-    guard let v = attr(node, key), CFGetTypeID(v) == CFBooleanGetTypeID() else { return false }
-    return (v as? Bool) == expected
-}
-
-private func agendaPID(_ node: AXUIElement, _ pid: pid_t) -> Bool {
-    var actual: pid_t = -1
-    return AXUIElementGetPid(node, &actual) == .success && actual == pid
-}
-
-private final class AgendaSession {
-    let child: ViewerChild
-    init(_ expected: String, _ job: String) { child = ViewerChild(expected, job) }
-    var owner: NSRunningApplication?
-    var root: AXUIElement?
-    var original: AXUIElement?
-    var directNodes = [AXUIElement]()
-    var originalClose: AXUIElement?
-    var written: AXUIElement?
-
-    func quiet() -> Bool {
-        child.report.check(child.front.same() == true, .foreground) &&
-            child.report.check(ticks() - nativeStart < 15_000_000_000 && valueQuiet(), .idle)
-    }
-
-    func start() -> Bool {
-        guard child.report.check(AXIsProcessTrusted(), .trust), child.launch(quiet) else { return false }
-        guard child.turns.settle(child.report, quiet, alive: child.live),
-              let app = child.current(nil, quiet) else { return false }
-        owner = app
-        root = AXUIElementCreateApplication(app.processIdentifier)
-        guard child.report.check(AXUIElementSetMessagingTimeout(root!, 0.4) == .success, .timeout),
-              child.turns.turn(child.report, quiet, site: .firstWindow), let w = window() else { return false }
-        original = w
-        return child.turns.turn(child.report, quiet, site: .confirmWindow) && window() == w
-    }
-
-    // The second turn invalidates even the first identity/foreground sample.
-    // window() and the entire ensuing frame/commit pass never pump.
-    func refresh() -> Bool {
-        child.turns.turn(child.report, quiet) && window() != nil &&
-            child.turns.turn(child.report, quiet, later: .refreshed)
-    }
-
-    func window() -> AXUIElement? {
-        let ok = child.report.check, note = child.report.note
-        guard let app = owner, child.current(app, quiet) == app, let ax = root else { return nil }
-        let list = agendaNodes(ax, "AXWindows")
-        guard ok(note(list != nil, "windows:" + reading(ax, "AXWindows")), .windows), let windows = list, ok(windows.count == 1, .count),
-              let w = windows.first, ok(note(agendaPID(w, app.processIdentifier), "windowOwner:" + ownerReading(w)), .owner),
-              ok(original == nil || original == w, .changed),
-              // AppKit reports a titled window that cannot become main as a dialog.
-              ok(note(str(w, "AXSubrole") == "AXDialog", "window:" + subrole(w)), .subrole),
-              isolated(w, window: true),
-              ok(note(str(w, "AXIdentifier") == child.token, "identifier:" + reading(w, "AXIdentifier")), .identifier),
-              ok(note(agendaFlag(w, "AXMinimized", false), "minimized:" + reading(w, "AXMinimized")), .minimized),
-              FrontSite.window.check(child.report, app.isActive,
-                  child.front.same()),
-              quiet() else { return nil }
-        return w
-    }
-
-    func statusName(_ status: AXError) -> String {
-        switch status {
-        case .success: return "success"
-        case .attributeUnsupported: return "unsupported"
-        case .noValue: return "noValue"
-        default: return "error\(status.rawValue)"
-        }
-    }
-
-    // Why a refused read was refused: its status, or other for a wrong value.
-    func reading(_ el: AXUIElement, _ key: String) -> String {
-        let status = fixtureRead(el, key).0
-        return status == .success ? "other" : statusName(status)
-    }
-
-    func ownerReading(_ el: AXUIElement) -> String {
-        var pid: pid_t = -1
-        let status = AXUIElementGetPid(el, &pid)
-        return status == .success ? "other" : statusName(status)
-    }
-
-    // Fixed AppKit names only. Anything else is other, never the raw string.
-    func subrole(_ el: AXUIElement) -> String {
-        let (status, raw) = fixtureRead(el, "AXSubrole")
-        guard status == .success else { return statusName(status) }
-        let known = ["AXStandardWindow", "AXDialog", "AXSystemDialog", "AXFloatingWindow",
-                     "AXSystemFloatingWindow", "AXUnknown", "AXTabButton", "AXSearchField"]
-        return known.first { $0 == raw as? String } ?? "other"
-    }
-
-    // Unsupported optional metadata is normal. Unknown/error is not absence.
-    // Every AppKit window has AXDocument; noValue there means no document.
-    func isolated(_ el: AXUIElement, window: Bool = false) -> Bool {
-        let (tabs, _) = fixtureRead(el, "AXTabs")
-        guard child.report.check(tabs == .attributeUnsupported,
-            tabs == .success ? .tabsPresent : tabs == .noValue ? .tabsEmpty : .tabsError)
-        else { return false }
-        let (sub, raw) = fixtureRead(el, "AXSubrole")
-        if sub != .attributeUnsupported {
-            guard sub == .success, let name = raw as? String,
-                  !name.hasPrefix("AXTab") else {
-                _ = child.report.note(false, "node:" + subrole(el))
-                return child.report.check(false, .subrole)
-            }
-        }
-        let doc = fixtureRead(el, "AXDocument").0
-        return child.report.check(doc == .attributeUnsupported || (window && doc == .noValue),
-            doc == .success ? .documentPresent : doc == .noValue ? .documentEmpty : .documentError)
-    }
-
-    func bound(_ el: AXUIElement, to w: AXUIElement) -> Bool {
-        guard let parent = attr(el, "AXWindow") else { return false }
-        return CFEqual(parent, w)
-    }
-
-    func observe() -> AgendaFrame<AXUIElement>? {
-        guard refresh(), let w = window(), let app = owner else { return nil }
-        let note = child.report.note
-        var frame = AgendaFrame(window: w)
-        var nodes = [(AXUIElement, String, String, AXUIElement)]()
-        var button: AXUIElement?
-        var seen = Set<String>()
-        var visited = [AXUIElement]()
-        // Only the fixed two-level viewer layout. Complete all structural
-        // checks (including later siblings) before requesting any AXValue.
-        func visit(_ el: AXUIElement, parent: String, direct: AXUIElement) -> Bool {
-            guard note(visited.count < 32 && !visited.contains(el), "repeated"), quiet(),
-                  note(agendaPID(el, app.processIdentifier), "nodeOwner"),
-                  note(str(el, "AXRole") != nil, "role"),
-                  let role = str(el, "AXRole"), isolated(el, window: parent.isEmpty),
-                  note(parent.isEmpty || bound(el, to: w), "bound"),
-                  note(parent.isEmpty || directChild(el, direct), "parent") else { return false }
-            visited.append(el)
-            var branch = "leaf"
-            switch (parent, role) {
-            case ("", "AXWindow"): branch = "window"
-            case ("query", "AXButton"): break
-            case ("window", "AXButton"):
-                guard note(button == nil && closeControl(el, w), "closeControl") else { return false }
-                button = el
-            case ("window", "AXStaticText") where attr(w, "AXTitleUIElement").map({ CFEqual($0, el) }) == true:
-                break
-            default:
-                guard let id = str(el, "AXIdentifier"), seen.insert(id).inserted else { return note(false, "nodeIdentifier") }
-                switch (parent, role, id) {
-                case ("window", "AXTextField", "query"):
-                    guard note(str(el, "AXSubrole") == "AXSearchField", "query:" + subrole(el)) else { return false }
-                    branch = id
-                case ("window", "AXGroup", "results"): branch = id
-                case ("window", "AXStaticText", "body-0"), ("window", "AXStaticText", "body-1"),
-                     ("results", "AXStaticText", "heading"), ("results", "AXStaticText", "hit-0"): break
-                default: return note(false, "layout")
-                }
-                nodes.append((el, role, id, direct))
-            }
-            let (status, raw) = fixtureRead(el, kAXChildrenAttribute)
-            if status == .attributeUnsupported && ["leaf","query"].contains(branch) { return true }
-            // NSButton has AXChildren without a value. Only a leaf may.
-            if status == .noValue && branch == "leaf" { return true }
-            guard note(status == .success, "children:" + statusName(status)),
-                  let kids = raw as? [AXUIElement], note(kids.count <= 16, "childCount") else { return false }
-            if el == w { directNodes = kids }
-            return kids.allSatisfy { visit($0, parent: branch, direct: el) }
-        }
-        guard visit(w, parent: "", direct: w), note(button != nil, "noClose"), let close = button,
-              note(originalClose == nil || originalClose == close, "closeChanged"), window() == w else { return nil }
-        originalClose = close
-        for (el, role, id, direct) in nodes {
-            guard quiet(), note(agendaPID(el, app.processIdentifier) && bound(el, to: w) && directChild(el, direct), "nodeChanged"),
-                  isolated(el),
-                  note(str(el, "AXRole") == role && str(el, "AXIdentifier") == id, "nodeChanged") else { return nil }
-            if id == "results" { frame.lists += 1; continue }
-            if id == "query" {
-                guard note(str(el, "AXSubrole") == "AXSearchField", "query:" + subrole(el)) else { return nil }
-                frame.fields.append(el)
-                frame.eligible = eligible(el, w)
-            }
-            guard window() == w else { return nil }
-            guard let text = fieldValue(el), text.utf8.count <= 128 else { _ = note(false, "value"); return nil }
-            switch id {
-            case "query": frame.value = text
-            case "heading": frame.namedResults = text == "Search Results"
-            case "hit-0": frame.rows.append(text)
-            default: frame.pages.append(text)
-            }
-        }
-        guard window() == w else { return nil }
-        return frame
-    }
-
-    func directChild(_ el: AXUIElement, _ parent: AXUIElement) -> Bool {
-        attr(el, "AXParent").map { CFEqual($0, parent) } == true
-    }
-
-    func rectangle(_ el: AXUIElement) -> CGRect? {
-        var point = CGPoint.zero
-        var size = CGSize.zero
-        guard let pos = attr(el, "AXPosition"), CFGetTypeID(pos) == AXValueGetTypeID(),
-              let dim = attr(el, "AXSize"), CFGetTypeID(dim) == AXValueGetTypeID(),
-              AXValueGetValue(pos as! AXValue, .cgPoint, &point),
-              AXValueGetValue(dim as! AXValue, .cgSize, &size),
-              size.width >= 2, size.height >= 2,
-              point.x.isFinite, point.y.isFinite,
-              (point.x + size.width).isFinite, (point.y + size.height).isFinite else { return nil }
-        return CGRect(origin: point, size: size)
-    }
-
-    func inside(_ el: AXUIElement, _ w: AXUIElement) -> Bool {
-        guard let outer = rectangle(w), let inner = rectangle(el) else { return false }
-        return outer.contains(inner)
-    }
-
-    func eligible(_ field: AXUIElement, _ w: AXUIElement) -> Bool {
-        str(field, "AXRole") == "AXTextField" && str(field, "AXSubrole") == "AXSearchField" &&
-            str(field, "AXIdentifier") == "query" && directChild(field, w) &&
-            child.report.note(agendaFlag(field, "AXEnabled"), "fieldEnabled") &&
-            child.report.note(inside(field, w), "fieldInside") &&
-            child.report.note(valueSettable(field), "fieldSettable") &&
-            child.report.note(agendaFlag(field, "AXFocused", false), "fieldFocused")
-    }
-
-    func closeControl(_ el: AXUIElement, _ w: AXUIElement) -> Bool {
-        str(el, "AXRole") == "AXButton" && str(el, "AXIdentifier") == "agenda-close" &&
-            bound(el, to: w) && directChild(el, w) && isolated(el) &&
-            agendaFlag(el, "AXEnabled") && inside(el, w)
-    }
-
-    func write(_ field: AXUIElement) -> Bool {
-        guard let frame = observe(), frame.slot, frame.fields == [field],
-              frame.eligible, frame.value == "", frame.rows.isEmpty, frame.lists == 0,
-              eligible(field, frame.window), bound(field, to: frame.window), isolated(field),
-              window() == frame.window, str(field, "AXSubrole") == "AXSearchField", fieldValue(field) == "",
-              window() == frame.window, quiet() else { return false }
-        written = field
-        return valueWrite(field)
-    }
-
-    func finish(_ w: AXUIElement) -> Bool {
-        guard child.turns.allowEntry(child.report),
-              let target = originalClose,
-              let frame = observe(), frame.window == w, frame.slot, frame.eligible,
-              frame.fields.count == 1, frame.fields.first == written, frame.value == "Cedar", frame.lists == 1, frame.namedResults,
-              frame.rows == ["Cedar 14:30 UTC ROOM7"], let app = owner,
-              agendaPID(target, app.processIdentifier), closeControl(target, w),
-              let kids = agendaNodes(w, kAXChildrenAttribute),
-              kids == directNodes,
-              window() == w, child.report.note(child.pending(), "pending"), quiet() else { return false }
-        let status = AXUIElementPerformAction(target, kAXPressAction as CFString)
-        guard child.report.note(status == .success, "press:" + statusName(status)) else { return false }
-        return child.report.note(child.confirm(quiet), "confirm")
-    }
-}
-
-func runViewer(_ digest: String, _ job: String) -> Never {
-    let s = AgendaSession(digest, job)
-    s.child.turns.install()
-    var r = agendaTrial(start: s.start, observe: s.observe, quiet: s.quiet,
-                        write: s.write, close: s.finish, pause: { timedSleep(200_000) })
-    let pumps = s.child.turns.finish()
-    if r.closed && !s.quiet() {
-        r.closed = false
-        r.stage = "close"
-    }
-    var row: [String: Any] = ["schema": "passive18", "launched": s.child.launched, "slot": r.slot,
-        "setter": r.setter, "result": r.result, "closed": r.closed, "stage": r.stage]
-    row["pumps"] = pumps
-    row["child"] = r.closed ? s.child.fate : s.child.lastFate()
-    if r.stage == "open", let first = s.child.report.first { row["failure"] = first.rawValue }
-    // Past open, name a refused window check here instead of as an open failure.
-    if !r.closed, let detail = s.child.report.detail ??
-        (r.stage == "open" ? nil : s.child.report.first.map { "check:" + $0.rawValue }) { row["detail"] = detail }
-    emit(r.closed ? .ok : .failed, row)
-}
-
 // MARK: main
+
 let args = Array(CommandLine.arguments.dropFirst())
 
 guard let command = args.first else { refuse(.usage, "no_command") }
 switch command {
-case "--passive18":
-    guard args.count == 3 else { refuse(.usage, "bad_arguments") }
-    guard parentVerified() else { refuse(.refused, "parent_identity") }
-    runViewer(args[1], args[2])
-case "--fill", "--type": refuse(.refused, "typing_disabled")
-case "--fixture-click", "--fixture-fill":
-    guard args.count == 2 else { refuse(.usage, "bad_arguments") }
-    fixtureStep(args[1], command == "--fixture-click")
-case "--capture-display":
-    guard args.count == 3 && args[1] == "--out" else { refuse(.usage, "bad_arguments") }
-    capture(nil, args[2])
-case "--preflight":
-    if args.count != 1 {
-        guard args == ["--preflight", "--passive18"], parentVerified() else { refuse(.refused, "parent_identity") }
-    }
-    preflight()
+case "--preflight": preflight()
 case "--selftest": selftest()
 default:
     guard args.count >= 2, policyFor(args[1]) != nil else { refuse(.usage, "app_not_allowed") }
@@ -2148,8 +711,12 @@ default:
     case "--read" where args.count == 2 && !forms: read(bundle)
     case "--dump" where args.count == 2 && !forms: dump(bundle)
     case "--press" where args.count == 4 && args[2] == "--label" && !forms: press(bundle, args[3])
+    case "--type" where args.count == 4 && args[2] == "--text" && !forms: type(bundle, args[3])
     case "--capture" where args.count == 4 && args[2] == "--out": capture(bundle, args[3])
     case "--fields" where args.count == 2 && forms: fields(bundle)
+    case "--fill" where forms:
+        guard let (host, plan) = parseFill(args) else { refuse(.usage, "bad_fill") }
+        fill(bundle, host, plan)
     default: refuse(.usage, "bad_arguments")
     }
 }

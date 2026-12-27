@@ -1,6 +1,6 @@
 #!/bin/sh
 set -eu
-s=helpers/deskhand/Deskhand.swift
+s=helpers/deskhand4/Deskhand.swift
 pwd; shasum -a 256 "$s"
 grep -q 'class ViewerTurns' "$s" || { echo 'FAIL sleep does not service pending observations'; exit 1; }
 {

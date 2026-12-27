@@ -1,0 +1,261 @@
+# Deskhand 4: background helper (offline source, no live default)
+
+`helpers/deskhand4/` is a second helper app, shown as Deskhand 4 (`local.synthetics.deskhand4`). It reads and
+fills by accessibility value, without key posts and without bringing the target to the front. Its worker is
+`synthetics/deskhand_trial.py`.
+
+It does **not** replace `helpers/deskhand/` (docs/deskhand.md, docs/forms.md). That helper still does Calculator
+typing and web form filling, and `synthetics/deskhand.py` and `synthetics/formhand.py` use it. Deskhand 4 refuses
+`--type` and `--fill` with `typing_disabled`, so never name it in a home's `deskhand.json`. The older helper can go
+once background fill covers both uses.
+
+Both bundles are named Deskhand.app, so keep them in different folders. They have different bundle identifiers,
+so macOS grants them permissions separately.
+
+## Signed diag4 — owner steps (only after approval)
+
+1. Use an existing Developer ID Application identity with its private key on this Mac.
+2. Run the reviewed signed build once in a fresh private output directory.
+3. At the expected codesign Keychain prompt choose **Allow**, never **Always Allow**.
+4. After manager verification and placement, grant that Deskhand 4 Accessibility and Screen Recording once in System Settings.
+
+First signed build: `helpers/deskhand4/build.sh OUT_DIR "Developer ID Application: FULL NAME (XXXXXXXXXX)"`.
+Use the complete name including the ten-character uppercase alphanumeric team.
+Partial selectors are rejected before signing. The build separately checks the signed
+leaf CN against the full selector. The default requirement pins the team, not the name.
+Only use output after exit 0. Keep OUT_DIR/first.dr with its checksum under manager control
+outside the app; it contains certificate identity information. For every later signed build
+use a fresh directory and append the absolute path to the **original verified first.dr**
+as argument three. Never rebaseline to make a failure pass.
+
+The build prints `codesign -dr-`, accepts only the expected identifier, generic Apple anchor,
+Developer ID intermediate and application leaf markers and matching team OU, and checks the signature against
+the first requirement with `codesign --verify --strict -R` before self-test. Unknown syntax,
+including other certificate templates, stops for review. No self-signed certificate or trust
+changes. Check the selected identity and binary SHA-256 before placement. A matching
+requirement does not prove TCC carryover: always verify preflight. Use the manager-only
+worker procedure below, not live opt-in, for diag4.
+
+## Fixture AXValue revision (offline only)
+
+Release4 trial consumed. **Do not run the historical command below.**
+The release4 pins remain for review, not authorization; the old helper
+lacks the required fixture_value preflight capability. A new reviewed
+release, matching pins, grants and explicit manager decision are needed.
+
+Reveal focuses the fixed input in the page. The fixture helper requires
+a focused, writable, readable empty field and checks the fixture again
+before one AXValue set. Both finite idle ages must reach 600 seconds and
+both flag words must be zero before writing and around exact readback.
+No key posts, AX focus repair, retry, rollback or capture after a stop.
+The worker requires a single AXValue/read_back_ok receipt. This does not
+test general typing or prove page event delivery. AX reads and the write
+are not atomic: changes can race checks, and even a failed call may have
+changed the field. Inspect manually on any uncertainty.
+
+This candidate also requires value_receipt at preflight. Both general
+--fill and --type refuse with 5 typing_disabled (key paths compiled out).
+Other non-key commands are not disabled. Fixture fill status:
+not_attempted before setter entry (original exit), write_uncertain from
+entry until exact readback (6), acted_then_stopped on later failure (6);
+reason retains the cause. Success needs 0 verified and exact fields.
+Worker input/idle stops after verified success retain helper exit 0 with
+acted_then_stopped. Missing receipt after invocation means unknown.
+Never infer no action from a timeout or repeat a stopped command.
+
+Offline checks: run `sh tests/deskhand-block.sh` (stubbed dispatch),
+`sh tests/deskhand-value.sh` (real fill branch
+against recording doubles) and the Deskhand Python tests. The old
+deskhand-input.sh exercises legacy typing directly, not fixture dispatch.
+
+## Historical Release4 worker acceptance (manager only; stopped)
+
+Grant only the placed Deskhand.app shown as Deskhand 4 (`local.synthetics.deskhand4`).
+From the reviewed checkout, after verifying the placed bundle, owner grants and
+self-test authorization, run from the manager worker using absolute paths:
+
+    synthetics job start --work WORK -- /absolute/python3 -m synthetics.deskhand_trial /Users/david/projects/synthetics/.synthetics/management/screen-guard/deskhand/Deskhand.app 46df171b58655f9a1b18e8f95141c48902174eec2febc080a78220e708c2e0c1
+
+The binary digest and exact path are fixed. Each step also checks the
+designated requirement against the pinned first.dr digest and verifies
+the strict signature. Do not change the app or its directories during use.
+The first row is a distinct non-prompting --preflight invocation; all
+three grants must be true. No permission requests or repair steps.
+Keep v2 and the live opt-in unchanged. The worker must import the reviewed
+module (job cwd is inherited). The job uses the Darwin stdout file path to
+locate its private job directory; a terminal or pipe isn't a supported target.
+It starts a temporary loopback-only page on a random port and path. Under the
+host glance lock, with at least ten minutes HID idle before and after each step:
+check all three grants, open Safari, press Reveal sample via AX, fill the one
+revealed Sample note field via Formhand and verify its value, capture the
+whole main display. No submit, coordinate fallback or retry. It leaves the
+Safari tab open; manual cleanup only. Owner input stops further steps; checks
+cannot undo an event already dispatched. A stopped or interrupted run may
+have acted or left a partial file: inspect before any new authorization.
+
+Require exit 0, all five JSON records in log.txt showing ok, and a verified
+main.png in that directory. Treat the whole display as sensitive; keep it
+private, never include it in a report or commit. Only capture has a non-null
+capture_path. The URL, field contents and raw helper output are not logged.
+The Swift selftest and Python fixture tests do not establish Safari AX behavior,
+TCC attribution, or that synthetic keys preserve HID idle on the installed OS.
+
+For release4, stopped rows record stage (helper_check,
+idle_before, input_before, perform, input_after or idle_after), the helper exit when available, and
+the exact recognized refusal reason. Exit -1 denotes a launcher failure.
+A successful fill followed by an input or idle stop has helper exit 0
+but is inconclusive. The job stops nonzero.
+
+Both IOHIDSystem HIDIdleTime and CG HID any-input age must reach
+600 seconds. In this Safari worker any nonzero HID or combined flags stop,
+even non-modifier bits. The agenda worker and the helper's value gate ignore
+only 0x100 (kCGEventFlagMaskNonCoalesced: movement events not coalesced, not
+a held key; seen in both sources after 7.9 h idle, 2026-12-27). Every other
+bit still refuses. No attribution or exception for synthetic events.
+Fill records both raw flag words and HID seconds before its launcher
+call and immediately on return (null for unknown). On failure field=0
+and done=[] are the only valid single-field stop values; null means
+unavailable. Exit -1 is a launcher failure, not a known child status.
+
+Limit: the worker checks per invocation, NOT per key pair. Launch,
+focus and delivery race owner input. Inside fill the helper checks
+HIDIdleTime and fixture identity between pairs, not both flags.
+Neutral A-up is posted before after_cmd_a, but delivery is not
+guaranteed: a kill between events can prevent posting it, and a
+post has no delivery receipt. Never send repair keys or retry.
+Backlog for a later signed release: check both flag sources and
+HID age immediately before each fixture pair, never inside a pair.
+A perform stop with fixture_changed alone cannot distinguish an idle reset
+from a changed window, page, URL or target. Neither case permits retry.
+
+On that fill refusal only, record a second HID sample as idle_on_stop
+(ready = at least 600 seconds, below, or unknown). This is later than the
+Swift check, not proof of its result or the source of activity. Report
+bounded Swift sleep_ms and typing_ms if available. Focus sleeps 150 ms,
+Cmd-A and each character sleep 2 x 8 ms, and readback sleeps another
+150 ms. Actual sleep durations vary; positive typing_ms means the helper
+entered the typing span, not that any particular key reached Safari.
+The trial still stops immediately without another action.
+
+With the instrumented helper, fixture_changed (exit 5) on click or fill
+also reports fixture_input and fixture_point. A missing final web area
+(missing_web_area) prevents the combined check. Otherwise report its
+first failing input in order: url, window, web_area, prior_target,
+hardware_idle (includes an unavailable reading). Later predicates may
+also have failed.
+
+Before the first click candidate only, if the web area is absent, the
+helper waits up to five additional 500 ms intervals. Each new lookup
+requires ten minutes HID idle and the same focused front Safari window
+(a window change reports initial/window). This cannot prove tab continuity.
+Once an area appears, the usual full fixture checks apply without polling.
+No action is retried. Fill acquisition is unchanged.
+
+Both actions start at initial. Click rechecks before_press and after_press.
+Fill rechecks before_focus, after_focus, after_cmd_a (the same check as
+before character zero), before_key (zero-based key_index 1–4), and
+readback (before reading the result). A point marks a check, not proof
+of key delivery. Neither the fixture URL nor any field content is logged.
+Missing diagnostic fields, including from v4b, are not evidence of success.
+
+## Which release the worker accepts
+
+The worker holds no release hashes. The caller names the approved helper SHA-256,
+and the worker reads the installed pair (helper and viewer) from the last line of
+`release.log`, which `release.py` writes beside the app. It runs only when the two
+agree and both installed binaries hash to that pair. A new release needs no source
+change here. The team identity requirement (`DR_SHA`) stays fixed in the source.
+
+The worker refuses if the log is missing, not private, linked, cut short or for
+another identity, or if `in-progress` exists. It never falls back to an earlier
+line. The same user can write this log, so it shows which release is installed; it
+is not a defence against that user. Agreement is not approval to run.
+
+Only `passive18` can be dispatched. The older Safari steps stay for their offline
+tests and have no entry point.
+
+## Private agenda viewer exit status
+
+The helper reaps the viewer itself and reports `child`: `none` (not
+spawned), `running` (still alive about 200 ms after a stop), `exit:N`,
+`signal:N` or `unknown`. The settle loop samples it between turns and stops with
+failure `dead` as soon as the viewer has exited. A pass requires `exit:0`.
+An earlier failure still wins, for example a pump veto. `child` is read before
+the helper exits, and only that exit closes the lease. A reported `exit:11`
+therefore means the lease check failed while the helper was still running.
+
+Each viewer exit site has one status:
+
+| Exit | Site |
+|---|---|
+| 10 | 20 s lifetime limit |
+| 11 | parent lease lost while running |
+| 12 | no parent lease at start |
+| 13 | unexpected arguments |
+| 14 | stdin or stdout is not a pipe |
+| 15 | parent path or signature refused |
+| 16 | wrong executable path |
+| 17 | bad challenge |
+| 18 | agenda PDF refused |
+| 19 | parent refused on the second check |
+| 20 | lease lost before AppKit |
+| 21 | app became active |
+| 22 | a window became key |
+| 23 | a window became main |
+| 24 | activation policy is not accessory |
+| 25 | app already active at start |
+| 26 | lease lost after finishLaunching |
+| 27 | not passive when the window was ordered in |
+| 28 | value set before the viewer was ready |
+| 29 | value refused (not passive, not empty, wrong or repeated) |
+| 30 | not passive after the value was set |
+| 31 | close refused (not passive, no result or repeated) |
+| 32 | not cleanly closed after close |
+| 33 | unexpected window close |
+| 34 | close receipt not written |
+| 35 | not passive after the close receipt |
+| 36 | run loop returned |
+
+LSUIElement already makes the viewer accessory. AppKit returns false when
+asked for the policy already in force, so check the resulting policy, not
+the return value of setActivationPolicy.
+
+## Private agenda viewer window checks
+
+AppKit reports a titled window that cannot become main as `AXDialog`, whatever
+its style mask. The viewer never becomes main, so the helper requires exactly
+that subrole. AppKit windows always have `AXDocument`, and `NSButton` always has
+`AXChildren`; `noValue` there means none. Only the window and leaf nodes
+may answer that way. Any other element must report the attribute as unsupported.
+
+A stop may carry `detail`, the first refused check:
+
+- `window:`, `node:` or `query:` with the subrole read, from a fixed list;
+- `windows:`, `windowOwner:`, `identifier:` or `minimized:` for the window itself;
+- `children:` or `press:` with the AX status;
+- one fixed word for any other node check;
+- past stage `open`, `check:` with an open failure name.
+
+`other` means the read worked and the value was wrong or not listed. Otherwise
+the read's own status follows: `unsupported`, `noValue` or `error` and its number.
+It never contains window text. `failure` still appears only at `open`.
+
+`tests/deskhand-window.sh` runs the production checks, fill and close against the
+real viewer window in one process without showing it. It does not prove
+behavior across processes or for a shown window.
+
+## Private agenda viewer settle (disabled trial)
+
+Only the private two-second settle uses repeated zero-timeout default-mode
+polls. Each 10 ms request still has one pre/post quiet pair, one continuous
+wall and CPU measurement and one debit. A poll must have one observer entry
+and exit; only timeout can continue. The 23-field receipt aggregates activity
+counts, so a nonnested site 2 row may have multiple equal entry and exit
+counts and a longest gap from exit to the next entry (6 → 1). Per-pass
+ordering is checked in the helper, not inferred from aggregate counts.
+Other sites still make a single blocking call.
+
+Expect nearly one CPU core during settle. This can interfere with other
+work, including the viewer itself. The 80 ms pump and combined limits
+still apply; a pump veto can collect further settle diagnostics but never
+authorizes action. No fallback, retry, installation or launch is implied.

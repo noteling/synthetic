@@ -1,6 +1,6 @@
 #!/bin/sh
 set -eu
-src=helpers/deskhand/Deskhand.swift
+src=helpers/deskhand4/Deskhand.swift
 echo "$PWD/$src"; shasum -a 256 "$src"
 grep -q '^// BEGIN viewer supervision' "$src" || { echo 'FAIL no owned launch path'; exit 1; }
 {

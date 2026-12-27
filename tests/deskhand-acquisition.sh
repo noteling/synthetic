@@ -2,7 +2,7 @@
 # Offline: compile just the real pre-pin path against scripted reads. No AX or actions.
 set -eu
 cd "$(dirname "$0")/.."
-src=helpers/deskhand/Deskhand.swift
+src=helpers/deskhand4/Deskhand.swift
 echo "$PWD/$src"
 shasum -a 256 "$src"
 swiftc --version

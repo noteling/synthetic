@@ -2,7 +2,7 @@
 # Offline: scripted AX nil at check entry vs acquisition exhaustion.
 set -eu
 cd "$(dirname "$0")/.."
-src=helpers/deskhand/Deskhand.swift
+src=helpers/deskhand4/Deskhand.swift
 echo "$PWD/$src"
 shasum -a 256 "$src"
 umask 077

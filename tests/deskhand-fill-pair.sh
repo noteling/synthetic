@@ -4,7 +4,7 @@ set -eu
 umask 077
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
-src=helpers/deskhand/Deskhand.swift
+src=helpers/deskhand4/Deskhand.swift
 echo "$PWD/$src"
 grep -F 'guard post(source, tap: tap, key: 0, flags: .maskCommand)' "$src" >/dev/null
 cat > "$dir/main.swift" <<'SWIFT'
