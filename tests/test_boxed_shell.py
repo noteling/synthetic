@@ -201,15 +201,24 @@ class Box(unittest.TestCase):
     @unittest.skipUnless(sys.platform == 'darwin', 'macOS sandbox')
     def test_exit_not_yet_reapable(self):
         # killpg can say EPERM shortly before the exited child can be reaped.
-        # Hide the exit from the first poll to hold that window open.
-        real, polls = subprocess.Popen._internal_poll, []
+        # Hide the exit from poll and wait for 50 ms to hold that window open.
+        ready = []
 
-        def late(proc, *args, **kwargs):
-            polls.append(proc)
-            return None if len(polls) == 1 else real(proc, *args, **kwargs)
+        def refuse(*args):
+            ready.append(time.monotonic() + .05)
+            raise PermissionError(1, 'x')
 
-        with patch.object(subprocess.Popen, '_internal_poll', late), \
-                patch.object(boxed_shell.os, 'killpg', side_effect=PermissionError(1, 'x')):
+        def hide(real, empty):
+            def call(proc, *args, **kwargs):
+                if ready and time.monotonic() < ready[0]:
+                    return empty
+                return real(proc, *args, **kwargs)
+            return call
+
+        popen = subprocess.Popen
+        with patch.object(popen, '_internal_poll', hide(popen._internal_poll, None)), \
+                patch.object(popen, '_try_wait', hide(popen._try_wait, (0, 0))), \
+                patch.object(boxed_shell.os, 'killpg', side_effect=refuse):
             result = boxed_shell.run(self.store, 'echo ok; exit 3')
         self.assertEqual((result.returncode, result.stdout), (3, b'ok\n'))
 
