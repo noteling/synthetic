@@ -87,6 +87,22 @@ class Native(unittest.TestCase):
         self.exercise(result=1)
         self.exercise(samples=[(600,0,0)]*3+[(600,0,1)])
 
+    def test_idle_flags(self):
+        # Only non-coalesced (0x100) is ignored; every other bit refuses, alone or with it.
+        def idle(hid, combined, age=600, hardware=600):
+            with patch.object(t.d, "_idle", return_value=hardware), \
+                    patch.object(t, "sample", return_value=(age, hid, combined)):
+                return t.agenda_idle()
+        for hid, combined in ((0, 0), (0x100, 0), (0, 0x100), (0x100, 0x100)):
+            self.assertIs(idle(hid, combined), True, (hid, combined))
+            self.assertIs(idle(hid, combined, age=599), False)
+            self.assertIs(idle(hid, combined, hardware=599), False)
+        for bit in range(64):
+            if bit != 8:
+                for word in (1 << bit, 1 << bit | 0x100):
+                    for pair in ((word, 0), (0, word), (word, 0x100), (0x100, word)):
+                        self.assertIs(idle(*pair), False, pair)
+
     def test_partial(self):
         row = self.exercise(exit=6, stage="results", result=False, closed=False)
         self.assertEqual(row["setter"], "verified")

@@ -428,7 +428,11 @@ def agenda(cfg):
 
 def agenda_idle():
     age = d._idle()
-    return age is not None and math.isfinite(age) and age >= 600 and quiet(reading())
+    value = reading()
+    if value is not None:
+        # Ignore only non-coalesced (0x100): it describes movement events, not a held key.
+        value.update(hid=value["hid"] & ~0x100, combined=value["combined"] & ~0x100)
+    return age is not None and math.isfinite(age) and age >= 600 and quiet(value)
 
 
 def main(app, sha, mode=None):

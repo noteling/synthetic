@@ -202,8 +202,11 @@ A successful fill followed by an input or idle stop has helper exit 0
 but is inconclusive. The job stops nonzero.
 
 Both IOHIDSystem HIDIdleTime and CG HID any-input age must reach
-600 seconds. Any nonzero HID or combined flags stop the worker, even
-non-modifier bits. No attribution or exception for synthetic events.
+600 seconds. In this Safari worker any nonzero HID or combined flags stop,
+even non-modifier bits. The agenda worker and the helper's value gate ignore
+only 0x100 (kCGEventFlagMaskNonCoalesced: movement events not coalesced, not
+a held key; seen in both sources after 7.9 h idle, 2026-12-27). Every other
+bit still refuses. No attribution or exception for synthetic events.
 Fill records both raw flag words and HID seconds before its launcher
 call and immediately on return (null for unknown). On failure field=0
 and done=[] are the only valid single-field stop values; null means

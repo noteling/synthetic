@@ -845,9 +845,10 @@ func valueQuiet() -> Bool {
     guard let anyEvent = CGEventType(rawValue: UInt32.max) else { return false }
     let age = hardwareIdle()
     let hid = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: anyEvent)
-    return age.isFinite && age >= 600 && hid.isFinite && hid >= 600 &&
-        CGEventSource.flagsState(.hidSystemState).rawValue == 0 &&
-        CGEventSource.flagsState(.combinedSessionState).rawValue == 0
+    // Ignore only non-coalesced (0x100): it describes movement events, not a held key.
+    let flags = CGEventSource.flagsState(.hidSystemState).rawValue |
+        CGEventSource.flagsState(.combinedSessionState).rawValue
+    return age.isFinite && age >= 600 && hid.isFinite && hid >= 600 && flags & ~0x100 == 0
 }
 
 func valueSettable(_ target: AXUIElement) -> Bool {

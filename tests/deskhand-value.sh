@@ -52,8 +52,11 @@ enum CGEventSource {
         return scenario == "age" ? 599 : scenario == "unknown" ? .nan : 600
     }
     static func flagsState(_ state:State) -> NSNumber {
-        if state == .hidSystemState { return scenario == "hid" ? 1 : 0 }
-        return scenario == "combined" ? 0x20000000 : 0
+        // "hid:<n>", "combined:<n>" or "both:<n>": raw word from that source.
+        let part = scenario.split(separator: ":")
+        guard part.count == 2, let raw = UInt64(part[1]) else { return 0 }
+        let name = state == .hidSystemState ? "hid" : "combined"
+        return NSNumber(value: part[0] == name || part[0] == "both" ? raw : 0)
     }
 }
 typealias AXUIElement = Int
@@ -90,8 +93,7 @@ def check(name, path, cause, code=5):
     global failed
     p = subprocess.run([sys.argv[1],"--fixture-fill",name],capture_output=True)
     r = json.loads(p.stdout)
-    if not code:
-        assert r["fields"] == [{"method":"AXValue","read_back_ok":True}]
+    failed |= not code and r.get("fields") != [{"method":"AXValue","read_back_ok":True}]
     status = ("verified" if not code else "acted_then_stopped" if "WTFQR" in path and
               cause != "value_mismatch" else "write_uncertain" if "W" in path else "not_attempted")
     if code and "W" in path:
@@ -101,8 +103,15 @@ def check(name, path, cause, code=5):
     print(name,":",got,"expected",expected)
     failed |= got != expected
 check("success",trace,None,0)
-for name in ("io","age","unknown","hid","combined"):
+for name in ("io","age","unknown"):
     check(name,trace[:8],"not_idle")
+# Only non-coalesced (0x100) is ignored; every other bit refuses, alone or with it.
+for source in ("hid","combined","both"):
+    check("%s:%d"%(source,0x100),trace,None,0)
+    for bit in range(64):
+        if bit != 8:
+            for word in (1<<bit, 1<<bit|0x100):
+                check("%s:%d"%(source,word),trace[:8],"not_idle")
 check("readonly",trace[:4],"not_settable")
 check("occupied",trace[:5],"not_empty")
 check("wrong",trace[:13],"value_mismatch")
