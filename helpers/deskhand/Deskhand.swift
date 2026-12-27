@@ -1060,6 +1060,14 @@ final class OpenTrace {
         var description: String { rawValue }
     }
     private(set) var first: Reason?
+    // First refused node check or subrole, as site or site:value. Fixed words,
+    // AX names and AX status only, never text from the window.
+    private(set) var detail: String?
+
+    func note(_ passed: Bool, _ value: @autoclosure () -> String) -> Bool {
+        if !passed && first == nil && detail == nil { detail = value() }
+        return passed
+    }
 
     func refuse(_ site: TurnSite?, _ cause: TurnCause) -> Bool {
         if first == nil, let site = site {
@@ -1878,23 +1886,56 @@ private final class AgendaSession {
     }
 
     func window() -> AXUIElement? {
-        let ok = child.report.check
+        let ok = child.report.check, note = child.report.note
         guard let app = owner, child.current(app, quiet) == app, let ax = root else { return nil }
         let list = agendaNodes(ax, "AXWindows")
-        guard ok(list != nil, .windows), let windows = list, ok(windows.count == 1, .count),
-              let w = windows.first, ok(agendaPID(w, app.processIdentifier), .owner),
+        guard ok(note(list != nil, "windows:" + reading(ax, "AXWindows")), .windows), let windows = list, ok(windows.count == 1, .count),
+              let w = windows.first, ok(note(agendaPID(w, app.processIdentifier), "windowOwner:" + ownerReading(w)), .owner),
               ok(original == nil || original == w, .changed),
-              ok(str(w, "AXSubrole") == "AXStandardWindow", .subrole),
-              isolated(w), ok(str(w, "AXIdentifier") == child.token, .identifier),
-              ok(agendaFlag(w, "AXMinimized", false), .minimized),
+              // AppKit reports a titled window that cannot become main as a dialog.
+              ok(note(str(w, "AXSubrole") == "AXDialog", "window:" + subrole(w)), .subrole),
+              isolated(w, window: true),
+              ok(note(str(w, "AXIdentifier") == child.token, "identifier:" + reading(w, "AXIdentifier")), .identifier),
+              ok(note(agendaFlag(w, "AXMinimized", false), "minimized:" + reading(w, "AXMinimized")), .minimized),
               FrontSite.window.check(child.report, app.isActive,
                   child.front.same()),
               quiet() else { return nil }
         return w
     }
 
+    func statusName(_ status: AXError) -> String {
+        switch status {
+        case .success: return "success"
+        case .attributeUnsupported: return "unsupported"
+        case .noValue: return "noValue"
+        default: return "error\(status.rawValue)"
+        }
+    }
+
+    // Why a refused read was refused: its status, or other for a wrong value.
+    func reading(_ el: AXUIElement, _ key: String) -> String {
+        let status = fixtureRead(el, key).0
+        return status == .success ? "other" : statusName(status)
+    }
+
+    func ownerReading(_ el: AXUIElement) -> String {
+        var pid: pid_t = -1
+        let status = AXUIElementGetPid(el, &pid)
+        return status == .success ? "other" : statusName(status)
+    }
+
+    // Fixed AppKit names only. Anything else is other, never the raw string.
+    func subrole(_ el: AXUIElement) -> String {
+        let (status, raw) = fixtureRead(el, "AXSubrole")
+        guard status == .success else { return statusName(status) }
+        let known = ["AXStandardWindow", "AXDialog", "AXSystemDialog", "AXFloatingWindow",
+                     "AXSystemFloatingWindow", "AXUnknown", "AXTabButton", "AXSearchField"]
+        return known.first { $0 == raw as? String } ?? "other"
+    }
+
     // Unsupported optional metadata is normal. Unknown/error is not absence.
-    func isolated(_ el: AXUIElement) -> Bool {
+    // Every AppKit window has AXDocument; noValue there means no document.
+    func isolated(_ el: AXUIElement, window: Bool = false) -> Bool {
         let (tabs, _) = fixtureRead(el, "AXTabs")
         guard child.report.check(tabs == .attributeUnsupported,
             tabs == .success ? .tabsPresent : tabs == .noValue ? .tabsEmpty : .tabsError)
@@ -1902,10 +1943,13 @@ private final class AgendaSession {
         let (sub, raw) = fixtureRead(el, "AXSubrole")
         if sub != .attributeUnsupported {
             guard sub == .success, let name = raw as? String,
-                  !name.hasPrefix("AXTab") else { return child.report.check(false, .subrole) }
+                  !name.hasPrefix("AXTab") else {
+                _ = child.report.note(false, "node:" + subrole(el))
+                return child.report.check(false, .subrole)
+            }
         }
         let doc = fixtureRead(el, "AXDocument").0
-        return child.report.check(doc == .attributeUnsupported,
+        return child.report.check(doc == .attributeUnsupported || (window && doc == .noValue),
             doc == .success ? .documentPresent : doc == .noValue ? .documentEmpty : .documentError)
     }
 
@@ -1916,6 +1960,7 @@ private final class AgendaSession {
 
     func observe() -> AgendaFrame<AXUIElement>? {
         guard refresh(), let w = window(), let app = owner else { return nil }
+        let note = child.report.note
         var frame = AgendaFrame(window: w)
         var nodes = [(AXUIElement, String, String, AXUIElement)]()
         var button: AXUIElement?
@@ -1924,51 +1969,59 @@ private final class AgendaSession {
         // Only the fixed two-level viewer layout. Complete all structural
         // checks (including later siblings) before requesting any AXValue.
         func visit(_ el: AXUIElement, parent: String, direct: AXUIElement) -> Bool {
-            guard visited.count < 32, !visited.contains(el), quiet(), agendaPID(el, app.processIdentifier),
-                  let role = str(el, "AXRole"), isolated(el),
-                  parent.isEmpty || (bound(el, to: w) && directChild(el, direct)) else { return false }
+            guard note(visited.count < 32 && !visited.contains(el), "repeated"), quiet(),
+                  note(agendaPID(el, app.processIdentifier), "nodeOwner"),
+                  note(str(el, "AXRole") != nil, "role"),
+                  let role = str(el, "AXRole"), isolated(el, window: parent.isEmpty),
+                  note(parent.isEmpty || bound(el, to: w), "bound"),
+                  note(parent.isEmpty || directChild(el, direct), "parent") else { return false }
             visited.append(el)
             var branch = "leaf"
             switch (parent, role) {
             case ("", "AXWindow"): branch = "window"
             case ("query", "AXButton"): break
             case ("window", "AXButton"):
-                guard button == nil, closeControl(el, w) else { return false }
+                guard note(button == nil && closeControl(el, w), "closeControl") else { return false }
                 button = el
             case ("window", "AXStaticText") where attr(w, "AXTitleUIElement").map({ CFEqual($0, el) }) == true:
                 break
             default:
-                guard let id = str(el, "AXIdentifier"), seen.insert(id).inserted else { return false }
+                guard let id = str(el, "AXIdentifier"), seen.insert(id).inserted else { return note(false, "nodeIdentifier") }
                 switch (parent, role, id) {
                 case ("window", "AXTextField", "query"):
-                    guard str(el, "AXSubrole") == "AXSearchField" else { return false }
+                    guard note(str(el, "AXSubrole") == "AXSearchField", "query:" + subrole(el)) else { return false }
                     branch = id
                 case ("window", "AXGroup", "results"): branch = id
                 case ("window", "AXStaticText", "body-0"), ("window", "AXStaticText", "body-1"),
                      ("results", "AXStaticText", "heading"), ("results", "AXStaticText", "hit-0"): break
-                default: return false
+                default: return note(false, "layout")
                 }
                 nodes.append((el, role, id, direct))
             }
             let (status, raw) = fixtureRead(el, kAXChildrenAttribute)
             if status == .attributeUnsupported && ["leaf","query"].contains(branch) { return true }
-            guard status == .success, let kids = raw as? [AXUIElement], kids.count <= 16 else { return false }
+            // NSButton has AXChildren without a value. Only a leaf may.
+            if status == .noValue && branch == "leaf" { return true }
+            guard note(status == .success, "children:" + statusName(status)),
+                  let kids = raw as? [AXUIElement], note(kids.count <= 16, "childCount") else { return false }
             if el == w { directNodes = kids }
             return kids.allSatisfy { visit($0, parent: branch, direct: el) }
         }
-        guard visit(w, parent: "", direct: w), let close = button,
-              originalClose == nil || originalClose == close, window() == w else { return nil }
+        guard visit(w, parent: "", direct: w), note(button != nil, "noClose"), let close = button,
+              note(originalClose == nil || originalClose == close, "closeChanged"), window() == w else { return nil }
         originalClose = close
         for (el, role, id, direct) in nodes {
-            guard quiet(), agendaPID(el, app.processIdentifier), bound(el, to: w), directChild(el, direct), isolated(el),
-                  str(el, "AXRole") == role, str(el, "AXIdentifier") == id else { return nil }
+            guard quiet(), note(agendaPID(el, app.processIdentifier) && bound(el, to: w) && directChild(el, direct), "nodeChanged"),
+                  isolated(el),
+                  note(str(el, "AXRole") == role && str(el, "AXIdentifier") == id, "nodeChanged") else { return nil }
             if id == "results" { frame.lists += 1; continue }
             if id == "query" {
-                guard str(el, "AXSubrole") == "AXSearchField" else { return nil }
+                guard note(str(el, "AXSubrole") == "AXSearchField", "query:" + subrole(el)) else { return nil }
                 frame.fields.append(el)
                 frame.eligible = eligible(el, w)
             }
-            guard window() == w, let text = fieldValue(el), text.utf8.count <= 128 else { return nil }
+            guard window() == w else { return nil }
+            guard let text = fieldValue(el), text.utf8.count <= 128 else { _ = note(false, "value"); return nil }
             switch id {
             case "query": frame.value = text
             case "heading": frame.namedResults = text == "Search Results"
@@ -2005,8 +2058,10 @@ private final class AgendaSession {
     func eligible(_ field: AXUIElement, _ w: AXUIElement) -> Bool {
         str(field, "AXRole") == "AXTextField" && str(field, "AXSubrole") == "AXSearchField" &&
             str(field, "AXIdentifier") == "query" && directChild(field, w) &&
-            agendaFlag(field, "AXEnabled") && inside(field, w) && valueSettable(field) &&
-            agendaFlag(field, "AXFocused", false)
+            child.report.note(agendaFlag(field, "AXEnabled"), "fieldEnabled") &&
+            child.report.note(inside(field, w), "fieldInside") &&
+            child.report.note(valueSettable(field), "fieldSettable") &&
+            child.report.note(agendaFlag(field, "AXFocused", false), "fieldFocused")
     }
 
     func closeControl(_ el: AXUIElement, _ w: AXUIElement) -> Bool {
@@ -2034,9 +2089,10 @@ private final class AgendaSession {
               agendaPID(target, app.processIdentifier), closeControl(target, w),
               let kids = agendaNodes(w, kAXChildrenAttribute),
               kids == directNodes,
-              window() == w, child.pending(), quiet(), AXUIElementPerformAction(target, kAXPressAction as CFString) == .success
-        else { return false }
-        return child.confirm(quiet)
+              window() == w, child.report.note(child.pending(), "pending"), quiet() else { return false }
+        let status = AXUIElementPerformAction(target, kAXPressAction as CFString)
+        guard child.report.note(status == .success, "press:" + statusName(status)) else { return false }
+        return child.report.note(child.confirm(quiet), "confirm")
     }
 }
 
@@ -2055,6 +2111,9 @@ func runViewer(_ digest: String, _ job: String) -> Never {
     row["pumps"] = pumps
     row["child"] = r.closed ? s.child.fate : s.child.lastFate()
     if r.stage == "open", let first = s.child.report.first { row["failure"] = first.rawValue }
+    // Past open, name a refused window check here instead of as an open failure.
+    if !r.closed, let detail = s.child.report.detail ??
+        (r.stage == "open" ? nil : s.child.report.first.map { "check:" + $0.rawValue }) { row["detail"] = detail }
     emit(r.closed ? .ok : .failed, row)
 }
 

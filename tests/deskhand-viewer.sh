@@ -32,6 +32,7 @@ if grep 'setActivationPolicy(' "$v" | grep -vq '^_ = app.setActivationPolicy(.ac
     echo 'FAIL no-op activation policy treated as failure'; exit 1
 fi
 grep -q '^guard app.activationPolicy() == .accessory else' "$v" || { echo 'FAIL resulting policy unchecked'; exit 1; }
+grep -q '^guard !app.isActive else { _exit(25) }$' "$v" || { echo 'FAIL active start unchecked'; exit 1; }
 {
 sed '/^\/\/ BEGIN GUI/,$d' "$v"
 cat <<'SWIFT'

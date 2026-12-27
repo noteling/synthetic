@@ -267,6 +267,15 @@ tabsPresent tabsEmpty tabsError documentPresent documentEmpty documentError
 )
 
 
+# Site or site:value from the helper's node checks. Never window text.
+_DETAIL = re.compile(r"(?:window|node|query):(?:AX(?:StandardWindow|Dialog|SystemDialog|FloatingWindow"
+                     r"|SystemFloatingWindow|Unknown|TabButton|SearchField)|other|unsupported|noValue|error-?[0-9]{1,6})"
+                     r"|(?:windows|windowOwner|identifier|minimized):(?:other|unsupported|noValue|error-?[0-9]{1,6})"
+                     r"|(?:children|press):(?:unsupported|noValue|error-?[0-9]{1,6})"
+                     r"|repeated|nodeOwner|role|bound|parent|closeControl|nodeIdentifier|layout|childCount|noClose"
+                     r"|closeChanged|nodeChanged|value|fieldEnabled|fieldInside|fieldSettable|fieldFocused"
+                     r"|pending|confirm")
+
 _CF = {0: "Unknown", 1: "Finished", 2: "CFStopped", 3: "ok", 4: "Handled"}
 _GUARDS = set(_CF.values()) | {"Nested", "idle", "Trace", "Clock", "PreQuiet",
                                "Pump", "PostQuiet", "Combined", "Cumulative"}
@@ -415,6 +424,11 @@ def agenda(cfg):
                     if (code == 6 and row["stage"] == "open" and type(reason) is str
                             and reason in OPEN_FAILURES):
                         row["failure"] = reason
+                    detail = r.get("detail")
+                    if code == 6 and type(detail) is str and (
+                            _DETAIL.fullmatch(detail) or row["stage"] != "open" and
+                            detail.startswith("check:") and detail[6:] in OPEN_FAILURES):
+                        row["detail"] = detail
                     child = r.get("child")
                     if type(child) is str and _CHILD.fullmatch(child):
                         row["child"] = child

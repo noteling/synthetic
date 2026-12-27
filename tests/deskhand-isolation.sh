@@ -24,7 +24,8 @@ final class AXUIElement: NSObject {
 }
 let agendaFile = "/fixture.pdf" // retained to exercise the old observer on base
 let kAXChildrenAttribute = "AXChildren"
-enum Status { case success, attributeUnsupported, failure, noValue }
+enum Status: Int { case success, attributeUnsupported, failure, noValue }
+typealias AXError = Status
 final class Adapter {
     let report = OpenTrace()
     let owner: AXUIElement? = AXUIElement("AXApplication")
@@ -43,18 +44,18 @@ cat <<'SWIFT'
     var directNodes = [AXUIElement]()
     func valueSettable(_ field: AXUIElement) -> Bool { fault != "readonly" }
     func agendaNodes(_ node: AXUIElement, _ key: String) -> [AXUIElement]? {
-        if key == "AXWindows" { return [w] }
+        if key == "AXWindows" { return ["windows","windowsError"].contains(fault) ? nil : [w] }
         if fault == "finalUnknown" { return node.children + [AXUIElement("AXOther")] }
         return node.children
     }
     func pending() -> Bool { fault != "earlyClose" }
-    func confirm(_ quiet: () -> Bool) -> Bool { quiet() }
+    func confirm(_ quiet: () -> Bool) -> Bool { fault != "unconfirmed" && quiet() }
     var child: Adapter { self }
     func AXUIElementGetTypeID() -> CFTypeID { CFGetTypeID(closeButton) }
     var kAXPressAction: String { "AXPress" }
     func AXUIElementPerformAction(_ node: AXUIElement, _ key: CFString) -> Status {
         trace += "C"
-        return .success
+        return fault == "pressError" ? .failure : .success
     }
     let field = AXUIElement("AXTextField")
     let page = AXUIElement("AXStaticText")
@@ -75,9 +76,10 @@ cat <<'SWIFT'
         if fault == "doubleClose" { w.children.append(AXUIElement("AXButton")) }
         if fault == "unknown" { w.children.append(AXUIElement("AXOther")) }
         if fault == "duplicateNode" { w.children.append(page) }
-        if fault == "misplaced" { w.children.append(hit) }
+        if ["misplaced","strayHit"].contains(fault) { w.children.append(hit) }
         if fault == "AXSheet" { w.children.append(AXUIElement("AXSheet")) }
         if fault == "late" { tail.children = [AXUIElement("AXTabGroup")] }
+        if fault == "wide" { tail.children = (0..<17).map { _ in AXUIElement("AXStaticText") } }
         if fault == "depth" { tail.children = [tail] }
         if fault == "width" { tail.children = Array(repeating: page, count: 257) }
         if fault == "budget" {
@@ -127,17 +129,34 @@ cat <<'SWIFT'
         }
         return true
     }
-    func agendaPID(_ node: AXUIElement, _ pid: Int) -> Bool { node != tail || fault != "pid" }
+    func agendaPID(_ node: AXUIElement, _ pid: Int) -> Bool {
+        !(node == tail && fault == "pid" || node == w && ["owner","ownerError"].contains(fault))
+    }
+    func AXUIElementGetPid(_ node: AXUIElement, _ pid: inout pid_t) -> Status { fault == "ownerError" ? .failure : .success }
     func fixtureRead(_ node: AXUIElement, _ key: String) -> (Status, Any?) {
-        if key == "AXChildren" { return (.success,node.children) }
+        if key == "AXChildren" {
+            // Real NSButton: listed, no value.
+            if node == closeButton && fault != "unknownKids" || node == w && fault == "windowKids" ||
+                node == field && fault == "fieldKids" || node == group && fault == "groupKids" { return (.noValue,nil) }
+            if node == closeButton { return (.failure,nil) }
+            return (.success,node.children)
+        }
+        if key == "AXWindows" { return (fault == "windowsError" ? .failure : .success,nil) }
+        if key == "AXIdentifier" && node == w { return fault == "noToken" ? (.noValue,nil) : (.success,"x") }
+        if key == "AXMinimized" { return fault == "missingMin" ? (.attributeUnsupported,nil) : (.success,true) }
+        if key == "AXSubrole" && node == w {
+            if fault == "noSub" { return (.attributeUnsupported,nil) }
+            return (.success,fault == "standard" ? "AXStandardWindow" : fault == "oddSub" ? "AX secret" : "AXDialog")
+        }
         if key == "AXTabs" && fault == "emptyTabs" { return (.noValue,nil) }
         if key == "AXTabs" && fault == "errorTabs" { return (.failure,nil) }
-        if key == "AXDocument" && fault == "emptyDoc" { return (.noValue,nil) }
+        if key == "AXDocument" && node == tail && fault == "emptyDoc" { return (.noValue,nil) }
         if key == "AXDocument" {
             if node == w && fault == "windowDoc" { return (.success,"doc") }
             if checks > 1 && node == field && fault == "changedDoc" { return (.success,"foreign") }
             if node == tail && fault == "doc" { return (.success,"file:///other.pdf") }
             if node == tail && fault == "error" { return (.failure,nil) }
+            if node == w { return (.noValue,nil) } // real NSWindow without a document
         }
         if key == "AXTabs" && fault == "tabs" && node == w { return (.success,[tail]) }
         if key == "AXSubrole" && node == tail && fault == "tabButton" { return (.success,"AXTabButton") }
@@ -149,12 +168,11 @@ cat <<'SWIFT'
     func attr(_ node: AXUIElement, _ key: String) -> AnyObject? {
         if key == "AXMinimized" { return fault == "missingMin" ? nil : (fault == "mini") as NSNumber }
         if key == "AXFocusedWindow" { return w }
-        if node == w && key == "AXIdentifier" { return token as NSString }
-        if node == w && key == "AXSubrole" { return "AXStandardWindow" as NSString }
+        if node == w && key == "AXIdentifier" { return fault == "noToken" ? nil : (fault == "badToken" ? "x" : token) as NSString }
         if key == "AXFocusedUIElement" { return field }
         if key == "AXParent" {
             if node == field && fault == "badParent" || node == closeButton && fault == "badCloseParent" { return group }
-            return node == hit || node == heading ? group : w
+            return (node == hit && fault != "strayHit") || node == heading ? group : w
         }
         if key == "AXSize" {
             var size = node == w ? CGSize(width:400,height:300) : CGSize(width:50,height:25)
@@ -196,13 +214,14 @@ cat <<'SWIFT'
             if node == heading { return "heading" as NSString }
             if node == hit { return "hit-0" as NSString }
         }
-        if key == "AXRole" { return node.role as NSString }
+        if key == "AXRole" { return node == tail && (fault == "noRole" || checks > 3 && fault == "lateRole") ? nil : node.role as NSString }
         return fixtureRead(node,key).1 as AnyObject?
     }
     func str(_ node: AXUIElement, _ key: String) -> String? { attr(node,key) as? String }
 
     func fieldValue(_ node: AXUIElement) -> String? {
         if node == field { trace += "F"; return written == nil ? "" : "Cedar" }
+        if node == tail && fault == "noText" { return nil }
         trace += "P"
         if node == heading { return fault == "badHeading" ? "Other" : "Search Results" }
         if node == hit && fault == "echo" { return "Cedar" }
@@ -225,11 +244,40 @@ var bad = false
 for (fault, reason) in [("tabs","tabsPresent"),("errorTabs","tabsError"),("emptyTabs","tabsEmpty"),
                         ("windowDoc","documentPresent"),("emptyDoc","documentEmpty"),("error","documentError")] {
     let a = Adapter(fault)
-    if a.isolated(fault == "error" ? a.tail : a.w) || a.report.first.map({ String(describing:$0) }) != reason {
+    if a.isolated(["error","emptyDoc"].contains(fault) ? a.tail : a.w) || a.report.first.map({ String(describing:$0) }) != reason {
         print("FAIL class", fault)
         bad = true
     }
 }
+var sites = Set<String>()
+let once = OpenTrace(), later = OpenTrace()
+_ = once.note(true, "none"); _ = once.note(false, "first"); _ = once.note(false, "second")
+_ = later.check(false, .idle); _ = later.note(false, "second")
+if once.detail != "first" || later.detail != nil { print("FAIL detail is not the first refusal"); bad = true }
+for (fault, detail) in [("standard","window:AXStandardWindow"),("noSub","window:unsupported"),("oddSub","window:other"),
+                        ("tabButton","node:AXTabButton"),("windowKids","children:noValue"),("fieldKids","children:noValue"),
+                        ("unknownKids","children:error2"),("decoy","query:other"),("missingClose","noClose"),
+                        ("wrongClose","closeControl"),("duplicateID","nodeIdentifier"),("unknown","nodeIdentifier"),("misplaced","parent"),("strayHit","layout"),
+                        ("pid","nodeOwner"),("unbound","bound"),("badParent","parent"),("depth","repeated"),
+                        ("groupKids","children:noValue"),("disabled","fieldEnabled"),("outside","fieldInside"),
+                        ("readonly","fieldSettable"),("active","fieldFocused"),("earlyClose","pending"),("emptyDoc","documentEmpty"),
+                        ("windows","windows:other"),("windowsError","windows:error2"),("owner","windowOwner:other"),
+                        ("ownerError","windowOwner:error2"),("badToken","identifier:other"),("noToken","identifier:noValue"),
+                        ("mini","minimized:other"),("missingMin","minimized:unsupported"),("noRole","role"),
+                        ("lateRole","nodeChanged"),("wide","childCount"),("noText","value"),("swapClose","closeChanged"),
+                        ("pressError","press:error2"),("unconfirmed","confirm")] {
+    let a = Adapter(fault)
+    let r = agendaTrial(start: { true }, observe: a.observe, quiet: a.quiet, write: a.write, close: a.finish, pause: {})
+    let got = a.report.detail ?? a.report.first.map { "\($0)" } ?? "-"
+    sites.insert(String(got.split(separator: ":")[0]))
+    let wrote = ["groupKids","earlyClose","swapClose","pressError","unconfirmed"].contains(fault)
+    if r.closed || got != detail || a.trace.contains("W") != wrote { print("FAIL detail", fault, got, a.trace); bad = true }
+    if fault == "standard" && a.report.first.map({ "\($0)" }) != "subrole" { print("FAIL class", fault); bad = true }
+}
+// Every reason the source can give must have been produced above.
+sites.remove("documentEmpty")
+let named = Set(CommandLine.arguments.dropFirst())
+if named != sites || named.count < 20 { print("FAIL untested reasons", named.symmetricDifference(sites)); bad = true }
 for fault in ["nested","slow","nestedClose","slowClose","swap","blur","stop","swapClose","disable","blurClose","stopClose"] {
     let a = Adapter(fault)
     let r = agendaTrial(start: { true }, observe: a.observe, quiet: a.quiet, write: {
@@ -266,4 +314,5 @@ for fault in ["ok","AXTabGroup","AXWindow","AXTab","late","tabs","AXSheet","unkn
 }
 exit(bad ? 9 : 0)
 SWIFT
-} | swift -swift-version 5 -
+} | swift -swift-version 5 - $(sed -n '/^private final class AgendaSession/,/^func runViewer/p' "$src" |
+    grep -E 'note\(' | grep -Eo '"[a-z][A-Za-z]*:?"' | tr -d '":' | sort -u)

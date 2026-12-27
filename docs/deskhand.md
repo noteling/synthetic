@@ -299,6 +299,30 @@ LSUIElement already makes the viewer accessory. AppKit returns false when
 asked for the policy already in force, so check the resulting policy, not
 the return value of setActivationPolicy.
 
+### Private agenda viewer window checks
+
+AppKit reports a titled window that cannot become main as `AXDialog`, whatever
+its style mask. The viewer never becomes main, so the helper requires exactly
+that subrole. AppKit windows always have `AXDocument`, and `NSButton` always has
+`AXChildren`; `noValue` there means none. Only the window and leaf nodes
+may answer that way. Any other element must report the attribute as unsupported.
+
+A stop may carry `detail`, the first refused check:
+
+- `window:`, `node:` or `query:` with the subrole read, from a fixed list;
+- `windows:`, `windowOwner:`, `identifier:` or `minimized:` for the window itself;
+- `children:` or `press:` with the AX status;
+- one fixed word for any other node check;
+- past stage `open`, `check:` with an open failure name.
+
+`other` means the read worked and the value was wrong or not listed. Otherwise
+the read's own status follows: `unsupported`, `noValue` or `error` and its number.
+It never contains window text. `failure` still appears only at `open`.
+
+`tests/deskhand-window.sh` runs the production checks, fill and close against the
+real viewer window in one process without showing it. It does not prove
+behavior across processes or for a shown window.
+
 ### Private agenda viewer settle (disabled trial)
 
 Only the private two-second settle uses repeated zero-timeout default-mode

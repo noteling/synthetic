@@ -61,6 +61,21 @@ class Native(unittest.TestCase):
         self.assertNotIn("failure", self.exercise(exit=6, stage="field", failure="initialActive"))
         self.assertNotIn("failure", self.exercise(True, failure="initialActive"))
 
+    def test_detail(self):
+        good = ("window:AXStandardWindow", "window:AXDialog", "window:unsupported", "node:AXTabButton", "node:error-25204",
+                "query:other", "windows:error-25204", "windowOwner:other", "identifier:noValue", "minimized:unsupported", "children:noValue", "press:error-25205", "closeControl", "fieldFocused", "confirm")
+        for detail in good:
+            for stage in ("open", "document", "close"):
+                self.assertEqual(self.exercise(exit=6, stage=stage, detail=detail).get("detail"), detail)
+        row = self.exercise(exit=6, stage="open", failure="subrole", detail="window:AXDialog")
+        self.assertEqual((row["failure"], row.get("detail")), ("subrole", "window:AXDialog"))
+        self.assertEqual(self.exercise(exit=6, stage="document", detail="check:documentEmpty").get("detail"), "check:documentEmpty")
+        self.assertNotIn("detail", self.exercise(exit=6, stage="open", detail="check:documentEmpty"))
+        for bad in ("secret", "window:secret", "window:AX secret", "window:AXSecret", "window:AXDialogs", "identifier:AXDialog", "minimized:success", "children:success", "node:AXTab\n",
+                    "check:secret", "check:", "closeControl ", "press:", ["layout"], None, 1, True):
+            self.assertNotIn("detail", self.exercise(exit=6, stage="document", detail=bad))
+        self.assertNotIn("detail", self.exercise(True, detail="layout"))
+
     def test_child_fate(self):
         for fate in ("none", "running", "unknown", "exit:0", "exit:24", "exit:255", "signal:9"):
             for stage in ("open", "write"):
@@ -68,7 +83,7 @@ class Native(unittest.TestCase):
         for bad in ("exit:", "exit:024", "exit:1000", "exit:24 ", "exit:24\n", "signal:x", "secret", ["exit:0"], None, 24, True):
             self.assertNotIn("child", self.exercise(exit=6, stage="open", child=bad))
         # A complete receipt without a clean reaped child is not a pass.
-        for bad in ("none", "running", "unknown", "exit:24", "signal:9", None):
+        for bad in ("none", "running", "unknown", "exit:11", "exit:24", "signal:9", None):
             self.exercise(child=bad)
 
     def test_child_death_trace(self):
@@ -79,6 +94,13 @@ class Native(unittest.TestCase):
         for n in (0, 1, 2, 203, 204):
             self.assertIsNone(t._pumps(["dead", trace()[1][:n]], False))
         self.exercise(pumps=["dead", trace()[1]])
+
+    def test_last_guard_is_terminal(self):
+        rows = trace()[1][:3]
+        rows[-1][8] = "idle"
+        self.assertIsNotNone(t._pumps(["idle", rows], False))
+        for terminal in ("ok", "Clock", "Count", "window"):
+            self.assertIsNone(t._pumps([terminal, rows], False), terminal)
 
     def test_viewer_exit_codes(self):
         root = Path(__file__).parents[1]
