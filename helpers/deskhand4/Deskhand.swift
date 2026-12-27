@@ -1443,8 +1443,8 @@ private func parentVerified() -> Bool {
     return verifiedHash(parentPath + "/Contents/MacOS/Deskhand", parentID, getpid()) == outer
 }
 
-private func verifiedHash(_ path: String, _ id: String, _ pid: pid_t) -> Data? {
-    let rule = "anchor apple generic and identifier \"\(id)\" and certificate leaf[subject.OU] = \"99DTFK53X4\" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate 1[field.1.2.840.113635.100.6.2.6] exists"
+private func verifiedHash(_ path: String, _ id: String, _ pid: pid_t, team: String = "99DTFK53X4") -> Data? {
+    let rule = "anchor apple generic and identifier \"\(id)\" and certificate leaf[subject.OU] = \"\(team)\" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate 1[field.1.2.840.113635.100.6.2.6] exists"
     var req: SecRequirement?
     var code: SecStaticCode?
     let url = URL(fileURLWithPath: path)
@@ -1968,11 +1968,14 @@ private final class AgendaSession {
         var visited = [AXUIElement]()
         // Only the fixed two-level viewer layout. Complete all structural
         // checks (including later siblings) before requesting any AXValue.
+        func named(_ el: AXUIElement) -> String? {
+            let role = str(el, "AXRole")
+            return note(role != nil, "role") ? role : nil
+        }
         func visit(_ el: AXUIElement, parent: String, direct: AXUIElement) -> Bool {
             guard note(visited.count < 32 && !visited.contains(el), "repeated"), quiet(),
                   note(agendaPID(el, app.processIdentifier), "nodeOwner"),
-                  note(str(el, "AXRole") != nil, "role"),
-                  let role = str(el, "AXRole"), isolated(el, window: parent.isEmpty),
+                  let role = named(el), isolated(el, window: parent.isEmpty),
                   note(parent.isEmpty || bound(el, to: w), "bound"),
                   note(parent.isEmpty || directChild(el, direct), "parent") else { return false }
             visited.append(el)
@@ -2117,6 +2120,471 @@ func runViewer(_ digest: String, _ job: String) -> Never {
     emit(r.closed ? .ok : .failed, row)
 }
 
+// MARK: background read and fill in a separate Chrome (docs/deskhand4.md)
+// BEGIN chrome policy
+
+// The page is ours: one field, a mirror its input event writes, an event line.
+let chromeText = "Cedar"
+let chromeEmpty = "Mirror: empty"
+let chromeMirror = "Mirror: Cedar"
+
+// What ends the whole kit. Anything else is an ordinary failure of one try.
+enum ChromeEnd: String {
+    case foreground, prompt, otherPage, otherProcess, notNew, identity, launchUnknown, notQuit, childrenLeft, othersChanged
+}
+
+enum ChromeStop: Equatable {
+    case end(ChromeEnd), fail(String)
+}
+
+struct ChromeOptions: Equatable {
+    let fill: Bool, url: String, profile: String
+    let page, settle, launch: Int   // seconds
+    let axSwitch: Bool
+
+    // probe|fill URL PROFILE PAGE SETTLE LAUNCH attribute|switch
+    init?(_ a: [String], profileOK: (String) -> Bool) {
+        guard a.count == 7, ["probe", "fill"].contains(a[0]), fixtureURL(a[1]), profileOK(a[2]),
+              let page = Int(a[3]), (5...40).contains(page), let settle = Int(a[4]), (1...15).contains(settle),
+              let launch = Int(a[5]), (5...30).contains(launch), ["attribute", "switch"].contains(a[6]) else { return nil }
+        fill = a[0] == "fill"
+        url = a[1]
+        profile = a[2]
+        (self.page, self.settle, self.launch) = (page, settle, launch)
+        axSwitch = a[6] == "switch"
+    }
+
+    // No Keychain, first-run or default-browser question, no sync, updates or
+    // device discovery, and no name lookup: only the loopback page is reachable.
+    var arguments: [String] {
+        ["--user-data-dir=" + profile, "--use-mock-keychain", "--no-first-run", "--no-default-browser-check",
+         "--disable-search-engine-choice-screen", "--disable-sync", "--disable-extensions", "--disable-default-apps",
+         "--disable-background-networking", "--disable-component-update", "--disable-breakpad",
+         "--disable-notifications", "--disable-features=MediaRouter,DialMediaRouteProvider",
+         "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1",
+         "--window-position=60,60", "--window-size=900,600"]
+            + (axSwitch ? ["--force-renderer-accessibility"] : []) + [url]
+    }
+}
+
+struct ChromeView {
+    var stop: ChromeStop?
+    var windows = 0, ours = 0, fields = 0
+    var eligible = false, same = true
+    var value: String?
+    var texts = [String]()
+    var ready: Bool { ours == 1 && fields == 1 && texts.contains(chromeEmpty) }
+}
+
+struct ChromeReceipt {
+    var stage = "launch", setter = "untouched"
+    var failure: String?, end: ChromeEnd?
+    var bound = false, quit = false, done = false
+    var marks = [String: Int]()
+
+    mutating func note(_ stop: ChromeStop) {
+        switch stop {
+        case .end(let why): if end == nil { end = why }
+        case .fail(let why): if failure == nil { failure = why }
+        }
+    }
+}
+
+protocol ChromeWorld: AnyObject {
+    var bound: Bool { get }
+    func seconds() -> Double
+    func check() -> ChromeStop?             // front app, prompts, idle, time limit
+    func launch() -> ChromeStop?
+    func prepare()                          // ask Chrome for its page tree
+    func view(record: Bool) -> ChromeView
+    func write() -> Bool                    // once, on the field of the last view
+    func pause()
+    func quit() -> [ChromeStop]             // our instance only; empty means confirmed gone
+    func settled() -> ChromeStop?           // front app and prompts after the quit
+}
+
+/// One try. Whatever stops it, our own Chrome is asked to quit and that is confirmed.
+func chromeTry(_ options: ChromeOptions, _ world: ChromeWorld) -> ChromeReceipt {
+    var r = ChromeReceipt()
+    func mark(_ name: String) { if r.marks[name] == nil { r.marks[name] = Int(world.seconds() * 1000) } }
+
+    // Poll until `wanted`, checking the guards around every look.
+    func wait(_ limit: Int, _ timeout: (ChromeView) -> String, _ wanted: (ChromeView) -> Bool) -> ChromeStop? {
+        let start = world.seconds()
+        while true {
+            if let stop = world.check() { return stop }
+            let view = world.view(record: false)
+            if view.windows > 0 { mark("window") }
+            if view.ours > 0 { mark("page") }
+            if view.fields > 0 { mark("field") }
+            if let stop = view.stop ?? world.check() { return stop }
+            if wanted(view) { return nil }
+            if world.seconds() - start >= Double(limit) { return .fail(timeout(view)) }
+            world.prepare()
+            world.pause()
+        }
+    }
+
+    func body() -> ChromeStop? {
+        if let stop = world.check() { return stop }
+        if let stop = world.launch() { return stop }
+        mark("launched")
+        r.stage = "page"
+        if let stop = wait(options.page, { $0.windows == 0 ? "noWindow" : $0.ours == 0 ? "noPage" :
+            $0.ours > 1 ? "manyPages" : $0.fields == 0 ? "noField" : $0.fields > 1 ? "manyFields" : "noMirror" },
+            { $0.ready }) { return stop }
+        mark("ready")
+        guard options.fill else { return nil }
+        r.stage = "field"
+        let view = world.view(record: false)
+        if let stop = view.stop { return stop }
+        guard view.ready else { return .fail("pageChanged") }
+        guard view.eligible else { return .fail("notEligible") }
+        guard view.value == "" else { return .fail("notEmpty") }
+        if let stop = world.check() { return stop }
+        r.stage = "write"
+        r.setter = "uncertain"
+        mark("write")
+        guard world.write() else { return .fail("writeRefused") }
+        r.stage = "readback"
+        if let stop = wait(options.settle, { !$0.same || $0.fields != 1 ? "fieldChanged" :
+            $0.value != chromeText ? "valueMismatch" : "mirrorMismatch" },
+            { $0.ours == 1 && $0.fields == 1 && $0.same && $0.value == chromeText
+                && $0.texts.contains(chromeMirror) && !$0.texts.contains(chromeEmpty) }) { return stop }
+        r.setter = "verified"
+        mark("verified")
+        return nil
+    }
+
+    if let stop = body() {
+        r.note(stop)
+    } else {
+        r.stage = "complete"
+    }
+    r.bound = world.bound
+    // Record what is there on success and on failure, unless the kit must end.
+    if world.bound && r.end == nil, let stop = world.view(record: true).stop { r.note(stop) }
+    mark("quit")
+    let left = world.quit()
+    left.forEach { r.note($0) }
+    r.quit = left.isEmpty
+    r.bound = world.bound
+    if let stop = world.settled() { r.note(stop) }
+    mark("end")
+    r.done = r.stage == "complete" && r.failure == nil && r.end == nil && r.quit
+    return r
+}
+// END chrome policy
+
+private let chromeID = "com.google.Chrome"
+private let chromeTeam = "EQHXZ8M8AV"
+private let chromePath = "/Applications/Google Chrome.app"
+
+private struct ProcessMark: Equatable {
+    let pid: pid_t, seconds, micros: UInt64
+
+    init?(_ pid: pid_t) {
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+        guard pid > 1, proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size, info.pbi_status != UInt32(SZOMB)
+        else { return nil }
+        self.pid = pid
+        (seconds, micros) = (info.pbi_start_tvsec, info.pbi_start_tvusec)
+    }
+
+    var alive: Bool { ProcessMark(pid) == self }
+}
+
+func chromeProfile(_ path: String) -> Bool {
+    var info = stat()
+    guard let real = realpath(path, nil) else { return false }
+    defer { free(real) }
+    return path.range(of: #"\A/[A-Za-z0-9._/-]{1,240}/profile-[1-5]\z"#, options: .regularExpression) != nil
+        && String(cString: real) == path && lstat(path, &info) == 0
+        && info.st_mode & S_IFMT == S_IFDIR && info.st_mode & 0o777 == 0o700 && info.st_uid == getuid()
+        && (try? FileManager.default.contentsOfDirectory(atPath: path)) == []
+}
+
+/// The arguments a process was started with, or nil.
+func processArguments(_ pid: pid_t) -> [String]? {
+    var name = [CTL_KERN, KERN_PROCARGS2, pid]
+    var size = 0
+    guard sysctl(&name, 3, nil, &size, nil, 0) == 0, size > 4 else { return nil }
+    var raw = [UInt8](repeating: 0, count: size)
+    guard sysctl(&name, 3, &raw, &size, nil, 0) == 0, size > 4 else { return nil }
+    let count = raw.withUnsafeBytes { Int($0.loadUnaligned(as: Int32.self)) }
+    var at = 4
+    while at < size && raw[at] != 0 { at += 1 }   // executable path
+    while at < size && raw[at] == 0 { at += 1 }
+    guard count > 0, at < size else { return nil }
+    let parts = raw[at..<size].split(separator: 0, maxSplits: count, omittingEmptySubsequences: false)
+    guard parts.count >= count else { return nil }
+    return parts.prefix(count).map { String(decoding: $0, as: UTF8.self) }
+}
+
+private final class ChromeApp: ChromeWorld {
+    private final class Answer: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stored: (NSRunningApplication?, Bool)?
+        func put(_ app: NSRunningApplication?) { lock.lock(); defer { lock.unlock() }; stored = (app, true) }
+        var value: NSRunningApplication?? { lock.lock(); defer { lock.unlock() }; return stored.map { $0.0 } }
+    }
+
+    private static let prompters: Set<String> = ["SecurityAgent", "UserNotificationCenter", "CoreServicesUIAgent",
+                                                 "universalAccessAuthWarn", "Installer Progress"]
+    private let options: ChromeOptions
+    private let front = ExternalFront()
+    private let answer = Answer()
+    private var asked = false
+    private var app: NSRunningApplication?
+    private var mark: ProcessMark?
+    private var root: AXUIElement?
+    private var field: AXUIElement?
+    private var written: AXUIElement?
+    private let others: [ProcessMark]
+    private let prompts: Set<Int>
+    private(set) var nodes = [[String: Any]]()
+    private(set) var info = [String: Any]()
+
+    init(_ options: ChromeOptions) {
+        self.options = options
+        others = ChromeApp.instances().compactMap { ProcessMark($0.processIdentifier) }
+        prompts = ChromeApp.promptWindows()
+    }
+
+    var bound: Bool { app != nil }
+    func seconds() -> Double { Double(ticks() - nativeStart) / 1e9 }
+    func pause() { pump(0.25) }
+
+    // Workspace notifications and the open callback need the run loop.
+    private func pump(_ seconds: Double) {
+        let end = Date(timeIntervalSinceNow: seconds)
+        while Date() < end {
+            if !RunLoop.current.run(mode: .default, before: min(end, Date(timeIntervalSinceNow: 0.05))) { usleep(20_000) }
+        }
+    }
+
+    private static func instances() -> [NSRunningApplication] {
+        NSRunningApplication.runningApplications(withBundleIdentifier: chromeID)
+    }
+
+    // Window numbers only, for owners that show system questions.
+    private static func promptWindows() -> Set<Int> {
+        let list = (CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]]) ?? []
+        return Set(list.filter { prompters.contains($0[kCGWindowOwnerName as String] as? String ?? "") }
+            .compactMap { $0[kCGWindowNumber as String] as? Int })
+    }
+
+    func settled() -> ChromeStop? {
+        pump(0.05)
+        if front.same() != true {
+            if info["front"] == nil {
+                let now = NSWorkspace.shared.frontmostApplication?.processIdentifier
+                info["front"] = now != nil && now == app?.processIdentifier ? "ours" : "other"
+            }
+            return .end(.foreground)
+        }
+        return ChromeApp.promptWindows().isSubset(of: prompts) ? nil : .end(.prompt)
+    }
+
+    func check() -> ChromeStop? {
+        if let stop = settled() { return stop }
+        guard valueQuiet() else { return .fail("notIdle") }
+        guard seconds() < 90 else { return .fail("deadline") }
+        if let mark = mark, !mark.alive { return .fail("exitedEarly") }
+        return nil
+    }
+
+    private func bind(_ opened: NSRunningApplication) -> ChromeStop? {
+        let pid = opened.processIdentifier
+        // Never touch or quit an instance that was already there.
+        guard !others.contains(where: { $0.pid == pid }), let started = ProcessMark(pid) else { return .end(.notNew) }
+        app = opened
+        mark = started
+        return nil
+    }
+
+    func launch() -> ChromeStop? {
+        guard let disk = verifiedHash(chromePath, chromeID, 0, team: chromeTeam) else { return .fail("chromeSignature") }
+        info["others"] = others.count
+        let how = NSWorkspace.OpenConfiguration()
+        how.activates = false
+        how.createsNewApplicationInstance = true
+        how.allowsRunningApplicationSubstitution = false
+        how.addsToRecentItems = false
+        how.promptsUserIfNeeded = false
+        how.arguments = options.arguments
+        if let stop = check() { return stop }
+        asked = true
+        let answer = self.answer
+        NSWorkspace.shared.openApplication(at: URL(fileURLWithPath: chromePath), configuration: how) { app, _ in
+            answer.put(app)
+        }
+        let limit = seconds() + Double(options.launch)
+        while answer.value == nil && seconds() < limit { pump(0.05) }
+        guard let reply = answer.value else { return .end(.launchUnknown) }
+        guard let opened = reply else { return .fail("launchRefused") }
+        if let stop = bind(opened) { return stop }
+        let pid = opened.processIdentifier
+        guard verifiedHash(chromePath + "/Contents/MacOS/Google Chrome", chromeID, pid, team: chromeTeam) == disk
+        else { return .end(.identity) }
+        // The switches that prevent questions must have reached this process.
+        guard let given = processArguments(pid)?.dropFirst(), options.arguments.allSatisfy(given.contains)
+        else { return .end(.identity) }
+        info["extraArguments"] = given.count - options.arguments.count
+        let element = AXUIElementCreateApplication(pid)
+        guard AXUIElementSetMessagingTimeout(element, 1.0) == .success else { return .fail("axTimeout") }
+        root = element
+        return nil
+    }
+
+    func prepare() {
+        guard !options.axSwitch, let root = root else { return }
+        // Chrome builds page contents for accessibility clients only after this.
+        guard info["enable"] as? Int != 0 else { return }
+        info["enable"] = Int(AXUIElementSetAttributeValue(root, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue).rawValue)
+    }
+
+    private func mine(_ el: AXUIElement) -> Bool {
+        var pid: pid_t = -1
+        return AXUIElementGetPid(el, &pid) == .success && pid == app?.processIdentifier
+    }
+
+    private func address(_ el: AXUIElement) -> String? {
+        let raw = attr(el, "AXURL")
+        return (raw as? URL)?.absoluteString ?? raw as? String
+    }
+
+    private func describe(_ el: AXUIElement, _ depth: Int, _ page: Bool) -> [String: Any] {
+        var row: [String: Any] = ["depth": depth, "page": page]
+        for key in ["AXRole", "AXSubrole", "AXTitle", "AXDescription", "AXValue", "AXIdentifier", "AXPlaceholderValue",
+                    "AXDOMIdentifier", "AXEnabled", "AXFocused", "AXMinimized"] {
+            let (status, raw) = fixtureRead(el, key)
+            if status == .success {
+                if let text = raw as? String { row[key] = String(text.prefix(120)) }
+                else if let number = raw as? NSNumber { row[key] = number }
+                else { row[key] = "(other type)" }
+            } else if status != .attributeUnsupported && status != .noValue {
+                row[key] = "(error \(status.rawValue))"
+            }
+        }
+        return row
+    }
+
+    func view(record: Bool) -> ChromeView {
+        var out = ChromeView()
+        guard let root = root else { return out }
+        let (status, raw) = fixtureRead(root, kAXWindowsAttribute)
+        if record { info["windows"] = Int(status.rawValue) }
+        guard status == .success, let windows = raw as? [AXUIElement] else { return out }
+        out.windows = windows.count
+        if record {
+            nodes = []
+            info["shown"] = layer0Windows(pid: app!.processIdentifier).count
+        }
+        var hits = [AXUIElement]()
+        var level = windows.map { ($0, false) }
+        var depth = 0, seen = 0
+        while !level.isEmpty && depth < WEB_DEPTH {
+            var next = [(AXUIElement, Bool)]()
+            for (el, page) in level {
+                guard seen < 1500, seconds() < 100 else {
+                    if record { info["cut"] = true }
+                    level = []
+                    next = []
+                    break
+                }
+                seen += 1
+                guard mine(el) else { out.stop = .end(.otherProcess); return out }
+                let role = str(el, kAXRoleAttribute)
+                var inside = page
+                if record { nodes.append(describe(el, depth, page)) }
+                if role == "AXWebArea" {
+                    let at = address(el) ?? ""
+                    if record { nodes[nodes.count - 1]["url"] = at == options.url ? "ours" : String(at.prefix(24)) }
+                    if at == options.url {
+                        if !page { out.ours += 1 }
+                        inside = true
+                    } else {
+                        // Chrome's own surfaces and a page not loaded yet. Never read inside them.
+                        guard at.isEmpty || at.hasPrefix("about:") || at.hasPrefix("chrome://")
+                                || at.hasPrefix("chrome-untrusted://") else { out.stop = .end(.otherPage); return out }
+                        continue
+                    }
+                }
+                if page {
+                    if role == "AXTextField" { hits.append(el) }
+                    if role == "AXStaticText", let text = str(el, kAXValueAttribute) { out.texts.append(text) }
+                }
+                next += children(el).map { ($0, inside) }
+            }
+            level = next
+            depth += 1
+        }
+        out.fields = hits.count
+        field = hits.count == 1 ? hits[0] : nil
+        if let el = field {
+            out.value = fieldValue(el)
+            out.same = written.map { CFEqual($0, el) } ?? true
+            let labels = labelSources(el)
+            let writable = valueSettable(el)
+            out.eligible = labels.values.contains("Sample note") && writable && !isSecure(el) && isVisible(el)
+                && (attr(el, kAXEnabledAttribute) as? Bool) == true
+            if record { info["field"] = ["labels": labels, "settable": writable, "visible": isVisible(el)] }
+        }
+        if record { info["texts"] = out.texts.map { String($0.prefix(120)) } }
+        return out
+    }
+
+    func write() -> Bool {
+        guard let target = field, written == nil, mine(target) else { return false }
+        written = target
+        let status = AXUIElementSetAttributeValue(target, kAXValueAttribute as CFString, chromeText as CFString)
+        info["write"] = Int(status.rawValue)
+        return status == .success
+    }
+
+    private func descendants(_ pid: pid_t) -> [ProcessMark] {
+        var pids = [pid_t](repeating: 0, count: 512)
+        let count = proc_listchildpids(pid, &pids, Int32(pids.count * MemoryLayout<pid_t>.size))
+        return pids.prefix(max(0, Int(count))).compactMap { ProcessMark($0) }
+    }
+
+    func quit() -> [ChromeStop] {
+        var left = [ChromeStop]()
+        if asked && app == nil && answer.value == nil {
+            // The open may still be on its way. Quit it if it appears.
+            for _ in 0..<100 where answer.value == nil { pump(0.1) }
+            if let reply = answer.value, let late = reply { _ = bind(late) }
+            if app == nil { left.append(.end(.launchUnknown)) }
+        }
+        if let app = app, let mark = mark {
+            let helpers = descendants(mark.pid)
+            info["children"] = helpers.count
+            if mark.alive { info["quitAsked"] = app.terminate() }
+            for _ in 0..<150 where mark.alive { pump(0.1) }
+            if mark.alive { left.append(.end(.notQuit)) }
+            for _ in 0..<50 where helpers.contains(where: { $0.alive }) { pump(0.1) }
+            if helpers.contains(where: { $0.alive }) { left.append(.end(.childrenLeft)) }
+        }
+        if !others.allSatisfy({ $0.alive }) { left.append(.end(.othersChanged)) }
+        return left
+    }
+}
+
+func runChrome(_ arguments: [String]) -> Never {
+    guard let options = ChromeOptions(arguments, profileOK: chromeProfile) else { refuse(.usage, "bad_arguments") }
+    requireTrust()
+    let app = ChromeApp(options)
+    let r = chromeTry(options, app)
+    var row: [String: Any] = ["schema": "chrome1", "mode": options.fill ? "fill" : "probe", "stage": r.stage,
+        "setter": r.setter, "bound": r.bound, "quit": r.quit, "done": r.done, "marks": r.marks,
+        "info": app.info, "nodes": app.nodes]
+    if let why = r.failure { row["failure"] = why }
+    if let why = r.end { row["end"] = why.rawValue }
+    emit(r.done ? .ok : .failed, row)
+}
+
 // MARK: main
 let args = Array(CommandLine.arguments.dropFirst())
 
@@ -2126,6 +2594,9 @@ case "--passive18":
     guard args.count == 3 else { refuse(.usage, "bad_arguments") }
     guard parentVerified() else { refuse(.refused, "parent_identity") }
     runViewer(args[1], args[2])
+case "--chrome-try":
+    guard parentVerified() else { refuse(.refused, "parent_identity") }
+    runChrome(Array(args.dropFirst()))
 case "--fill", "--type": refuse(.refused, "typing_disabled")
 case "--fixture-click", "--fixture-fill":
     guard args.count == 2 else { refuse(.usage, "bad_arguments") }

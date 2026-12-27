@@ -12,6 +12,41 @@ once background fill covers both uses.
 Both bundles are named Deskhand.app, so keep them in different folders. They have different bundle identifiers,
 so macOS grants them permissions separately.
 
+## Background read and fill in Chrome (not run live yet)
+
+`--chrome-try probe|fill URL PROFILE PAGE SETTLE LAUNCH attribute|switch` is one whole try. It works only from the
+installed, signed helper. The helper:
+
+1. checks Chrome's signature and starts a **separate** copy in the background with an empty temporary profile;
+2. works only with the process that start returned. It never reads or quits a copy that was already running;
+3. waits for our loopback page and its one field. `probe` stops here. `fill` sets the field's value once, then needs
+   both the exact value and the page's own mirror of it, which its `input` event writes;
+4. records what Chrome exposes, asks that one copy to quit and confirms that it and its child processes are gone.
+
+The switches keep Chrome from using the Keychain or asking about first run, the default browser, sync or device
+discovery. The helper checks that they reached the process. Chrome 159 contains the main ones by name; how they
+behave with this launch method is **not tested yet**. The first `probe` tests that.
+
+Around each step the helper checks that the front app never changed, that no new system question is on screen, and
+that nobody has used the Mac for ten minutes. An unreadable check stops the try.
+
+`synthetics/deskhand_chrome.py` is the worker. Its run folder (0700) holds `go.json` (0600): the manager's GO event,
+the approved helper SHA-256 and a time window. Run each try as a job:
+
+    synthetics job start --work WORK -- /absolute/python3 -m synthetics.deskhand_chrome RUN_FOLDER probe page=30
+
+- At most five tries per GO. `fill` needs an earlier successful `probe`. A verified fill ends the kit.
+- Each try takes and drops the screen lock and writes `try-N.json`. A refusal before the try starts uses none.
+- Only `page`, `settle`, `launch` (seconds) and `ax` can change between tries, within fixed limits.
+- After an ordinary failure (`failure`) another try is allowed if our Chrome is confirmed gone.
+- The kit ends on any `end` reason (`foreground`, `prompt`, `otherPage`, `otherProcess`, `notNew`, `identity`,
+  `launchUnknown`, `notQuit`, `childrenLeft`, `othersChanged`), a missing or unclear answer, or a crash. Nothing is
+  killed or retried; the profile stays for inspection.
+- `setter: uncertain` means the value may have been set. It is only our page, and the next try starts fresh.
+
+`sh tests/deskhand-chrome.sh` and `tests/test_deskhand_chrome.py` run offline. They use synthetic elements and a
+windowless stand-in app, and make no real accessibility call.
+
 ## Signed diag4 — owner steps (only after approval)
 
 1. Use an existing Developer ID Application identity with its private key on this Mac.

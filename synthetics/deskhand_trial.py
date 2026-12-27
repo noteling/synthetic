@@ -133,6 +133,8 @@ def quiet(value):
 
 
 class Fixture(BaseHTTPRequestHandler):
+    page = PAGE
+
     def log_message(self, *args):
         pass
 
@@ -147,7 +149,7 @@ class Fixture(BaseHTTPRequestHandler):
         self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; "
                          "form-action 'none'; frame-ancestors 'none'; base-uri 'none'")
         self.end_headers()
-        self.wfile.write(PAGE)
+        self.wfile.write(self.page)
 
 
 def open_fixture(url):
