@@ -9,6 +9,12 @@ grep -q '^// BEGIN chrome policy' "$src" || { echo 'FAIL no chrome policy'; exit
 dir=$(cd "$(mktemp -d)" && pwd -P)
 lsreg=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
 trap '"$lsreg" -u "$dir/Stand.app" >/dev/null 2>&1 || true; rm -rf "$dir"' EXIT
+# No program here may link the real accessibility API. Called from an unsigned
+# program, it puts a macOS permission question on the owner's screen.
+offline() {
+    names=$(nm -u "$1") || { echo "FAIL can't inspect $1"; exit 1; }
+    if printf '%s\n' "$names" | grep '_AX[A-Z]'; then echo "FAIL $1 would ask for accessibility"; exit 1; fi
+}
 policy() {
     sed -n '/^func fixtureURL(/,/^}/p' "$src"
     sed -n '/^\/\/ BEGIN chrome policy/,/^\/\/ END chrome policy/p' "$src"
@@ -142,7 +148,7 @@ print("policy", rows.count, "bad", bad)
 exit(bad == 0 ? 0 : 1)
 SWIFT
 } > "$dir/a/main.swift"
-swiftc -swift-version 5 -o "$dir/a/run" "$dir/a/main.swift"; "$dir/a/run"
+swiftc -swift-version 5 -o "$dir/a/run" "$dir/a/main.swift"; offline "$dir/a/run"; "$dir/a/run"
 
 { cat <<'SWIFT'
 import Foundation
@@ -236,7 +242,7 @@ print("tree bad", bad)
 exit(bad == 0 ? 0 : 1)
 SWIFT
 } > "$dir/b/main.swift"
-swiftc -swift-version 5 -o "$dir/b/run" "$dir/b/main.swift"; "$dir/b/run"
+swiftc -swift-version 5 -o "$dir/b/run" "$dir/b/main.swift"; offline "$dir/b/run"; "$dir/b/run"
 
 # A windowless app of our own. "stay" ignores the first quit request.
 id=local.synthetics.deskhand4.stand$$
@@ -258,6 +264,7 @@ DispatchQueue.main.asyncAfter(deadline: .now() + 60) { exit(0) }
 NSApplication.shared.run()
 SWIFT
 swiftc -swift-version 5 -o "$dir/Stand.app/Contents/MacOS/Stand" "$dir/stand.swift"
+offline "$dir/Stand.app/Contents/MacOS/Stand"
 codesign --force --sign - "$dir/Stand.app" 2>/dev/null
 { cat <<'SWIFT'
 import AppKit
@@ -314,7 +321,7 @@ print(fault, "stage", r.stage, "failure", r.failure ?? "-", "end", r.end?.rawVal
 SWIFT
 } > "$dir/c/main.swift"
 swiftc -swift-version 5 -o "$dir/c/run" "$dir/c/main.swift"
-if nm -u "$dir/c/run" | grep '_AXUIElement\|_AXIsProcessTrusted'; then echo 'FAIL would ask for accessibility'; exit 1; fi
+offline "$dir/c/run"
 bad=0
 expect() {
     rm -rf "$dir/profile-1"; mkdir -m 700 "$dir/profile-1"
