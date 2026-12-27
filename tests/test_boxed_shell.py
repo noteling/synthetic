@@ -198,6 +198,36 @@ class Box(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result)
         self.assertEqual((self.other / 'fixture').read_text(), 'changed\n')
 
+    @unittest.skipUnless(sys.platform == 'darwin', 'macOS sandbox')
+    def test_exit_not_yet_reapable(self):
+        # killpg can say EPERM shortly before the exited child can be reaped.
+        # Hide the exit from poll and wait for 50 ms to hold that window open.
+        ready = []
+
+        def refuse(*args):
+            ready.append(time.monotonic() + .05)
+            raise PermissionError(1, 'x')
+
+        def hide(real, empty):
+            def call(proc, *args, **kwargs):
+                if ready and time.monotonic() < ready[0]:
+                    return empty
+                return real(proc, *args, **kwargs)
+            return call
+
+        popen = subprocess.Popen
+        with patch.object(popen, '_internal_poll', hide(popen._internal_poll, None)), \
+                patch.object(popen, '_try_wait', hide(popen._try_wait, (0, 0))), \
+                patch.object(boxed_shell.os, 'killpg', side_effect=refuse):
+            result = boxed_shell.run(self.store, 'echo ok; exit 3')
+        self.assertEqual((result.returncode, result.stdout), (3, b'ok\n'))
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'macOS sandbox')
+    def test_refused_kill_of_live_child_still_raises(self):
+        with patch.object(boxed_shell.os, 'killpg', side_effect=PermissionError(1, 'x')):
+            with self.assertRaises(PermissionError):
+                boxed_shell.run(self.store, '/bin/sleep 3', timeout=.2)
+
     def brain(self, boxed=True):
         from synthetics.configuredbrain import ConfiguredBrain
         config = self.root / 'brain.json'
