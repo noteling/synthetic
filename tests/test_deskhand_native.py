@@ -38,13 +38,12 @@ class Native(unittest.TestCase):
             del result["schema"]
         launch = Mock(side_effect=[pre, result])
         buf = io.StringIO()
-        with patch.object(t, "CHILD_SHA", "b"*64, create=True), \
-                patch.object(t, "child_signed", return_value=True, create=True), \
+        with patch.object(t, "child_signed", return_value=True), \
                 patch.object(t.d, "_launch", return_value=launch), patch.object(t.d, "Launcher", return_value=launch), patch.object(t.d, "_lock"), \
                 patch.object(t.d, "helper_check", return_value=None), patch.object(t, "signed", return_value=True), \
                 patch.object(t.d, "_idle", return_value=600), redirect_stdout(buf), \
                 patch.object(t, "sample", return_value=(600, 0, 0), side_effect=samples):
-            self.assertIs(getattr(t, "agenda", lambda cfg: None)(dict(helper=t.APP, job="fake-job")), ok)
+            self.assertIs(getattr(t, "agenda", lambda cfg: None)(dict(helper=t.APP, child="b"*64, job="fake-job")), ok)
         self.assertNotIn("secret", buf.getvalue())
         self.assertEqual([c.args[0] for c in launch.call_args_list],
                          [["--preflight", "--passive18"]] + ([["--passive18", "b"*64, "fake-job"]] if capability == "passive18" else []))
@@ -177,9 +176,9 @@ class Native(unittest.TestCase):
     def test_child_signature(self):
         import hashlib
         from pathlib import Path
-        check = getattr(t, "child_signed", lambda: False)
+        child = hashlib.sha256(b"ok").hexdigest()
+        check = lambda: t.child_signed(child)
         with patch.object(t.os.path, "realpath", side_effect=lambda p: p), \
-                patch.object(t, "CHILD_SHA", hashlib.sha256(b"ok").hexdigest(), create=True), \
                 patch.object(Path, "read_bytes", return_value=b"ok") as read, patch.object(t.subprocess, "run") as run:
             self.assertTrue(check())
             args = run.call_args.args[0]
@@ -194,35 +193,30 @@ class Native(unittest.TestCase):
             with patch.object(t.os.path, "realpath", return_value="other"):
                 self.assertFalse(check())
 
-    def test_release10_disabled(self):
+    def test_other_viewer_refused(self):
         from pathlib import Path
         with patch.object(t.os.path, "realpath", side_effect=lambda p: p), patch.object(Path, "read_bytes"), \
                 patch.object(t.hashlib, "sha256") as digest, patch.object(t.subprocess, "run") as run:
-            digest.return_value.hexdigest.return_value = "6fa3e44889e77047190de4afe12d3d5fb5d9ef44af75a0c5275e906392653442"
-            self.assertFalse(t.child_signed())
-            run.assert_not_called()
             digest.return_value.hexdigest.return_value = PREVIOUS_CHILD
-            self.assertFalse(t.child_signed())
-            run.assert_not_called()
-            digest.return_value.hexdigest.return_value = CHILD
-            self.assertFalse(t.child_signed())
+            self.assertFalse(t.child_signed(CHILD))
             run.assert_not_called()
 
     def test_only_placed_parent(self):
         from pathlib import Path
-        with patch.object(t, "CHILD_SHA", ""), patch.object(Path, "read_bytes") as read:
-            self.assertFalse(t.child_signed())
+        with patch.object(Path, "read_bytes") as read:
+            for missing in (None, ""):
+                self.assertFalse(t.child_signed(missing))
             read.assert_not_called()
         def fake(argv, **opts):
             Path(argv[7]).write_text(json.dumps(dict(exit=0, accessibility=True, screen_recording=True,
                 post_event=True, fixture_value=True, value_receipt=True, schema="passive18", viewer=True)))
-        with patch.object(t, "CHILD_SHA", CHILD), patch.object(t, "child_signed", return_value=True), patch.object(t, "signed", return_value=True), \
+        with patch.object(t, "child_signed", return_value=True), patch.object(t, "signed", return_value=True), \
                 patch.object(t.d, "_lock"), patch.object(t.d, "helper_check", return_value=None), \
                 patch.object(t, "agenda_idle", return_value=True), patch.object(t.d.Launcher, "instances", return_value=set()), \
                 patch.object(t.subprocess, "run", side_effect=fake) as run, redirect_stdout(io.StringIO()):
             self.assertFalse(t.agenda(dict(helper="Deskhand.app")))
             run.assert_not_called()
-            self.assertFalse(t.agenda(dict(helper=t.APP, job="fake-job")))
+            self.assertFalse(t.agenda(dict(helper=t.APP, child=CHILD, job="fake-job")))
             self.assertEqual(run.call_count, 2)
             for call, args in zip(run.call_args_list, [["--preflight", "--passive18"], ["--passive18", CHILD, "fake-job"]]):
                 a = call.args[0]
