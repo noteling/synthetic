@@ -171,6 +171,11 @@ another identity, or if `in-progress` exists. It never falls back to an earlier
 line. The same user can write this log, so it shows which release is installed; it
 is not a defence against that user. Agreement is not approval to run.
 
+The used marker is `/private/tmp/deskhand-viewer-r1`. macOS can clear `/private/tmp`,
+for example at a restart, and the source no longer carries an empty hash as a second
+stop. Once the marker is gone, only the manager's GO prevents a repeat. Look for the
+earlier run's receipt before asking for a new GO.
+
 Only `passive18` can be dispatched. The older Safari steps stay for their offline
 tests and have no entry point.
 
