@@ -74,5 +74,5 @@ signature and signed digest after staple and at destination. No deep signing.
 Compare the new viewer field in the release log against the installed
 Contents/Helpers/AgendaViewer.app/Contents/MacOS/AgendaViewer SHA256.
 Preserve previous stages including legacy single-bundle releases. Report
-both signed binary digests for separate repin review, never reuse a previous
-worker approval. No launch of the viewer during release.
+both signed binary digests. The worker reads them from release.log, so no source
+repin is needed; approval to run a new release is still separate. No launch of the viewer during release.

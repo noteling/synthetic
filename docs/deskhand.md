@@ -253,6 +253,22 @@ readback (before reading the result). A point marks a check, not proof
 of key delivery. Neither the fixture URL nor any field content is logged.
 Missing diagnostic fields, including from v4b, are not evidence of success.
 
+### Which release the worker accepts
+
+The worker holds no release hashes. The caller names the approved helper SHA-256,
+and the worker reads the installed pair (helper and viewer) from the last line of
+`release.log`, which `release.py` writes beside the app. It runs only when the two
+agree and both installed binaries hash to that pair. A new release needs no source
+change here. The team identity requirement (`DR_SHA`) stays fixed in the source.
+
+The worker refuses if the log is missing, not private, linked, cut short or for
+another identity, or if `in-progress` exists. It never falls back to an earlier
+line. The same user can write this log, so it shows which release is installed; it
+is not a defence against that user. Agreement is not approval to run.
+
+Only `passive18` can be dispatched. The older Safari steps stay for their offline
+tests and have no entry point.
+
 ### Private agenda viewer exit status
 
 The helper reaps the viewer itself and reports `child`: `none` (not

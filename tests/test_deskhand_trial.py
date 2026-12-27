@@ -1,6 +1,7 @@
 import hashlib
 import io
 import json
+import os
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -14,15 +15,8 @@ from synthetics import deskhand_trial as t
 APP = "/Users/david/projects/synthetics/.synthetics/management/screen-guard/deskhand/Deskhand.app"
 SHA = "e"*64
 CHILD = "f"*64
-RELEASE16_SHA = "66e0a9067bb2cc71ecd216d36883d7ce4128f22419d03e657072b4407ed08e5c"
-RELEASE16_CHILD = "bc1387f96e20e426a47aa9cbfb7dbb4aab97df2ba2329169fb2f8ca4642df7b6"
 DR = "102b7f2bf78ce4102bf69d0f25a03eb7bd523298a6e92f88b07ff2a3d6243ea3"
 RELEASE12_CHILD = "0bace10b3a0f3808e7891348da43cd90eaf8a615e0c84f1f238c0bc436b40abe"
-RELEASE12_SHA = "b55183747756cef8426b90eaf955552bcc9c2b2e6f8c52ab8ef28010980e09f6"
-RELEASE9_SHA = "f04382600478b3341e5a15b4433e2f13f47052af4f0d558644c3a2e8ce52d0f2"
-RELEASE8_SHA = "56a01982056486efe6aa0e58832e92de72793e4c9dab05340343b65bd607d9c6"
-PREVIOUS_SHA = "1d733c0eec4efff47acfb668fd11544b5042bbefbef2789ce99da600c7b293b1"
-OLD_SHA = "5d94075d85ef5f3294303851e55eb8958c003164b7f48cc6e006a1c2e3b1c96a"
 
 
 class Trial(unittest.TestCase):
@@ -303,45 +297,80 @@ class Trial(unittest.TestCase):
         log.touch()
         with patch.object(t.fcntl, "fcntl", return_value=bytes(log)), \
                 patch.object(t.os, "fstat", return_value=log.stat()), \
-                patch.object(t, "ThreadingHTTPServer", side_effect=RuntimeError) as server:
-
-            for app, sha in ((str(self.root / "deskhand-v4b/Deskhand.app"), SHA),
-                             (APP, "a"*64), (APP + "/", SHA)):
-                self.assertFalse(t.main(app, sha, "safari"))
-                server.assert_not_called()
-            with patch.object(t, "agenda") as viewer:
-                self.assertFalse(t.main(APP, RELEASE16_SHA, "viewer"))
-                self.assertFalse(t.main(APP, RELEASE16_SHA, "passive18"))
-                self.assertFalse(t.main(APP, RELEASE16_SHA, "safari"))
-                self.assertFalse(t.main(APP, "", "safari"))
-                viewer.assert_not_called()
-            with patch.object(t, "agenda") as viewer, patch.object(t, "SHA", SHA), patch.object(t, "CHILD_SHA", CHILD):
-                self.assertFalse(t.main(APP, SHA))
-                self.assertFalse(t.main(APP, SHA, "agenda"))
-                self.assertFalse(t.main(APP, SHA, "viewer"))
-                for stale in (OLD_SHA, PREVIOUS_SHA, RELEASE8_SHA, RELEASE9_SHA, RELEASE12_SHA):
-                    self.assertFalse(t.main(APP, stale, "passive18"))
-                self.assertFalse(t.main(APP + "/", SHA, "passive18"))
-                with patch.object(t, "CHILD_SHA", ""):
-                    self.assertFalse(t.main(APP, SHA, "passive18"))
-                viewer.assert_not_called()
-                self.assertIs(t.main(APP, SHA, "passive18"), viewer.return_value)
-                viewer.assert_called_once_with(dict(self.cfg, job=str(job.resolve())))
-                server.assert_not_called()
-                for stale in (RELEASE9_SHA, RELEASE12_SHA):
-                    self.assertFalse(t.main(APP, stale, "safari"))
-                    server.assert_not_called()
-                with self.assertRaises(RuntimeError):
-                    t.main(APP, SHA, "safari")
-
-    def test_disabled_child(self):
-        with patch.object(Path, "read_bytes", return_value=b"x") as read, patch.object(t.os.path, "realpath", side_effect=lambda p:p), patch.object(t.hashlib, "sha256") as digest, patch.object(t.subprocess, "run") as run:
-            digest.return_value.hexdigest.return_value = RELEASE16_CHILD
-            self.assertFalse(t.child_signed())
+                patch.object(t, "receipt", return_value=(SHA, CHILD)) as receipt, \
+                patch.object(t, "run") as run, patch.object(t, "agenda") as viewer:
+            for app, sha, mode in ((str(self.root / "deskhand-v4b/Deskhand.app"), SHA, "passive18"),
+                                   (APP + "/", SHA, "passive18"), (APP, "a"*64, "passive18"),
+                                   (APP, "", "passive18"), (APP, CHILD, "passive18"),
+                                   (APP, SHA, None), (APP, SHA, "agenda"), (APP, SHA, "viewer"),
+                                   (APP, SHA, "safari")):
+                self.assertFalse(t.main(app, sha, mode))
+            receipt.return_value = None
+            for sha in (SHA, "", None):
+                self.assertFalse(t.main(APP, sha, "passive18"))
+            viewer.assert_not_called()
+            receipt.return_value = SHA, CHILD
+            self.assertIs(t.main(APP, SHA, "passive18"), viewer.return_value)
+            viewer.assert_called_once_with(dict(self.cfg, child=CHILD, job=str(job.resolve())))
             run.assert_not_called()
-            read.assert_not_called()
 
-    @patch.object(t, "CHILD_SHA", CHILD)
+    def test_receipt(self):
+        place = self.root / "place"
+        place.mkdir()
+        place.chmod(0o700)
+        log = place / "release.log"
+        rule = "rule"
+        good = dict(notarized="yes", dr=rule, binary=SHA, viewer=CHILD)
+
+        def write(*rows, end="\n"):
+            log.write_text("\n".join(r if type(r) is str else json.dumps(r) for r in rows) + end)
+            log.chmod(0o600)
+
+        with patch.object(t, "APP", str(place / "Deskhand.app")), \
+                patch.object(t, "DR_SHA", hashlib.sha256(b"rule\n").hexdigest()):
+            self.assertIsNone(t.receipt())
+            old = dict(good, binary="1"*64, viewer="2"*64)
+            write(old, good)
+            self.assertEqual(t.receipt(), (SHA, CHILD))
+            legacy = dict(good)
+            del legacy["viewer"]
+            # A bad last line never falls back to the good one before it.
+            for name, bad in (("legacy", legacy), ("notary", dict(good, notarized="no")),
+                              ("team", dict(good, dr="other")), ("dr", dict(good, dr=None)),
+                              ("short", dict(good, binary="e"*63)), ("upper", dict(good, viewer="F"*64)),
+                              ("type", dict(good, viewer=7)), ("list", []), ("json", "{")):
+                with self.subTest(bad=name):
+                    write(good, bad)
+                    self.assertIsNone(t.receipt())
+            write(old, good, end="")
+            self.assertIsNone(t.receipt())
+            write(good)
+            pending = place / "in-progress"
+            pending.touch()
+            self.assertIsNone(t.receipt())
+            pending.unlink()
+            for target, mode in ((log, 0o640), (place, 0o755)):
+                before = target.stat().st_mode
+                target.chmod(mode)
+                self.assertIsNone(t.receipt())
+                target.chmod(before)
+            with patch.object(t.os, "getuid", return_value=os.getuid() + 1):
+                self.assertIsNone(t.receipt())
+            twin = place / "twin"
+            os.link(log, twin)
+            self.assertIsNone(t.receipt())
+            twin.unlink()
+            self.assertEqual(t.receipt(), (SHA, CHILD))
+            moved = log.rename(place / "moved")
+            log.symlink_to(moved)
+            self.assertIsNone(t.receipt())
+            log.unlink()
+            moved.rename(log)
+            alias = self.root / "alias"
+            alias.symlink_to(place)
+            with patch.object(t, "APP", str(alias / "Deskhand.app")):
+                self.assertIsNone(t.receipt())
+
     def test_viewer_pins(self):
         # Only the exact pair and original DR may reach even mocked preflight.
         for dr, child, allowed in ((DR, RELEASE12_CHILD, False), (DR, "a"*64, False),
@@ -356,7 +385,7 @@ class Trial(unittest.TestCase):
                 codesign.return_value.stdout = b"Executable=x\ndesignated => fixture\n"
                 digest.return_value.hexdigest.side_effect = [dr, child]
                 launch.return_value.return_value = {"exit": 1}
-                self.assertIs(t.agenda(self.cfg), False)
+                self.assertIs(t.agenda(dict(self.cfg, child=CHILD)), False)
                 if allowed:
                     launch.return_value.assert_called_once_with(["--preflight", "--passive18"])
                 else:

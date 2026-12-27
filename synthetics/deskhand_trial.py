@@ -6,13 +6,12 @@ import fcntl
 import json
 import os
 import re
-import secrets
+import stat
 import subprocess
 import sys
-import threading
 import time
 from contextlib import closing
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -41,18 +40,43 @@ PAGE = b"""<!doctype html><title>Deskhand</title>
 
 
 APP = "/Users/david/projects/synthetics/.synthetics/management/screen-guard/deskhand/Deskhand.app"
-SHA = ""  # Disabled until a separate reviewed release.
 DR_SHA = "102b7f2bf78ce4102bf69d0f25a03eb7bd523298a6e92f88b07ff2a3d6243ea3"
 
 
-CHILD_SHA = ""  # Disabled until a separate reviewed release.
+def receipt():
+    """(helper, viewer) SHA-256 from the last completed release, or None. The log is release.py's own record.
+
+    A private, complete receipt for our team identity only. An unfinished release, a shared or replaced
+    log, or any unexpected record means None: never fall back to an earlier line.
+    """
+    folder = os.path.dirname(APP)
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    try:
+        if os.path.realpath(folder) != folder or stat.S_IMODE(os.lstat(folder).st_mode) != 0o700:
+            return None
+        with os.fdopen(os.open(os.path.join(folder, "release.log"), flags), "rb") as log:
+            info = os.fstat(log.fileno())
+            if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid()
+                    or info.st_mode & 0o077):
+                return None
+            raw = log.read()
+        # After the read: release.py removes this only once its record is written.
+        if os.path.lexists(os.path.join(folder, "in-progress")) or not raw.endswith(b"\n"):
+            return None
+        last = json.loads(raw.splitlines()[-1])
+        if last["notarized"] != "yes" or hashlib.sha256(last["dr"].encode() + b"\n").hexdigest() != DR_SHA:
+            return None
+        pair = last["binary"], last["viewer"]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+    return pair if all(type(x) is str and re.fullmatch("[0-9a-f]{64}", x) for x in pair) else None
 
 
-def child_signed():
+def child_signed(child):
     app = APP + "/Contents/Helpers/AgendaViewer.app"
     binary = app + "/Contents/MacOS/AgendaViewer"
-    if (not CHILD_SHA or os.path.realpath(binary) != binary or
-            hashlib.sha256(Path(binary).read_bytes()).hexdigest() != CHILD_SHA):
+    if (not child or os.path.realpath(binary) != binary or
+            hashlib.sha256(Path(binary).read_bytes()).hexdigest() != child):
         return False
     rule = ('identifier "local.synthetics.deskhand4.viewer" and anchor apple generic and '
             'certificate 1[field.1.2.840.113635.100.6.2.6] exists and '
@@ -395,13 +419,13 @@ def agenda(cfg):
         for command in ("--preflight", "--passive18"):
             row = dict(action=command, ok=False, stage="guard", setter="unknown")
             try:
-                if cfg.get("helper") != APP or d.helper_check(cfg) is not None or not signed() or not child_signed() or not agenda_idle():
+                if cfg.get("helper") != APP or d.helper_check(cfg) is not None or not signed() or not child_signed(cfg.get("child")) or not agenda_idle():
                     return False
                 row["stage"] = "launch"
                 # Never enumerate other argv or kill a process on uncertain timeout.
                 parent = d.Launcher(APP, opener="/usr/bin/open", processes=lambda: ())
                 r = parent([command, "--passive18"] if command == "--preflight" else
-                           [command, CHILD_SHA, cfg["job"]])
+                           [command, cfg["child"], cfg["job"]])
                 if r.get("schema") != "passive18":
                     return False
                 row["schema"] = "passive18"
@@ -464,22 +488,13 @@ def main(app, sha, mode=None):
     root = log.parent
     if (not os.path.samestat(log.stat(), os.fstat(1)) or log.name != "log.txt" or not root.name.startswith("job-") or
             root.parent.name != "jobs" or root.stat().st_mode & 0o077 or
-            app != APP or not SHA or sha != SHA):
+            app != APP or mode != "passive18"):
         return False
-    if mode == "passive18" and CHILD_SHA:
-        return agenda(dict(helper=app, sha256=sha, job=str(root)))
-    if mode != "safari":
+    # The caller names the approved release; the receipt says what is installed. Both must agree.
+    placed = receipt()
+    if placed is None or sha != placed[0]:
         return False
-    with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
-        server.authority = "127.0.0.1:%d" % server.server_port
-        server.route = "/deskhand/" + secrets.token_hex(16)
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        try:
-            return run(dict(helper=app, sha256=sha), root, "http://" + server.authority + server.route, open_fixture)
-        finally:
-            server.shutdown()
-            thread.join()
+    return agenda(dict(helper=app, sha256=sha, child=placed[1], job=str(root)))
 
 
 if __name__ == "__main__":
