@@ -148,8 +148,13 @@ def run(store, command, *args, timeout=5, limit=65536):
             except ProcessLookupError:
                 pass
             except PermissionError:
-                # Darwin also reports EPERM for a zombie-only group.
-                if proc.poll() is None:
+                # Darwin also reports EPERM for a zombie-only group, and for a
+                # few milliseconds before an exiting child can be reaped.
+                try:
+                    proc.wait(1)
+                except subprocess.TimeoutExpired:
+                    pass
+                if proc.returncode is None:
                     raise
     return subprocess.CompletedProcess(argv, proc.returncode, out, err)
 
