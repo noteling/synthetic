@@ -56,6 +56,11 @@ is set, so an employee session can't pair or serve. The desk binds to `127.0.0.1
   `HttpOnly; SameSite=Strict; Path=/; Max-Age=43200`). Its SHA-256, owner ID and expiry are stored in
   `ROOT/answer-desk/sessions.json` (0600). `answer-desk logout-all` deletes every session and
   any pending code.
+- A browser session ends after 12 hours. The native app adds the form field `keep=1` when it
+  pairs: that session ends after 30 days without use, and using it moves the end out again
+  (written at most once a day). There is no fixed last day, so a session in regular use lasts
+  until Disconnect, `logout-all`, or a setup step that clears sessions or changes enrollment.
+  Whoever holds the cookie has the session, so use `logout-all` if this Mac account may be compromised.
 
 ## Every request
 
@@ -80,12 +85,16 @@ POSTs, which the desk correctly refuses. Missing, null and cross-origin Origin v
 ## Native Desk v1
 
 Same answer-desk port, owner pairing and session. No app-held channel key.
-Use a private, in-memory cookie jar scoped to this exact loopback **port** (HTTP cookies
-alone do not isolate ports). POST the one-time code as form field `code` to `/pair` with
+Scope the cookie to this exact loopback **port** (HTTP cookies alone do not isolate ports).
+Keep it in memory, or in the user's Keychain for a `keep=1` session; never in a file,
+preference, argument or log. POST the one-time code as form field `code` to `/pair` with
 the exact Origin above; retain the desk cookie on 303, don't follow redirects to other
 origins. Don't log cookies, bodies, codes or tokens. This trusts the host account, not a
 boundary against malicious processes running as that user. Lookout remains keyless.
 
+* POST `/api/v1/disconnect` with the session cookie, the exact Origin and an empty body ends
+  this session only → `{"receipt":"disconnected"}`. Forget the local cookie first, whatever
+  the reply: 401 means it had already ended, and older engines answer 404.
 * GET `/api/v1/inbox` → `{as_of,needs_you,worth_noticing,blockers,you_could,team?}`.
   Enrolled sessions add one team row per visible pinned home:
   `{employee_id,employee,state,health,reason,today,next_check?}`. A missing owner or employee

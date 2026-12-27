@@ -51,6 +51,9 @@ DEFAULT_PORT = 8766
 SOURCE = "lookout:desk"
 COOKIE = "desk"
 SESSION_SECONDS = 43200
+# The native app asks for this at pairing: it ends after this long without use, and use renews it.
+KEEP_SECONDS = 30 * 86400
+RENEW_SECONDS = 86400  # rewrite sessions.json at most daily per session, not on every poll
 PAIR_SECONDS = 300
 PAIR_TRIES = 5
 MAX_BODY = 8192
@@ -198,13 +201,13 @@ def _normal(code):
     return re.sub(r"[^a-z0-9]", "", str(code or "").lower())
 
 
-def redeem(root, code, now=None, *, manifest=None):
+def redeem(root, code, now=None, *, manifest=None, keep=False):
     """Check a typed code. Success: a new session cookie value (the pairing is used up). Failure: None; the
     fifth wrong try, an expired pairing or no pairing leaves no pairing, so a new `pair` is needed."""
     if not desk_policy.legacy():
         return None
     with _locked(root):
-        return _redeem_locked(root, code, now, manifest)
+        return _redeem_locked(root, code, now, manifest, keep)
 
 
 def _matches(root, manifest, human):
@@ -215,7 +218,7 @@ def _matches(root, manifest, human):
     return scope is None or scope.human == human
 
 
-def _redeem_locked(root, code, now, manifest):
+def _redeem_locked(root, code, now, manifest, keep):
     path = state_dir(root) / "pairing.json"
     pairing = _read_private(path)
     if not pairing or not pairing.get("human"):
@@ -233,7 +236,10 @@ def _redeem_locked(root, code, now, manifest):
         path.unlink(missing_ok=True)
         cookie = secrets.token_hex(32)
         sessions = _sessions(root, now)
-        sessions[_sha(cookie)] = dict(expires=now + SESSION_SECONDS, human=pairing["human"], manifest=manifest)
+        record = dict(expires=now + SESSION_SECONDS, human=pairing["human"], manifest=manifest)
+        if keep:
+            record.update(expires=now + KEEP_SECONDS, keep=True)
+        sessions[_sha(cookie)] = record
         _write_private(state_dir(root) / "sessions.json", dict(sessions=sessions))
         return cookie
     pairing["tries"] = int(pairing.get("tries") or 0) + 1
@@ -276,6 +282,33 @@ def _principal(root, cookie, now=None, *, manifest=None):
 
 def valid_session(root, cookie, now=None, *, manifest=None):
     return bool(_principal(root, cookie, now, manifest=manifest))
+
+
+def renew(root, cookie, now=None):
+    """Push out the end of a kept session that is in use. Only a session still on disk under the lock is
+    extended, so a request in flight can't bring back one that logout-all or a disconnect just removed."""
+    now = time.time() if now is None else now
+    digest = _sha(cookie)
+
+    def due(sessions):
+        record = sessions.get(digest)
+        return (isinstance(record, dict) and record.get("keep") is True
+                and record["expires"] < now + KEEP_SECONDS - RENEW_SECONDS)
+    if not due(_sessions(root, now)):
+        return
+    with _locked(root):
+        sessions = _sessions(root, now)
+        if due(sessions):
+            sessions[digest]["expires"] = now + KEEP_SECONDS
+            _write_private(state_dir(root) / "sessions.json", dict(sessions=sessions))
+
+
+def revoke(root, cookie):
+    """End this one session. Other paired clients stay connected."""
+    with _locked(root):
+        sessions = _sessions(root, time.time())
+        if sessions.pop(_sha(cookie), None) is not None:
+            _write_private(state_dir(root) / "sessions.json", dict(sessions=sessions))
 
 
 def logout_all(root):
@@ -970,6 +1003,10 @@ def make_handler(root, key_file, *, manifest=None, sources=(desk_feed.local,)):
                 if redirect and human is None:
                     return None
                 raise Refused(401, "Not paired; please pair again.")
+            try:
+                renew(root, cookie)
+            except OSError:
+                pass  # still valid until its current end; the next request tries again
             self.scope = Scope(root, key_file, human, manifest)
             self.scope.session = _sha(cookie)
             return cookie
@@ -1113,6 +1150,12 @@ def make_handler(root, key_file, *, manifest=None, sources=(desk_feed.local,)):
             self._check_host()
             cookie = self._authed()
             post = self.command == "POST"
+            if post and parts == ["disconnect"]:
+                self._origin()
+                if self.headers.get("Content-Length") != "0":
+                    raise Refused(400, "No body expected.")
+                revoke(root, cookie)
+                return self._json(200, {"receipt": "disconnected"})
             if parts[:1] == ["chat"]:
                 split = urlsplit(self.path)
                 path = "/api/v1/" + "/".join(parts)
@@ -1228,12 +1271,14 @@ def make_handler(root, key_file, *, manifest=None, sources=(desk_feed.local,)):
         def _post(self, parts, _query):
             fields = self._check_post()
             if parts == ["pair"]:
-                cookie = redeem(root, fields.get("code"), manifest=manifest)
+                keep = fields.get("keep") == "1"
+                cookie = redeem(root, fields.get("code"), manifest=manifest, keep=keep)
                 if cookie is None:
                     return self._send(401, pair_page("That code was not accepted. After 5 wrong tries, or 5 "
                                                      "minutes, run pair again."))
                 return self._redirect("/", extra=[("Set-Cookie", "%s=%s; HttpOnly; SameSite=Strict; Path=/; "
-                                                   "Max-Age=%d" % (COOKIE, cookie, SESSION_SECONDS))])
+                                                   "Max-Age=%d" % (COOKIE, cookie,
+                                                                   KEEP_SECONDS if keep else SESSION_SECONDS))])
             cookie = self._authed()
             if self.scope.read_only_questions:
                 raise Refused(403, "Read only.")
