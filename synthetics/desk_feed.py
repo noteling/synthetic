@@ -1,5 +1,6 @@
 """Read-only attention sources. Sources emit (group, row), never actions."""
 import math
+import re
 from datetime import datetime, timezone
 
 from . import capture, docket, lookout, projectlog, remoteproject, sharedstatus
@@ -43,10 +44,35 @@ def _mark(line, prefix):
     return None
 
 
+# The line a manager puts above a message to say who is speaking: "🟦 Codex · Synthetics".
+_HEADER = re.compile("[🟥🟧🟨🟩🟦🟪🟫⬛⬜🔴🟠🟡🟢🔵🟣🟤⚫⚪]\ufe0f? [^·]{1,40} · [^·]{1,40}")
+_NEED = "NEED FROM YOU:"
+
+
+def _opening(body):
+    """The first line that says something, without a manager's header or a leading NEED FROM YOU."""
+    lines = body.splitlines() or [""]
+    rest = lines
+    if _HEADER.fullmatch(lines[0].strip()):
+        rest = [line for line in lines[1:] if line.strip()]
+    if rest and rest[0].strip().startswith(_NEED):
+        after = rest[0].strip()[len(_NEED):].strip()
+        rest = [after] if after else [line for line in rest[1:] if line.strip()]
+    return rest[0].strip() if rest else lines[0]
+
+
 def question_title(body, approval):
     first = (body.splitlines() or [""])[0]
     label = None if approval else _mark(first, "[suggest] ")
-    return ("you_could" if label else "needs_you"), docket.summary(label or first)
+    if label:
+        return "you_could", docket.summary(label)
+    opening = _opening(body)
+    return "needs_you", docket.summary((None if approval else _mark(opening, "[do] ")) or opening)
+
+
+def asks_to_do(body, approval):
+    """The owner has to do something himself, so the card offers Done. Never for an approval."""
+    return not approval and _mark(_opening(body), "[do] ") is not None
 
 
 def _questions(scope, home, status):
