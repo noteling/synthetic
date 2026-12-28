@@ -74,14 +74,17 @@ def _grant(store, credential, human, employee, binding):
 def _visible(store, employee, human, labels, routed):
     # Audit order establishes causality even for identical timestamps. Never import
     # historical transcripts or infer authorization from thread or provider fields.
+    # The query only leaves out rows the checks below would refuse, so most of a
+    # home's traffic is never decoded. The checks still decide on their own.
     records = store.db.execute("""
         SELECT a.seq, 1 AS inbound, e.data, e.processed_run FROM audit a JOIN events e ON e.id=a.record_id
-          WHERE a.action='event.received'
+          WHERE a.action='event.received' AND json_extract(e.data,'$.direct_chat')=1
+            AND json_extract(e.data,'$.sender')=:human
         UNION ALL
         SELECT a.seq, 0 AS inbound, m.data, NULL FROM audit a JOIN messages m ON m.id=a.record_id
-          WHERE a.action='outbox.queued'
+          WHERE a.action='outbox.queued' AND json_extract(m.data,'$.to')=:human
         ORDER BY 1
-    """)
+    """, {"human": human})
     for record in records:
         item = json.loads(record["data"])
         if record["inbound"]:
