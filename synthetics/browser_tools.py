@@ -1,0 +1,35 @@
+"""Browser session MCP schemas."""
+
+
+def schemas(tool, text_property):
+    """Use the registry's schema helpers without importing the registry."""
+    return [
+        tool("browser_session_request", "Open fresh headed Chromium for an authenticated human thread. "
+             "Announces the task there. Human signs in; never request or enter secrets. "
+             "Lifetime in receipt (worker survives runs); stop in that thread closes windows.", {
+                 "key": text_property("Stable request key"),
+                 "event_id": text_property("Human request"),
+                 "url": text_property("HTTP(S) start URL"),
+                 "why": text_property("Task and intended writes for the human"),
+                 "return_origin": text_property("Expected signed-in origin, e.g. https://app.example"),
+                 "ready_name": text_property("Unique visible text after sign-in"),
+             }, ["key", "event_id", "url", "why", "return_origin", "ready_name"]),
+        tool("browser_session", "Check status until ready, read untrusted page, navigate, act or close. "
+             "Verify effects by reading; never replay uncertain writes.", {
+                 "session": text_property(),
+                 "action": {"type": "string", "enum": ["status", "read", "goto", "click", "fill", "submit", "close",
+                                                        "next_meeting", "launch_zoom"]},
+                 "meeting_ref": text_property("launch_zoom only: single-use next_meeting reference for an "
+                                              "authorized native Zoom launch (disabled pending managed mute). "
+                                              "Never retry after interruption or unknown effect."),
+                 "zone": text_property("Required only for next_meeting: IANA display zone of English Google "
+                                       "Calendar Schedule. Worker opens next visible event; returns UTC "
+                                       "start and private Zoom reference if found. Does not join."),
+                 "url": text_property("goto only"),
+                 "next_origin": text_property("After goto/click/submit: expected origin, paired with next_name"),
+                 "next_name": text_property("Exact visible destination landmark; omit both to keep current pair"),
+                 "name": text_property("Exact accessible name for click, fill or submit"),
+                 "role": text_property("Optional target role"),
+                 "value": text_property("Non-secret fill text only"),
+             }, ["session", "action"]),
+    ]

@@ -11,7 +11,7 @@ One adapter process per state file (enforced via flock).
 Public API
 ----------
 TelegramConfig(config_path)
-    Load adapter config from a JSON file. Required keys: token_file,
+    Load adapter config from a JSON file. Required keys: token_file or token_secret,
     colleague_id, employee_home. Optional keys: state_file, lock_file,
     local_thread.
 
@@ -84,6 +84,7 @@ import fcntl
 import json
 import logging
 import os
+import re
 import secrets
 import sys
 import time
@@ -315,7 +316,7 @@ class TelegramConfig:
     """
     Immutable adapter configuration loaded from a JSON file.
 
-    Required keys: token_file, colleague_id, employee_home.
+    Required keys: token_file or token_secret, colleague_id, employee_home.
     Optional keys: state_file, lock_file, local_thread.
 
     local_thread: stable local conversation thread ID override for this
@@ -328,7 +329,15 @@ class TelegramConfig:
         with config_path.open(encoding="utf-8") as fh:
             data = json.load(fh)
 
-        self.token_file = Path(data["token_file"]).expanduser().resolve()
+        if ("token_file" in data) == ("token_secret" in data):
+            raise ValueError("Configure exactly one Telegram token source.")
+        self.token_secret = None
+        self.token_file = None
+        if "token_secret" in data:
+            from .secretstore import checked_name
+            self.token_secret = checked_name(data["token_secret"])
+        else:
+            self.token_file = Path(data["token_file"]).expanduser().resolve()
         self.colleague_id: str = str(data["colleague_id"])
         self.employee_home = Path(data["employee_home"]).expanduser().resolve()
         self.local_thread: Optional[str] = data.get("local_thread") or None
@@ -353,6 +362,12 @@ class TelegramConfig:
 
     def load_token(self) -> str:
         """Read and return the bot token. Never cached."""
+        if self.token_secret is not None:
+            from .secretstore import resolve, TELEGRAM
+            token = resolve(self.token_secret, self.employee_home, TELEGRAM)
+            if not re.fullmatch(r"[0-9]+:[A-Za-z0-9_-]+", token):
+                raise ValueError("Invalid managed Telegram token.")
+            return token
         self.token_file.chmod(0o600)
         return self.token_file.read_text(encoding="utf-8").strip()
 

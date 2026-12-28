@@ -150,6 +150,22 @@ This is the integration boundary for chat, email, repository, and meeting adapte
 The CLI itself is a trusted local input interface: a supplied sender label is not
 authentication. External delivery requires a separately configured adapter.
 
+## Manage credentials
+
+Use [managed credentials](docs/secrets.md) to keep gateway and single-home Telegram
+tokens outside employee memory. The owner creates a credential with a hidden prompt,
+then grants access for a specific purpose to an employee or an access role.
+The local store uses private file permissions and holds plaintext values.
+
+```sh
+python3 -m synthetics secret create ada-bot
+python3 -m synthetics --home ~/.synthetics/ada secret grant ada-bot --telegram
+python3 -m synthetics --home ~/.synthetics/ada secret access
+```
+
+For a new Telegram connection, use `--token-secret ada-bot` in place of
+`--token-file` below. Existing token files and saved logins keep working.
+
 ## Optional: talk through Telegram
 
 Telegram is one optional adapter, not a requirement. Any channel can reach an

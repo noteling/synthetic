@@ -21,6 +21,12 @@ class Distribution(unittest.TestCase):
             self.assertFalse(path.is_symlink())
             self.sources[name] = path.read_bytes()
 
+    def test_inventory_covers_engine(self):
+        # Independent of both git and the allowlist: also runs in source archives.
+        modules = sorted(p.relative_to(ROOT).as_posix()
+                         for p in (ROOT / "synthetics").rglob("*.py") if p.is_file())
+        self.assertListEqual(self.release.INVENTORY, modules)
+
     def test_reproducible_and_isolated(self):
         data = self.release.pack(self.sources)
         self.assertEqual(data, self.release.pack(dict(reversed(list(self.sources.items())))))
@@ -36,6 +42,8 @@ class Distribution(unittest.TestCase):
             path.write_bytes(data)
             code = ("import sys; sys.path.insert(0, sys.argv[1]); "
                     "from synthetics import steward_service as svc; "
+                    "from synthetics import cli, mcp, cli_parser, browser_tools, "
+                    "browser_host, browser_driver; "
                     "print(svc.__file__)")
             result = subprocess.run([sys.executable, "-ISB", "-c", code, str(path)],
                                     cwd=tmp, capture_output=True, timeout=20, text=True)

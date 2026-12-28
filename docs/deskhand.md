@@ -9,6 +9,9 @@ number, send a picture of that window"; the picture is sent with slice A's `mess
 question: most go ahead at once, pay words are refused, and sign-in/password (and other confirm-class) steps ask as
 described below. The question flow on this page is what mode `ask` (the owner's revoke) and the asking stops use.
 
+A separate background helper, Deskhand 4, is in `helpers/deskhand4/` (docs/deskhand4.md). It refuses typing and
+form filling, so don't put it in `deskhand.json`.
+
 ## Why a helper app
 
 macOS attributes a process to its responsible app. Anything an employee runs as a plain child (python, osascript,

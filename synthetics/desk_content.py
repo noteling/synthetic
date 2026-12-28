@@ -6,7 +6,8 @@ import unicodedata
 from . import imagefile
 
 SUFFIX = {"image/png": "png", "image/jpeg": "jpg", "application/pdf": "pdf",
-          "text/plain": "txt", "text/markdown": "md", "text/csv": "csv"}
+          "text/plain": "txt", "text/markdown": "md", "text/csv": "csv",
+          "application/octet-stream": "bin"}
 
 
 class Unsupported(ValueError):
@@ -22,6 +23,8 @@ def safe_name(name):
 def validate(name, mime, data):
     if not safe_name(name):
         raise ValueError("Invalid attachment name.")
+    if mime == "application/octet-stream":
+        return  # Opaque even when the name or bytes suggest a known format.
     if mime in ("text/plain", "text/markdown", "text/csv"):
         try:
             text = data.decode()

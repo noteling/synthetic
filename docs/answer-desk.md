@@ -56,6 +56,15 @@ is set, so an employee session can't pair or serve. The desk binds to `127.0.0.1
   `HttpOnly; SameSite=Strict; Path=/; Max-Age=43200`). Its SHA-256, owner ID and expiry are stored in
   `ROOT/answer-desk/sessions.json` (0600). `answer-desk logout-all` deletes every session and
   any pending code.
+- A browser session ends after 12 hours. The native app adds the form field `keep=1` when it
+  pairs: that session ends after 30 days without use, and using it moves the end out again
+  (written at most once a day). There is no fixed last day, so a session in regular use lasts
+  until Disconnect, `logout-all`, or a setup step that clears sessions or changes enrollment.
+  Whoever holds the cookie has the session, so use `logout-all` if this Mac account may be compromised.
+- 401 means the session is over or was never valid for this setup. If `sessions.json` or the
+  enrollment can't be read (for example during maintenance) the answer is 503 instead: the session
+  may still be good, so a client keeps it and retries. A missing `sessions.json` is 401, because
+  that is what `logout-all` leaves.
 
 ## Every request
 
@@ -80,18 +89,31 @@ POSTs, which the desk correctly refuses. Missing, null and cross-origin Origin v
 ## Native Desk v1
 
 Same answer-desk port, owner pairing and session. No app-held channel key.
-Use a private, in-memory cookie jar scoped to this exact loopback **port** (HTTP cookies
-alone do not isolate ports). POST the one-time code as form field `code` to `/pair` with
+Scope the cookie to this exact loopback **port** (HTTP cookies alone do not isolate ports).
+Keep it in memory, or in the user's Keychain for a `keep=1` session; never in a file,
+preference, argument or log. POST the one-time code as form field `code` to `/pair` with
 the exact Origin above; retain the desk cookie on 303, don't follow redirects to other
 origins. Don't log cookies, bodies, codes or tokens. This trusts the host account, not a
 boundary against malicious processes running as that user. Lookout remains keyless.
 
+* POST `/api/v1/disconnect` with the session cookie, the exact Origin and an empty body ends
+  this session only → `{"receipt":"disconnected"}`. Forget the local cookie first, whatever
+  the reply: 401 means it had already ended, and older engines answer 404.
 * GET `/api/v1/inbox` → `{as_of,needs_you,worth_noticing,blockers,you_could,team?}`.
   Enrolled sessions add one team row per visible pinned home:
-  `{employee_id,employee,state,reason,today,next_check?}`. A missing owner or employee
+  `{employee_id,employee,state,health,reason,today,next_check?}`. A missing owner or employee
   match excludes the home. State is working (live run), blocked (worker
   down, pause including daily limit, or open question to you), waiting
   (known idle), or unknown (insufficient or stale session evidence).
+  Health (absent on older engines) is independent of activity. Local Lookout
+  roster retirement wins, then a dead lock PID (down), then limit or paused,
+  routine quarantine, and route (unrouted, uncertain or stalled delivery).
+  Up requires a local employee profile, matching live runtime and lock PIDs,
+  current session and complete fault evidence. Idle workers do not heartbeat:
+  current means written since this worker started and no later than as_of.
+  PID checks are observations, not proof against PID reuse. Missing or stale
+  evidence yields unknown, not up. Wire values are lowercase:
+  `retired|down|limit|paused|quarantine|route|up|unknown`.
   Reason is null or fixed wording with an optional UTC wake time; no work
   or question text. Waiting rows with a future wake include the earliest
   as `next_check` (ISO 8601 UTC Z, optional fractional seconds); use it
@@ -102,7 +124,25 @@ boundary against malicious processes running as that user. Lookout remains keyle
   toward runs, not unknown costs. Cost sums known telemetry only, not bills.
   Each list contains `{id,employee,home,title,timestamp,ref:{kind,id,project?}}`;
   UTC timestamps may be null; home can be empty for nonlocal authors.
-  Docket IDs are checked via keyed `channel question`. First-line summaries
+  **Read-only enrollment (manifest v2):** every home requires an explicit
+  boolean `owner_questions`. Only true in both the pinned manifest and
+  the matching home policy enables the dedicated enrolled `questions`
+  read. It checks the same employee, slot and owner as chat. It reads
+  open questions addressed to that owner directly, not through the
+  potentially stale shared docket. It audits returned IDs, not bodies.
+  Needs you and You could question cards carry first-line titles,
+  `employee_id` and the exact question text in `body` (including markers
+  and line breaks), never approval tokens, answers or write controls.
+  Older engines may omit `body`; a title is not the full question.
+  Do not offer answer actions: legacy question routes are disabled.
+  Detail GET can return 404 `not_open` even for an open v2 question.
+  Team rows add `questions_state`: `ok` with integer `needs_count` (not
+  suggestions), `not_shared` (off), `refused` (grant rejected) or `error`
+  (read failed). Only ok has a count. Top-level `questions_incomplete`
+  is true if any home is missing or non-ok. Missing fields on earlier
+  servers do not establish coverage. A v1 pin cannot grant this read.
+
+  **Legacy question path:** Docket IDs are checked via keyed `channel question`. First-line summaries
   (kind `question`) go to Needs you. These rows may also carry `employee_id`,
   the chat employee ID for that exact home in the paired employee index.
   If unavailable or ambiguous, keep the question without a chat link.
@@ -378,6 +418,25 @@ admission delays, not response-time guarantees: other work, run limits and
 an active session can delay processing further. A run already started does
 not absorb later sends. Telegram and other inputs keep their own timing.
 
+### Answering a question on its card
+
+On a manifest-pinned server only. Off unless the home's `desk-chat.json` has
+`"owner_answers": true` as well as `owner_questions` and `compose`. This is a
+separate permission: reading the questions doesn't allow answering them.
+Inbox cards say what they offer: `answer`, `do` (the body starts with `[do] `,
+so the card has a Done button) and `approval`.
+
+GET `/api/v1/chat/{employee}/answer` for a nonce and token, then POST
+`{"nonce","token","question","text","done","request_id"}`. With `"done": true`
+the asker gets "David pressed Done, no text" (the owner's name), or "David
+pressed Done and wrote:" and his text. It is never a yes or an approval. 200
+`{"question","receipt":"answered"}` means it is saved and the question closed.
+The same request ID and text returns that again. 409: same ID, other text.
+410: answered elsewhere or withdrawn, nothing saved. 404: not a question to
+this owner. 403: not allowed, or an approval, which Desk never answers.
+The permission, addressee and open state are checked in the transaction that
+saves the answer. A chat message (`/send`) never answers a question.
+
 ### Attachments in an enrolled Desk
 
 On a manifest-pinned server only, under `/api/v1/chat/{employee}/`:
@@ -416,6 +475,10 @@ On a manifest-pinned server only, under `/api/v1/chat/{employee}/`:
 Accept UTF-8 text/plain, text/markdown and text/csv without unsafe controls,
 application/pdf (header and EOF check only), image/png and image/jpeg
 (single macOS ImageIO decode; width + height ≤ 10000, aspect ratio ≤ 20).
+For other files, including ones that fail local format checks, send
+application/octet-stream. This stays opaque from upload to download:
+save only, no inline preview or type inference from name or bytes.
+Invalid declared formats are still rejected, not silently converted.
 Treat names and content as untrusted data. Never auto-open documents or
 use the supplied name as a path. Employee images use the existing outgoing
 snapshot rather than reopening the original workspace file.

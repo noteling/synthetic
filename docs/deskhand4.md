@@ -1,0 +1,370 @@
+# Deskhand 4: background helper (offline source, no live default)
+
+`helpers/deskhand4/` is a second helper app, shown as Deskhand 4 (`local.synthetics.deskhand4`). It reads and
+fills by accessibility value, without key posts and without bringing the target to the front. Its worker is
+`synthetics/deskhand_trial.py`.
+
+It does **not** replace `helpers/deskhand/` (docs/deskhand.md, docs/forms.md). That helper still does Calculator
+typing and web form filling, and `synthetics/deskhand.py` and `synthetics/formhand.py` use it. Deskhand 4 refuses
+`--type` and `--fill` with `typing_disabled`, so never name it in a home's `deskhand.json`. The older helper can go
+once background fill covers both uses.
+
+Both bundles are named Deskhand.app, so keep them in different folders. They have different bundle identifiers,
+so macOS grants them permissions separately.
+
+## Background read and fill in Chrome (our own page only)
+
+`--chrome-try probe|fill URL PROFILE PAGE SETTLE LAUNCH attribute|switch` is one whole try. It works only from the
+installed, signed helper. The helper:
+
+1. checks Chrome's signature and starts a **separate** copy in the background with an empty temporary profile. It never
+   reads or quits any other copy;
+2. opens one window without activating it, with our loopback page, a contact form. `probe` waits until the form could be
+   filled and stops there. `fill` then sets the four text fields, one after the other (**The form**, below);
+3. records what Chrome exposes and checks that nothing of our Chrome listens for TCP connections;
+4. closes that one copy and confirms that it, its direct child processes and its detached crash handler are gone, and
+   that every other Chrome still runs a second later.
+
+**The form.** The page has Name, Email, Phone, a drop-down (Topic), a checkbox (Send me a copy), a multi-line Message and a
+Send button. The helper fills the four text fields with fixed words that are part of its own code (`chromePlan`). It takes no
+labels or values from outside.
+
+- Each field is found by its label: the element's title, description, placeholder or label element, compared as in
+  docs/forms.md. Every control with that label counts, also hidden, disabled and non-text ones.
+- Nothing is filled unless **every** planned label matches exactly one empty, visible, enabled field of the right kind. Else the
+  try stops with every field `untouched`: `noMatch`, `manyMatches`, `sameField`, `wrongKind`, `notEligible`, `notEmpty`.
+- One password field that Chrome exposes on the page, visible or not, stops the try whenever it is seen (`passwordField`). So does a frame inside our
+  page that the helper doesn't read (`unreadFrame`).
+- Before each write the whole form is read and checked again. After it, the field must hold the exact value, the page must show
+  that its own `input` event got it, and all other fields must be as they were. The first thing that isn't so within `settle`
+  seconds stops the try. Nothing is written twice and nothing is undone.
+- `fields` in the report has a state for each field: `verified`, `uncertain` or `untouched`. When a try stops, a field stays
+  `verified` only if the last look before the stop still shows it: the same element, the exact value and the page's own line.
+  If that look couldn't read the fields, none is `verified`. Every other field that a write was tried on is `uncertain`.
+  `at` names the field the failure is about. `setter` sums it up: `untouched`, `partial` (some verified, the rest
+  untouched), `uncertain`, `verified`.
+- The nodes and `info.texts` in the report come from one more look, newer than `fields`, and the helper doesn't compare the
+  two. A change after the try's last look shows only there. Compare them by eye before calling a live fill good.
+- The Chrome part has no way to press anything. The page also reports a press of Send or a change of the drop-down or checkbox,
+  and the fill doesn't pass then (`restChanged`).
+- **The drop-down and checkbox are not filled.** `info.controls` records what macOS would allow on them, without using it.
+
+The worker's `form=password`, `form=twice` and `form=missing` serve the same page with a password field, with two Phone fields and
+without Phone. Each must be refused with all four fields `untouched`.
+
+**The start.** The helper starts Chrome itself and talks to it over a pipe (`--remote-debugging-pipe`, descriptors 3
+and 4). It never asks for a DevTools port and never falls back to one. Chrome starts suspended. It runs only if
+
+- a plain child belongs to the same responsible process as the helper (`controlInvalid`), otherwise the next checks
+  would prove nothing;
+- macOS says yes when a plain `osascript` asks whether it may use Accessibility, and no when one started like Chrome
+  asks. Anything else stops the kit (`trustUnclear`, `trustShared`): Chrome must not be able to use the helper's
+  permission. Both are always asked, and the report keeps both results under `info.trust`, the plain one first:
+  `exit 10` is yes, `exit 11` no, else `exit N`, `signal N`, `timeout`, `notStarted`, `notContinued` or `lost`. The
+  question should show nothing on screen;
+- Chrome is responsible for itself, holds descriptors 0 to 4 only, and has exactly our arguments and the signature found
+  on disk.
+
+A refusal kills a program that never ran. The setting that makes Chrome responsible for itself is a private macOS
+call; if it is missing, nothing starts (`symbolMissing`).
+
+**The end.** `Browser.close`, 10 s; closing the pipe, 10 s; one SIGTERM after checking pid, start time and profile
+again. Only the first counts as clean (`quitForced`, `notQuit`). Never SIGKILL to a Chrome that has run. If the helper
+dies, the pipe closes with it, and Chrome should end by itself.
+
+**Tested live (2026-12-28, Chrome 159):** the same start from an unsigned program, twice. Chrome never came to the front.
+It ended once by `Browser.close`, and once by itself after that program was killed.
+
+The installed, signed helper (release23b, which knew a page with one field only) then ran three probes and one fill the
+same day, on our own page. In all four, macOS gave the two expected answers to the Accessibility question, no system question was seen and the front app never changed.
+
+- `ax=attribute`, one probe, failed: setting the attribute returned -25208 although it read back as set, our page never became readable
+  within 30 s (`noPage`), and then at least one of Chrome's processes outlived the helper's wait (`childrenLeft`; which one is unknown).
+- `ax=switch`, which starts Chrome with `--force-renderer-accessibility`, two probes and the fill, passed: the page and its
+  field were readable within 3 s and nothing of ours was left running.
+- The fill set the field once. macOS took the value (`write 0`), the field held it exactly, and the page's mirror showed it.
+  The page got an `input` and a `change` event and counted as visible.
+
+These few runs suggest using `switch`, but don't prove that the setting made the difference. **Not tested live yet:** the form
+with several fields, a real site, or a locked screen. The automated tests use a stand-in app and a stand-in for the
+question. The TCP check looks once, just before the end.
+
+The switches keep Chrome from using the Keychain or asking about first run, the default browser, sync or device
+discovery. For page contents, `ax=switch` starts Chrome with `--force-renderer-accessibility` and leaves the attribute
+alone. `ax=attribute`, the worker's default, sets `AXEnhancedUserInterface` and reads it back, because macOS can answer with
+an error although Chrome took the value.
+
+Around each step the helper checks that the front app never changed, that no system question is on screen, and that
+nobody has used the Mac for 60 seconds, nor since the helper started. An unreadable check stops the try. A question
+that is already open stops it before Chrome starts. So does a page tree too large to read to its end, at 1500 nodes or
+40 levels. The result records whether the screen was locked and which app was in front (bundle IDs only).
+
+`synthetics/deskhand_chrome.py` is the worker. Its run folder (0700) holds `go.json` (0600): the manager's GO event,
+the approved helper SHA-256 and a time window. Run each try as a job:
+
+    synthetics job start --work WORK -- /absolute/python3 -m synthetics.deskhand_chrome RUN_FOLDER probe page=30
+
+- At most five tries per GO. `fill` needs an earlier successful `probe`. A verified fill ends the kit.
+- Each try takes and drops the screen lock and writes `try-N.json`. A refusal before the try starts uses none.
+- Only `page`, `settle`, `launch` (seconds), `ax` and `form` can change between tries, within fixed limits.
+- After an ordinary failure (`failure`) another try is allowed if our Chrome is confirmed gone.
+- The kit ends on any `end` reason (`ChromeEnd` in `Deskhand.swift`), a missing or unclear answer, or a crash. Nothing is
+  retried; the profile stays for inspection.
+- `setter: uncertain` means the value may have been set. It is only our page, and the next try starts fresh.
+
+`sh tests/deskhand-chrome.sh` and `tests/test_deskhand_chrome.py` run offline. They use synthetic elements and a
+windowless stand-in app, and make no real accessibility call. Run the first from a live session (see its header).
+
+## Signed diag4 — owner steps (only after approval)
+
+1. Use an existing Developer ID Application identity with its private key on this Mac.
+2. Run the reviewed signed build once in a fresh private output directory.
+3. At the expected codesign Keychain prompt choose **Allow**, never **Always Allow**.
+4. After manager verification and placement, grant that Deskhand 4 Accessibility and Screen Recording once in System Settings.
+
+First signed build: `helpers/deskhand4/build.sh OUT_DIR "Developer ID Application: FULL NAME (XXXXXXXXXX)"`.
+Use the complete name including the ten-character uppercase alphanumeric team.
+Partial selectors are rejected before signing. The build separately checks the signed
+leaf CN against the full selector. The default requirement pins the team, not the name.
+Only use output after exit 0. Keep OUT_DIR/first.dr with its checksum under manager control
+outside the app; it contains certificate identity information. For every later signed build
+use a fresh directory and append the absolute path to the **original verified first.dr**
+as argument three. Never rebaseline to make a failure pass.
+
+The build prints `codesign -dr-`, accepts only the expected identifier, generic Apple anchor,
+Developer ID intermediate and application leaf markers and matching team OU, and checks the signature against
+the first requirement with `codesign --verify --strict -R` before self-test. Unknown syntax,
+including other certificate templates, stops for review. No self-signed certificate or trust
+changes. Check the selected identity and binary SHA-256 before placement. A matching
+requirement does not prove TCC carryover: always verify preflight. Use the manager-only
+worker procedure below, not live opt-in, for diag4.
+
+## Fixture AXValue revision (offline only)
+
+Release4 trial consumed. **Do not run the historical command below.**
+The release4 pins remain for review, not authorization; the old helper
+lacks the required fixture_value preflight capability. A new reviewed
+release, matching pins, grants and explicit manager decision are needed.
+
+Reveal focuses the fixed input in the page. The fixture helper requires
+a focused, writable, readable empty field and checks the fixture again
+before one AXValue set. Both finite idle ages must reach 60 seconds, and the
+time since the helper started, and
+both flag words must be zero before writing and around exact readback.
+No key posts, AX focus repair, retry, rollback or capture after a stop.
+The worker requires a single AXValue/read_back_ok receipt. This does not
+test general typing or prove page event delivery. AX reads and the write
+are not atomic: changes can race checks, and even a failed call may have
+changed the field. Inspect manually on any uncertainty.
+
+This candidate also requires value_receipt at preflight. Both general
+--fill and --type refuse with 5 typing_disabled (key paths compiled out).
+Other non-key commands are not disabled. Fixture fill status:
+not_attempted before setter entry (original exit), write_uncertain from
+entry until exact readback (6), acted_then_stopped on later failure (6);
+reason retains the cause. Success needs 0 verified and exact fields.
+Worker input/idle stops after verified success retain helper exit 0 with
+acted_then_stopped. Missing receipt after invocation means unknown.
+Never infer no action from a timeout or repeat a stopped command.
+
+Offline checks: run `sh tests/deskhand-block.sh` (stubbed dispatch),
+`sh tests/deskhand-value.sh` (real fill branch
+against recording doubles) and the Deskhand Python tests. The old
+deskhand-input.sh exercises legacy typing directly, not fixture dispatch.
+
+## Historical Release4 worker acceptance (manager only; stopped)
+
+Grant only the placed Deskhand.app shown as Deskhand 4 (`local.synthetics.deskhand4`).
+From the reviewed checkout, after verifying the placed bundle, owner grants and
+self-test authorization, run from the manager worker using absolute paths:
+
+    synthetics job start --work WORK -- /absolute/python3 -m synthetics.deskhand_trial /Users/david/projects/synthetics/.synthetics/management/screen-guard/deskhand/Deskhand.app 46df171b58655f9a1b18e8f95141c48902174eec2febc080a78220e708c2e0c1
+
+The binary digest and exact path are fixed. Each step also checks the
+designated requirement against the pinned first.dr digest and verifies
+the strict signature. Do not change the app or its directories during use.
+The first row is a distinct non-prompting --preflight invocation; all
+three grants must be true. No permission requests or repair steps.
+Keep v2 and the live opt-in unchanged. The worker must import the reviewed
+module (job cwd is inherited). The job uses the Darwin stdout file path to
+locate its private job directory; a terminal or pipe isn't a supported target.
+It starts a temporary loopback-only page on a random port and path. Under the
+host glance lock, with at least 60 seconds HID idle before and after each step:
+check all three grants, open Safari, press Reveal sample via AX, fill the one
+revealed Sample note field via Formhand and verify its value, capture the
+whole main display. No submit, coordinate fallback or retry. It leaves the
+Safari tab open; manual cleanup only. Owner input stops further steps; checks
+cannot undo an event already dispatched. A stopped or interrupted run may
+have acted or left a partial file: inspect before any new authorization.
+
+Require exit 0, all five JSON records in log.txt showing ok, and a verified
+main.png in that directory. Treat the whole display as sensitive; keep it
+private, never include it in a report or commit. Only capture has a non-null
+capture_path. The URL, field contents and raw helper output are not logged.
+The Swift selftest and Python fixture tests do not establish Safari AX behavior,
+TCC attribution, or that synthetic keys preserve HID idle on the installed OS.
+
+For release4, stopped rows record stage (helper_check,
+idle_before, input_before, perform, input_after or idle_after), the helper exit when available, and
+the exact recognized refusal reason. Exit -1 denotes a launcher failure.
+A successful fill followed by an input or idle stop has helper exit 0
+but is inconclusive. The job stops nonzero.
+
+Both IOHIDSystem HIDIdleTime and CG HID any-input age must reach
+60 seconds. In this Safari worker any nonzero HID or combined flags stop,
+even non-modifier bits. The agenda worker and the helper's value gate ignore
+only 0x100 (kCGEventFlagMaskNonCoalesced: movement events not coalesced, not
+a held key; seen in both sources after 7.9 h idle, 2026-12-27). Every other
+bit still refuses. No attribution or exception for synthetic events.
+Fill records both raw flag words and HID seconds before its launcher
+call and immediately on return (null for unknown). On failure field=0
+and done=[] are the only valid single-field stop values; null means
+unavailable. Exit -1 is a launcher failure, not a known child status.
+
+Limit: the worker checks per invocation, NOT per key pair. Launch,
+focus and delivery race owner input. Inside fill the helper checks
+HIDIdleTime and fixture identity between pairs, not both flags.
+Neutral A-up is posted before after_cmd_a, but delivery is not
+guaranteed: a kill between events can prevent posting it, and a
+post has no delivery receipt. Never send repair keys or retry.
+Backlog for a later signed release: check both flag sources and
+HID age immediately before each fixture pair, never inside a pair.
+A perform stop with fixture_changed alone cannot distinguish an idle reset
+from a changed window, page, URL or target. Neither case permits retry.
+
+On that fill refusal only, record a second HID sample as idle_on_stop
+(ready = at least 60 seconds, below, or unknown). This is later than the
+Swift check, not proof of its result or the source of activity. Report
+bounded Swift sleep_ms and typing_ms if available. Focus sleeps 150 ms,
+Cmd-A and each character sleep 2 x 8 ms, and readback sleeps another
+150 ms. Actual sleep durations vary; positive typing_ms means the helper
+entered the typing span, not that any particular key reached Safari.
+The trial still stops immediately without another action.
+
+With the instrumented helper, fixture_changed (exit 5) on click or fill
+also reports fixture_input and fixture_point. A missing final web area
+(missing_web_area) prevents the combined check. Otherwise report its
+first failing input in order: url, window, web_area, prior_target,
+hardware_idle (includes an unavailable reading). Later predicates may
+also have failed.
+
+Before the first click candidate only, if the web area is absent, the
+helper waits up to five additional 500 ms intervals. Each new lookup
+requires 60 seconds HID idle and the same focused front Safari window
+(a window change reports initial/window). This cannot prove tab continuity.
+Once an area appears, the usual full fixture checks apply without polling.
+No action is retried. Fill acquisition is unchanged.
+
+Both actions start at initial. Click rechecks before_press and after_press.
+Fill rechecks before_focus, after_focus, after_cmd_a (the same check as
+before character zero), before_key (zero-based key_index 1–4), and
+readback (before reading the result). A point marks a check, not proof
+of key delivery. Neither the fixture URL nor any field content is logged.
+Missing diagnostic fields, including from v4b, are not evidence of success.
+
+## Which release the worker accepts
+
+The worker holds no release hashes. The caller names the approved helper SHA-256,
+and the worker reads the installed pair (helper and viewer) from the last line of
+`release.log`, which `release.py` writes beside the app. It runs only when the two
+agree and both installed binaries hash to that pair. A new release needs no source
+change here. The team identity requirement (`DR_SHA`) stays fixed in the source.
+
+The worker refuses if the log is missing, not private, linked, cut short or for
+another identity, or if `in-progress` exists. It never falls back to an earlier
+line. The same user can write this log, so it shows which release is installed; it
+is not a defence against that user. Agreement is not approval to run.
+
+The used marker is `/private/tmp/deskhand-viewer-r1`. macOS can clear `/private/tmp`,
+for example at a restart, and the source no longer carries an empty hash as a second
+stop. Once the marker is gone, only the manager's GO prevents a repeat. Look for the
+earlier run's receipt before asking for a new GO.
+
+Only `passive18` can be dispatched. The older Safari steps stay for their offline
+tests and have no entry point.
+
+## Private agenda viewer exit status
+
+The helper reaps the viewer itself and reports `child`: `none` (not
+spawned), `running` (still alive about 200 ms after a stop), `exit:N`,
+`signal:N` or `unknown`. The settle loop samples it between turns and stops with
+failure `dead` as soon as the viewer has exited. A pass requires `exit:0`.
+An earlier failure still wins, for example a pump veto. `child` is read before
+the helper exits, and only that exit closes the lease. A reported `exit:11`
+therefore means the lease check failed while the helper was still running.
+
+Each viewer exit site has one status:
+
+| Exit | Site |
+|---|---|
+| 10 | 20 s lifetime limit |
+| 11 | parent lease lost while running |
+| 12 | no parent lease at start |
+| 13 | unexpected arguments |
+| 14 | stdin or stdout is not a pipe |
+| 15 | parent path or signature refused |
+| 16 | wrong executable path |
+| 17 | bad challenge |
+| 18 | agenda PDF refused |
+| 19 | parent refused on the second check |
+| 20 | lease lost before AppKit |
+| 21 | app became active |
+| 22 | a window became key |
+| 23 | a window became main |
+| 24 | activation policy is not accessory |
+| 25 | app already active at start |
+| 26 | lease lost after finishLaunching |
+| 27 | not passive when the window was ordered in |
+| 28 | value set before the viewer was ready |
+| 29 | value refused (not passive, not empty, wrong or repeated) |
+| 30 | not passive after the value was set |
+| 31 | close refused (not passive, no result or repeated) |
+| 32 | not cleanly closed after close |
+| 33 | unexpected window close |
+| 34 | close receipt not written |
+| 35 | not passive after the close receipt |
+| 36 | run loop returned |
+
+LSUIElement already makes the viewer accessory. AppKit returns false when
+asked for the policy already in force, so check the resulting policy, not
+the return value of setActivationPolicy.
+
+## Private agenda viewer window checks
+
+AppKit reports a titled window that cannot become main as `AXDialog`, whatever
+its style mask. The viewer never becomes main, so the helper requires exactly
+that subrole. AppKit windows always have `AXDocument`, and `NSButton` always has
+`AXChildren`; `noValue` there means none. Only the window and leaf nodes
+may answer that way. Any other element must report the attribute as unsupported.
+
+A stop may carry `detail`, the first refused check:
+
+- `window:`, `node:` or `query:` with the subrole read, from a fixed list;
+- `windows:`, `windowOwner:`, `identifier:` or `minimized:` for the window itself;
+- `children:` or `press:` with the AX status;
+- one fixed word for any other node check;
+- past stage `open`, `check:` with an open failure name.
+
+`other` means the read worked and the value was wrong or not listed. Otherwise
+the read's own status follows: `unsupported`, `noValue` or `error` and its number.
+It never contains window text. `failure` still appears only at `open`.
+
+`tests/deskhand-window.sh` runs the production checks, fill and close against the
+real viewer window in one process without showing it. It does not prove
+behavior across processes or for a shown window.
+
+## Private agenda viewer settle (disabled trial)
+
+Only the private two-second settle uses repeated zero-timeout default-mode
+polls. Each 10 ms request still has one pre/post quiet pair, one continuous
+wall and CPU measurement and one debit. A poll must have one observer entry
+and exit; only timeout can continue. The 23-field receipt aggregates activity
+counts, so a nonnested site 2 row may have multiple equal entry and exit
+counts and a longest gap from exit to the next entry (6 → 1). Per-pass
+ordering is checked in the helper, not inferred from aggregate counts.
+Other sites still make a single blocking call.
+
+Expect nearly one CPU core during settle. This can interfere with other
+work, including the viewer itself. The 80 ms pump and combined limits
+still apply; a pump veto can collect further settle diagnostics but never
+authorizes action. No fallback, retry, installation or launch is implied.

@@ -1,5 +1,6 @@
 """Read-only attention sources. Sources emit (group, row), never actions."""
 import math
+import re
 from datetime import datetime, timezone
 
 from . import capture, docket, lookout, projectlog, remoteproject, sharedstatus
@@ -43,6 +44,37 @@ def _mark(line, prefix):
     return None
 
 
+# The line a manager puts above a message to say who is speaking: "🟦 Codex · Synthetics".
+_HEADER = re.compile("[🟥🟧🟨🟩🟦🟪🟫⬛⬜🔴🟠🟡🟢🔵🟣🟤⚫⚪]\ufe0f? [^·]{1,40} · [^·]{1,40}")
+_NEED = "NEED FROM YOU:"
+
+
+def _opening(body):
+    """The first line that says something, without a manager's header or a leading NEED FROM YOU."""
+    lines = body.splitlines() or [""]
+    rest = lines
+    if _HEADER.fullmatch(lines[0].strip()):
+        rest = [line for line in lines[1:] if line.strip()]
+    if rest and rest[0].strip().startswith(_NEED):
+        after = rest[0].strip()[len(_NEED):].strip()
+        rest = [after] if after else [line for line in rest[1:] if line.strip()]
+    return rest[0].strip() if rest else lines[0]
+
+
+def question_title(body, approval):
+    first = (body.splitlines() or [""])[0]
+    label = None if approval else _mark(first, "[suggest] ")
+    if label:
+        return "you_could", docket.summary(label)
+    opening = _opening(body)
+    return "needs_you", docket.summary((None if approval else _mark(opening, "[do] ")) or opening)
+
+
+def asks_to_do(body, approval):
+    """The owner has to do something himself, so the card offers Done. Never for an approval."""
+    return not approval and _mark(_opening(body), "[do] ") is not None
+
+
 def _questions(scope, home, status):
     dock = status.get("docket")
     if not isinstance(dock, dict) or not isinstance(dock.get("items"), list):
@@ -59,12 +91,58 @@ def _questions(scope, home, status):
         created = record.get("created_at")
         if not isinstance(created, str) or not created:
             continue
-        first = (record["body"].splitlines() or [""])[0]
-        label = None if record.get("approval") is not None else _mark(first, "[suggest] ")
-        title = docket.summary(label or first)
-        name = _name(status, home)
-        yield ("you_could" if label else "needs_you"), _row(
-            home.name, name, title, created, "question", qid)
+        group, title = question_title(record["body"], record.get("approval") is not None)
+        yield group, _row(home.name, _name(status, home), title, created, "question", qid)
+
+
+READERS = 8  # child processes one request may run at once
+
+
+def together(read, items):
+    """Results in the order given. Each read is its own process that repeats every access
+    check, so running them side by side changes only the wait. The first error in that
+    order is raised, after all of them have ended."""
+    from concurrent.futures import ThreadPoolExecutor  # only the service needs it, not its readers
+    items = list(items)
+    if len(items) < 2:
+        return [read(item) for item in items]
+    with ThreadPoolExecutor(max_workers=min(READERS, len(items))) as pool:
+        return list(pool.map(read, items))
+
+
+def owner_inbox(scope):
+    """V2 members are explicit. A missing row or failed read is never an empty success."""
+    states = {}
+
+    def cards(scope):
+        homes = list(scope.homes())
+        members = [scope.members[home.name] for home in homes]
+        for home, member, (state, rows) in zip(homes, members, together(scope.owner_questions, members)):
+            states[member.employee] = state
+            name = _name(sharedstatus.read(home) or {}, home)
+            for item in rows:
+                card = _row(home.name, name, item["title"], item["created_at"], "question", item["id"])
+                card["employee_id"] = member.employee
+                card["body"] = item["body"]
+                for flag in ("approval", "answer", "do"):  # what the card may offer; the write checks again
+                    card[flag] = item.get(flag) is True
+                yield item["group"], card
+
+    data = inbox(scope, (cards,))
+    live = {r["home"] for r in data["needs_you"]}
+    data["team"] = team(scope, data["as_of"], set(), live=live)
+    visible = {row["employee_id"] for row in data["team"]}
+    for group in ("needs_you", "you_could"):
+        data[group] = [r for r in data[group] if r["employee_id"] in visible]
+    data["questions_incomplete"] = len(visible) != len(scope.members)
+    for row in data["team"]:
+        employee = row["employee_id"]
+        row["questions_state"] = states.get(employee, "error")
+        if row["questions_state"] == "ok":
+            row["needs_count"] = sum(r["employee_id"] == employee for r in data["needs_you"])
+        else:
+            data["questions_incomplete"] = True
+    return data
 
 
 def questions(scope):
@@ -189,7 +267,7 @@ def _today(usage, day):
     return dict(runs=runs, unknown_cost_runs=unknown, cost_usd=cost, window_start=day+"T00:00:00Z")
 
 
-def _state(view, human, slug, closed):
+def _state(view, human, slug, closed, *, live=None):
     status = view["status"]
     session = status.get("session")
     if not isinstance(session, dict) or session.get("state") not in ("idle", "running"):
@@ -209,6 +287,9 @@ def _state(view, human, slug, closed):
         if isinstance(pause, dict) and pause.get("reason") == "daily_limit":
             return "blocked", "Daily limit reached"
         return "blocked", "Paused"
+    if live is not None:
+        # In v2 never infer a need from a stale or unshared status row.
+        return ("blocked", "Waiting on you") if slug in live else ("waiting", None)
     for question in status.get("questions_open") or []:
         if (isinstance(question, dict) and question.get("to") == human
                 and (slug, question.get("id")) not in closed):
@@ -228,23 +309,91 @@ def _next_check(status, now):
         return min(wakes).astimezone(timezone.utc)
 
 
-def team(scope, as_of, closed):
+def _health(home, employee, view, now, rosters):
+    """Separate from activity: even a running session can have impaired delivery."""
+    person = None
+    if not remoteproject.is_company(home):
+        if home.parent not in rosters:
+            rosters[home.parent] = lookout.company(home.parent)["people"]
+        person = rosters[home.parent].get(employee)
+    if person and person.get("retired"):
+        return "retired"
+
+    if view is None:
+        return "unknown"
+    service = view["service"]
+    pid = service.get("lock_pid")
+    if type(pid) is not int or pid <= 0:
+        return "unknown"
+    if not service.get("worker_alive"):
+        return "down" if not lookout._alive(pid) else "unknown"
+
+    # Idle workers don't heartbeat. Fresh means from this worker's lifetime,
+    # not just "recent". The MCP server can also publish, so status.pid need
+    # not be the worker PID.
+    runtime = lookout._json(home / "runtime.state.json") or {}
+    status = view["status"]
+    started = lookout._parse(runtime.get("started_at"))
+    written = lookout._parse(status.get("written_at"))
+    if (type(runtime.get("pid")) is not int or runtime["pid"] != pid
+            or service.get("worker_pid") != pid or not started or not written
+            or not started <= written <= now
+            or view["session"]["state"] not in ("running", "idle", "paused")):
+        return "unknown"
+
+    session = status["session"]
+    if session.get("state") not in ("idle", "running"):
+        return "unknown"
+    pause = session.get("paused")
+    if pause:
+        return "limit" if pause.get("reason") == "daily_limit" else "paused"
+    works = status["works"]
+    complete = isinstance(works, list)
+    for work in works if complete else ():
+        if not isinstance(work, dict):
+            complete = False
+        elif "routine" in work:
+            flag = work["routine"].get("quarantined")
+            if flag is True:
+                return "quarantine"
+            if flag is not False:
+                complete = False
+    problems = status["outbox_stuck"]["problems"]
+    for key in ("no_route", "uncertain", "stalled"):
+        count = problems.get(key)
+        if type(count) is not int or count < 0:
+            complete = False
+        elif count:
+            return "route"
+    if (complete and person and person.get("kind") == "employee"
+            and "paused" in session and pause is None):
+        return "up"
+    return "unknown"
+
+
+def team(scope, as_of, closed, *, live=None):
     """Enrolled owner only. A failed identity check is not an unknown-state employee."""
     rows = []
+    rosters = {}
     now = lookout._parse(as_of)
     for home in scope.homes():
         employee = scope.members[home.name].employee
         try:
             view = lookout.liveness(home, lookout.UnknownAgents(), now)
             status = view["status"] or {}
-            state, reason = _state(view, scope.human, home.name, closed)
+            state, reason = _state(view, scope.human, home.name, closed, live=live)
             wake = _next_check(status, now) if state == "waiting" else None
         except (ValueError, TypeError, AttributeError, OverflowError, OSError):
+            view = None
             status = sharedstatus.read(home) or {}
             state, reason, wake = "unknown", None, None
         if status.get("employee") != employee or not scope.home(home.name):
             continue
-        row = dict(employee_id=employee, employee=_name(status, home), state=state,
+        try:
+            health = _health(home, employee, view, now, rosters)
+        except (KeyError, ValueError, TypeError, AttributeError, OverflowError, OSError):
+            health = "unknown"  # Incomplete health evidence must not change activity.
+        row = dict(employee_id=employee, employee=_name(status, home), state=state, health=health,
                    reason=reason, today=_today(status.get("usage_today"), as_of[:10]))
         if wake:
             row["reason"] = wake.strftime("Next check %H:%M UTC")
