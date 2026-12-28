@@ -1,6 +1,7 @@
 """#392: Restart and Raise today's limit from Desk. Disposable homes; launchd is always fake."""
 import json
 import os
+import sqlite3
 import subprocess
 import unittest
 from pathlib import Path
@@ -170,6 +171,54 @@ class Fix(unittest.TestCase):
         self.assertEqual(self.press("restart", 503)["error"], "failed")
         self.assertEqual([r["outcome"] for r in self.log() if r["stage"] == "outcome"], ["uncertain", "failed"])
 
+    def test_restart_repeated_while_it_starts(self):
+        shown = self.api("GET", "restart")
+        self.starts = False
+        self.press("restart", shown=shown)  # it acted, and its reply was lost
+        # A starting worker takes its lock before it publishes its state.
+        (self.home / "worker.lock").write_text(str(os.getpid()))
+        self.assertEqual(self.press("restart", shown=shown)["receipt"], "unconfirmed")
+        self.assertEqual(self.press("restart", 409, dict(shown, nonce="e" * 32, token=desk.csrf(
+            self.cookie, "/api/v1/fix/%s/restart\n" % self.employee, "e" * 32)))["error"], "changed")
+        self.live()
+        self.assertEqual(self.press("restart", shown=shown)["receipt"], "done")
+        self.assertEqual((len(self.launchctl), len(self.log())), (1, 2))
+
+    def test_back_by_itself(self):
+        shown = self.api("GET", "restart")
+        self.live()
+        self.assertEqual(self.press("restart", shown=shown), dict(receipt="done", text="Fern is running."))
+        self.assertEqual((self.launchctl, self.log()), ([], []))
+
+    def test_failed_start_repeated(self):
+        shown = self.api("GET", "restart")
+        self.starts = subprocess.CalledProcessError(5, "launchctl")
+        for _ in range(2):
+            self.assertEqual(self.press("restart", 503, shown)["error"], "failed")
+        self.assertEqual(len(self.launchctl), 1)
+
+    def test_raise_repeated_after_another_raise(self):
+        self.limit()
+        shown = self.api("GET", "raise_limit")
+        self.press("raise_limit", shown=shown)
+        engine.write_limit_override(self.home, date=engine.utc_day(), limit_usd=40.0)
+        self.assertEqual(self.press("raise_limit", shown=shown), dict(
+            receipt="done", text="This raised Fern’s limit to $16. The limit has changed again since then."))
+        self.assertEqual(engine.read_limit_override(self.home)["limit_usd"], 40.0)
+
+    def test_raise_repeated_while_the_first_finishes(self):
+        self.limit()
+        shown = self.api("GET", "raise_limit")
+        plan = desk_fix._plan_raise
+
+        def first_finishes(store, name):
+            with patch.object(desk_fix, "_plan_raise", plan):
+                desk_fix._raise(store, "human", shown["nonce"], shown["seen"])
+            return plan(store, name)
+        with patch.object(desk_fix, "_plan_raise", first_finishes):
+            self.assertEqual(self.press("raise_limit", shown=shown)["receipt"], "done")
+        self.assertEqual(len(self.log()), 2)
+
     def test_raise(self):
         self.limit()
         shown = self.api("GET", "raise_limit")
@@ -181,8 +230,8 @@ class Fix(unittest.TestCase):
             self.assertEqual(self.press("raise_limit", shown=shown), dict(receipt="done", text="Fern’s limit is $16 for today."))
         saved = engine.read_limit_override(self.home)
         self.assertEqual((saved["date"], saved["limit_usd"], saved["set_by"]), (engine.utc_day(), 16.0, "human"))
-        self.assertEqual(self.log(), [dict(action="raise_limit", by="human", day=engine.utc_day(), from_usd=10.0,
-                                          to_usd=16.0)])
+        row = dict(action="raise_limit", by="human", day=engine.utc_day(), from_usd=10.0, to_usd=16.0)
+        self.assertEqual(self.log(), [dict(row, stage="requested"), dict(row, stage="outcome", outcome="confirmed")])
         self.assertEqual([r["action"] for r in self.log("authority.owner")], ["limit.raise"])
         self.api("GET", "raise_limit", 409)  # no longer at the limit
         self.limit(6)
@@ -208,7 +257,7 @@ class Fix(unittest.TestCase):
         other = "e" * 32
         self.press("raise_limit", 409, dict(shown, nonce=other, token=desk.csrf(
             self.cookie, path + "\n" + shown["seen"], other)))
-        self.assertEqual(len(self.log()), 1)
+        self.assertEqual([r["stage"] for r in self.log()], ["requested", "outcome"])
 
     def test_yesterdays_raise_has_ended(self):
         self.limit()
@@ -221,6 +270,15 @@ class Fix(unittest.TestCase):
         with patch.object(Store, "_audit", side_effect=OSError):
             self.press("raise_limit", 500, shown)
         self.assertEqual(engine.read_limit_override(self.home), {})
+        saved = []
+
+        def other_connection(*_args, **_kwargs):
+            db = sqlite3.connect(str(self.home / "state.sqlite3"))
+            saved.extend(json.loads(r[0]) for r in db.execute("SELECT data FROM audit WHERE action='desk.fix'"))
+            db.close()
+        with patch.object(desk_fix, "write_limit_override", other_connection):
+            self.api("POST", "raise_limit", 200, {k: shown[k] for k in ("nonce", "token", "seen")})
+        self.assertEqual([r["stage"] for r in saved], ["requested"])  # already safe before the limit changes
         self.down()
         shown = self.api("GET", "restart")
         with patch.object(Store, "audit_note", side_effect=OSError):

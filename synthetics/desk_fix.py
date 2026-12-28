@@ -4,6 +4,7 @@ The service decides which fixes a health state gets; Desk only draws them. ``off
 ``contract`` runs in the pinned child process (desk_contract): "prepare" says what a click would do now, "run" does
 it. Both look at the home again, so a click on an old light changes nothing.
 """
+import json
 import math
 import subprocess
 import time
@@ -109,6 +110,12 @@ def _plan_raise(store, name):
     return day, limit, float(math.ceil(spent + (standing or limit) / 2)), standing, spent
 
 
+def _click(store, nonce):
+    """What the log has about this click, newest last. A repeat of a click that acted must not say nothing happened."""
+    return [json.loads(r["data"]) for r in store.db.execute(
+        "SELECT data FROM audit WHERE action='desk.fix' AND record_id=? ORDER BY seq", (nonce,))]
+
+
 def _seen(day, limit, new):
     return "%s %r %r" % (day, limit, new)
 
@@ -130,28 +137,36 @@ def prepare(store, action):
 
 def _raise(store, human, nonce, seen):
     name, home = store.identity()["name"], store.home
+    day, limit, new = seen.split(" ")
+    limit, new = float(limit), float(new)
+    row = dict(action="raise_limit", by=human, day=day, from_usd=limit, to_usd=new)
 
     def done():  # this same click already went through and only its reply was lost
         last = read_limit_override(home)
         if last.get("desk_request") == nonce and last.get("date") == utc_day() and last["limit_usd"] == new:
             return dict(receipt="done", text="%s’s limit is %s for today." % (name, _usd(new)))
+        if any(r["stage"] == "outcome" for r in _click(store, nonce)):
+            return dict(receipt="done", text="This raised %s’s limit to %s. The limit has changed again since then."
+                                             % (name, _usd(new)))
 
-    day, limit, new = seen.split(" ")
-    limit, new = float(limit), float(new)
     stale = Refusal("changed", "%s’s limit has changed since you looked, so nothing was changed." % name)
     if not done():
-        now = _plan_raise(store, name)
-        if (day, limit) != now[:2] or new <= now[4]:
-            raise stale
-        authority.require("limit.raise", target_home=home, what="limit raise %s today %s" % (new, home),
-                          extra=dict(usd=new, duration="today", by=human, via="desk"))
-        with store._tx():  # one click at a time, and no change without its log entry
-            if not done():
-                if limit_today(home, _limits(home)[0]) != limit:
-                    raise stale
-                store._audit("desk.fix", nonce, dict(action="raise_limit", by=human, day=day, from_usd=limit,
-                                                     to_usd=new))
-                write_limit_override(home, date=day, limit_usd=new, set_by=human, desk_request=nonce)
+        try:
+            now = _plan_raise(store, name)
+            if (day, limit) != now[:2] or new <= now[4]:
+                raise stale
+            authority.require("limit.raise", target_home=home, what="limit raise %s today %s" % (new, home),
+                              extra=dict(usd=new, duration="today", by=human, via="desk"))
+            store.audit_note("desk.fix", nonce, dict(row, stage="requested"))
+            with store._tx():  # one click at a time
+                if not done():
+                    if limit_today(home, _limits(home)[0]) != limit:
+                        raise stale
+                    store._audit("desk.fix", nonce, dict(row, stage="outcome", outcome="confirmed"))
+                    write_limit_override(home, date=day, limit_usd=new, set_by=human, desk_request=nonce)
+        except Refusal:
+            if not done():  # the first try can finish while this one looks
+                raise
     return done()
 
 
@@ -159,22 +174,33 @@ def _restart(store, human, nonce):
     name, home = store.identity()["name"], store.home
     if _alive(home):  # it came back by itself, or this is the same click again
         return dict(receipt="done", text="%s is running." % name)
-    path = _check_restart(store, name)
-    row = dict(action="restart", by=human, label=path.stem)
-    store.audit_note("desk.fix", nonce, dict(row, stage="requested"))
-    authority.require("worker.manage", target_home=home, what="worker restart %s" % home,
-                      extra=dict(op="restart", by=human, via="desk"))
-    error = None
+    path = refusal = error = None
     try:
-        # Never `kickstart -k`: if the worker came back a moment ago, this leaves it and its session alone.
-        install.start_if_needed(path)
-    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
-        error = type(exc).__name__
+        path = _check_restart(store, name)
+    except Refusal as exc:
+        refusal = exc
+    # Read after the check: a worker this click started has no clear status until it is up.
+    before = _click(store, nonce)
+    if before:
+        error = before[-1].get("outcome") == "failed"
+    elif refusal:
+        raise refusal
+    else:
+        row = dict(action="restart", by=human, label=path.stem)
+        authority.require("worker.manage", target_home=home, what="worker restart %s" % home,
+                          extra=dict(op="restart", by=human, via="desk"))
+        store.audit_note("desk.fix", nonce, dict(row, stage="requested"))
+        try:
+            # Never `kickstart -k`: if the worker came back a moment ago, this leaves it and its session alone.
+            install.start_if_needed(path)
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+            error = type(exc).__name__
     deadline = time.monotonic() + (0 if error else START_WAIT)
     while not (alive := _alive(home)) and time.monotonic() < deadline:
         time.sleep(0.25)
     outcome = "confirmed" if alive else "failed" if error else "uncertain"
-    store.audit_note("desk.fix", nonce, dict(row, stage="outcome", outcome=outcome, error=error))
+    if not before:
+        store.audit_note("desk.fix", nonce, dict(row, stage="outcome", outcome=outcome, error=error))
     if outcome == "failed":
         raise Refusal("failed", "This Mac couldn’t start %s." % name)
     if outcome == "uncertain":

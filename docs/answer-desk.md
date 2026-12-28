@@ -170,7 +170,8 @@ boundary against malicious processes running as that user. Lookout remains keyle
     the confirmation to show, the word for its button, and what the click will be held to.
   - POST to the same URL with Origin, cookie, `application/json` and exactly `{nonce,token,seen}` does it. 200 is
     `{receipt,text}`. `done` means it was checked afterwards; `unconfirmed` means the Mac accepted the start but the
-    worker was not up within 8 seconds. After a lost reply send **the identical body** again: it can't count twice.
+    worker was not up within 8 seconds. After a lost reply send **the identical body** again: it can't count twice, and
+    a click that already acted is never answered with "nothing was changed".
   - 409 `{error,message}`: nothing was changed, because the state or amount is no longer the one shown (`changed`) or
     work is still running (`busy`). 503 with a `message` (`failed`): the Mac refused the start.
   - Restart only ever starts a stopped worker; it never replaces a running one. It is refused while a session's
