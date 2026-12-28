@@ -111,7 +111,7 @@ class Service:
             item = desk.contract(home, self.key_file, "pending", "--limit", "1")
             if item.get("error") or not item.get("message_id") or item.get("to") != CHANNEL:
                 return
-            events = {row.get("event"): row["who"] for row in self.rows if row["employee"] == employee}
+            events = {row["event"]: row["who"] for row in self.rows if row["employee"] == employee and "event" in row}
             who = events.get(item.get("in_reply_to")) or str(item.get("thread") or "").removeprefix("desk-dev:")
             self.keep(dict(id=_id(employee, item["message_id"]), employee=employee, who=who if who in WHO else None,
                            direction="employee", text=item["body"], time=item["created_at"]))
