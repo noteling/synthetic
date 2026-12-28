@@ -418,8 +418,6 @@ admission delays, not response-time guarantees: other work, run limits and
 an active session can delay processing further. A run already started does
 not absorb later sends. Telegram and other inputs keep their own timing.
 
-### Attachments in an enrolled Desk
-
 ### Answering a question on its card
 
 On a manifest-pinned server only. Off unless the home's `desk-chat.json` has
@@ -437,6 +435,8 @@ The same request ID and text returns that again. 409: same ID, other text.
 this owner. 403: not allowed, or an approval, which Desk never answers.
 The permission, addressee and open state are checked in the transaction that
 saves the answer. A chat message (`/send`) never answers a question.
+
+### Attachments in an enrolled Desk
 
 On a manifest-pinned server only, under `/api/v1/chat/{employee}/`:
 
