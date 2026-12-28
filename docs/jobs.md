@@ -23,6 +23,8 @@ session: the runtime records it, bounds it, and wakes the linked work when it ex
   At the limit the wrapper sends SIGTERM to the command's process group, waits 10 s, then SIGKILL (reason `timeout`).
 - `stop` checks that the recorded wrapper pid still has the recorded start time, then sends it SIGTERM; the wrapper
   stops the command's group and records reason `stopped`. Nothing is ever killed by pattern.
+- If the wrapper itself fails while the command runs (for example its job folder was deleted), it kills the
+  command's group before it exits.
 
 ## Files
 

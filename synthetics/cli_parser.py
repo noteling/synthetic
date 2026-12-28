@@ -47,6 +47,8 @@ def parser():
     from .install import add_commands as add_install_commands
     add_commands(sub)
     add_install_commands(sub)
+    from .secret_cli import add_parser as add_secret_parser
+    add_secret_parser(sub)
     from .doctor import add_command as add_doctor_command
     add_doctor_command(sub)
     from .postern import add_parser as add_postern_parser

@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Owners can use [managed credentials](docs/secrets.md) for model gateways and
+  single-home Telegram bots. The new `secret` command manages local values,
+  employee grants and access roles independently of employee memory.
+
 ## 0.2.1
 
 Cost defaults: cost-saving settings are on for new and upgraded employees (docs/corp-upgrade.md,
