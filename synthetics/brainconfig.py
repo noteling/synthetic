@@ -3,7 +3,7 @@
 ``load(path)`` reads one bounded version-1 JSON file.  It returns an immutable
 ``BrainConfig`` snapshot with ``executor`` and ``connection`` mappings, an absolute
 ``path`` and a canonical ``fingerprint``.  No credential value is read here:
-authentication settings name environment variables for the selected adapter.
+authentication settings reference environment variables or managed credentials.
 
 ``metadata()`` is the deliberately smaller public/audit view.  ``to_dict()`` is a
 detached normalized configuration for the adapter, including credential *names*
@@ -196,10 +196,18 @@ def _connection(value, adapter):
         return result
     result["base_url"] = _base_url(value["base_url"])
     auth = value["auth"]
-    _object(auth, ("type", "variable"), ("type", "variable"), "connection.auth")
-    if auth["type"] != "bearer-env":
-        raise BrainConfigError("connection.auth.type is unsupported.")
-    result["auth"] = dict(type="bearer-env", variable=_environment_reference(auth["variable"]))
+    if isinstance(auth, dict) and auth.get("type") == "bearer-secret":
+        from .secretstore import checked_name, SecretError
+        _object(auth, ("type", "name"), ("type", "name"), "connection.auth")
+        try:
+            result["auth"] = dict(type="bearer-secret", name=checked_name(auth["name"]))
+        except SecretError:
+            raise BrainConfigError("Invalid managed credential reference.") from None
+    else:
+        _object(auth, ("type", "variable"), ("type", "variable"), "connection.auth")
+        if auth["type"] != "bearer-env":
+            raise BrainConfigError("connection.auth.type is unsupported.")
+        result["auth"] = dict(type="bearer-env", variable=_environment_reference(auth["variable"]))
     headers = value.get("headers_from_env", {})
     if not isinstance(headers, dict) or len(headers) > 32:
         raise BrainConfigError("connection.headers_from_env must be an object of at most 32 headers.")

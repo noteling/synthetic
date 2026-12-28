@@ -19,7 +19,9 @@ def add_commands(subparsers):
     channel = subparsers.add_parser("telegram", help="connect a paired private human conversation")
     commands = channel.add_subparsers(dest="telegram_command", required=True)
     initialize = commands.add_parser("init", help="write private channel configuration; does not send messages")
-    initialize.add_argument("--token-file", required=True)
+    token = initialize.add_mutually_exclusive_group(required=True)
+    token.add_argument("--token-file")
+    token.add_argument("--token-secret", help="managed credential name with a Telegram grant for this home")
     initialize.add_argument("--colleague", help="paired human's ID (default: humans.json default_human)")
     initialize.add_argument("--thread", required=True, help="durable conversation ID, independent of Telegram")
     initialize.add_argument("--credential-file", help="M22 channel key file (from `synthetics channel provision telegram`)")
@@ -122,11 +124,19 @@ def handle(args, home):
     with Store(home) as store:
         identity = store.identity()
     if args.telegram_command == "init":
-        token = Path(args.token_file).expanduser().resolve()
-        if not token.is_file():
-            raise ValueError("Token file does not exist.")
-        if token.stat().st_mode & 0o077:
-            raise ValueError("Token file must be private; use chmod 600 on it.")
+        if args.token_secret is not None:
+            from . import secretstore
+            name = secretstore.checked_name(args.token_secret)
+            if not any(g["scope"] == secretstore.TELEGRAM and g["name"] == name for g in secretstore.access(home)):
+                raise ValueError("Grant this employee Telegram access to the credential first.")
+            source = dict(token_secret=name)
+        else:
+            token = Path(args.token_file).expanduser().resolve()
+            if not token.is_file():
+                raise ValueError("Token file does not exist.")
+            if token.stat().st_mode & 0o077:
+                raise ValueError("Token file must be private; use chmod 600 on it.")
+            source = dict(token_file=str(token))
         if not args.colleague:
             from . import capture
             args.colleague = capture.default_human(home)
@@ -135,7 +145,7 @@ def handle(args, home):
         if not args.thread.strip() or not args.colleague.strip():
             raise ValueError("Conversation and colleague IDs must be nonempty.")
         path = Path(args.config).expanduser().resolve() if args.config else home / "telegram.json"
-        data = dict(token_file=str(token), colleague_id=args.colleague, employee_home=str(home),
+        data = dict(**source, colleague_id=args.colleague, employee_home=str(home),
                     local_thread=args.thread, state_file=str(path.with_suffix(".state.json")))
         if args.credential_file:
             data["credential_file"] = str(Path(args.credential_file).expanduser().resolve())
