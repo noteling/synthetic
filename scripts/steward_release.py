@@ -57,6 +57,7 @@ synthetics/countersign.py
 synthetics/desk_blob.py
 synthetics/desk_content.py
 synthetics/desk_contract.py
+synthetics/desk_deployment.py
 synthetics/desk_enrollment.py
 synthetics/desk_feed.py
 synthetics/desk_policy.py
