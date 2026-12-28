@@ -226,7 +226,7 @@ class EnrolledHTTP(DeskBase):
             self.api(self.send, data, 503)
         key = self.manifest.parent / self.members[0]["slot"]
         key.write_bytes(b"2"*64)
-        self.api(self.send, data, 404)
+        self.api(self.send, data, 403)  # refused by the write itself
         key.write_bytes(b"1"*64)
         capture.write_humans(self.home, dict(default_human="other", senders=["other"]))
         self.api(self.send, data, 404)

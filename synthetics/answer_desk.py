@@ -41,9 +41,10 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
-from . import capture, chat_pages, desk_blob, desk_content, desk_enrollment, desk_feed, desk_policy, lookout, sharedstatus
+from . import capture, chat_history, chat_pages, desk_blob, desk_content, desk_enrollment, desk_feed, desk_policy, lookout, sharedstatus
 from .store import SESSION_ENV
 
 BIND = "127.0.0.1"
@@ -581,6 +582,25 @@ class Scope:
             raise Refused(403, "Compose disabled.")
         return binding
 
+    def write_binding(self, employee):
+        """For one write, without reading the chat first. The write's own process checks the pin, key, grant and
+        compose permission again, inside its transaction, so a read before it would add only waiting."""
+        if self.members is None:  # no pinned list: only a read tells whose home this is
+            return self.compose_binding(employee)
+        for home in self.homes():
+            if self.members[home.name].employee != employee:
+                continue
+            try:
+                policy = chat_history._policy(SimpleNamespace(home=home))
+            except FileNotFoundError:
+                break
+            except (OSError, ValueError):
+                raise Refused(403, "Compose disabled.") from None
+            if policy.get("compose") is not True:
+                raise Refused(403, "Compose disabled.")
+            return ChatBinding(home, employee, self.human, self.manifest)
+        raise Refused(404, "Unknown employee.")
+
     def chat_rows(self, parts):
         if parts == ["employees"]:
             return sorted((dict(id=h["employee"], name=h["name"], route=h["route"],
@@ -1051,7 +1071,7 @@ def make_handler(root, key_file, *, manifest=None, sources=(desk_feed.local,)):
 
         def _compose(self, path, employee, cookie, post, head_only):
             if not post:
-                self.scope.compose_binding(employee)
+                self.scope.write_binding(employee)
                 self._recheck_chat(cookie)
                 nonce = secrets.token_hex(16)
                 return self._json(200, dict(nonce=nonce, token=csrf(cookie, path, nonce)), head_only)
@@ -1061,7 +1081,7 @@ def make_handler(root, key_file, *, manifest=None, sources=(desk_feed.local,)):
             if (not NONCE.fullmatch(nonce) or not token.isascii()
                     or not hmac.compare_digest(csrf(cookie, path, nonce), token)):
                 raise Refused(403, "Bad token.")
-            binding = self.scope.compose_binding(employee)
+            binding = self.scope.write_binding(employee)
             self._recheck_chat(cookie)
             result = binding.call(key_file, action, dict(fields, employee=employee), session=self.scope.session)
             if result.get("error"):
