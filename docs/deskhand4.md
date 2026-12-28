@@ -12,7 +12,7 @@ once background fill covers both uses.
 Both bundles are named Deskhand.app, so keep them in different folders. They have different bundle identifiers,
 so macOS grants them permissions separately.
 
-## Background read and fill in Chrome (signed helper not run live over the pipe yet)
+## Background read and fill in Chrome (page read live once, fill not yet)
 
 `--chrome-try probe|fill URL PROFILE PAGE SETTLE LAUNCH attribute|switch` is one whole try. It works only from the
 installed, signed helper. The helper:
@@ -47,13 +47,24 @@ again. Only the first counts as clean (`quitForced`, `notQuit`). Never SIGKILL t
 dies, the pipe closes with it, and Chrome should end by itself.
 
 **Tested live (2026-12-28, Chrome 159):** the same start from an unsigned program, twice. Chrome never came to the front.
-It ended once by `Browser.close`, and once by itself after that program was killed. **Not tested yet:** this start and the
-Accessibility question from the signed helper, and filling the field. The tests use a stand-in app and a stand-in for the
+It ended once by `Browser.close`, and once by itself after that program was killed.
+
+The installed, signed helper then ran two probes the same day, one with each `ax` setting. In both, macOS gave the two
+expected answers to the Accessibility question, no system question was seen and the front app never changed.
+
+- `ax=attribute` failed: setting the attribute returned -25208 although it read back as set, our page never became readable
+  within 30 s (`noPage`), and then at least one of Chrome's processes outlived the helper's wait (`childrenLeft`; which one is unknown).
+- `ax=switch`, which starts Chrome with `--force-renderer-accessibility`, passed: the page and its field were readable after
+  2.5 s and nothing was left running.
+
+One run each suggests using `switch`, but doesn't prove that the setting made the difference. **Not tested live yet:** filling
+the field, a real site, a locked screen, or more than one field. The automated tests use a stand-in app and a stand-in for the
 question. The TCP check looks once, just before the end.
 
 The switches keep Chrome from using the Keychain or asking about first run, the default browser, sync or device
-discovery. For page contents the helper sets `AXEnhancedUserInterface` and reads it back, because macOS can answer
-with an error although Chrome took the value.
+discovery. For page contents, `ax=switch` starts Chrome with `--force-renderer-accessibility` and leaves the attribute
+alone. `ax=attribute`, the worker's default, sets `AXEnhancedUserInterface` and reads it back, because macOS can answer with
+an error although Chrome took the value.
 
 Around each step the helper checks that the front app never changed, that no system question is on screen, and that
 nobody has used the Mac for 60 seconds, nor since the helper started. An unreadable check stops the try. A question
