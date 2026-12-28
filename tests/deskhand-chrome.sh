@@ -1,14 +1,16 @@
 #!/bin/sh
 # The Chrome try, offline. Three parts, none opens Chrome or shows a window:
 # policy (scripted world), tree (production reader over synthetic AX nodes) and
-# lifecycle (production launch and quit against a windowless stand-in app).
+# lifecycle (production start, pipe and quit against a windowless stand-in app).
+# Run it from a live session: once the process responsible for this script has
+# ended, the helper's own control refuses every start (controlInvalid).
 set -eu
 src=helpers/deskhand4/Deskhand.swift
 echo "$PWD/$src"; shasum -a 256 "$src"
 grep -q '^// BEGIN chrome policy' "$src" || { echo 'FAIL no chrome policy'; exit 1; }
 dir=$(cd "$(mktemp -d)" && pwd -P)
 lsreg=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
-trap '"$lsreg" -u "$dir/Stand.app" >/dev/null 2>&1 || true; rm -rf "$dir"' EXIT
+trap '"$lsreg" -u "$dir/Standin.app" >/dev/null 2>&1 || true; rm -rf "$dir"' EXIT
 # No program here may link the real accessibility API. Called from an unsigned
 # program, it puts a macOS permission question on the owner's screen.
 offline() {
@@ -49,7 +51,7 @@ final class World: ChromeWorld {
         if fault == "unsigned" { return .fail("chromeSignature") }
         if fault == "refused" { return .end(.launchRefused) }
         if fault == "unknown" { return .end(.launchUnknown) }
-        if fault == "notNew" { return .end(.notNew) }
+        if fault == "control" { return .end(.controlInvalid) }
         bound = true
         return fault == "identity" ? .end(.identity) : nil
     }
@@ -76,52 +78,56 @@ final class World: ChromeWorld {
         return v
     }
     func write() -> Bool { trace += "W"; writes += 1; wrote = true; return fault != "writeRefused" }
+    func audit() -> ChromeStop? { trace += "I"; return fault == "listens" ? .end(.listener) : nil }
     func quit() -> [ChromeStop] {
         trace += "Q"
-        return fault == "stays" ? [.end(.notQuit)] : fault == "both ends" ? [.end(.childrenLeft), .end(.othersChanged)] : []
+        return fault == "stays" ? [.end(.notQuit)] : fault == "both ends" ? [.end(.childrenLeft), .end(.quitForced)] : []
     }
+    func untouched() -> ChromeStop? { trace += "U"; return fault == "othersLater" ? .end(.othersChanged) : nil }
     func settled() -> ChromeStop? { trace += "S"; return fault == "lateFront" ? .end(.foreground) : fault == "latePrompt" ? .end(.prompt) : nil }
 }
 var bad = 0
 func expect(_ ok: Bool, _ what: String) { if !ok { bad += 1; print("FAIL", what) } }
 // fault, mode, stage, setter, failure, end, trace
 let rows: [(String, String, String, String, String?, ChromeEnd?, String)] = [
-    ("ok", "probe", "complete", "untouched", nil, nil, "LRQS"),
-    ("ok", "fill", "complete", "verified", nil, nil, "LWRQS"),
-    ("slow", "fill", "complete", "verified", nil, nil, "LAWRQS"),
-    ("idleFirst", "fill", "launch", "untouched", "notIdle", nil, "QS"),
-    ("idleLater", "fill", "page", "untouched", "notIdle", nil, "LRQS"),
-    ("front", "fill", "page", "untouched", nil, .foreground, "LQS"),
-    ("unsigned", "fill", "launch", "untouched", "chromeSignature", nil, "LQS"),
-    ("refused", "fill", "launch", "untouched", nil, .launchRefused, "LQS"),
-    ("unknown", "fill", "launch", "untouched", nil, .launchUnknown, "LQS"),
-    ("notNew", "fill", "launch", "untouched", nil, .notNew, "LQS"),
-    ("identity", "fill", "launch", "untouched", nil, .identity, "LQS"),
-    ("noWindow", "probe", "page", "untouched", "noWindow", nil, "LARQS"),
-    ("noPage", "probe", "page", "untouched", "noPage", nil, "LARQS"),
-    ("manyPages", "probe", "page", "untouched", "manyPages", nil, "LARQS"),
-    ("noField", "probe", "page", "untouched", "noField", nil, "LARQS"),
-    ("manyFields", "fill", "page", "untouched", "manyFields", nil, "LARQS"),
-    ("noMirror", "fill", "page", "untouched", "noMirror", nil, "LARQS"),
-    ("otherPage", "fill", "page", "untouched", nil, .otherPage, "LQS"),
-    ("notEligible", "fill", "field", "untouched", "notEligible", nil, "LRQS"),
-    ("notEligible", "probe", "complete", "untouched", nil, nil, "LRQS"),
-    ("notEmpty", "fill", "field", "untouched", "notEmpty", nil, "LRQS"),
-    ("unreadable", "fill", "field", "untouched", "notEmpty", nil, "LRQS"),
-    ("writeRefused", "fill", "write", "uncertain", "writeRefused", nil, "LWRQS"),
-    ("idleAfterWrite", "fill", "readback", "uncertain", "notIdle", nil, "LWRQS"),
-    ("ignored", "fill", "readback", "uncertain", "valueMismatch", nil, "LWARQS"),
-    ("near", "fill", "readback", "uncertain", "valueMismatch", nil, "LWARQS"),
-    ("mirrorStays", "fill", "readback", "uncertain", "mirrorMismatch", nil, "LWARQS"),
-    ("mirrorGone", "fill", "readback", "uncertain", "mirrorMismatch", nil, "LWARQS"),
-    ("both", "fill", "readback", "uncertain", "mirrorMismatch", nil, "LWARQS"),
-    ("swapped", "fill", "readback", "uncertain", "fieldChanged", nil, "LWARQS"),
-    ("vanished", "fill", "readback", "uncertain", "fieldChanged", nil, "LWARQS"),
-    ("stays", "fill", "complete", "verified", nil, .notQuit, "LWRQS"),
-    ("both ends", "probe", "complete", "untouched", nil, .childrenLeft, "LRQS"),
-    ("lateFront", "fill", "complete", "verified", nil, .foreground, "LWRQS"),
-    ("latePrompt", "probe", "complete", "untouched", nil, .prompt, "LRQS"),
-    ("otherAtEnd", "probe", "complete", "untouched", nil, .otherProcess, "LRQS"),
+    ("ok", "probe", "complete", "untouched", nil, nil, "LRIQUS"),
+    ("ok", "fill", "complete", "verified", nil, nil, "LWRIQUS"),
+    ("slow", "fill", "complete", "verified", nil, nil, "LAWRIQUS"),
+    ("idleFirst", "fill", "launch", "untouched", "notIdle", nil, "QUS"),
+    ("idleLater", "fill", "page", "untouched", "notIdle", nil, "LRIQUS"),
+    ("front", "fill", "page", "untouched", nil, .foreground, "LIQUS"),
+    ("unsigned", "fill", "launch", "untouched", "chromeSignature", nil, "LQUS"),
+    ("refused", "fill", "launch", "untouched", nil, .launchRefused, "LQUS"),
+    ("unknown", "fill", "launch", "untouched", nil, .launchUnknown, "LQUS"),
+    ("control", "fill", "launch", "untouched", nil, .controlInvalid, "LQUS"),
+    ("identity", "fill", "launch", "untouched", nil, .identity, "LIQUS"),
+    ("noWindow", "probe", "page", "untouched", "noWindow", nil, "LARIQUS"),
+    ("noPage", "probe", "page", "untouched", "noPage", nil, "LARIQUS"),
+    ("manyPages", "probe", "page", "untouched", "manyPages", nil, "LARIQUS"),
+    ("noField", "probe", "page", "untouched", "noField", nil, "LARIQUS"),
+    ("manyFields", "fill", "page", "untouched", "manyFields", nil, "LARIQUS"),
+    ("noMirror", "fill", "page", "untouched", "noMirror", nil, "LARIQUS"),
+    ("otherPage", "fill", "page", "untouched", nil, .otherPage, "LIQUS"),
+    ("notEligible", "fill", "field", "untouched", "notEligible", nil, "LRIQUS"),
+    ("notEligible", "probe", "complete", "untouched", nil, nil, "LRIQUS"),
+    ("notEmpty", "fill", "field", "untouched", "notEmpty", nil, "LRIQUS"),
+    ("unreadable", "fill", "field", "untouched", "notEmpty", nil, "LRIQUS"),
+    ("writeRefused", "fill", "write", "uncertain", "writeRefused", nil, "LWRIQUS"),
+    ("idleAfterWrite", "fill", "readback", "uncertain", "notIdle", nil, "LWRIQUS"),
+    ("ignored", "fill", "readback", "uncertain", "valueMismatch", nil, "LWARIQUS"),
+    ("near", "fill", "readback", "uncertain", "valueMismatch", nil, "LWARIQUS"),
+    ("mirrorStays", "fill", "readback", "uncertain", "mirrorMismatch", nil, "LWARIQUS"),
+    ("mirrorGone", "fill", "readback", "uncertain", "mirrorMismatch", nil, "LWARIQUS"),
+    ("both", "fill", "readback", "uncertain", "mirrorMismatch", nil, "LWARIQUS"),
+    ("swapped", "fill", "readback", "uncertain", "fieldChanged", nil, "LWARIQUS"),
+    ("vanished", "fill", "readback", "uncertain", "fieldChanged", nil, "LWARIQUS"),
+    ("stays", "fill", "complete", "verified", nil, .notQuit, "LWRIQUS"),
+    ("both ends", "probe", "complete", "untouched", nil, .childrenLeft, "LRIQUS"),
+    ("lateFront", "fill", "complete", "verified", nil, .foreground, "LWRIQUS"),
+    ("latePrompt", "probe", "complete", "untouched", nil, .prompt, "LRIQUS"),
+    ("otherAtEnd", "probe", "complete", "untouched", nil, .otherProcess, "LRIQUS"),
+    ("listens", "probe", "complete", "untouched", nil, .listener, "LRIQUS"),
+    ("othersLater", "probe", "complete", "untouched", nil, .othersChanged, "LRIQUS"),
 ]
 for (fault, mode, stage, setter, failure, end, trace) in rows {
     let w = World(fault)
@@ -143,7 +149,8 @@ let list = options()!.arguments
 for need in ["--user-data-dir=/p", "--use-mock-keychain", "--no-first-run", "--no-default-browser-check"] {
     expect(list.contains(need), "missing " + need)
 }
-expect(list.last == url && list.filter { !$0.hasPrefix("--") } == [url], "url last")
+expect(list.allSatisfy { $0.hasPrefix("--") && !$0.contains("remote-debugging-port") && !$0.contains(url) }, "a port, or a page Chrome opens itself")
+expect(list.suffix(2) == ["--no-startup-window", "--remote-debugging-pipe"], "pipe")
 expect(!list.contains("--force-renderer-accessibility") &&
        options("fill", "5", "1", "5", "switch")!.arguments.contains("--force-renderer-accessibility"), "ax switch")
 print("policy", rows.count, "bad", bad)
@@ -154,7 +161,7 @@ swiftc -swift-version 5 -o "$dir/a/run" "$dir/a/main.swift"; offline "$dir/a/run
 
 { cat <<'SWIFT'
 import Foundation
-enum AXError: Int { case success, attributeUnsupported, noValue, failure = -25200 }
+enum AXError: Int { case success, attributeUnsupported, noValue, failure = -25200, handedOn = -25208 }
 final class AXUIElement: NSObject {
     var a: [String: Any], kids: [AXUIElement], pid: Int32 = 7
     init(_ role: String, _ a: [String: Any] = [:], _ kids: [AXUIElement] = []) {
@@ -168,6 +175,7 @@ var readsInsideOther = 0
 func fixtureRead(_ el: AXUIElement, _ key: String) -> (AXError, Any?) {
     if el.a["trap"] != nil { readsInsideOther += 1 }
     if key == kAXWindowsAttribute { return (.success, el.kids) }
+    if key == enhanced, el.a["enable"] as? String == "unreadable" { return (.failure, nil) }
     return el.a[key].map { (.success, $0) } ?? (.attributeUnsupported, nil)
 }
 func attr(_ el: AXUIElement, _ key: String) -> AnyObject? { fixtureRead(el, key).1 as AnyObject? }
@@ -181,9 +189,18 @@ func valueSettable(_ el: AXUIElement) -> Bool { el.a["fixed"] == nil }
 func isSecure(_ el: AXUIElement) -> Bool { str(el, "AXSubrole") == "AXSecureTextField" }
 func isVisible(_ el: AXUIElement) -> Bool { el.a["hidden"] == nil }
 var setValues = 0
-func AXUIElementSetAttributeValue(_ el: AXUIElement, _ key: CFString, _ value: CFString) -> AXError {
-    setValues += 1; el.a[key as String] = value as String; return .success
+let enhanced = "AXEnhancedUserInterface"
+var enables = 0
+func AXUIElementSetAttributeValue(_ el: AXUIElement, _ key: CFString, _ value: CFTypeRef) -> AXError {
+    if key as String == enhanced {
+        enables += 1
+        let how = el.a["enable"] as? String ?? ""
+        if ["handedOn", "plain"].contains(how) || enables == 3 { el.a[enhanced] = true }
+        return how == "handedOn" || how == "error" ? .handedOn : .success
+    }
+    setValues += 1; el.a[key as String] = value as? String; return .success
 }
+final class Opener { var asked = [String](); func ask(_ page: String) { asked.append(page) } }
 struct App { let processIdentifier: Int32 = 7 }
 SWIFT
 policy
@@ -195,7 +212,9 @@ final class Reader {
     var nodes = [[String: Any]](), info = [String: Any]()
     init(_ o: ChromeOptions, _ windows: [AXUIElement]) { options = o; root = AXUIElement("AXApplication", [:], windows) }
     func seconds() -> Double { 1 }
+    let opener = Opener()
 SWIFT
+sed -n '/^    func prepare() {$/,/^    }$/p' "$src"
 sed -n '/^    private func mine(/,/^    private func descendants(/{ /^    private func descendants(/!p; }' "$src"
 cat <<'SWIFT'
 }
@@ -243,44 +262,157 @@ for fault in ["ok", "none", "secure", "fixed", "hidden", "disabled", "label", "t
         expect(!r.view(record: false).same, "replaced field")
     }
 }
+// Chrome's answer can be an error although it took the value, or a yes although it didn't. Asked again until it is on.
+for (how, axSwitch, writes, on) in [("plain", false, 1, true), ("handedOn", false, 1, true), ("error", false, 3, true),
+                                    ("ignored", false, 3, true), ("unreadable", false, 1, true), ("plain", true, 0, nil)] as [(String, Bool, Int, Bool?)] {
+    let o = ChromeOptions(["probe", url, "/p", "5", "1", "5", axSwitch ? "switch" : "attribute"], profileOK: { _ in true })!
+    let r = Reader(o, [])
+    r.root!.a["enable"] = how
+    r.root!.a[enhanced] = false
+    enables = 0
+    for _ in 0..<5 { r.prepare() }
+    expect(enables == writes && r.info["enabled"] as? Bool == on, "enable \(how) \(axSwitch): \(enables) \(r.info)")
+    expect(r.opener.asked == [String](repeating: url, count: 5), "page asked")
+}
 print("tree bad", bad)
 exit(bad == 0 ? 0 : 1)
 SWIFT
 } > "$dir/b/main.swift"
 swiftc -swift-version 5 -o "$dir/b/run" "$dir/b/main.swift"; offline "$dir/b/run"; "$dir/b/run"
 
-# A windowless app of our own. "stay" ignores the first quit request. "crash"
-# starts a child and dies without it.
-id=local.synthetics.deskhand4.stand$$
-mkdir -p "$dir/Stand.app/Contents/MacOS"
-cat > "$dir/Stand.app/Contents/Info.plist" <<X
-<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleExecutable</key><string>Stand</string>
+# A windowless app of our own that speaks Chrome's pipe: JSON messages ended by a
+# zero byte, in on 3, out on 4. Files beside the bundle choose what goes wrong.
+# Not called Stand: other tests refuse to run while something of that name does.
+id=local.synthetics.deskhand4.standin$$
+app="$dir/Standin.app"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Helpers"
+cat > "$app/Contents/Info.plist" <<X
+<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleExecutable</key><string>Standin</string>
 <key>CFBundleIdentifier</key><string>$id</string><key>CFBundlePackageType</key><string>APPL</string>
 <key>LSUIElement</key><true/></dict></plist>
 X
-cat > "$dir/stand.swift" <<'SWIFT'
+cat > "$dir/standin.swift" <<'SWIFT'
 import AppKit
-final class D: NSObject, NSApplicationDelegate {
-    func applicationShouldTerminate(_ s: NSApplication) -> NSApplication.TerminateReply {
-        FileManager.default.fileExists(atPath: Bundle.main.bundlePath + "/../stay") ? .terminateCancel : .terminateNow
+let handed = (0..<256).filter { fcntl(Int32($0), F_GETFD) != -1 }   // before AppKit opens its own
+var action = sigaction(); sigaction(SIGPIPE, nil, &action)
+let side = Bundle.main.bundlePath + "/../"
+var term: DispatchSourceSignal?
+func has(_ name: String) -> Bool { FileManager.default.fileExists(atPath: side + name) }
+func put(_ name: String, _ text: String) { try! text.write(toFile: side + name, atomically: true, encoding: .utf8) }
+func start(_ path: String, _ arguments: [String]) -> Process {
+    let p = Process(); p.executableURL = URL(fileURLWithPath: path); p.arguments = arguments; try! p.run(); return p
+}
+if CommandLine.arguments.contains("--remote-debugging-pipe") {
+    typealias Get = @convention(c) (pid_t) -> pid_t
+    let owner = unsafeBitCast(dlsym(UnsafeMutableRawPointer(bitPattern: -2), "responsibility_get_pid_responsible_for_pid")!, to: Get.self)
+    put("handed", "\(handed) \(owner(getpid()) == getpid() ? "itself" : "other") "
+        + "\(action.__sigaction_u.__sa_handler == nil ? "default" : "ignored") \(FileManager.default.currentDirectoryPath) "
+        + ProcessInfo.processInfo.environment.keys.filter { $0 != "__CF_USER_TEXT_ENCODING" }.sorted().joined(separator: ","))
+    put("pid", "\(getpid())")
+    if has("early") { exit(3) }
+    let child = start("/bin/sleep", ["47"])
+    put("child", "\(child.processIdentifier)")
+    if has("handler") {
+        let profile = CommandLine.arguments.first { $0.hasPrefix("--user-data-dir=") }!.dropFirst(16)
+        start(Bundle.main.bundlePath + "/Contents/Helpers/crash_handler", ["--database=\(profile)/Crashpad", "\(getpid())", side]).waitUntilExit()
+    }
+    func leave() -> Never {
+        if has("takes") { _ = start("/bin/sh", ["-c", "(sleep 0.6; kill $(cat '\(side)takes')) & exit 0"]) }
+        if !has("orphan") { kill(child.processIdentifier, SIGKILL); child.waitUntilExit() }
+        exit(0)
+    }
+    if has("crash") { DispatchQueue.main.asyncAfter(deadline: .now() + 2) { _exit(9) } }
+    if has("listen") {
+        let s = socket(AF_INET, SOCK_STREAM, 0); var at = sockaddr_in()
+        at.sin_family = sa_family_t(AF_INET); at.sin_addr.s_addr = inet_addr("127.0.0.1")
+        _ = withUnsafePointer(to: &at) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(s, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) } }
+        listen(s, 1)
+    }
+    signal(SIGTERM, SIG_IGN)
+    term = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .global())
+    term!.setEventHandler { put("signalled", ""); if !has("stubborn") { leave() } }
+    term!.resume()
+    var asked = [String]()
+    func say(_ row: [String: Any]) {
+        let data = try! JSONSerialization.data(withJSONObject: row) + [0], half = data.count / 2
+        // In two parts: a message may arrive split.
+        for part in [data[..<half], data[half...]] { Data(part).withUnsafeBytes { _ = write(4, $0.baseAddress!, $0.count) }; usleep(2000) }
+    }
+    func answer(_ m: [String: Any]) {
+        let id = m["id"] as! Int, name = m["method"] as! String, p = m["params"] as! [String: Any]
+        asked.append("\(name) \(p["url"] as? String ?? "-") \(p["newWindow"] as? Bool ?? false) \(p["background"] as? Bool ?? false)")
+        put("asked", asked.joined(separator: "\n"))
+        if name == "Browser.close" { if !has("deaf") { leave() }; return }
+        if name == "Browser.getVersion" && has("mute") { return }
+        say(["method": "Target.targetCreated", "params": [:]])   // real Chrome also sends events between answers
+        say(name == "Target.createTarget" && has("refuse") ? ["id": id, "error": ["code": -32000]] : ["id": id, "result": [:]])
+    }
+    Thread.detachNewThread {
+        var held = Data(), part = [UInt8](repeating: 0, count: 4096)
+        while true {
+            let n = read(3, &part, part.count)
+            if n <= 0 { break }
+            held.append(contentsOf: part[0..<n])
+            while let end = held.firstIndex(of: 0) {
+                answer(try! JSONSerialization.jsonObject(with: Data(held[held.startIndex..<end])) as! [String: Any])
+                held = Data(held[(end + 1)...])
+            }
+        }
+        if !has("staysOpen") { leave() }
     }
 }
-let side = Bundle.main.bundlePath + "/../"
-if FileManager.default.fileExists(atPath: side + "crash") {
-    let child = Process()
-    child.executableURL = URL(fileURLWithPath: "/bin/sleep")
-    child.arguments = ["47"]
-    try! child.run()
-    try! String(child.processIdentifier).write(toFile: side + "child", atomically: true, encoding: .utf8)
-    DispatchQueue.main.asyncAfter(deadline: .now() + 2) { _exit(9) }
-}
-let d = D(); NSApplication.shared.delegate = d
-DispatchQueue.main.asyncAfter(deadline: .now() + 60) { exit(0) }
+DispatchQueue.main.asyncAfter(deadline: .now() + 90) { exit(0) }
 NSApplication.shared.run()
 SWIFT
-swiftc -swift-version 5 -o "$dir/Stand.app/Contents/MacOS/Stand" "$dir/stand.swift"
-offline "$dir/Stand.app/Contents/MacOS/Stand"
-codesign --force --sign - "$dir/Stand.app" 2>/dev/null
+swiftc -swift-version 5 -o "$app/Contents/MacOS/Standin" "$dir/standin.swift"
+# The crash handler detaches from Chrome and ends a moment after it.
+cat > "$dir/handler.c" <<'C'
+#include <arpa/inet.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <sys/socket.h>
+#include <unistd.h>
+static int has(const char *side, const char *name) { char p[2048]; snprintf(p, sizeof p, "%s%s", side, name); return access(p, F_OK) == 0; }
+int main(int n, char **a) {
+    if (fork()) _exit(0);
+    setsid();
+    if (has(a[3], "handlerListens")) {
+        struct sockaddr_in at = {.sin_family = AF_INET, .sin_addr.s_addr = inet_addr("127.0.0.1")};
+        int s = socket(AF_INET, SOCK_STREAM, 0);
+        bind(s, (struct sockaddr *)&at, sizeof at); listen(s, 1);
+    }
+    int stays = has(a[3], "handlerStays");
+    for (int i = 0; i < 900 && kill(atoi(a[2]), 0) == 0; i++) usleep(100000);
+    usleep(stays ? 15000000 : 500000);
+    return 0;
+}
+C
+cc -o "$app/Contents/Helpers/crash_handler" "$dir/handler.c"
+# Stands for macOS's answer about Accessibility: yes (10) for a program that belongs to
+# another process, no (11) for one that is its own. It asks macOS only whose it is.
+cat > "$dir/who.c" <<'C'
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+extern pid_t responsibility_get_pid_responsible_for_pid(pid_t);
+int main(int n, char **a) {
+    char p[2048], word[32] = "";
+    snprintf(p, sizeof p, "%s-says", a[0]);
+    FILE *f = fopen(p, "r");
+    if (f) { fscanf(f, "%31s", word); fclose(f); }
+    int own = responsibility_get_pid_responsible_for_pid(getpid()) == getpid();
+    if (!strcmp(word, "yes")) return 10;
+    if (!strcmp(word, "no")) return 11;
+    if (!strcmp(word, "odd") && own) return 1;
+    if (!strcmp(word, "hangs")) sleep(60);
+    return own ? 11 : 10;
+}
+C
+cc -o "$dir/who" "$dir/who.c"
+for x in "$app/Contents/MacOS/Standin" "$app/Contents/Helpers/crash_handler" "$dir/who"; do offline "$x"; done
+codesign --force --sign - "$app/Contents/Helpers/crash_handler" 2>/dev/null
+codesign --force --sign - "$app" 2>/dev/null
 { cat <<'SWIFT'
 import AppKit
 import ApplicationServices
@@ -327,35 +459,17 @@ func standWindows() -> [[String: Any]]? {
 SWIFT
 policy
 sed -n '/^\/\/ END chrome policy/,/^func runChrome(/{ /^func runChrome(/!p; }' "$src" |
-    sed -e "s#\"/Applications/Google Chrome.app\"#\"$dir/Stand.app\"#" -e "s#\"com.google.Chrome\"#\"$id\"#" -e 's#MacOS/Google Chrome#MacOS/Stand#' \
-        -e 's#AXUIElementCreateApplication(pid)#AXUIElement()#' -e 's#CGWindowListCopyWindowInfo(\[.optionOnScreenOnly\], kCGNullWindowID)#standWindows()#' \
-        -e 's#answer.put(app)$#answer.put(CommandLine.arguments[1] == "silent" ? nil : app)#'
+    sed -e "s#\"/Applications/Google Chrome.app\"#\"$app\"#" -e "s#\"com.google.Chrome\"#\"$id\"#" -e 's#MacOS/Google Chrome#MacOS/Standin#' \
+        -e "s#\"/usr/bin/osascript\"#\"$dir/who\"#" -e 's#AXUIElementCreateApplication(pid)#AXUIElement()#' \
+        -e 's#CGWindowListCopyWindowInfo(\[.optionOnScreenOnly\], kCGNullWindowID)#standWindows()#'
 cat <<'SWIFT'
 let fault = CommandLine.arguments[1]
 let profile = CommandLine.arguments[2]
 guard let o = ChromeOptions(["probe", "http://127.0.0.1:8123/deskhand/" + String(repeating: "a", count: 32),
                              profile, "5", "1", "10", "attribute"], profileOK: chromeProfile) else { print("options"); exit(3) }
+// Left open on purpose: nothing but 0-4 may reach Chrome.
+precondition(fcntl(1, F_DUPFD, 40) >= 40)
 private let a = ChromeApp(o)
-extension ChromeApp { fileprivate func take(_ app: NSRunningApplication) -> ChromeStop? { bind(app) } }
-if fault == "already" {
-    // Even if macOS handed back the copy that was already running, never take it.
-    let other = NSRunningApplication.runningApplications(withBundleIdentifier: chromeID)[0]
-    print("already", a.take(other) == .end(.notNew), a.bound)
-    exit(0)
-}
-if fault == "late" {
-    // Someone else's copy starts after our list was taken and is what macOS hands back.
-    let p = Process()
-    p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-    p.arguments = ["-n", "-g", "-a", chromePath]
-    try! p.run()
-    p.waitUntilExit()
-    sleep(1)
-    let other = NSRunningApplication.runningApplications(withBundleIdentifier: chromeID)[0]
-    let stop = a.take(other), quit = a.quit()
-    print("late", stop.map { "\($0)" } ?? "taken", a.bound, quit.count, kill(other.processIdentifier, 0) == 0)
-    exit(0)
-}
 if fault == "gone" {
     // It dies after the last check, so its children can't be listed any more.
     let stop = a.launch()
@@ -365,51 +479,78 @@ if fault == "gone" {
     exit(0)
 }
 let r = chromeTry(o, a)
+func show(_ key: String) -> Any { a.info[key] ?? "-" }
 print(fault, "stage", r.stage, "failure", r.failure ?? "-", "end", r.end?.rawValue ?? "-", "bound", r.bound, "quit", r.quit,
-      "others", a.info["others"] ?? "-", "extra", a.info["extraArguments"] ?? "-")
+      "others", show("others"), "opener", a.state["opener"]!, "by", show("quitBy"), "family", show("family"), "listeners", show("listeners"))
 SWIFT
 } > "$dir/c/main.swift"
-swiftc -swift-version 5 -o "$dir/c/run" "$dir/c/main.swift"
+swiftc -swift-version 5 -suppress-warnings -o "$dir/c/run" "$dir/c/main.swift"
 offline "$dir/c/run"
-bad=0
+# What the helper really runs: the name of the call and its two answers.
+grep -q "ObjC.bindFunction('AXIsProcessTrusted', \['bool', \[\]\]); \$.exit(\$.AXIsProcessTrusted() ? 10 : 11)" "$src" || { echo 'FAIL trust question'; exit 1; }
+bad=0; mine="^$app/Contents/MacOS/Standin"
+say() { echo "FAIL $1"; bad=1; }
+# expect NAME PATTERN [FILE...]: the files exist only for this run.
 expect() {
-    rm -rf "$dir/profile-1"; mkdir -m 700 "$dir/profile-1"
-    out=$("$dir/c/run" "$1" "$dir/profile-1" 2>&1) || true
+    name=$1 want=$2; shift 2
+    rm -rf "$dir/profile-1"; rm -f "$dir/handed" "$dir/asked" "$dir/signalled" "$dir/pid" "$dir/child"; mkdir -m 700 "$dir/profile-1"
+    for f in "$@"; do touch "$dir/$f"; done
+    out=$("$dir/c/run" "$name" "$dir/profile-1" 2>&1) || true
+    for f in "$@"; do rm -f "$dir/$f"; done
     echo "$out"
-    printf '%s' "$out" | grep -q "$2" || { echo "FAIL $1"; bad=1; }
+    printf '%s' "$out" | grep -q -- "$want" || say "$name"
 }
-count() { pgrep -f "^$dir/Stand.app/Contents/MacOS/Stand" | wc -l | tr -d ' '; }
-expect real 'stage page failure noWindow end - bound true quit true others 0 extra 0'
-[ "$(count)" = 0 ] || { echo 'FAIL left running'; bad=1; }
-expect badDisk 'stage launch failure chromeSignature end - bound false quit true'
-expect wrongCode 'stage launch failure - end identity bound true quit true'
-# Another copy already running stays untouched.
-open -n -g -a "$dir/Stand.app"; sleep 1; first=$(pgrep -f "^$dir/Stand.app/Contents/MacOS/Stand")
-expect already 'already true false'
-expect second 'stage page failure noWindow end - bound true quit true others 1 extra 0'
-[ "$(pgrep -f "^$dir/Stand.app/Contents/MacOS/Stand")" = "$first" ] || { echo 'FAIL touched the other copy'; bad=1; }
-kill "$first"
-touch "$dir/stay"; expect stays 'end notQuit bound true quit false'; rm "$dir/stay"
-pid=$(pgrep -f "^$dir/Stand.app/Contents/MacOS/Stand") && kill $pid
-# A copy that isn't ours is neither taken nor quit, even if it started after our list.
-expect late 'late end(.*notOurs) false 0 true'
-pid=$(pgrep -f "^$dir/Stand.app/Contents/MacOS/Stand") && kill $pid || { echo 'FAIL quit a copy that is not ours'; bad=1; }
-sleep 1
-# macOS reports no app, but our copy did start: find it by its profile and end the kit.
-expect silent 'stage launch failure - end launchRefused bound true quit true'
-[ "$(count)" = 0 ] || { echo 'FAIL left running after a refused launch'; bad=1; }
-touch "$dir/crash"; expect crash 'stage page failure - end exitedEarly bound true quit false'; rm "$dir/crash"
-kill "$(cat "$dir/child")" || { echo 'FAIL no child to leave behind'; bad=1; }
-expect gone 'gone true .*exitedEarly'
-expect promptFirst 'stage launch failure promptOpen end - bound false quit true'
+count() { pgrep -f "$mine" | wc -l | tr -d ' '; }
+none() { [ "$(count)" = 0 ] || say "left running after $1"; }
+unrun() { [ ! -e "$dir/handed" ] || say "$1: Chrome ran before the refusal"; }
+# Only processes our stand-in wrote down.
+end_child() { kill "$(cat "$dir/child")" || say "$1: no child to leave behind"; }
+clean='bound true quit true'
+expect real "stage page failure noWindow end - $clean others 0 opener opened by browserClose family 2 listeners 0"
+none real
+[ "$(cat "$dir/handed")" = '[0, 1, 2, 3, 4] itself default / HOME,LOGNAME,PATH,SHELL,TMPDIR,USER' ] || say "handed: $(cat "$dir/handed")"
+printf 'Browser.getVersion - false false\nTarget.createTarget http://127.0.0.1:8123/deskhand/%s true true\nBrowser.close - false false' \
+    aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa | cmp -s - "$dir/asked" || say "asked: $(cat "$dir/asked")"
+expect refused "failure noWindow end - $clean .*opener refused by browserClose" refuse
+expect unanswered "failure noWindow end - $clean .*opener greeted by browserClose" mute
+expect badDisk 'stage launch failure chromeSignature end - bound false quit true'; unrun badDisk
+expect wrongCode 'stage launch failure - end identity bound false quit true'; unrun wrongCode; none wrongCode
+# macOS must say yes to a plain start and no to one with the setting.
+for x in 'yes trustShared' 'no trustUnclear' 'odd trustUnclear' 'hangs trustUnclear'; do
+    echo "${x% *}" > "$dir/who-says"; expect "trust-${x% *}" "stage launch failure - end ${x#* } bound false quit true"; unrun "trust ${x% *}"
+done
+rm "$dir/who-says"
+[ -z "$(pgrep -f "^$dir/who")" ] || say 'trust question left running'
+# Another copy already running stays untouched, and one that ends just after ours is noticed.
+open -n -g -a "$app"; sleep 1; first=$(pgrep -f "$mine")
+expect second "failure noWindow end - $clean others 1 .*family 2 "
+[ "$(pgrep -f "$mine")" = "$first" ] || say 'touched the other copy'
+echo "$first" > "$dir/takes"; expect takes "end othersChanged $clean others 1"; rm "$dir/takes"
+none takes
+# Listening, in our Chrome or in its detached crash handler.
+expect listens "end listener $clean .*family 2 listeners 1" listen
+expect handler "failure noWindow end - $clean .*family 3 listeners 0" handler
+expect handlerListens "end listener $clean .*family 3 listeners 1" handler handlerListens
+expect handlerStays 'end childrenLeft bound true quit false .*family 3' handler handlerStays
+expect orphan 'end childrenLeft bound true quit false .*by browserClose' orphan; end_child orphan
+# Browser.close, then the pipe, then one signal.
+expect deaf 'end quitForced bound true quit false .*by pipeClosed' deaf; [ ! -e "$dir/signalled" ] || say 'signalled too early'
+expect signal 'end quitForced bound true quit false .*by signal' deaf staysOpen; none signal
+expect stubborn 'end notQuit bound true quit false .*by -' deaf staysOpen stubborn
+[ "$(pgrep -f "$mine")" = "$(cat "$dir/pid")" ] || say 'killed a Chrome that ignored us'
+kill -KILL "$(cat "$dir/pid")"; end_child stubborn
+expect early 'stage launch failure - end exitedEarly bound .* quit false' early
+expect crash 'stage page failure - end exitedEarly bound true quit false' crash; end_child crash
+expect gone 'gone true .*exitedEarly'; end_child gone
+expect promptFirst 'stage launch failure promptOpen end - bound false quit true'; unrun promptFirst
 expect nolistFirst 'stage launch failure promptUnreadable end - bound false quit true'
-expect promptLater 'end prompt bound true quit true'
-expect nolistLater 'end promptUnreadable bound true quit true'
-[ "$(count)" = 0 ] || { echo 'FAIL left running after a question'; bad=1; }
-mv "$dir/Stand.app" "$dir/Away.app"; expect missing 'stage launch failure - end launchRefused bound false quit false'; mv "$dir/Away.app" "$dir/Stand.app"
+expect promptLater "end prompt .*quit true"
+expect nolistLater "end promptUnreadable .*quit true"
+none question
+mv "$app" "$dir/Away.app"; expect missing 'stage launch failure - end launchRefused bound false quit true'; mv "$dir/Away.app" "$app"
 mkdir -m 700 "$dir/profile-2"; touch "$dir/profile-2/x"
-[ "$("$dir/c/run" used "$dir/profile-2")" = options ] || { echo 'FAIL used profile accepted'; bad=1; }
-mkdir -m 755 "$dir/profile-3"; [ "$("$dir/c/run" open "$dir/profile-3")" = options ] || { echo 'FAIL shared profile accepted'; bad=1; }
-mkdir -m 700 "$dir/other"; [ "$("$dir/c/run" name "$dir/other")" = options ] || { echo 'FAIL profile name'; bad=1; }
+[ "$("$dir/c/run" used "$dir/profile-2")" = options ] || say 'used profile accepted'
+mkdir -m 755 "$dir/profile-3"; [ "$("$dir/c/run" open "$dir/profile-3")" = options ] || say 'shared profile accepted'
+mkdir -m 700 "$dir/other"; [ "$("$dir/c/run" name "$dir/other")" = options ] || say 'profile name'
 [ $bad = 0 ] && echo PASS
 exit $bad

@@ -3,7 +3,8 @@
     python -m synthetics.deskhand_chrome RUN_FOLDER probe|fill [page=20] [settle=5] [launch=20] [ax=attribute|switch]
 
 RUN_FOLDER holds go.json, the manager's GO. One GO covers at most MAX tries. Each try takes and drops the screen lock,
-keeps its own result file and starts only when the one before it ended cleanly. No retry inside a try, no kill.
+keeps its own result file and starts only when the one before it ended cleanly. No retry inside a try, and nothing here
+kills a process; the helper sends its own Chrome at most one SIGTERM (docs/deskhand4.md).
 """
 import json
 import math
@@ -24,7 +25,7 @@ from . import deskhand_trial as t
 
 MAX = 5
 WINDOW_MAX = 24 * 3600
-# The helper stops looking at 90 s and spends at most 30 s more on quitting.
+# The helper stops looking at 90 to 100 s and spends at most about 35 s more on quitting.
 TIMEOUT = 180
 SETTINGS = {"page": (20, 5, 40), "settle": (5, 1, 15), "launch": (20, 5, 30)}
 AX = ("attribute", "switch")

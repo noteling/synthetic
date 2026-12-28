@@ -114,9 +114,11 @@ class Worker(unittest.TestCase):
 
     def test_kit_ends(self):
         cases = [(good("probe", exit=6, done=False, end=e), e) for e in
-                 ("foreground", "prompt", "otherPage", "otherProcess", "notNew", "identity", "launchUnknown", "othersChanged",
-                  "promptUnreadable", "notOurs", "launchRefused", "exitedEarly")]
+                 ("foreground", "prompt", "otherPage", "otherProcess", "identity", "launchUnknown", "othersChanged",
+                  "promptUnreadable", "notOurs", "launchRefused", "exitedEarly", "controlInvalid", "trustShared", "trustUnclear",
+                  "notItself", "extraDescriptors", "wrongArguments", "listener", "listenersUnknown")]
         cases += [(good("probe", exit=6, done=False, quit=False, end="notQuit"), "notQuit"),
+                  (good("probe", exit=6, done=False, quit=False, end="quitForced"), "quitForced"),
                   (good("probe", exit=6, done=False, quit=False, failure="noPage"), "noPage"),
                   (good("probe", quit="true"), "unclear"), (good("probe", exit=False), "unclear"),
                   (good("probe", setter="uncertain"), "unclear"), (good("probe", bound=False), "unclear"),

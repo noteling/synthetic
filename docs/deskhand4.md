@@ -17,21 +17,44 @@ so macOS grants them permissions separately.
 `--chrome-try probe|fill URL PROFILE PAGE SETTLE LAUNCH attribute|switch` is one whole try. It works only from the
 installed, signed helper. The helper:
 
-1. checks Chrome's signature and starts a **separate** copy in the background with an empty temporary profile;
-2. works only with a process that was started with our temporary profile as its argument. It never reads or quits
-   any other copy, whenever that one started;
-3. waits for our loopback page and its one field. `probe` stops here. `fill` sets the field's value once, then needs
-   both the exact value and the page's own mirror of it, which its `input` event writes;
-4. records what Chrome exposes, asks that one copy to quit and confirms that it and its direct child processes are gone.
+1. checks Chrome's signature and starts a **separate** copy in the background with an empty temporary profile. It never
+   reads or quits any other copy;
+2. opens one window without activating it, with our loopback page. `probe` waits for the page and its one field and
+   stops there. `fill` sets the field's value once, then needs both the exact value and the page's own mirror of it,
+   which its `input` event writes;
+3. records what Chrome exposes and checks that nothing of our Chrome listens for TCP connections;
+4. closes that one copy and confirms that it, its direct child processes and its detached crash handler are gone, and
+   that every other Chrome still runs a second later.
+
+**The start.** The helper starts Chrome itself and talks to it over a pipe (`--remote-debugging-pipe`, descriptors 3
+and 4). It never asks for a DevTools port and never falls back to one. Chrome starts suspended. It runs only if
+
+- a plain child belongs to the same responsible process as the helper (`controlInvalid`), otherwise the next checks
+  would prove nothing;
+- macOS says yes when a plain `osascript` asks whether it may use Accessibility, and no when one started like Chrome
+  asks. Anything else stops the kit (`trustUnclear`, `trustShared`): Chrome must not be able to use the helper's
+  permission. The question shows nothing on screen;
+- Chrome is responsible for itself, holds descriptors 0 to 4 only, and has exactly our arguments and the signature found
+  on disk.
+
+A refusal kills a program that never ran. The setting that makes Chrome responsible for itself is a private macOS
+call; if it is missing, nothing starts (`symbolMissing`).
+
+**The end.** `Browser.close`, 10 s; closing the pipe, 10 s; one SIGTERM after checking pid, start time and profile
+again. Only the first counts as clean (`quitForced`, `notQuit`). Never SIGKILL to a Chrome that has run. If the helper
+dies, the pipe closes with it, and Chrome should end by itself.
+
+**Not tested yet:** this start with a real Chrome, and the Accessibility question from the signed helper. The tests use
+a stand-in app and a stand-in for the question. The TCP check looks once, just before the end.
 
 The switches keep Chrome from using the Keychain or asking about first run, the default browser, sync or device
-discovery. The helper checks that they reached the process. Chrome 159 contains the main ones by name; how they
-behave with this launch method is **not tested yet**. The first `probe` tests that.
+discovery. For page contents the helper sets `AXEnhancedUserInterface` and reads it back, because macOS can answer
+with an error although Chrome took the value.
 
 Around each step the helper checks that the front app never changed, that no system question is on screen, and that
-nobody has used the Mac for ten minutes. An unreadable check stops the try. A question that is already open stops it
-before Chrome starts. So does a page tree too large to read to its end, at 1500 nodes or 40 levels. The result records
-whether the screen was locked.
+nobody has used the Mac for 60 seconds, nor since the helper started. An unreadable check stops the try. A question
+that is already open stops it before Chrome starts. So does a page tree too large to read to its end, at 1500 nodes or
+40 levels. The result records whether the screen was locked and which app was in front (bundle IDs only).
 
 `synthetics/deskhand_chrome.py` is the worker. Its run folder (0700) holds `go.json` (0600): the manager's GO event,
 the approved helper SHA-256 and a time window. Run each try as a job:
@@ -42,14 +65,12 @@ the approved helper SHA-256 and a time window. Run each try as a job:
 - Each try takes and drops the screen lock and writes `try-N.json`. A refusal before the try starts uses none.
 - Only `page`, `settle`, `launch` (seconds) and `ax` can change between tries, within fixed limits.
 - After an ordinary failure (`failure`) another try is allowed if our Chrome is confirmed gone.
-- The kit ends on any `end` reason (`foreground`, `prompt`, `promptUnreadable`, `otherPage`, `otherProcess`, `notNew`,
-  `notOurs`, `identity`, `launchUnknown`, `launchRefused`, `exitedEarly`, `notQuit`, `childrenLeft`,
-  `othersChanged`), a missing or unclear answer, or a crash. Nothing is killed or retried; the profile stays for
-  inspection.
+- The kit ends on any `end` reason (`ChromeEnd` in `Deskhand.swift`), a missing or unclear answer, or a crash. Nothing is
+  retried; the profile stays for inspection.
 - `setter: uncertain` means the value may have been set. It is only our page, and the next try starts fresh.
 
 `sh tests/deskhand-chrome.sh` and `tests/test_deskhand_chrome.py` run offline. They use synthetic elements and a
-windowless stand-in app, and make no real accessibility call.
+windowless stand-in app, and make no real accessibility call. Run the first from a live session (see its header).
 
 ## Signed diag4 — owner steps (only after approval)
 
@@ -84,7 +105,8 @@ release, matching pins, grants and explicit manager decision are needed.
 
 Reveal focuses the fixed input in the page. The fixture helper requires
 a focused, writable, readable empty field and checks the fixture again
-before one AXValue set. Both finite idle ages must reach 600 seconds and
+before one AXValue set. Both finite idle ages must reach 60 seconds, and the
+time since the helper started, and
 both flag words must be zero before writing and around exact readback.
 No key posts, AX focus repair, retry, rollback or capture after a stop.
 The worker requires a single AXValue/read_back_ok receipt. This does not
