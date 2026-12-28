@@ -38,8 +38,10 @@ labels or values from outside.
 - Before each write the whole form is read and checked again. After it, the field must hold the exact value, the page must show
   that its own `input` event got it, and all other fields must be as they were. The first thing that isn't so within `settle`
   seconds stops the try. Nothing is written twice and nothing is undone.
-- `fields` in the report has a state for each field: `verified`, `uncertain` (a write was tried, or a filled field changed later)
-  or `untouched`. `at` names the field the failure is about. `setter` sums it up: `untouched`, `partial` (some verified, the rest
+- `fields` in the report has a state for each field: `verified`, `uncertain` or `untouched`. When a try stops, a field stays
+  `verified` only if the last look before the stop still shows it: the same element, the exact value and the page's own line.
+  If that look couldn't read the fields, none is `verified`. Every other field that a write was tried on is `uncertain`.
+  `at` names the field the failure is about. `setter` sums it up: `untouched`, `partial` (some verified, the rest
   untouched), `uncertain`, `verified`.
 - The Chrome part has no way to press anything. The page also reports a press of Send or a change of the drop-down or checkbox,
   and the fill doesn't pass then (`restChanged`).

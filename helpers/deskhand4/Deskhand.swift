@@ -2225,11 +2225,18 @@ struct ChromeView {
         }
         return texts.contains(chromeRest) ? nil : ("restChanged", nil)
     }
+
+    /// Whether this look shows planned field i filled: the element we chose, its exact value, and the page heard it.
+    func holds(_ i: Int) -> Bool {
+        let field = chromePlan[i]
+        return ours == 1 && same && found.count == chromePlan.count && found[i].value == field.text
+            && texts.filter { $0.hasPrefix(field.line) } == [field.heard]
+    }
 }
 
 struct ChromeReceipt {
     var stage = "launch"
-    var fields = chromePlan.map { _ in "untouched" }   // or uncertain (a write was tried), verified
+    var fields = chromePlan.map { _ in "untouched" }   // or uncertain (a write was tried), verified (the last look before the stop shows it)
     var failure: String?, at: Int?, end: ChromeEnd?
     var bound = false, quit = false, done = false
     var marks = [String: Int]()
@@ -2265,12 +2272,11 @@ protocol ChromeWorld: AnyObject {
 /// One try. Whatever stops it, our own Chrome is asked to quit and that is confirmed.
 func chromeTry(_ options: ChromeOptions, _ world: ChromeWorld) -> ChromeReceipt {
     var r = ChromeReceipt()
+    var last = ChromeView()   // the latest look of the try itself, not the one recorded afterwards
     func mark(_ name: String) { if r.marks[name] == nil { r.marks[name] = Int(world.seconds() * 1000) } }
 
     func failed(_ wrong: (why: String, at: Int?)) -> ChromeStop {
         r.at = wrong.at
-        // One that had passed no longer holds its value.
-        if let i = wrong.at, r.fields[i] == "verified" { r.fields[i] = "uncertain" }
         return .fail(wrong.why)
     }
 
@@ -2280,6 +2286,7 @@ func chromeTry(_ options: ChromeOptions, _ world: ChromeWorld) -> ChromeReceipt 
         while true {
             if let stop = world.check() { return stop }
             let view = world.view(record: false)
+            last = view
             if view.windows > 0 { mark("window") }
             if view.ours > 0 { mark("page") }
             if !view.found.isEmpty { mark("fields") }
@@ -2303,6 +2310,7 @@ func chromeTry(_ options: ChromeOptions, _ world: ChromeWorld) -> ChromeReceipt 
             r.stage = "field"
             // All of them again before each write: the whole form must be fillable before the first one.
             let view = world.view(record: false)
+            last = view
             if let stop = view.stop { return stop }
             if let wrong = view.wrong(i) { return failed(wrong) }
             if let stop = world.check() { return stop }
@@ -2320,6 +2328,8 @@ func chromeTry(_ options: ChromeOptions, _ world: ChromeWorld) -> ChromeReceipt 
 
     if let stop = body() {
         r.note(stop)
+        // Whatever stopped it: one that had passed stays verified only if the last look still shows it.
+        for i in chromePlan.indices where r.fields[i] == "verified" && !last.holds(i) { r.fields[i] = "uncertain" }
     } else {
         r.stage = "complete"
     }

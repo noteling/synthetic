@@ -47,6 +47,7 @@ final class World: ChromeWorld {
         case "idleLater" where bound: return .fail("notIdle")
         case "front" where bound: return .end(.foreground)
         case "idleAfterWrite" where wrote: return .fail("notIdle")
+        case "idleAfterWrite2" where writes.count == 2: return .fail("notIdle")
         default: return nil
         }
     }
@@ -83,6 +84,11 @@ final class World: ChromeWorld {
         // Between the look that found all well and the next write: views 1 and 3 pass, 2 and 4 come right before a write.
         case "changedBefore1" where views >= 2: v.found[3].value = "x"
         case "changedBefore2" where views >= 4: v.found[0].value = "x"
+        case "swappedBefore2" where views >= 4: v.same = false
+        // After the third write, with two fields done: both are gone, or the first lost its value and the second its line.
+        case "cleared" where writes.count == 3:
+            for i in writes { v.found[i].value = ""; v.texts[i + 1] = chromePlan[i].line + "empty" }
+        case "twoChanged" where writes.count == 3: v.found[0].value = "Cedar"; v.texts.remove(at: 2)
         case "passwordBefore2" where views >= 4: v.stop = .fail("passwordField")
         case "otherAtEnd" where record: v.stop = .end(.otherProcess)
         default: break
@@ -100,6 +106,8 @@ final class World: ChromeWorld {
         case "sent": v.texts[0] = "Sent: yes; changed otherwise: none"
         case "swapped": v.same = false
         case "vanished": (v.found, v.why, v.at) = ([], "noMatch", 1)
+        case "secondPage": v.ours = 2
+        case "unreadLater": (v.found, v.texts, v.stop) = ([], [], .end(.otherProcess))
         case "passwordLater": v.stop = .fail("passwordField")
         default: break
         }
@@ -155,8 +163,16 @@ let rows: [(String, String, String, String, String?, Int?, ChromeEnd?, String)] 
     ("nextFilled", "fill", "readback", "v?uu", "notEmpty", 2, nil, "L01ARIQUS"),
     ("nextLocked", "fill", "readback", "v?uu", "notEligible", 2, nil, "L01ARIQUS"),
     ("sent", "fill", "readback", "v?uu", "restChanged", nil, nil, "L01ARIQUS"),
-    ("swapped", "fill", "readback", "v?uu", "fieldChanged", nil, nil, "L01ARIQUS"),
-    ("vanished", "fill", "readback", "v?uu", "noMatch", 1, nil, "L01ARIQUS"),
+    ("swapped", "fill", "readback", "??uu", "fieldChanged", nil, nil, "L01ARIQUS"),
+    ("vanished", "fill", "readback", "??uu", "noMatch", 1, nil, "L01ARIQUS"),
+    // Verified means the last look still shows it, whichever field the failure is about and also when it names none.
+    ("swappedBefore2", "fill", "field", "?uuu", "fieldChanged", nil, nil, "L0RIQUS"),
+    ("cleared", "fill", "readback", "???u", "valueMismatch", 0, nil, "L012ARIQUS"),
+    ("twoChanged", "fill", "readback", "???u", "valueMismatch", 0, nil, "L012ARIQUS"),
+    ("secondPage", "fill", "readback", "??uu", "manyPages", nil, nil, "L01ARIQUS"),
+    ("unreadLater", "fill", "readback", "??uu", nil, nil, .otherProcess, "L01IQUS"),
+    // No look after the write: the one just before it counts.
+    ("idleAfterWrite2", "fill", "readback", "v?uu", "notIdle", nil, nil, "L01RIQUS"),
     ("passwordLater", "fill", "readback", "v?uu", "passwordField", nil, nil, "L01RIQUS"),
     ("pageGone", "fill", "readback", "?uuu", "noPage", nil, nil, "L0ARIQUS"),
     ("stays", "fill", "complete", "vvvv", nil, nil, .notQuit, "L0123RIQUS"),
