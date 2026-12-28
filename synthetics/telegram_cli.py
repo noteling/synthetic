@@ -185,6 +185,7 @@ def handle(args, home):
                 "accepted_means": "provider accepted; human reading is unknown",
                 **_homes_status(data, state)}
     if args.telegram_command == "serve":
+        from .secretstore import GrantDenied
         from .telegram import TelegramAdapter
 
         try:
@@ -196,6 +197,9 @@ def handle(args, home):
                 TelegramAdapter(str(path)).run()
         except KeyboardInterrupt:
             return {"stopped": True}
+        except GrantDenied:
+            raise RuntimeError("This employee has no matching Telegram credential grant. "
+                               "Check 'synthetics --home HOME secret access' for the configured bot.") from None
         except Exception as error:
             config_error = getattr(sys.modules.get(__package__ + ".telegram"), "ChannelConfigError", None)
             if config_error is not None and isinstance(error, config_error):

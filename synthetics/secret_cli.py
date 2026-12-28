@@ -16,7 +16,9 @@ def add_parser(sub):
         p.add_argument("--stdin", action="store_true", help="read a single UTF-8 line from a pipe or file")
     commands.add_parser("list", help="show references, versions, grants and role memberships")
     commands.add_parser("access", help="show effective grants for --home")
-    commands.add_parser("audit", help="show the latest 100 changes and resolutions")
+    audit = commands.add_parser("audit", help="page through credential activity, newest first (100 per page)")
+    audit.add_argument("--before", type=int, metavar="SEQ", help="show entries older than this sequence number")
+    audit.add_argument("--changes-only", action="store_true", help="omit successful and denied resolutions")
     p = commands.add_parser("grant", help="authorize one purpose for --home or a role", allow_abbrev=False)
     p.add_argument("name")
     p.add_argument("--role", help="grant to this access role instead of the selected employee")
@@ -52,7 +54,7 @@ def handle(args, home):
     if command == "access":
         return store.access(home)
     if command == "audit":
-        return store.history()
+        return store.history(before=args.before, changes_only=args.changes_only)
     if command == "grant":
         scope = store.TELEGRAM
         if args.brain_config is not None:

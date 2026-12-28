@@ -9,6 +9,19 @@ The first two consumers are the Codex model gateway and the single-home Telegram
 adapter. Existing environment references, logins and token files still work.
 Nothing migrates automatically.
 
+## Before you store a real credential
+
+**The local store holds unencrypted values.** Any program or employee shell
+with read access to the account's files can read the database directly. Grants
+and the employee-session check govern the Synthetics interface. They cannot
+isolate programs sharing the same OS privileges. The gateway token may also be
+visible to processes that can inspect the running executor's environment.
+
+Use this backend only where you trust processes with that access. Protect the
+account and its backups. After restoring either the store or an employee home,
+review `synthetics secret list` and revoke stale grants and memberships before
+restarting workers or adapters. See [restore behavior](#restoring-backups).
+
 ## Create a credential
 
 Run the following under the same OS account as the worker. Enter the value at
@@ -49,10 +62,12 @@ fingerprint needs a new grant. Revoke obsolete grants separately. The pin covers
 the executable path only, so the owner must also protect the executable itself.
 
 The worker resolves the current value for each session and gives it to the Codex
-process in `SYNTHETICS_GATEWAY_BEARER`. The shell environment policy excludes that
-variable. Missing grants and invalid credentials fail before launch without a
-fallback. Managed sessions discard raw executor stderr and mask an exact token
-echo in the final summary. The executor and gateway must be trusted.
+process in `SYNTHETICS_GATEWAY_BEARER`. The shell environment policy omits that
+variable from shell tool environments. This leaves the executor's own environment
+and the local store subject to the OS permissions described above. Missing
+grants and malformed tokens stop launch without a fallback. The provider still
+checks the token. Managed sessions discard raw executor stderr and mask an
+exact token echo in the final summary. The executor and gateway must be trusted.
 
 ## Share with an access role
 
@@ -104,9 +119,31 @@ remain, `synthetics secret remove NAME` deletes the local record. Deletion alone
 does not invalidate the credential with its provider or purge host backups.
 
 `secret list` shows metadata, grants and role memberships across the host account.
-`secret audit` shows the latest 100 changes and resolution decisions. A successful
-resolution means the adapter received a value. It says nothing about provider
-acceptance or work completion.
+`secret audit` returns up to 100 records, newest first. Use `--changes-only` to
+see credential, grant and membership changes without the adapter lookups.
+For the next page, pass the last record's `seq` as `--before`, keeping the same
+filter. For example, if the last sequence number was 142, run
+
+```sh
+synthetics secret audit --changes-only --before 142
+```
+
+A successful resolution means the adapter received a value. It says nothing
+about provider acceptance or work completion.
+
+## Restoring backups
+
+- Restoring an older **secret store** can bring back old values, revoked grants
+  and removed role memberships. Check rotations and revocations with the provider.
+- A **Satchel restore** requires fresh authorization, even at the same path.
+  Satchel leaves the host's credential database and its access rules behind.
+- Copying an employee home back to the same path **outside Satchel** can reactivate
+  grants still in the host store if the employee ID and last restore record match.
+  Restoring the home alone cannot recover grants revoked in the current store.
+
+Check `synthetics --home "$H" secret access` for each affected employee. Revoke
+obsolete entries by ID, including those for older copies of the home, using
+`synthetics secret list` to find them.
 
 ## Storage and limits
 
@@ -118,9 +155,7 @@ acceptance or work completion.
   cannot isolate a process with the same OS account's filesystem privileges.
   Keep the store outside employee homes, workspaces and file grants.
 - Direct grants and memberships bind to employee ID, resolved home path and
-  latest Satchel restore. A moved or recreated home needs fresh authorization.
-  Home archives contain neither this database nor its access rules. Manage the
-  host store separately.
+  latest Satchel restore. Manage the host store separately.
 - Only credentials explicitly provisioned through this interface receive this
   handling. Free text, files and past records are not scanned or rewritten. If a
   value was pasted into chat, treat the original message as still containing it.

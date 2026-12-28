@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import sqlite3
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -77,6 +78,42 @@ class Credentials(unittest.TestCase):
         self.assertIn("denied", {r["action"] for r in history})
         self.assertNotIn("material", json.dumps(history))
 
+    def test_same_purpose_does_not_authorize_a_second_credential(self):
+        self.create()
+        secrets.put("second", NEXT)
+        for target in (dict(home=self.home), dict(role="engineering")):
+            with self.subTest(target=target):
+                if "role" in target:
+                    secrets.add_member("engineering", self.home)
+                grant = secrets.grant("bot", secrets.TELEGRAM, **target)
+                self.assertEqual(self.use(), VALUE)
+                with self.assertRaises(secrets.SecretError):
+                    secrets.resolve("second", self.home, secrets.TELEGRAM)
+                self.assertEqual(secrets.history()[0]["action"], "denied")
+                secrets.revoke(grant["id"])
+
+    def test_audit_can_reach_changes_beyond_the_last_hundred_resolutions(self):
+        self.create()
+        grant = secrets.grant("bot", secrets.TELEGRAM, home=self.home)
+        for _ in range(101):
+            self.use()
+        page = self.cli("secret", "audit")
+        self.assertEqual(len(page), 100)
+        self.assertTrue(all(r["action"] == "resolve" for r in page))
+        cursor = str(page[-1]["seq"])
+        secrets.revoke(grant["id"])
+        with self.assertRaises(secrets.SecretError):
+            self.use()
+        older = self.cli("secret", "audit", "--before", cursor)
+        self.assertEqual([r["action"] for r in older], ["resolve", "grant", "create"])
+        self.assertEqual(older[0]["seq"], page[-1]["seq"] - 1)
+        changes = self.cli("secret", "audit", "--changes-only")
+        self.assertEqual([r["action"] for r in changes], ["revoke", "grant", "create"])
+        self.assertEqual(self.cli("secret", "audit", "--changes-only", "--before", cursor), older[1:])
+        self.assertEqual(self.cli("secret", "audit", "--before", "1"), [])
+        for invalid in ("0", "-1", str(2**63)):
+            self.cli("secret", "audit", "--before", invalid, ok=False)
+
     def test_authorized_roles_are_explicit_and_revoked_independently_of_direct_access(self):
         self.create()
         grant = self.cli("secret", "grant", "bot", "--role", "engineering", "--telegram")
@@ -131,7 +168,6 @@ class Credentials(unittest.TestCase):
         self.assertEqual(self.use(), NEXT)
 
     def test_audit_failure_rolls_back_rotation_and_prevents_resolution(self):
-        import sqlite3
         self.create()
         secrets.grant("bot", secrets.TELEGRAM, home=self.home)
         with patch.object(secrets, "_audit", side_effect=sqlite3.OperationalError(NEXT)):
@@ -170,6 +206,36 @@ class Credentials(unittest.TestCase):
         self.directory.rename(self.root / "saved")
         self.directory.symlink_to(self.root / "saved")
         self.cli("secret", "list", ok=False)
+
+    def test_non_private_sqlite_side_files_are_refused_before_open(self):
+        self.create()
+        for suffix in ("-journal", "-wal", "-shm"):
+            with self.subTest(suffix=suffix):
+                side = self.path.with_name(self.path.name + suffix)
+                side.touch()
+                side.chmod(0o644)
+                with patch.object(sqlite3, "connect") as connect:
+                    self.assertIn("Unsafe secret store", self.cli("secret", "list", ok=False))
+                    connect.assert_not_called()
+                side.unlink()
+
+    def test_rotation_and_removal_clear_old_material_even_when_sqlite_defaults_to_off(self):
+        connect = sqlite3.connect
+
+        def default_off(*args, **kwargs):
+            db = connect(*args, **kwargs)
+            db.execute("PRAGMA secure_delete=OFF")
+            return db
+
+        # Use overflow pages so overwriting a row in place cannot pass this check by accident.
+        with patch.object(sqlite3, "connect", side_effect=default_off):
+            secrets.put("bot", VALUE * 350)
+            self.assertIn(VALUE.encode(), self.path.read_bytes())
+            secrets.put("bot", NEXT * 350, rotate=True)
+            self.assertNotIn(VALUE.encode(), self.path.read_bytes())
+            self.assertIn(NEXT.encode(), self.path.read_bytes())
+            secrets.remove("bot")
+            self.assertNotIn(NEXT.encode(), self.path.read_bytes())
 
     def test_missing_sealed_copied_and_restored_homes_have_no_access(self):
         self.create()
@@ -211,6 +277,11 @@ class Credentials(unittest.TestCase):
         secrets.revoke(grant["id"])
         with self.assertRaises(secrets.SecretError):
             config.load_token()
+        with patch("synthetics.telegram.TelegramClient", side_effect=AssertionError("unexpected client")) as client:
+            error = self.cli("telegram", "serve", ok=False)
+            client.assert_not_called()
+        self.assertIn("grant", error)
+        self.assertIn("secret access", error)
         self.cli("telegram", "status")
         for file in self.home.rglob("*"):
             if file.is_file():
@@ -219,6 +290,15 @@ class Credentials(unittest.TestCase):
         path.write_text(json.dumps(dict(data, token_file="/unused")))
         with self.assertRaises(ValueError):
             TelegramConfig(path)
+
+    def test_invalid_managed_telegram_token_is_rejected_without_disclosure(self):
+        self.create()
+        secrets.grant("bot", secrets.TELEGRAM, home=self.home)
+        config = self.cli("telegram", "init", "--thread", "test", "--colleague", "owner", "--token-secret", "bot")
+        secrets.put("bot", VALUE + "/getMe", rotate=True)
+        with self.assertRaisesRegex(ValueError, "Invalid managed Telegram token") as error:
+            TelegramConfig(config["config"]).load_token()
+        self.assertNotIn(VALUE, str(error.exception))
 
     def gateway(self):
         import sys
@@ -247,7 +327,9 @@ print(json.dumps({'type':'turn.completed'}))
         self.create()
         path, config = self.gateway()
         args = ("--brain-config", str(path))
-        self.cli("secret", "grant", "wrong", *args, ok=False)
+        secrets.put("wrong", NEXT)
+        self.assertIn("referencing this credential", self.cli("secret", "grant", "wrong", *args, ok=False))
+        self.assertEqual(secrets.access(self.home), [])
         brain = make_brain(self.home, brain_config=path)
         self.assertNotIn("bot", json.dumps(brain.capabilities))
         with patch.dict(os.environ, SYNTHETICS_GATEWAY_BEARER="no-fallback"):
@@ -275,6 +357,18 @@ print(json.dumps({'type':'turn.completed'}))
         self.cli("secret", "revoke", grant["id"])
         with self.assertRaises(BrainError):
             brain.delegate._environment("run-test", self.root)
+
+    def test_gateway_rejects_non_ascii_and_whitespace_in_managed_tokens(self):
+        from synthetics.brain import BrainError, make_brain
+        self.create()
+        path, _ = self.gateway()
+        self.cli("secret", "grant", "bot", "--brain-config", str(path))
+        brain = make_brain(self.home, brain_config=path)
+        for invalid in (VALUE + " space", VALUE + "é"):
+            secrets.put("bot", invalid, rotate=True)
+            with self.assertRaisesRegex(BrainError, "bearer token is invalid") as error:
+                brain.delegate._environment("run-test", self.root)
+            self.assertNotIn(VALUE, str(error.exception))
 
     def test_gateway_reference_schema_is_strict_and_public_errors_hide_values(self):
         from synthetics import brainconfig

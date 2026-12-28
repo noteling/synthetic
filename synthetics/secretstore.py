@@ -36,6 +36,10 @@ class SecretError(ValueError):
     """Safe to report to the caller. Never include material or a supplied name."""
 
 
+class GrantDenied(SecretError):
+    """The store is available but no grant matches this credential, home and purpose."""
+
+
 def checked_name(name):
     if not isinstance(name, str) or not _NAME.fullmatch(name):
         raise SecretError("Use a public name of 1–64 lowercase letters, digits, dots, dashes or underscores, "
@@ -253,10 +257,22 @@ def inventory():
                     members=[_binding(row) for row in db.execute("SELECT * FROM members")])
 
 
-def history():
+def history(*, before=None, changes_only=False):
+    """Page backwards by sequence so new adapter activity cannot shift earlier pages."""
+    query = "SELECT * FROM audit"
+    filters, params = [], []
+    if before is not None:
+        if type(before) is not int or not 1 <= before < 2**63:
+            raise SecretError("--before requires a positive audit sequence number.")
+        filters.append("seq < ?")
+        params.append(before)
+    if changes_only:
+        filters.append("action NOT IN ('resolve', 'denied')")
+    if filters:
+        query += " WHERE " + " AND ".join(filters)
     with _transaction(write=False) as db:
-        return [dict(row, details=json.loads(row["details"]))
-                for row in db.execute("SELECT * FROM audit ORDER BY seq DESC LIMIT 100")]
+        rows = db.execute(query + " ORDER BY seq DESC LIMIT 100", params)
+        return [dict(row, details=json.loads(row["details"])) for row in rows]
 
 
 def resolve(name, home, scope):
@@ -272,5 +288,5 @@ def resolve(name, home, scope):
         else:
             _audit(db, "denied", name=name, scope=scope, subject=employee)
     if not row:
-        raise SecretError("No matching credential grant for this employee and purpose.")
+        raise GrantDenied("No matching credential grant for this employee and purpose.")
     return row["material"]
