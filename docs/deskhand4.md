@@ -33,7 +33,9 @@ and 4). It never asks for a DevTools port and never falls back to one. Chrome st
   would prove nothing;
 - macOS says yes when a plain `osascript` asks whether it may use Accessibility, and no when one started like Chrome
   asks. Anything else stops the kit (`trustUnclear`, `trustShared`): Chrome must not be able to use the helper's
-  permission. The question shows nothing on screen;
+  permission. Both are always asked, and the report keeps both results under `info.trust`, the plain one first:
+  `exit 10` is yes, `exit 11` no, else `exit N`, `signal N`, `timeout`, `notStarted`, `notContinued` or `lost`. The
+  question should show nothing on screen;
 - Chrome is responsible for itself, holds descriptors 0 to 4 only, and has exactly our arguments and the signature found
   on disk.
 

@@ -2397,27 +2397,30 @@ private let trustProgram = "/usr/bin/osascript"
 private let trustArguments = ["-l", "JavaScript", "-e", "ObjC.import('stdlib'); "
     + "ObjC.bindFunction('AXIsProcessTrusted', ['bool', []]); $.exit($.AXIsProcessTrusted() ? 10 : 11)"]
 
-private func trusted(_ own: Responsibility?) -> Bool? {
-    guard let pid = spawnSuspended(trustProgram, trustArguments, ends: nil, own: own) else { return nil }
-    guard kill(pid, SIGCONT) == 0 else { discard(pid); return nil }
+/// How one question ended, in plain words for the report: "exit 10", "signal 9", "timeout", or
+/// "notStarted", "notContinued", "lost" (it could not be waited for).
+private func askTrust(_ own: Responsibility?) -> String {
+    guard let pid = spawnSuspended(trustProgram, trustArguments, ends: nil, own: own) else { return "notStarted" }
+    guard kill(pid, SIGCONT) == 0 else { discard(pid); return "notContinued" }
     let until = ticks() + 5_000_000_000
     var status: Int32 = 0
     while ticks() < until {
         let got = waitpid(pid, &status, WNOHANG)
-        if got == pid { return status == 10 << 8 ? true : status == 11 << 8 ? false : nil }
-        if got < 0 && errno != EINTR { return nil }
+        if got == pid { return status & 0x7f == 0 ? "exit \((status >> 8) & 0xff)" : "signal \(status & 0x7f)" }
+        if got < 0 && errno != EINTR { return "lost" }
         usleep(20_000)
     }
     discard(pid)
-    return nil
+    return "timeout"
 }
 
 /// Our Accessibility permission must not reach a program started with the setting. A plain start has to get a yes
-/// first, or the no would prove nothing.
-func trustStop() -> ChromeEnd? {
-    guard let own = Responsibility() else { return .symbolMissing }
-    guard trusted(nil) == true, let answer = trusted(own) else { return .trustUnclear }
-    return answer ? .trustShared : nil
+/// first, or the no would prove nothing. Both are always asked, and `said` keeps what came back, the plain start's first.
+func trustStop() -> (why: ChromeEnd?, said: [String]) {
+    guard let own = Responsibility() else { return (.symbolMissing, []) }
+    let said = [askTrust(nil), askTrust(own)]
+    if said == ["exit 10", "exit 11"] { return (nil, said) }
+    return (said == ["exit 10", "exit 10"] ? .trustShared : .trustUnclear, said)
 }
 
 private func descriptorRows(_ pid: pid_t) -> [proc_fdinfo]? {
@@ -2636,7 +2639,10 @@ private final class ChromeApp: ChromeWorld {
         info["others"] = others.count
         // The key is missing while the screen is unlocked.
         info["locked"] = (CGSessionCopyCurrentDictionary() as? [String: Any]).map { $0["CGSSessionScreenIsLocked"] as? Bool ?? false } ?? "unknown"
-        if let why = controlStop() ?? trustStop() { return .end(why) }
+        if let why = controlStop() { return .end(why) }
+        let trust = trustStop()
+        info["trust"] = trust.said
+        if let why = trust.why { return .end(why) }
         guard let own = Responsibility() else { return .end(.symbolMissing) }
         var a: [Int32] = [-1, -1], b: [Int32] = [-1, -1]
         guard pipe(&a) == 0, pipe(&b) == 0 else { return .fail("noPipe") }

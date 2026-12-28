@@ -397,6 +397,7 @@ cc -o "$app/Contents/Helpers/crash_handler" "$dir/handler.c"
 # Stands for macOS's answer about Accessibility: yes (10) for a program that belongs to
 # another process, no (11) for one that is its own. It asks macOS only whose it is.
 cat > "$dir/who.c" <<'C'
+#include <signal.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
@@ -409,8 +410,10 @@ int main(int n, char **a) {
     int own = responsibility_get_pid_responsible_for_pid(getpid()) == getpid();
     if (!strcmp(word, "yes")) return 10;
     if (!strcmp(word, "no")) return 11;
+    if (!strcmp(word, "swapped")) return own ? 10 : 11;
     if (!strcmp(word, "odd") && own) return 1;
     if (!strcmp(word, "hangs")) sleep(60);
+    if (!strcmp(word, "dies")) kill(getpid(), SIGKILL);
     return own ? 11 : 10;
 }
 C
@@ -436,6 +439,15 @@ let WEB_DEPTH = 40
 // trusted, so macOS would show a permission question. The fake element type
 // makes any call that isn't replaced a compile error.
 final class AXUIElement {}
+// Two failures no stand-in can cause: the question can't be resumed, or can't be waited for.
+func kill(_ pid: pid_t, _ sig: Int32) -> Int32 {
+    if CommandLine.arguments[1] == "trust-stuck" && sig == SIGCONT { errno = EPERM; return -1 }
+    return Darwin.kill(pid, sig)
+}
+func waitpid(_ pid: pid_t, _ status: UnsafeMutablePointer<Int32>?, _ options: Int32) -> pid_t {
+    if CommandLine.arguments[1] == "trust-lost" && options == WNOHANG { errno = ECHILD; return -1 }
+    return Darwin.waitpid(pid, status, options)
+}
 func AXUIElementSetMessagingTimeout(_ el: AXUIElement, _ s: Float) -> AXError { .success }
 func AXUIElementSetAttributeValue(_ el: AXUIElement, _ key: CFString, _ value: CFTypeRef) -> AXError { .success }
 func AXUIElementGetPid(_ el: AXUIElement, _ pid: inout pid_t) -> AXError { .failure }
@@ -487,7 +499,8 @@ if fault == "gone" {
 let r = chromeTry(o, a)
 func show(_ key: String) -> Any { a.info[key] ?? "-" }
 print(fault, "stage", r.stage, "failure", r.failure ?? "-", "end", r.end?.rawValue ?? "-", "bound", r.bound, "quit", r.quit,
-      "others", show("others"), "opener", a.state["opener"]!, "by", show("quitBy"), "family", show("family"), "listeners", show("listeners"))
+      "others", show("others"), "opener", a.state["opener"]!, "by", show("quitBy"), "family", show("family"), "listeners", show("listeners"),
+      "trust", (a.info["trust"] as? [String])?.joined(separator: ", ") ?? "-")
 SWIFT
 } > "$dir/c/main.swift"
 swiftc -swift-version 5 -suppress-warnings -o "$dir/c/run" "$dir/c/main.swift"
@@ -519,7 +532,7 @@ end_handler() {
     rm -f "$dir/handler-pid"
 }
 clean='bound true quit true'
-expect real "stage page failure noWindow end - $clean others 0 opener opened by browserClose family 2 listeners 0"
+expect real "stage page failure noWindow end - $clean others 0 opener opened by browserClose family 2 listeners 0 trust exit 10, exit 11\$"
 none real
 [ "$(cat "$dir/handed")" = '[0, 1, 2, 3, 4] itself default / HOME,LOGNAME,PATH,SHELL,TMPDIR,USER' ] || say "handed: $(cat "$dir/handed")"
 printf 'Browser.getVersion - false false\nTarget.createTarget http://127.0.0.1:8123/deskhand/%s true true\nBrowser.close - false false' \
@@ -528,10 +541,22 @@ expect refused "failure noWindow end - $clean .*opener refused by browserClose" 
 expect unanswered "failure noWindow end - $clean .*opener greeted by browserClose" mute
 expect badDisk 'stage launch failure chromeSignature end - bound false quit true'; unrun badDisk
 expect wrongCode 'stage launch failure - end identity bound false quit true'; unrun wrongCode; none wrongCode
-# macOS must say yes to a plain start and no to one with the setting.
-for x in 'yes trustShared' 'no trustUnclear' 'odd trustUnclear' 'hangs trustUnclear'; do
-    echo "${x% *}" > "$dir/who-says"; expect "trust-${x% *}" "stage launch failure - end ${x#* } bound false quit true"; unrun "trust ${x% *}"
-done
+# macOS must say yes to a plain start and no to one with the setting. The report keeps both answers as they came.
+while read -r says end answers; do
+    echo "$says" > "$dir/who-says"
+    expect "trust-$says" "stage launch failure - end $end bound false quit true .* trust $answers\$" < /dev/null; unrun "trust $says"
+done <<'X'
+yes trustShared exit 10, exit 10
+no trustUnclear exit 11, exit 11
+swapped trustUnclear exit 11, exit 10
+odd trustUnclear exit 10, exit 1
+dies trustUnclear signal 9, signal 9
+hangs trustUnclear timeout, timeout
+stuck trustUnclear notContinued, notContinued
+lost trustUnclear lost, lost
+X
+chmod -x "$dir/who"; expect trust-none 'end trustUnclear bound false quit true .* trust notStarted, notStarted$'; unrun 'trust none'
+chmod +x "$dir/who"
 rm "$dir/who-says"
 [ -z "$(pgrep -f "^$dir/who")" ] || say 'trust question left running'
 # Another copy already running stays untouched, and one that ends just after ours is noticed.
