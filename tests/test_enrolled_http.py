@@ -202,6 +202,26 @@ class EnrolledHTTP(DeskBase):
         with Store(self.home) as store:
             self.assertEqual([e["body"] for e in store.event_pending() if e.get("reply_to")], ["Friday"])
 
+    def test_answer_keeps_the_question_thread(self):
+        self.grant()
+        self.allow_answers()
+        qid = self.ask("Which Friday?", thread="room-7")
+        first = self.answer(question=qid)
+        self.assertEqual(self.answer(question=qid), first)  # sent again: the same saved answer, no conflict
+        with Store(self.home) as store:
+            event, = [e for e in store.event_pending() if e.get("reply_to") == qid]
+        self.assertEqual(event["thread"], "room-7")
+
+    def test_a_click_question_is_an_approval(self):
+        self.grant()
+        self.allow_answers()
+        with Store(self.home) as store:
+            q = store.question_ask("david", "Press it?", key="click")
+            store._save("questions", dict(q, click_id="click-1"), "question.asked")
+        card = next(r for r in self.api("/api/v1/inbox")["needs_you"] if r["ref"]["id"] == q["id"])
+        self.assertEqual([card.get(k) for k in ("answer", "approval")], [False, True])
+        self.answer(403, question=q["id"])
+
     def test_answer_needs_its_own_permission(self):
         self.grant()
         self.assertIs(self.api("/api/v1/inbox")["needs_you"][0].get("answer"), False)
