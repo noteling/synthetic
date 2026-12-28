@@ -12,7 +12,7 @@ once background fill covers both uses.
 Both bundles are named Deskhand.app, so keep them in different folders. They have different bundle identifiers,
 so macOS grants them permissions separately.
 
-## Background read and fill in Chrome (page read live once, fill not yet)
+## Background read and fill in Chrome (one live fill, on our own page)
 
 `--chrome-try probe|fill URL PROFILE PAGE SETTLE LAUNCH attribute|switch` is one whole try. It works only from the
 installed, signed helper. The helper:
@@ -49,16 +49,18 @@ dies, the pipe closes with it, and Chrome should end by itself.
 **Tested live (2026-12-28, Chrome 159):** the same start from an unsigned program, twice. Chrome never came to the front.
 It ended once by `Browser.close`, and once by itself after that program was killed.
 
-The installed, signed helper then ran two probes the same day, one with each `ax` setting. In both, macOS gave the two
-expected answers to the Accessibility question, no system question was seen and the front app never changed.
+The installed, signed helper then ran three probes and one fill the same day, on our own page. In all four, macOS gave the
+two expected answers to the Accessibility question, no system question was seen and the front app never changed.
 
-- `ax=attribute` failed: setting the attribute returned -25208 although it read back as set, our page never became readable
+- `ax=attribute`, one probe, failed: setting the attribute returned -25208 although it read back as set, our page never became readable
   within 30 s (`noPage`), and then at least one of Chrome's processes outlived the helper's wait (`childrenLeft`; which one is unknown).
-- `ax=switch`, which starts Chrome with `--force-renderer-accessibility`, passed: the page and its field were readable after
-  2.5 s and nothing was left running.
+- `ax=switch`, which starts Chrome with `--force-renderer-accessibility`, two probes and the fill, passed: the page and its
+  field were readable within 3 s and nothing was left running.
+- The fill set the field once. macOS took the value (`write 0`), the field held it exactly, and the page's mirror showed it.
+  The page got an `input` and a `change` event and counted as visible.
 
-One run each suggests using `switch`, but doesn't prove that the setting made the difference. **Not tested live yet:** filling
-the field, a real site, a locked screen, or more than one field. The automated tests use a stand-in app and a stand-in for the
+These few runs suggest using `switch`, but don't prove that the setting made the difference. **Not tested live yet:** a real
+site, a locked screen, or more than one field. The automated tests use a stand-in app and a stand-in for the
 question. The TCP check looks once, just before the end.
 
 The switches keep Chrome from using the Keychain or asking about first run, the default browser, sync or device
