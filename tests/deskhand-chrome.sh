@@ -793,9 +793,9 @@ expect handlerListens "end listener $clean .*family 3 listeners 1" handler handl
 # One that goes a while after Chrome, as its updater does, isn't left behind; one that stays is named.
 expect handlerSlow "failure noWindow end - $clean .*family 3 listeners 0 left - waited [6-9] " handler handlerSlow
 none handlerSlow
-expect handlerStays 'end childrenLeft bound true quit false .*family 3 .*left crash_handler [0-9]* waited 2[0-2] ' handler handlerStays; end_handler handlerStays
-expect lateHandler 'end childrenLeft bound true quit false .*family 2 .*left crash_handler [0-9]* ' lateHandler handlerStays; end_handler lateHandler
-expect orphan 'end childrenLeft bound true quit false .*by browserClose .*left sleep [0-9]* ' orphan; end_child orphan
+expect handlerStays 'end childrenLeft bound true quit false .*family 3 .*left crash_handler pid [0-9]* started 1[0-9]* waited 2[0-2] ' handler handlerStays; end_handler handlerStays
+expect lateHandler 'end childrenLeft bound true quit false .*family 2 .*left crash_handler pid [0-9]* started 1[0-9]* ' lateHandler handlerStays; end_handler lateHandler
+expect orphan 'end childrenLeft bound true quit false .*by browserClose .*left sleep pid [0-9]* started 1[0-9]* ' orphan; end_child orphan
 # Browser.close, then the pipe, then one signal.
 expect deaf 'end quitForced bound true quit false .*by pipeClosed' deaf; [ ! -e "$dir/signalled" ] || say 'signalled too early'
 expect signal 'end quitForced bound true quit false .*by signal' deaf staysOpen; none signal

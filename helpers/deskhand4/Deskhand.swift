@@ -2998,7 +2998,7 @@ private final class ChromeApp: ChromeWorld {
         }
         if !within(20, { remaining().isEmpty }) {
             left.append(.end(.childrenLeft))
-            info["left"] = remaining().prefix(10).map { "\($0.program) \($0.pid)" }
+            info["left"] = remaining().prefix(10).map { "\($0.program) pid \($0.pid) started \($0.seconds)" }   // seconds since 1970
         }
         info["childrenMs"] = Int((seconds() - since) * 1000)
         return left

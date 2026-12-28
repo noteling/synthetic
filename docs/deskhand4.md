@@ -98,7 +98,7 @@ Release24, which fills four fields, ran three of five planned tries that evening
 untouched. The form with a password field was refused, and so was the one with two Phone fields, both with nothing written. That last try
 kept Chrome open for 30 s, and then ended with `childrenLeft`. Chrome had started `GoogleUpdater` about 20 s after its own start, and an
 outside look last saw it 6 s after Chrome. The helper waited 5 s, so that is the likely cause. The fill of four fields hasn't run live.
-The helper now waits up to 20 s. If a process still stays, `info.left` names its program and pid; `info.childrenMs` says how long it waited.
+The helper now waits up to 20 s. If a process still stays, `info.left` gives its program name, pid and start time; `info.childrenMs` says how long it waited.
 
 These few runs suggest using `switch`, but don't prove that the setting made the difference. **Not tested live yet:** the form
 with several fields, a real site, or a locked screen. The automated tests use a stand-in app and a stand-in for the
