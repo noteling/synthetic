@@ -34,7 +34,7 @@ func options(_ mode: String = "fill", _ page: String = "5", _ settle: String = "
 }
 final class World: ChromeWorld {
     let fault: String
-    var now = 0.0, bound = false, trace = "", checks = 0, writes = [Int]()
+    var now = 0.0, bound = false, trace = "", checks = 0, views = 0, writes = [Int]()
     var wrote: Bool { !writes.isEmpty }
     init(_ fault: String) { self.fault = fault }
     func seconds() -> Double { now }
@@ -60,6 +60,7 @@ final class World: ChromeWorld {
         return fault == "identity" ? .end(.identity) : nil
     }
     func view(record: Bool) -> ChromeView {
+        views += 1
         if record { trace += "R" }
         var v = ChromeView()
         if fault == "noWindow" { return v }
@@ -79,6 +80,10 @@ final class World: ChromeWorld {
         case "twoMirrors": v.texts.append("Name heard: empty")
         case "otherPage": v.stop = .end(.otherPage)
         case "password": v.stop = .fail("passwordField")
+        // Between the look that found all well and the next write: views 1 and 3 pass, 2 and 4 come right before a write.
+        case "changedBefore1" where views >= 2: v.found[3].value = "x"
+        case "changedBefore2" where views >= 4: v.found[0].value = "x"
+        case "passwordBefore2" where views >= 4: v.stop = .fail("passwordField")
         case "otherAtEnd" where record: v.stop = .end(.otherProcess)
         default: break
         }
@@ -137,6 +142,9 @@ let rows: [(String, String, String, String, String?, Int?, ChromeEnd?, String)] 
     ("notEligible", "probe", "page", "uuuu", "notEligible", 3, nil, "LARIQUS"),
     ("notEmpty", "fill", "page", "uuuu", "notEmpty", 3, nil, "LARIQUS"),
     ("unreadable", "fill", "page", "uuuu", "notEmpty", 3, nil, "LARIQUS"),
+    ("changedBefore1", "fill", "field", "uuuu", "notEmpty", 3, nil, "LRIQUS"),
+    ("changedBefore2", "fill", "field", "?uuu", "valueMismatch", 0, nil, "L0RIQUS"),
+    ("passwordBefore2", "fill", "field", "vuuu", "passwordField", nil, nil, "L0RIQUS"),
     ("writeRefused", "fill", "write", "v?uu", "writeRefused", 1, nil, "L01RIQUS"),
     ("idleAfterWrite", "fill", "readback", "?uuu", "notIdle", nil, nil, "L0RIQUS"),
     ("ignored", "fill", "readback", "v?uu", "valueMismatch", 1, nil, "L01ARIQUS"),
@@ -321,8 +329,8 @@ for fault in Array(form.keys) + Array(stops.keys) {
     let v = r.view(record: true)
     expect(v.stop == stops[fault], "\(fault) stop \(String(describing: v.stop))")
     expect(readsInsideOther == 0, "\(fault) read inside something else")
-    if v.stop != nil { continue }
-    let wrong = v.wrong(0), want = form[fault]!
+    guard v.stop == nil, let want = form[fault] else { continue }
+    let wrong = v.wrong(0)
     expect(wrong?.why == want?.0 && wrong?.at == want?.1, "\(fault) wrong \(String(describing: wrong))")
     expect(r.nodes.count > 4 && JSONSerialization.isValidJSONObject(["n": r.nodes, "i": r.info]), "\(fault) record")
     if !["ok", "crlf"].contains(fault) { continue }
