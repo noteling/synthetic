@@ -69,14 +69,29 @@ def _questions(scope, home, status):
         yield group, _row(home.name, _name(status, home), title, created, "question", qid)
 
 
+READERS = 8  # child processes one request may run at once
+
+
+def together(read, items):
+    """Results in the order given. Each read is its own process that repeats every access
+    check, so running them side by side changes only the wait. The first error in that
+    order is raised, after all of them have ended."""
+    from concurrent.futures import ThreadPoolExecutor  # only the service needs it, not its readers
+    items = list(items)
+    if len(items) < 2:
+        return [read(item) for item in items]
+    with ThreadPoolExecutor(max_workers=min(READERS, len(items))) as pool:
+        return list(pool.map(read, items))
+
+
 def owner_inbox(scope):
     """V2 members are explicit. A missing row or failed read is never an empty success."""
     states = {}
 
     def cards(scope):
-        for home in scope.homes():
-            member = scope.members[home.name]
-            state, rows = scope.owner_questions(member)
+        homes = list(scope.homes())
+        members = [scope.members[home.name] for home in homes]
+        for home, member, (state, rows) in zip(homes, members, together(scope.owner_questions, members)):
             states[member.employee] = state
             name = _name(sharedstatus.read(home) or {}, home)
             for item in rows:

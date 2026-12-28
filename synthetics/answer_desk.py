@@ -536,7 +536,7 @@ class Scope:
                 yield home
 
     def histories(self, employee=None):
-        seen = set()
+        seen, bindings = set(), []
         for home in self.homes():
             if not (home / "desk-chat.json").is_file():
                 continue
@@ -545,8 +545,11 @@ class Scope:
                 continue
             if self.members is not None and target != self.members[home.name].employee:
                 continue
-            binding = ChatBinding(home, target, self.human, self.manifest)
-            result = binding.call(self.key_file, "history", session=self.session)
+            bindings.append(ChatBinding(home, target, self.human, self.manifest))
+        results = desk_feed.together(
+            lambda binding: binding.call(self.key_file, "history", session=self.session), bindings)
+        for binding, result in zip(bindings, results):
+            target = binding.employee
             if result.get("error"):
                 if result["error"].get("code") == "not_routed":
                     continue

@@ -6,7 +6,7 @@ import stat
 import sys
 from pathlib import Path
 
-from . import desk_policy, desk_feed
+from . import desk_policy
 from . import chat_history, desk_enrollment, desk_blob, desk_content, desk_stage
 from .store import SESSION_ENV, ChannelError, Store, read_credential_file
 
@@ -33,6 +33,7 @@ def _questions(store, key, human, *, binding, session):
         for q in selected:
             if not store.QUESTION_FULL_ID.fullmatch(q["id"]):
                 raise ValueError
+            from . import desk_feed  # a third of the import time, and only needed here
             group, title = desk_feed.question_title(q["body"], q["approval_id"] is not None)
             rows.append(dict(id=q["id"], title=title, body=q["body"], group=group,
                              created_at=q["created_at"]))
