@@ -1,6 +1,7 @@
 import hashlib
 import json
 import os
+import uuid
 from unittest.mock import patch
 
 from synthetics import answer_desk as desk, capture, sharedstatus
@@ -240,10 +241,14 @@ class EnrolledHTTP(DeskBase):
         self.allow_answers()
         self.answer(400, done=True)
         self.assertEqual(self.stored()[0], "open")
-        for body, text, expected in (("[do] Renew it", "", "Done"), ("[do] Sign it", " Used the blue pen ", "Done\n\nUsed the blue pen")):
+        for body, text, expected in (
+                ("[do] Renew it", "", "David pressed Done, no text"),
+                ("[do] Close it", " \n", "David pressed Done, no text"),
+                ("[do] Sign it", "Used the  blue pen.\n\nNot the red one", "David pressed Done and wrote:\n\nUsed the  blue pen.\n\nNot the red one"),
+                ("[do] Read it", "x"*8192, "David pressed Done and wrote:\n\n" + "x"*8192)):
             with self.subTest(body=body):
                 qid = self.ask(body)
-                self.answer(question=qid, text=text, done=True, request_id=self.RID[:-1] + str(len(text) % 10))
+                self.answer(question=qid, text=text, done=True, request_id=str(uuid.uuid4()))
                 with Store(self.home) as store:
                     event, = [e for e in store.event_pending() if e.get("reply_to") == qid]
                 self.assertEqual(event["body"], expected)

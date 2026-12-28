@@ -393,15 +393,17 @@ def chat_answer(store, credential, human, request, *, binding=None):
         raise ChannelError("bad_line", "Expected one answer.")
     employee, qid = request["employee"], request["question"]
     text = request["text"].strip()
-    if request["done"]:
-        text = "Done" + ("\n\n" + text if text else "")
-    rid, _, _ = _envelope(employee, human, None, text, request["request_id"])
+    # Only his own words are limited; a press without a note has none.
+    rid, _, _ = _envelope(employee, human, None, text or ("-" if request["done"] else ""), request["request_id"])
     if request["done"]:
         _answer_grant(store, credential, human, employee, binding)  # before the body is looked at
         from .desk_feed import asks_to_do
         asked = store._find("questions", qid)
         if asked is None or not asks_to_do(asked["body"], asked.get("approval_id") is not None):
             raise ChannelError("bad_line", "This question doesn't ask for something to be done.")
+        # Say what happened. A bare "Done" would read as words he wrote, or as a yes.
+        who = human[:1].upper() + human[1:]
+        text = who + (" pressed Done and wrote:\n\n" + text if text else " pressed Done, no text")
     store.feed(human, text, source="lookout:desk", credential=credential, reply_to=qid,
                external_id=_answer_id(employee, human, rid), desk_answer=(employee, rid, binding))
     return dict(v=1, error=None, question=qid, receipt="answered")
