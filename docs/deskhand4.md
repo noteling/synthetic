@@ -52,8 +52,8 @@ It ended once by `Browser.close`, and once by itself after that program was kill
 The installed, signed helper then ran two probes the same day, one with each `ax` setting. In both, macOS gave the two
 expected answers to the Accessibility question, no system question was seen and the front app never changed.
 
-- `ax=attribute` failed: setting the attribute returned -25208 although it read back as set, our page never appeared within
-  30 s (`noPage`), and then one of Chrome's processes outlived the helper's wait (`childrenLeft`; which one is unknown).
+- `ax=attribute` failed: setting the attribute returned -25208 although it read back as set, our page never became readable
+  within 30 s (`noPage`), and then at least one of Chrome's processes outlived the helper's wait (`childrenLeft`; which one is unknown).
 - `ax=switch`, which starts Chrome with `--force-renderer-accessibility`, passed: the page and its field were readable after
   2.5 s and nothing was left running.
 
