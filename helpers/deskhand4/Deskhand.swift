@@ -2195,6 +2195,8 @@ struct ChromeOptions: Equatable {
 
     // No Keychain, first-run or default-browser question, no sync, updates or
     // device discovery, and no name lookup: only the loopback page is reachable.
+    // Our window lies under the front one. Chrome then calls the page hidden and stops drawing it, the likely reason
+    // why our reads of it stayed old, so it is told to treat a covered window like one in view.
     // No window by itself (PageOpener opens ours) and no DevTools port, only the pipe on descriptors 3 and 4.
     var arguments: [String] {
         ["--user-data-dir=" + profile, "--use-mock-keychain", "--no-first-run", "--no-default-browser-check",
@@ -2202,7 +2204,7 @@ struct ChromeOptions: Equatable {
          "--disable-background-networking", "--disable-component-update", "--disable-breakpad",
          "--disable-notifications", "--disable-features=MediaRouter,DialMediaRouteProvider",
          "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1",
-         "--window-position=60,60", "--window-size=900,600"]
+         "--disable-backgrounding-occluded-windows", "--window-position=60,60", "--window-size=900,600"]
             + (axSwitch ? ["--force-renderer-accessibility"] : []) + ["--no-startup-window", "--remote-debugging-pipe"]
     }
 }

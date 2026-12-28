@@ -227,6 +227,9 @@ let list = options()!.arguments
 for need in ["--user-data-dir=/p", "--use-mock-keychain", "--no-first-run", "--no-default-browser-check"] {
     expect(list.contains(need), "missing " + need)
 }
+for mode in ["attribute", "switch"] {
+    expect(options("fill", "5", "1", "5", mode)!.arguments.contains("--disable-backgrounding-occluded-windows"), "a covered window may go stale, " + mode)
+}
 expect(list.allSatisfy { $0.hasPrefix("--") && !$0.contains("remote-debugging-port") && !$0.contains(url) }, "a port, or a page Chrome opens itself")
 expect(list.suffix(2) == ["--no-startup-window", "--remote-debugging-pipe"], "pipe")
 expect(!list.contains("--force-renderer-accessibility") &&

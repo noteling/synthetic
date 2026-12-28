@@ -97,11 +97,17 @@ same day, on our own page. In all four, macOS gave the two expected answers to t
 Release24, which fills four fields, ran three of five planned tries that evening, also with `ax=switch`. The probe left the plain form
 untouched. The form with a password field was refused, and so was the one with two Phone fields, both with nothing written. That last try
 kept Chrome open for 30 s, and then ended with `childrenLeft`. Chrome had started `GoogleUpdater` about 20 s after its own start, and an
-outside look last saw it 6 s after Chrome. The helper waited 5 s, so that is the likely cause. The fill of four fields hasn't run live.
+outside look last saw it 6 s after Chrome. The helper waited 5 s, so that is the likely cause.
 The helper now waits up to 20 s. If a process still stays, `info.left` gives its program name, pid and start time; `info.childrenMs` says how long it waited.
 
-These few runs suggest using `switch`, but don't prove that the setting made the difference. **Not tested live yet:** the form
-with several fields, a real site, or a locked screen. The automated tests use a stand-in app and a stand-in for the
+Three more kits that day tried the four fields. On the plain form Name was filled, then the helper saw Email empty and stopped with `uncertain`. In the last
+kit the page also reported to our own server: Email held its text at once, in both fills that wrote it, and the helper still read it as empty
+5 s later. In all three fills the page had turned `hidden` about 1 s after it loaded, and where drawing was counted it had stopped. The
+likely cause is that Chrome stops updating a window that another one covers. The helper now starts Chrome with
+`--disable-backgrounding-occluded-windows`. **Whether that helps hasn't been tested live**, so no fill of all four fields has passed yet.
+
+These few runs suggest using `switch`, but don't prove that the setting made the difference. **Not tested live yet:** a complete
+fill of several fields, a real site, or a locked screen. The automated tests use a stand-in app and a stand-in for the
 question. The TCP check looks once, just before the end.
 
 The switches keep Chrome from using the Keychain or asking about first run, the default browser, sync or device
