@@ -808,6 +808,11 @@ def main(argv=None):
     previous_term = None
     stopped_by_signal = []
     try:
+        if args.command == "secret":
+            _refuse_in_session("secret " + args.secret_command)
+            from . import secret_cli
+            output(secret_cli.handle(args, home))
+            return 0
         if args.command == "telegram":
             from .telegram_cli import handle
             output(handle(args, home))
