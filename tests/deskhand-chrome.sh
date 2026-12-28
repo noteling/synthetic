@@ -17,7 +17,10 @@ offline() {
     names=$(nm -u "$1") || { echo "FAIL can't inspect $1"; exit 1; }
     if printf '%s\n' "$names" | grep '_AX[A-Z]'; then echo "FAIL $1 would ask for accessibility"; exit 1; fi
 }
+# Values are set, nothing is ever pressed: no drop-down, no checkbox, no send button.
+if sed -n '/^\/\/ BEGIN chrome policy/,/^\/\/ MARK: main/p' "$src" | grep -n 'PerformAction\|CGEvent'; then echo 'FAIL the Chrome part presses something'; exit 1; fi
 policy() {
+    sed -n '/^func normalizeReadBack(/,/^}/p' "$src"
     sed -n '/^func fixtureURL(/,/^}/p' "$src"
     sed -n '/^\/\/ BEGIN chrome policy/,/^\/\/ END chrome policy/p' "$src"
 }
@@ -31,7 +34,8 @@ func options(_ mode: String = "fill", _ page: String = "5", _ settle: String = "
 }
 final class World: ChromeWorld {
     let fault: String
-    var now = 0.0, bound = false, trace = "", wrote = false, checks = 0, writes = 0
+    var now = 0.0, bound = false, trace = "", checks = 0, views = 0, writes = [Int]()
+    var wrote: Bool { !writes.isEmpty }
     init(_ fault: String) { self.fault = fault }
     func seconds() -> Double { now }
     func pause() { now += 0.25 }
@@ -43,6 +47,7 @@ final class World: ChromeWorld {
         case "idleLater" where bound: return .fail("notIdle")
         case "front" where bound: return .end(.foreground)
         case "idleAfterWrite" where wrote: return .fail("notIdle")
+        case "idleAfterWrite2" where writes.count == 2: return .fail("notIdle")
         default: return nil
         }
     }
@@ -56,28 +61,59 @@ final class World: ChromeWorld {
         return fault == "identity" ? .end(.identity) : nil
     }
     func view(record: Bool) -> ChromeView {
+        views += 1
         if record { trace += "R" }
         var v = ChromeView()
         if fault == "noWindow" { return v }
         v.windows = 1
         if fault == "slow" && now < 2 { return v }
         if fault == "noPage" { return v }
-        v.ours = fault == "manyPages" ? 2 : 1
-        v.fields = fault == "noField" ? 0 : fault == "manyFields" ? 2 : 1
-        v.eligible = fault != "notEligible"
-        v.value = fault == "notEmpty" ? "x" : fault == "unreadable" ? nil : ""
-        v.texts = fault == "noMirror" ? [] : [chromeEmpty]
-        if fault == "otherPage" { v.stop = .end(.otherPage) }
-        if wrote {
-            v.value = fault == "ignored" ? "" : fault == "near" ? "Cedar " : "Cedar"
-            v.texts = fault == "mirrorStays" || fault == "ignored" ? [chromeEmpty] : fault == "both" ? [chromeEmpty, chromeMirror] : fault == "mirrorGone" ? [] : [chromeMirror]
-            v.same = fault != "swapped"
-            if fault == "vanished" { v.fields = 0 }
+        v.ours = fault == "manyPages" ? 2 : fault == "pageGone" && wrote ? 0 : 1
+        if fault == "manyMatches" { (v.why, v.at) = ("manyMatches", 2); return v }
+        v.found = chromePlan.map { ChromeControl(role: $0.role, labels: [$0.label], value: "", usable: true) }
+        v.texts = [chromeRest] + chromePlan.map { $0.line + "empty" }
+        for i in writes { v.found[i].value = chromePlan[i].text; v.texts[i + 1] = chromePlan[i].heard; v.found[i].usable = false }
+        switch fault {
+        case "notEligible": v.found[3].usable = false
+        case "notEmpty": v.found[3].value = "x"
+        case "unreadable": v.found[3].value = nil
+        case "noMirror": v.texts.removeLast()
+        case "twoMirrors": v.texts.append("Name heard: empty")
+        case "otherPage": v.stop = .end(.otherPage)
+        case "password": v.stop = .fail("passwordField")
+        // Between the look that found all well and the next write: views 1 and 3 pass, 2 and 4 come right before a write.
+        case "changedBefore1" where views >= 2: v.found[3].value = "x"
+        case "changedBefore2" where views >= 4: v.found[0].value = "x"
+        case "swappedBefore2" where views >= 4: v.same = false
+        // After the third write, with two fields done: both are gone, or the first lost its value and the second its line.
+        case "cleared" where writes.count == 3:
+            for i in writes { v.found[i].value = ""; v.texts[i + 1] = chromePlan[i].line + "empty" }
+        case "twoChanged" where writes.count == 3: v.found[0].value = "Cedar"; v.texts.remove(at: 2)
+        case "passwordBefore2" where views >= 4: v.stop = .fail("passwordField")
+        case "otherAtEnd" where record: v.stop = .end(.otherProcess)
+        default: break
         }
-        if fault == "otherAtEnd" && record { v.stop = .end(.otherProcess) }
+        // From here on faults show after the second write, so one field is done and two never start.
+        guard writes.count == 2 else { return v }
+        switch fault {
+        case "ignored": v.found[1].value = ""; v.texts[2] = "Email heard: empty"
+        case "near": v.found[1].value! += " "
+        case "mirrorStays": v.texts[2] = "Email heard: empty"
+        case "mirrorGone": v.texts.remove(at: 2)
+        case "firstChanged": v.found[0].value = "Cedar"
+        case "nextFilled": v.found[2].value = "555"
+        case "nextLocked": v.found[2].usable = false
+        case "sent": v.texts[0] = "Sent: yes; changed otherwise: none"
+        case "swapped": v.same = false
+        case "vanished": (v.found, v.why, v.at) = ([], "noMatch", 1)
+        case "secondPage": v.ours = 2
+        case "unreadLater": (v.found, v.texts, v.stop) = ([], [], .end(.otherProcess))
+        case "passwordLater": v.stop = .fail("passwordField")
+        default: break
+        }
         return v
     }
-    func write() -> Bool { trace += "W"; writes += 1; wrote = true; return fault != "writeRefused" }
+    func write(_ i: Int) -> Bool { trace += "\(i)"; writes.append(i); return !(fault == "writeRefused" && i == 1) }
     func audit() -> ChromeStop? { trace += "I"; return fault == "listens" ? .end(.listener) : nil }
     func quit() -> [ChromeStop] {
         trace += "Q"
@@ -88,55 +124,80 @@ final class World: ChromeWorld {
 }
 var bad = 0
 func expect(_ ok: Bool, _ what: String) { if !ok { bad += 1; print("FAIL", what) } }
-// fault, mode, stage, setter, failure, end, trace
-let rows: [(String, String, String, String, String?, ChromeEnd?, String)] = [
-    ("ok", "probe", "complete", "untouched", nil, nil, "LRIQUS"),
-    ("ok", "fill", "complete", "verified", nil, nil, "LWRIQUS"),
-    ("slow", "fill", "complete", "verified", nil, nil, "LAWRIQUS"),
-    ("idleFirst", "fill", "launch", "untouched", "notIdle", nil, "QUS"),
-    ("idleLater", "fill", "page", "untouched", "notIdle", nil, "LRIQUS"),
-    ("front", "fill", "page", "untouched", nil, .foreground, "LIQUS"),
-    ("unsigned", "fill", "launch", "untouched", "chromeSignature", nil, "LQUS"),
-    ("refused", "fill", "launch", "untouched", nil, .launchRefused, "LQUS"),
-    ("unknown", "fill", "launch", "untouched", nil, .launchUnknown, "LQUS"),
-    ("control", "fill", "launch", "untouched", nil, .controlInvalid, "LQUS"),
-    ("identity", "fill", "launch", "untouched", nil, .identity, "LIQUS"),
-    ("noWindow", "probe", "page", "untouched", "noWindow", nil, "LARIQUS"),
-    ("noPage", "probe", "page", "untouched", "noPage", nil, "LARIQUS"),
-    ("manyPages", "probe", "page", "untouched", "manyPages", nil, "LARIQUS"),
-    ("noField", "probe", "page", "untouched", "noField", nil, "LARIQUS"),
-    ("manyFields", "fill", "page", "untouched", "manyFields", nil, "LARIQUS"),
-    ("noMirror", "fill", "page", "untouched", "noMirror", nil, "LARIQUS"),
-    ("otherPage", "fill", "page", "untouched", nil, .otherPage, "LIQUS"),
-    ("notEligible", "fill", "field", "untouched", "notEligible", nil, "LRIQUS"),
-    ("notEligible", "probe", "complete", "untouched", nil, nil, "LRIQUS"),
-    ("notEmpty", "fill", "field", "untouched", "notEmpty", nil, "LRIQUS"),
-    ("unreadable", "fill", "field", "untouched", "notEmpty", nil, "LRIQUS"),
-    ("writeRefused", "fill", "write", "uncertain", "writeRefused", nil, "LWRIQUS"),
-    ("idleAfterWrite", "fill", "readback", "uncertain", "notIdle", nil, "LWRIQUS"),
-    ("ignored", "fill", "readback", "uncertain", "valueMismatch", nil, "LWARIQUS"),
-    ("near", "fill", "readback", "uncertain", "valueMismatch", nil, "LWARIQUS"),
-    ("mirrorStays", "fill", "readback", "uncertain", "mirrorMismatch", nil, "LWARIQUS"),
-    ("mirrorGone", "fill", "readback", "uncertain", "mirrorMismatch", nil, "LWARIQUS"),
-    ("both", "fill", "readback", "uncertain", "mirrorMismatch", nil, "LWARIQUS"),
-    ("swapped", "fill", "readback", "uncertain", "fieldChanged", nil, "LWARIQUS"),
-    ("vanished", "fill", "readback", "uncertain", "fieldChanged", nil, "LWARIQUS"),
-    ("stays", "fill", "complete", "verified", nil, .notQuit, "LWRIQUS"),
-    ("both ends", "probe", "complete", "untouched", nil, .childrenLeft, "LRIQUS"),
-    ("lateFront", "fill", "complete", "verified", nil, .foreground, "LWRIQUS"),
-    ("latePrompt", "probe", "complete", "untouched", nil, .prompt, "LRIQUS"),
-    ("otherAtEnd", "probe", "complete", "untouched", nil, .otherProcess, "LRIQUS"),
-    ("listens", "probe", "complete", "untouched", nil, .listener, "LRIQUS"),
-    ("othersLater", "probe", "complete", "untouched", nil, .othersChanged, "LRIQUS"),
+// fault, mode, stage, fields (untouched, ?, verified), failure, planned field it is about, end, trace
+let rows: [(String, String, String, String, String?, Int?, ChromeEnd?, String)] = [
+    ("ok", "probe", "complete", "uuuu", nil, nil, nil, "LRIQUS"),
+    ("ok", "fill", "complete", "vvvv", nil, nil, nil, "L0123RIQUS"),
+    ("slow", "fill", "complete", "vvvv", nil, nil, nil, "LA0123RIQUS"),
+    ("idleFirst", "fill", "launch", "uuuu", "notIdle", nil, nil, "QUS"),
+    ("idleLater", "fill", "page", "uuuu", "notIdle", nil, nil, "LRIQUS"),
+    ("front", "fill", "page", "uuuu", nil, nil, .foreground, "LIQUS"),
+    ("unsigned", "fill", "launch", "uuuu", "chromeSignature", nil, nil, "LQUS"),
+    ("refused", "fill", "launch", "uuuu", nil, nil, .launchRefused, "LQUS"),
+    ("unknown", "fill", "launch", "uuuu", nil, nil, .launchUnknown, "LQUS"),
+    ("control", "fill", "launch", "uuuu", nil, nil, .controlInvalid, "LQUS"),
+    ("identity", "fill", "launch", "uuuu", nil, nil, .identity, "LIQUS"),
+    ("noWindow", "probe", "page", "uuuu", "noWindow", nil, nil, "LARIQUS"),
+    ("noPage", "probe", "page", "uuuu", "noPage", nil, nil, "LARIQUS"),
+    ("manyPages", "probe", "page", "uuuu", "manyPages", nil, nil, "LARIQUS"),
+    ("manyMatches", "fill", "page", "uuuu", "manyMatches", 2, nil, "LARIQUS"),
+    ("noMirror", "fill", "page", "uuuu", "mirrorMismatch", 3, nil, "LARIQUS"),
+    ("twoMirrors", "fill", "page", "uuuu", "mirrorMismatch", 0, nil, "LARIQUS"),
+    ("otherPage", "fill", "page", "uuuu", nil, nil, .otherPage, "LIQUS"),
+    ("password", "fill", "page", "uuuu", "passwordField", nil, nil, "LRIQUS"),
+    // The last field can't be filled, so the first isn't either.
+    ("notEligible", "fill", "page", "uuuu", "notEligible", 3, nil, "LARIQUS"),
+    ("notEligible", "probe", "page", "uuuu", "notEligible", 3, nil, "LARIQUS"),
+    ("notEmpty", "fill", "page", "uuuu", "notEmpty", 3, nil, "LARIQUS"),
+    ("unreadable", "fill", "page", "uuuu", "notEmpty", 3, nil, "LARIQUS"),
+    ("changedBefore1", "fill", "field", "uuuu", "notEmpty", 3, nil, "LRIQUS"),
+    ("changedBefore2", "fill", "field", "?uuu", "valueMismatch", 0, nil, "L0RIQUS"),
+    ("passwordBefore2", "fill", "field", "vuuu", "passwordField", nil, nil, "L0RIQUS"),
+    ("writeRefused", "fill", "write", "v?uu", "writeRefused", 1, nil, "L01RIQUS"),
+    ("idleAfterWrite", "fill", "readback", "?uuu", "notIdle", nil, nil, "L0RIQUS"),
+    ("ignored", "fill", "readback", "v?uu", "valueMismatch", 1, nil, "L01ARIQUS"),
+    ("near", "fill", "readback", "v?uu", "valueMismatch", 1, nil, "L01ARIQUS"),
+    ("mirrorStays", "fill", "readback", "v?uu", "mirrorMismatch", 1, nil, "L01ARIQUS"),
+    ("mirrorGone", "fill", "readback", "v?uu", "mirrorMismatch", 1, nil, "L01ARIQUS"),
+    ("firstChanged", "fill", "readback", "??uu", "valueMismatch", 0, nil, "L01ARIQUS"),
+    ("nextFilled", "fill", "readback", "v?uu", "notEmpty", 2, nil, "L01ARIQUS"),
+    ("nextLocked", "fill", "readback", "v?uu", "notEligible", 2, nil, "L01ARIQUS"),
+    ("sent", "fill", "readback", "v?uu", "restChanged", nil, nil, "L01ARIQUS"),
+    ("swapped", "fill", "readback", "??uu", "fieldChanged", nil, nil, "L01ARIQUS"),
+    ("vanished", "fill", "readback", "??uu", "noMatch", 1, nil, "L01ARIQUS"),
+    // Verified means the last look still shows it, whichever field the failure is about and also when it names none.
+    ("swappedBefore2", "fill", "field", "?uuu", "fieldChanged", nil, nil, "L0RIQUS"),
+    ("cleared", "fill", "readback", "???u", "valueMismatch", 0, nil, "L012ARIQUS"),
+    ("twoChanged", "fill", "readback", "???u", "valueMismatch", 0, nil, "L012ARIQUS"),
+    ("secondPage", "fill", "readback", "??uu", "manyPages", nil, nil, "L01ARIQUS"),
+    ("unreadLater", "fill", "readback", "??uu", nil, nil, .otherProcess, "L01IQUS"),
+    // No look after the write: the one just before it counts.
+    ("idleAfterWrite2", "fill", "readback", "v?uu", "notIdle", nil, nil, "L01RIQUS"),
+    ("passwordLater", "fill", "readback", "v?uu", "passwordField", nil, nil, "L01RIQUS"),
+    ("pageGone", "fill", "readback", "?uuu", "noPage", nil, nil, "L0ARIQUS"),
+    ("stays", "fill", "complete", "vvvv", nil, nil, .notQuit, "L0123RIQUS"),
+    ("both ends", "probe", "complete", "uuuu", nil, nil, .childrenLeft, "LRIQUS"),
+    ("lateFront", "fill", "complete", "vvvv", nil, nil, .foreground, "L0123RIQUS"),
+    ("latePrompt", "probe", "complete", "uuuu", nil, nil, .prompt, "LRIQUS"),
+    ("otherAtEnd", "probe", "complete", "uuuu", nil, nil, .otherProcess, "LRIQUS"),
+    ("listens", "probe", "complete", "uuuu", nil, nil, .listener, "LRIQUS"),
+    ("othersLater", "probe", "complete", "uuuu", nil, nil, .othersChanged, "LRIQUS"),
 ]
-for (fault, mode, stage, setter, failure, end, trace) in rows {
+for (fault, mode, stage, fields, failure, at, end, trace) in rows {
     let w = World(fault)
     let r = chromeTry(options(mode)!, w)
-    let good = r.stage == stage && r.setter == setter && r.failure == failure && r.end == end && w.trace == trace
-        && r.done == (stage == "complete" && failure == nil && end == nil) && w.writes < 2
+    let states = r.fields.map { $0 == "uncertain" ? "?" : String($0.prefix(1)) }.joined()
+    let good = r.stage == stage && states == fields && r.failure == failure && r.at == at && r.end == end && w.trace == trace
+        && r.done == (stage == "complete" && failure == nil && end == nil) && Set(w.writes).count == w.writes.count
         && r.quit == !["stays", "both ends"].contains(fault)
     expect(good, "\(fault) \(mode): \(r) \(w.trace)")
 }
+for (states, word) in [("uuuu", "untouched"), ("vvvv", "verified"), ("vvuu", "partial"), ("v?uu", "uncertain"), ("???v", "uncertain")] {
+    var r = ChromeReceipt()
+    r.fields = states.map { $0 == "u" ? "untouched" : $0 == "v" ? "verified" : "uncertain" }
+    expect(r.setter == word, "\(states) \(r.setter)")
+}
+expect(Set(chromePlan.map { $0.label }).count == chromePlan.count && chromePlan.allSatisfy { !$0.text.isEmpty && ($0.role == "AXTextArea" || !$0.text.contains("\n")) }, "plan")
 expect(options("fill")?.fill == true && options("probe")?.fill == false, "mode")
 for (n, o) in [options("open"), options("fill", "4"), options("fill", "41"), options("fill", "5", "0"), options("fill", "5", "16"),
                options("fill", "5", "1", "4"), options("fill", "5", "1", "31"), options("fill", "5", "1", "5", "none"),
@@ -182,9 +243,15 @@ func attr(_ el: AXUIElement, _ key: String) -> AnyObject? { fixtureRead(el, key)
 func str(_ el: AXUIElement, _ key: String) -> String? { attr(el, key) as? String }
 func children(_ el: AXUIElement) -> [AXUIElement] { el.kids }
 func AXUIElementGetPid(_ el: AXUIElement, _ pid: inout Int32) -> AXError { pid = el.pid; return .success }
+func AXUIElementCopyActionNames(_ el: AXUIElement, _ names: inout CFArray?) -> AXError {
+    guard let list = el.a["actions"] as? [String] else { return .failure }
+    names = list as CFArray; return .success
+}
 func layer0Windows(pid: Int32) -> [Int] { [1] }
 func fieldValue(_ el: AXUIElement) -> String? { str(el, "AXValue") }
-func labelSources(_ el: AXUIElement) -> [String: String] { str(el, "AXTitle").map { ["title": $0] } ?? [:] }
+func labelSources(_ el: AXUIElement) -> [String: String] {
+    ["title": "AXTitle", "placeholder": "AXPlaceholderValue"].compactMapValues { str(el, $0) }
+}
 func valueSettable(_ el: AXUIElement) -> Bool { el.a["fixed"] == nil }
 func isSecure(_ el: AXUIElement) -> Bool { str(el, "AXSubrole") == "AXSecureTextField" }
 func isVisible(_ el: AXUIElement) -> Bool { el.a["hidden"] == nil }
@@ -208,7 +275,7 @@ cat <<'SWIFT'
 final class Reader {
     let options: ChromeOptions
     let app: App? = App()
-    var root: AXUIElement?, field: AXUIElement?, written: AXUIElement?
+    var root: AXUIElement?, fields = [AXUIElement](), chosen: [AXUIElement]?, written = Set<Int>()
     var nodes = [[String: Any]](), info = [String: Any]()
     init(_ o: ChromeOptions, _ windows: [AXUIElement]) { options = o; root = AXUIElement("AXApplication", [:], windows) }
     func seconds() -> Double { 1 }
@@ -222,24 +289,53 @@ let url = "http://127.0.0.1:8123/deskhand/" + String(repeating: "a", count: 32)
 let options = ChromeOptions(["fill", url, "/p", "5", "1", "5", "attribute"], profileOK: { _ in true })!
 var bad = 0
 func expect(_ ok: Bool, _ what: String) { if !ok { bad += 1; print("FAIL", what) } }
-for fault in ["ok", "none", "secure", "fixed", "hidden", "disabled", "label", "two", "omnibox", "foreign", "file", "blank",
-              "settings", "strange", "strangeOther", "dup", "deep", "many"] {
-    readsInsideOther = 0
-    let input = AXUIElement("AXTextField", ["AXTitle": fault == "label" ? "Other" : "Sample note", "AXValue": "", "AXEnabled": fault != "disabled"])
-    if fault == "secure" { input.a["AXSubrole"] = "AXSecureTextField" }
-    if ["fixed", "hidden"].contains(fault) { input.a[fault] = true }
-    let mirror = AXUIElement("AXGroup", [:], [AXUIElement("AXStaticText", ["AXValue": chromeEmpty])])
-    var body = [AXUIElement("AXGroup", [:], fault == "none" ? [] : [input]), mirror]
-    if fault == "two" { body.append(AXUIElement("AXTextField", ["AXTitle": "Sample note", "AXValue": ""])) }
-    let page = AXUIElement("AXWebArea", ["AXURL": fault == "blank" ? "about:blank" : url], body)
-    // Chrome's own address bar is a text field outside the page and must not count.
-    var kids = [AXUIElement("AXToolbar", [:], [AXUIElement("AXTextField", ["AXTitle": "Address", "AXValue": "127"])]),
-                AXUIElement("AXGroup", [:], [page])]
+func row(_ kids: AXUIElement...) -> AXUIElement { AXUIElement("AXGroup", [:], kids) }
+func text(_ value: String) -> AXUIElement { AXUIElement("AXStaticText", ["AXValue": value]) }
+// fault: why, planned field; nil: the form can be filled
+let form: [String: (String, Int?)?] = ["ok": nil, "omnibox": nil, "settings": nil, "crlf": nil,
+    "none": ("noMatch", 1), "label": ("noMatch", 1), "fixed": ("notEligible", 1), "hidden": ("notEligible", 1), "disabled": ("notEligible", 1),
+    // A second field with the label counts even if it is hidden, disabled, or of a kind we can't fill.
+    "two": ("manyMatches", 1), "twoHidden": ("manyMatches", 1), "twoDisabled": ("manyMatches", 1), "twoBox": ("manyMatches", 1),
+    "twoSources": ("manyMatches", 1), "popup": ("wrongKind", 1), "area": ("wrongKind", 1), "one": ("sameField", 1),
+    "button": nil, "blank": ("noPage", nil), "dup": ("manyPages", nil)]
+let stops: [String: ChromeStop] = ["foreign": .end(.otherPage), "file": .end(.otherPage), "strange": .end(.otherProcess),
+    "strangeOther": .end(.otherProcess), "deep": .fail("treeCut"), "many": .fail("treeCut"), "secure": .fail("passwordField"),
+    "secureHidden": .fail("passwordField"), "secureInstead": .fail("passwordField"), "frame": .fail("unreadFrame")]
+for fault in Array(form.keys) + Array(stops.keys) {
+    readsInsideOther = 0; setValues = 0
+    let inputs = chromePlan.map { AXUIElement($0.role, ["AXTitle": $0.label, "AXValue": "", "AXEnabled": true, "actions": ["AXConfirm"]]) }
+    let email = inputs[1]
+    if fault == "secureInstead" { email.a["AXSubrole"] = "AXSecureTextField" }
+    if ["fixed", "hidden"].contains(fault) { email.a[fault] = true }
+    if fault == "disabled" { email.a["AXEnabled"] = false }
+    if fault == "label" { email.a["AXTitle"] = "email" }
+    if fault == "popup" { email.a["AXRole"] = "AXPopUpButton" }
+    if fault == "area" { email.a["AXRole"] = "AXTextArea" }
+    if fault == "one" { inputs[0].a["AXPlaceholderValue"] = "Email"; email.a["AXTitle"] = "Other" }
+    if fault == "twoSources" { inputs[2].a["AXPlaceholderValue"] = "Email" }
+    let topic = AXUIElement("AXPopUpButton", ["AXTitle": "Topic", "AXValue": "Choose one", "fixed": true, "actions": ["AXPress", "AXShowMenu"]])
+    let copy = AXUIElement("AXCheckBox", ["AXTitle": "Send me a copy", "AXValue": 0, "fixed": true])
+    var body = inputs.enumerated().filter { fault != "none" || $0.offset != 1 }.map { row($0.element) }
+    body += [row(topic), row(copy), row(AXUIElement("AXButton", ["AXTitle": fault == "button" ? "Email" : "Send", "actions": ["AXPress"]]))]
+    let extra = AXUIElement(fault == "twoBox" ? "AXCheckBox" : "AXTextField", ["AXTitle": "Email", "AXValue": "", "AXEnabled": fault != "twoDisabled"])
+    if fault == "twoHidden" { extra.a["hidden"] = true }
+    if ["two", "twoHidden", "twoDisabled", "twoBox"].contains(fault) { body.append(extra) }
+    if fault.hasPrefix("secure") && fault != "secureInstead" {
+        body.append(AXUIElement("AXTextField", ["AXTitle": "Password", "AXSubrole": "AXSecureTextField"]))
+        if fault == "secureHidden" { body.last!.a["hidden"] = true }
+    }
+    let lines = chromePlan.map { text($0.line + "empty") }
+    body += [row(text(chromeRest))] + lines.map { row($0) }
     let trap = AXUIElement("AXTextField", ["trap": true, "AXValue": "private"])
+    // A frame inside our page that we don't read could hold a password field.
+    if fault == "frame" { body.append(AXUIElement("AXWebArea", ["AXURL": "about:srcdoc"], [trap])) }
+    let page = AXUIElement("AXWebArea", ["AXURL": fault == "blank" ? "about:blank" : url], body)
+    // Chrome's own address bar is a text field outside the page and must not count, whatever it is called.
+    var kids = [AXUIElement("AXToolbar", [:], [AXUIElement("AXTextField", ["AXTitle": fault == "omnibox" ? "Email" : "Address", "AXValue": "127"])]), row(page)]
     if fault == "foreign" { kids.append(AXUIElement("AXWebArea", ["AXURL": URL(string: "https://example.com/a")!], [trap])) }
     if fault == "file" { kids.append(AXUIElement("AXWebArea", ["AXURL": "file:///etc"], [trap])) }
     if fault == "settings" { kids.append(AXUIElement("AXWebArea", ["AXURL": "chrome://settings/"], [trap])) }
-    if fault == "strange" { input.pid = 8 }
+    if fault == "strange" { email.pid = 8 }
     if fault == "strangeOther" { trap.pid = 8; kids.insert(trap, at: 0) }
     if fault == "dup" { kids.append(AXUIElement("AXWebArea", ["AXURL": url], [])) }
     // A tree that isn't read to its end can hide a second field or page.
@@ -247,20 +343,32 @@ for fault in ["ok", "none", "secure", "fixed", "hidden", "disabled", "label", "t
     if fault == "many" { kids += (0..<1500).map { _ in AXUIElement("AXGroup") } }
     let r = Reader(options, [AXUIElement("AXWindow", ["AXTitle": "t"], kids)])
     let v = r.view(record: true)
-    let ends: [String: ChromeStop] = ["foreign": .end(.otherPage), "file": .end(.otherPage), "strange": .end(.otherProcess),
-                                      "strangeOther": .end(.otherProcess), "deep": .fail("treeCut"), "many": .fail("treeCut")]
-    expect(v.stop == ends[fault], "\(fault) stop \(String(describing: v.stop))")
+    expect(v.stop == stops[fault], "\(fault) stop \(String(describing: v.stop))")
     expect(readsInsideOther == 0, "\(fault) read inside something else")
-    if v.stop != nil { continue }
-    expect(v.ready == !["none", "two", "blank", "dup"].contains(fault), "\(fault) ready \(v)")
-    expect(v.eligible == ["ok", "omnibox", "settings", "dup"].contains(fault), "\(fault) eligible")
+    guard v.stop == nil, let want = form[fault] else { continue }
+    let wrong = v.wrong(0)
+    expect(wrong?.why == want?.0 && wrong?.at == want?.1, "\(fault) wrong \(String(describing: wrong))")
     expect(r.nodes.count > 4 && JSONSerialization.isValidJSONObject(["n": r.nodes, "i": r.info]), "\(fault) record")
-    if fault == "ok" {
-        expect(r.write() && v.value == "" && r.view(record: false).value == "Cedar" && r.view(record: false).same, "write")
-        expect(!r.write() && setValues == 1, "second write")
-        page.kids = [AXUIElement("AXTextField", ["AXTitle": "Sample note", "AXValue": "Cedar"]), mirror]
-        expect(!r.view(record: false).same, "replaced field")
+    if !["ok", "crlf"].contains(fault) { continue }
+    let kinds = r.info["controls"] as! [[String: Any]]
+    expect(kinds.map { $0["role"] as! String } == ["AXTextField", "AXTextField", "AXTextField", "AXTextArea", "AXPopUpButton", "AXCheckBox"], "kinds")
+    guard kinds.count == 6 else { continue }
+    expect(kinds[4]["actions"] as? [String] == ["AXPress", "AXShowMenu"] && kinds[4]["settable"] as? Bool == false
+           && kinds[5]["actions"] as? [String] == ["(error -25200)"], "what the others allow")
+    for i in chromePlan.indices {
+        expect(r.write(i) && setValues == i + 1 && inputs[i].a["AXValue"] as? String == chromePlan[i].text, "write \(i)")
+        expect(!r.write(i) && setValues == i + 1, "second write \(i)")
+        // Chrome may give a text area's line ends back as CR LF.
+        if fault == "crlf" && i == 3 { inputs[i].a["AXValue"] = "First line\r\nSecond line" }
+        expect(r.view(record: false).wrong(i + 1)?.why == "mirrorMismatch", "page didn't notice \(i)")
+        lines[i].a["AXValue"] = chromePlan[i].heard
+        expect(r.view(record: false).wrong(i + 1) == nil, "filled \(i)")
     }
+    expect(!r.write(4), "no such field")
+    expect([topic, copy].allSatisfy { ($0.a["AXValue"] as? String ?? "0") != "" } && topic.a["AXValue"] as? String == "Choose one", "others untouched")
+    // Another element with the same label and value is not the field we chose.
+    body[0].kids = [AXUIElement("AXTextField", ["AXTitle": "Name", "AXValue": chromePlan[0].text, "AXEnabled": true])]
+    expect(r.view(record: false).wrong(4)?.why == "fieldChanged", "replaced field")
 }
 // Chrome's answer can be an error although it took the value, or a yes although it didn't. Asked again until it is on.
 for (how, axSwitch, writes, on) in [("plain", false, 1, true), ("handedOn", false, 1, true), ("error", false, 3, true),
@@ -308,6 +416,7 @@ if CommandLine.arguments.contains("--remote-debugging-pipe") {
     put("handed", "\(handed) \(owner(getpid()) == getpid() ? "itself" : "other") "
         + "\(action.__sigaction_u.__sa_handler == nil ? "default" : "ignored") \(FileManager.default.currentDirectoryPath) "
         + ProcessInfo.processInfo.environment.keys.filter { $0 != "__CF_USER_TEXT_ENCODING" }.sorted().joined(separator: ","))
+    signal(SIGPIPE, SIG_IGN)   // answering a helper that was just killed must not end us: only the closed pipe may
     put("pid", "\(getpid())")
     if has("early") { exit(3) }
     let child = start("/bin/sleep", ["47"])
@@ -451,6 +560,7 @@ func waitpid(_ pid: pid_t, _ status: UnsafeMutablePointer<Int32>?, _ options: In
 func AXUIElementSetMessagingTimeout(_ el: AXUIElement, _ s: Float) -> AXError { .success }
 func AXUIElementSetAttributeValue(_ el: AXUIElement, _ key: CFString, _ value: CFTypeRef) -> AXError { .success }
 func AXUIElementGetPid(_ el: AXUIElement, _ pid: inout pid_t) -> AXError { .failure }
+func AXUIElementCopyActionNames(_ el: AXUIElement, _ names: inout CFArray?) -> AXError { .failure }
 func fixtureRead(_ el: AXUIElement, _ key: String) -> (AXError, Any?) { (.noValue, nil) }
 func attr(_ el: AXUIElement, _ key: String) -> AnyObject? { nil }
 func str(_ el: AXUIElement, _ key: String) -> String? { nil }

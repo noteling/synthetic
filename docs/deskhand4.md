@@ -12,19 +12,45 @@ once background fill covers both uses.
 Both bundles are named Deskhand.app, so keep them in different folders. They have different bundle identifiers,
 so macOS grants them permissions separately.
 
-## Background read and fill in Chrome (one live fill, on our own page)
+## Background read and fill in Chrome (our own page only)
 
 `--chrome-try probe|fill URL PROFILE PAGE SETTLE LAUNCH attribute|switch` is one whole try. It works only from the
 installed, signed helper. The helper:
 
 1. checks Chrome's signature and starts a **separate** copy in the background with an empty temporary profile. It never
    reads or quits any other copy;
-2. opens one window without activating it, with our loopback page. `probe` waits for the page and its one field and
-   stops there. `fill` sets the field's value once, then needs both the exact value and the page's own mirror of it,
-   which its `input` event writes;
+2. opens one window without activating it, with our loopback page, a contact form. `probe` waits until the form could be
+   filled and stops there. `fill` then sets the four text fields, one after the other (**The form**, below);
 3. records what Chrome exposes and checks that nothing of our Chrome listens for TCP connections;
 4. closes that one copy and confirms that it, its direct child processes and its detached crash handler are gone, and
    that every other Chrome still runs a second later.
+
+**The form.** The page has Name, Email, Phone, a drop-down (Topic), a checkbox (Send me a copy), a multi-line Message and a
+Send button. The helper fills the four text fields with fixed words that are part of its own code (`chromePlan`). It takes no
+labels or values from outside.
+
+- Each field is found by its label: the element's title, description, placeholder or label element, compared as in
+  docs/forms.md. Every control with that label counts, also hidden, disabled and non-text ones.
+- Nothing is filled unless **every** planned label matches exactly one empty, visible, enabled field of the right kind. Else the
+  try stops with every field `untouched`: `noMatch`, `manyMatches`, `sameField`, `wrongKind`, `notEligible`, `notEmpty`.
+- One password field that Chrome exposes on the page, visible or not, stops the try whenever it is seen (`passwordField`). So does a frame inside our
+  page that the helper doesn't read (`unreadFrame`).
+- Before each write the whole form is read and checked again. After it, the field must hold the exact value, the page must show
+  that its own `input` event got it, and all other fields must be as they were. The first thing that isn't so within `settle`
+  seconds stops the try. Nothing is written twice and nothing is undone.
+- `fields` in the report has a state for each field: `verified`, `uncertain` or `untouched`. When a try stops, a field stays
+  `verified` only if the last look before the stop still shows it: the same element, the exact value and the page's own line.
+  If that look couldn't read the fields, none is `verified`. Every other field that a write was tried on is `uncertain`.
+  `at` names the field the failure is about. `setter` sums it up: `untouched`, `partial` (some verified, the rest
+  untouched), `uncertain`, `verified`.
+- The nodes and `info.texts` in the report come from one more look, newer than `fields`, and the helper doesn't compare the
+  two. A change after the try's last look shows only there. Compare them by eye before calling a live fill good.
+- The Chrome part has no way to press anything. The page also reports a press of Send or a change of the drop-down or checkbox,
+  and the fill doesn't pass then (`restChanged`).
+- **The drop-down and checkbox are not filled.** `info.controls` records what macOS would allow on them, without using it.
+
+The worker's `form=password`, `form=twice` and `form=missing` serve the same page with a password field, with two Phone fields and
+without Phone. Each must be refused with all four fields `untouched`.
 
 **The start.** The helper starts Chrome itself and talks to it over a pipe (`--remote-debugging-pipe`, descriptors 3
 and 4). It never asks for a DevTools port and never falls back to one. Chrome starts suspended. It runs only if
@@ -49,8 +75,8 @@ dies, the pipe closes with it, and Chrome should end by itself.
 **Tested live (2026-12-28, Chrome 159):** the same start from an unsigned program, twice. Chrome never came to the front.
 It ended once by `Browser.close`, and once by itself after that program was killed.
 
-The installed, signed helper then ran three probes and one fill the same day, on our own page. In all four, macOS gave the
-two expected answers to the Accessibility question, no system question was seen and the front app never changed.
+The installed, signed helper (release23b, which knew a page with one field only) then ran three probes and one fill the
+same day, on our own page. In all four, macOS gave the two expected answers to the Accessibility question, no system question was seen and the front app never changed.
 
 - `ax=attribute`, one probe, failed: setting the attribute returned -25208 although it read back as set, our page never became readable
   within 30 s (`noPage`), and then at least one of Chrome's processes outlived the helper's wait (`childrenLeft`; which one is unknown).
@@ -59,8 +85,8 @@ two expected answers to the Accessibility question, no system question was seen 
 - The fill set the field once. macOS took the value (`write 0`), the field held it exactly, and the page's mirror showed it.
   The page got an `input` and a `change` event and counted as visible.
 
-These few runs suggest using `switch`, but don't prove that the setting made the difference. **Not tested live yet:** a real
-site, a locked screen, or more than one field. The automated tests use a stand-in app and a stand-in for the
+These few runs suggest using `switch`, but don't prove that the setting made the difference. **Not tested live yet:** the form
+with several fields, a real site, or a locked screen. The automated tests use a stand-in app and a stand-in for the
 question. The TCP check looks once, just before the end.
 
 The switches keep Chrome from using the Keychain or asking about first run, the default browser, sync or device
@@ -80,7 +106,7 @@ the approved helper SHA-256 and a time window. Run each try as a job:
 
 - At most five tries per GO. `fill` needs an earlier successful `probe`. A verified fill ends the kit.
 - Each try takes and drops the screen lock and writes `try-N.json`. A refusal before the try starts uses none.
-- Only `page`, `settle`, `launch` (seconds) and `ax` can change between tries, within fixed limits.
+- Only `page`, `settle`, `launch` (seconds), `ax` and `form` can change between tries, within fixed limits.
 - After an ordinary failure (`failure`) another try is allowed if our Chrome is confirmed gone.
 - The kit ends on any `end` reason (`ChromeEnd` in `Deskhand.swift`), a missing or unclear answer, or a crash. Nothing is
   retried; the profile stays for inspection.
