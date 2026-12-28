@@ -53,6 +53,11 @@ fairness guarantee yet.
 
 ## Durable boundaries
 
+- [Managed credentials](secrets.md) live in a host-owned store. Memory can hold a
+  reference and the purpose of a credential. At use time the trusted adapter needs a
+  matching direct or role grant for that employee home and purpose. Rotation changes
+  the value independently of memory, and a restored home requires a new grant.
+
 - The employee ID survives model replacement, compaction, or restart. Name, role, and
   purpose are provisioned. Its developing self-understanding lives in sourced memory.
   Updating provisioned identity/role through an organizational workflow remains future work.
