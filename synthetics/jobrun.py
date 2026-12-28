@@ -65,23 +65,30 @@ def supervise(job_dir):
     child = subprocess.Popen(spec["argv"], cwd=spec.get("cwd") or None, stdin=subprocess.DEVNULL, stdout=log,
                              stderr=log, start_new_session=True)
     os.close(log)
-    write_atomic(job_dir / "started.json", {"pid": os.getpid(), "lstart": proc_lstart(os.getpid()),
-                                            "child_pid": child.pid, "child_lstart": proc_lstart(child.pid),
-                                            "started_at": started_at})
-    reason, deadline, killed_at = "exited", time.monotonic() + max_seconds, None
-    while True:
-        try:
-            rc = child.wait(timeout=0.1)
-            break
-        except subprocess.TimeoutExpired:
-            pass
-        if killed_at is None and (stopping or time.monotonic() >= deadline):
-            reason = "stopped" if stopping else "timeout"
-            _killpg(child.pid, signal.SIGTERM)
-            killed_at = time.monotonic()
-        elif killed_at is not None and time.monotonic() - killed_at >= grace:
+    try:
+        write_atomic(job_dir / "started.json", {"pid": os.getpid(), "lstart": proc_lstart(os.getpid()),
+                                                "child_pid": child.pid, "child_lstart": proc_lstart(child.pid),
+                                                "started_at": started_at})
+        reason, deadline, killed_at = "exited", time.monotonic() + max_seconds, None
+        while True:
+            try:
+                rc = child.wait(timeout=0.1)
+                break
+            except subprocess.TimeoutExpired:
+                pass
+            if killed_at is None and (stopping or time.monotonic() >= deadline):
+                reason = "stopped" if stopping else "timeout"
+                _killpg(child.pid, signal.SIGTERM)
+                killed_at = time.monotonic()
+            elif killed_at is not None and time.monotonic() - killed_at >= grace:
+                _killpg(child.pid, signal.SIGKILL)
+                killed_at = float("inf")
+    except BaseException:
+        # Without this wrapper nothing enforces the time limit (and without started.json nobody knows the pid).
+        if child.poll() is None:
             _killpg(child.pid, signal.SIGKILL)
-            killed_at = float("inf")
+            child.wait()
+        raise
     if reason != "exited":
         _killpg(child.pid, signal.SIGKILL)  # leftovers in the group after its leader exited
     write_atomic(job_dir / "exit.json", {"rc": rc if rc >= 0 else None, "signal": -rc if rc < 0 else None,
