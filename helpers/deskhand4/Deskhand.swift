@@ -2973,17 +2973,22 @@ private final class ChromeApp: ChromeWorld {
             while !done() && seconds() < until { pump(0.1) }
             return done()
         }
-        let helpers = family().filter { $0 != mark }
+        var helpers = family().filter { $0 != mark }
         info["children"] = helpers.count
+        // Listed until it ends: its updater runs outside Chrome's bundle without naming our profile, so nobody finds it later.
+        func ended() -> Bool {
+            helpers += descendants(mark.pid).filter { !helpers.contains($0) }
+            return !mark.alive
+        }
         // Once it is dead its children can't be listed, so they may still run.
         if !mark.alive { left.append(.end(.exitedEarly)) } else {
             opener.close()
-            if opener.closing == "asked", within(10, { !mark.alive }) { info["quitBy"] = "browserClose" } else {
+            if opener.closing == "asked", within(10, ended) { info["quitBy"] = "browserClose" } else {
                 left.append(.end(.quitForced))
                 opener.drop()
-                if within(10, { !mark.alive }) { info["quitBy"] = "pipeClosed" }
+                if within(10, ended) { info["quitBy"] = "pipeClosed" }
                 // Same pid and start time as at launch, still with our own profile folder in its arguments.
-                else if ours(mark.pid), mark.alive, kill(mark.pid, SIGTERM) == 0, within(5, { !mark.alive }) { info["quitBy"] = "signal" }
+                else if ours(mark.pid), mark.alive, kill(mark.pid, SIGTERM) == 0, within(5, ended) { info["quitBy"] = "signal" }
             }
             if mark.alive { left.insert(.end(.notQuit), at: 0) }
         }
@@ -2992,13 +2997,17 @@ private final class ChromeApp: ChromeWorld {
         // Listed again as well: one may have started after the first list. After about 20 s Chrome starts its updater, which was
         // seen to outlive it by 6 s. One that stays longer than this is still a failure, and the report names it.
         let since = seconds()
-        func remaining() -> [ProcessMark] {
+        var names = [String]()
+        func gone() -> Bool {
             let late = family().filter { $0 != mark && !helpers.contains($0) }
-            return (helpers + late).filter { $0.alive }
+            let staying = (helpers + late).filter { $0.alive }
+            names = staying.prefix(10).map { "\($0.program) pid \($0.pid) started \($0.seconds)" }   // seconds since 1970
+            return staying.isEmpty
         }
-        if !within(20, { remaining().isEmpty }) {
+        // The names come from the look that decides: a second one could find the process gone and name nothing.
+        if !within(20, gone) {
             left.append(.end(.childrenLeft))
-            info["left"] = remaining().prefix(10).map { "\($0.program) pid \($0.pid) started \($0.seconds)" }   // seconds since 1970
+            info["left"] = names
         }
         info["childrenMs"] = Int((seconds() - since) * 1000)
         return left

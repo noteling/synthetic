@@ -541,6 +541,11 @@ if CommandLine.arguments.contains("--remote-debugging-pipe") {
     if has("handler") { handler() }
     func leave() -> Never {
         if has("lateHandler") { handler() }   // after the helper made its list
+        if has("lateChild") {   // like the updater: not in our bundle, and doesn't name the profile
+            put("child", "\(start("/bin/sleep", ["120"]).processIdentifier)")
+            kill(child.processIdentifier, SIGKILL); child.waitUntilExit()
+            sleep(2); exit(0)
+        }
         if has("takes") { _ = start("/bin/sh", ["-c", "(sleep 0.6; kill $(cat '\(side)takes')) & exit 0"]) }
         if !has("orphan") { kill(child.processIdentifier, SIGKILL); child.waitUntilExit() }
         exit(0)
@@ -796,6 +801,7 @@ none handlerSlow
 expect handlerStays 'end childrenLeft bound true quit false .*family 3 .*left crash_handler pid [0-9]* started 1[0-9]* waited 2[0-2] ' handler handlerStays; end_handler handlerStays
 expect lateHandler 'end childrenLeft bound true quit false .*family 2 .*left crash_handler pid [0-9]* started 1[0-9]* ' lateHandler handlerStays; end_handler lateHandler
 expect orphan 'end childrenLeft bound true quit false .*by browserClose .*left sleep pid [0-9]* started 1[0-9]* ' orphan; end_child orphan
+expect lateChild 'end childrenLeft bound true quit false .*family 2 .*left sleep pid [0-9]* started 1[0-9]* ' lateChild; end_child lateChild
 # Browser.close, then the pipe, then one signal.
 expect deaf 'end quitForced bound true quit false .*by pipeClosed' deaf; [ ! -e "$dir/signalled" ] || say 'signalled too early'
 expect signal 'end quitForced bound true quit false .*by signal' deaf staysOpen; none signal
