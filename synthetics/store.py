@@ -2242,8 +2242,10 @@ class Store(_MeetingStore):
     def feed(self, sender, body, kind="message", thread=None, reply_to=None, source="manual", external_id=None, occurred_at=None,
              in_reply_to=None, credential=None, recipient_work_id=None, project=None, project_by="feeder",
              route=None, provider=None, level=None, late_answer=None, team_leg=None, direct_chat=False, desk_send=None,
-             desk_attachment=None):
-        """team_leg (team ask T2, channel feature team_ask): {project, ask, asker} of a leg a remote asker's relay
+             desk_attachment=None, desk_answer=None):
+        """desk_answer: (employee, request ID, binding) of the owner's answer to one open question from an enrolled
+        Desk (chat_history.chat_answer). Its permission and the question's state are checked in this transaction.
+        team_leg (team ask T2, channel feature team_ask): {project, ask, asker} of a leg a remote asker's relay
         client sent this home; stored on the event (inside the idempotency payload, present only when given).
         route: the routed_by label of a relayed answer (channel C1). The question_routed stamp is then
         made inside this feed's transaction, so a rejected feed leaves no stamp (issue #9).
@@ -2255,7 +2257,7 @@ class Store(_MeetingStore):
         self._refuse_sealed()
         original_body = body
         sender, source = _text(sender, "sender"), _text(source, "source")
-        if source.startswith("lookout:") or desk_send is not None:
+        if source.startswith("lookout:") or desk_send is not None or desk_answer is not None:
             desk_policy.require_adapter()
         if desk_attachment is None:
             body = _text(body, "body")
@@ -2324,6 +2326,16 @@ class Store(_MeetingStore):
                     payload["in_reply_to"], desk_thread = anchor
                     if desk_thread:
                         payload["thread"] = desk_thread
+            elif desk_answer is not None:
+                from .chat_history import _answer_grant, _answer_id
+                employee, rid, binding = desk_answer
+                if (direct_chat or credential is None or source != "lookout:desk" or kind != "message" or not reply_to
+                        or any(v is not None for v in (recipient_work_id, project, provider, in_reply_to, occurred_at,
+                                                        thread, route, team_leg, late_answer, desk_attachment))
+                        or level != "normal" or self.run_id is not None
+                        or external_id != _answer_id(employee, sender, rid)):
+                    raise ChannelError("bad_line", "Expected only an answer.")
+                channel = _answer_grant(self, credential, sender, employee, binding)
             else:
                 channel = self._channel_for(credential, source) if credential is not None else None
             # Keep the attachment comparison private, never stamp it on the event.
@@ -2336,7 +2348,7 @@ class Store(_MeetingStore):
             try:
                 previous = self._once("feed:" + source, external_id, comparison)
             except ValueError:
-                if desk_send is not None:
+                if desk_send is not None or desk_answer is not None:
                     raise ChannelError("conflict", "Chat request conflict.")
                 raise
             if previous:
@@ -2344,6 +2356,15 @@ class Store(_MeetingStore):
                 if direct_chat and (event.get("auth") or {}).get("channel") != channel["id"]:
                     raise ValueError("A different channel accepted this direct message.")
                 return event
+            if desk_answer is not None:
+                # After the repeat check: the same answer sent again finds its own question closed.
+                asked = self._find("questions", reply_to)
+                if asked is None or asked["to"] != sender or (asked.get("to_id") or sender) != sender:
+                    raise ChannelError("unknown_message", "No such question.")
+                if asked.get("approval_id") is not None:
+                    raise ChannelError("not_routed", "Desk can't answer an approval.")
+                if asked["status"] != "open":
+                    raise ChannelError("invalid_state", "The question is closed.")
             if route is not None:
                 self._question_routed(reply_to, sender, route)
             # kit-r2 A (Codex GO event-d8224a86): a plain "yes <name>" from the human's own Telegram binds to the one

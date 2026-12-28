@@ -1018,6 +1018,13 @@ def make_handler(root, key_file, *, manifest=None, sources=(desk_feed.local,)):
                             raise ValueError
                         return fields
                     fields = json.loads(raw.decode("utf-8"))
+                    if chat == "answer":
+                        names = {"nonce", "token", "question", "text", "request_id"}
+                        if (not isinstance(fields, dict) or set(fields) != names | {"done"}
+                                or type(fields["done"]) is not bool
+                                or not all(isinstance(fields[k], str) for k in names)):
+                            raise ValueError
+                        return fields
                     if chat == "display":
                         if (not isinstance(fields, dict) or set(fields) != {"nonce", "token", "id"}
                                 or not all(isinstance(v, str) for v in fields.values())):
@@ -1086,8 +1093,14 @@ def make_handler(root, key_file, *, manifest=None, sources=(desk_feed.local,)):
             result = binding.call(key_file, action, dict(fields, employee=employee), session=self.scope.session)
             if result.get("error"):
                 code = result["error"].get("code")
+                if action == "answer" and code == "invalid_state":
+                    raise Refused(410, "Already closed.")  # answered elsewhere or withdrawn; nothing was saved
                 raise Refused({"conflict": 409, "bad_line": 400, "not_routed": 403,
                                "unknown_message": 404}.get(code, 503), "Not confirmed.")
+            if action == "answer":
+                if result.get("receipt") != "answered" or result.get("question") != fields["question"]:
+                    raise Refused(503, "Not confirmed.")
+                return self._json(200, dict(question=result["question"], receipt="answered"))
             if action == "remove":
                 if result != {"receipt": "removed"}:
                     raise Refused(503, "Not confirmed.")
@@ -1221,7 +1234,7 @@ def make_handler(root, key_file, *, manifest=None, sources=(desk_feed.local,)):
                 if (manifest is not None and len(parts) == 4 and parts[1] == "employees"
                         and parts[3] == "typing" and not split.query):
                     return self._compose(path, parts[2], cookie, post, head_only)
-                if manifest and len(parts) == 3 and parts[2] == "remove" and not split.query:
+                if manifest and len(parts) == 3 and parts[2] in ("remove", "answer") and not split.query:
                     return self._compose(path, parts[1], cookie, post, head_only)
                 if len(parts) == 3 and parts[2] in ("send", "display") and not split.query:
                     return self._compose(path, parts[1], cookie, post, head_only)

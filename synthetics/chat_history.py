@@ -360,6 +360,53 @@ def chat_send(store, credential, human, request, *, binding=None):
     raise ChannelError("invalid_state", "Receipt unavailable.")
 
 
+def _answer_id(employee, human, rid):
+    scope = hashlib.sha256(json.dumps([employee, human]).encode()).hexdigest()
+    return "desk-answer:" + scope + ":" + rid
+
+
+def _answers_enabled(policy, reader):
+    """Answering is its own permission, on top of reading the owner's questions and writing in chat."""
+    return (policy.get("owner_answers") is True and policy.get("owner_questions") is True
+            and policy.get("compose") is True and reader in policy["connectors"])
+
+
+def _answer_grant(store, credential, human, employee, binding):
+    if binding is None or employee != store.identity()["id"]:
+        raise ChannelError("not_routed", "Answering needs enrollment.")
+    policy, channel = _grant(store, credential, human, employee, binding)
+    if binding[1].owner_questions is not True or not _answers_enabled(policy, channel["id"]):
+        raise ChannelError("not_routed", "Answering not enabled.")
+    return channel
+
+
+def chat_answer(store, credential, human, request, *, binding=None):
+    """Answer one open question addressed to the owner, and so close it. Never an approval. The same request ID
+    and text again returns the first result, also after the question closed."""
+    if store.run_id is not None:
+        raise ChannelError("in_session", "Adapter operation only.")
+    if (binding is None or not isinstance(request, dict)
+            or set(request) != {"employee", "question", "text", "done", "request_id"}
+            or type(request["done"]) is not bool or not isinstance(request["text"], str)
+            or not isinstance(request["question"], str)
+            or not store.QUESTION_FULL_ID.fullmatch(request["question"])):
+        raise ChannelError("bad_line", "Expected one answer.")
+    employee, qid = request["employee"], request["question"]
+    text = request["text"].strip()
+    if request["done"]:
+        text = "Done" + ("\n\n" + text if text else "")
+    rid, _, _ = _envelope(employee, human, None, text, request["request_id"])
+    if request["done"]:
+        _answer_grant(store, credential, human, employee, binding)  # before the body is looked at
+        from .desk_feed import asks_to_do
+        asked = store._find("questions", qid)
+        if asked is None or not asks_to_do(asked["body"], asked.get("approval_id") is not None):
+            raise ChannelError("bad_line", "This question doesn't ask for something to be done.")
+    store.feed(human, text, source="lookout:desk", credential=credential, reply_to=qid,
+               external_id=_answer_id(employee, human, rid), desk_answer=(employee, rid, binding))
+    return dict(v=1, error=None, question=qid, receipt="answered")
+
+
 def chat_typing(store, credential, human, request, *, binding=None):
     """Best effort only: no draft content, event, or independent wake."""
     if (store.run_id is not None or binding is None or not isinstance(request, dict)

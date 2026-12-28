@@ -166,6 +166,96 @@ class EnrolledHTTP(DeskBase):
             audit = list(store.db.execute("SELECT record_id FROM audit WHERE action='channel.question_read'"))
             self.assertIn(second, [r[0] for r in audit])
 
+    RID = "de4728a9-7937-4518-8015-be2350338255"
+
+    def allow_answers(self, value=True):
+        path = self.home / "desk-chat.json"
+        desk._write_private(path, dict(json.loads(path.read_bytes()), owner_answers=value))
+
+    def answer(self, status=200, question=None, **changes):
+        path = self.send[:-4] + "answer"
+        data = dict(question=question or self.question["id"], text="Friday", done=False, request_id=self.RID)
+        return self.api(path, dict(self.api(path), **dict(data, **changes)), status)
+
+    def ask(self, body, **kwargs):
+        with Store(self.home) as store:
+            return store.question_ask("david", body, key=body, **kwargs)["id"]
+
+    def test_answer_closes_the_question(self):
+        self.grant()
+        self.allow_answers()
+        card, = self.api("/api/v1/inbox")["needs_you"]
+        self.assertEqual([card.get(k) for k in ("answer", "approval", "do")], [True, False, False])
+        first = self.answer()
+        self.assertEqual(first, dict(question=self.question["id"], receipt="answered"))
+        self.assertEqual(self.answer(), first)  # sent again after a lost reply
+        with Store(self.home) as store:
+            event, = [e for e in store.event_pending() if e.get("reply_to") == self.question["id"]]
+            question = store._get("questions", self.question["id"])
+        self.assertEqual((event["body"], event["sender"], event["level"]), ("Friday", "david", "urgent"))
+        self.assertEqual(event["auth"]["channel"], "desk-owner-v1")
+        self.assertEqual((question["status"], question["answer_event_id"]), ("answered", event["id"]))
+        self.assertFalse(self.api("/api/v1/inbox")["needs_you"])
+        self.answer(409, text="Monday")  # same request, other words
+        self.answer(410, request_id=self.RID[:-1] + "6")  # a second answer: too late, nothing stored
+        with Store(self.home) as store:
+            self.assertEqual([e["body"] for e in store.event_pending() if e.get("reply_to")], ["Friday"])
+
+    def test_answer_needs_its_own_permission(self):
+        self.grant()
+        self.assertIs(self.api("/api/v1/inbox")["needs_you"][0].get("answer"), False)
+        self.answer(403)
+        for value in (False, 1, "yes"):
+            self.allow_answers(value)
+            self.answer(403)
+        self.allow_answers()
+        self.members[0]["owner_questions"] = False
+        desk._write_private(self.manifest, dict(v=2, generation="b"*32, human="david", homes=self.members))
+        pin = hashlib.sha256(self.manifest.read_bytes()).hexdigest()
+        self.server.RequestHandlerClass = desk.make_handler(self.root, self.key, manifest=pin)
+        self.cookie = desk.redeem(self.root, desk.pair(self.root, human="david", manifest=pin), manifest=pin)
+        self.answer(403)
+        self.assertEqual(self.stored()[0], "open")
+
+    def test_answer_only_what_the_owner_was_asked(self):
+        self.grant()
+        self.allow_answers()
+        with Store(self.home) as store:
+            peer = store.question_ask("peer", "PRIVATE?", key="peer")["id"]
+            approval = store.question_ask("david", "Press it?", key="approval")
+            store._save("questions", dict(approval, approval_id="approval-1"), "question.asked")
+        self.answer(404, question=peer)
+        self.answer(404, question="question-" + "0"*32)
+        self.answer(403, question=approval["id"])
+        self.answer(400, question="question-1")
+        self.answer(400, text="  ")
+        self.answer(400, done="yes")
+        card = next(r for r in self.api("/api/v1/inbox")["needs_you"] if r["ref"]["id"] == approval["id"])
+        self.assertEqual([card.get(k) for k in ("answer", "approval")], [False, True])
+        with Store(self.home) as store:
+            self.assertEqual({store._get("questions", q)["status"] for q in (peer, approval["id"])}, {"open"})
+
+    def test_done_only_where_something_is_to_be_done(self):
+        self.grant()
+        self.allow_answers()
+        self.answer(400, done=True)
+        self.assertEqual(self.stored()[0], "open")
+        for body, text, expected in (("[do] Renew it", "", "Done"), ("[do] Sign it", " Used the blue pen ", "Done\n\nUsed the blue pen")):
+            with self.subTest(body=body):
+                qid = self.ask(body)
+                self.answer(question=qid, text=text, done=True, request_id=self.RID[:-1] + str(len(text) % 10))
+                with Store(self.home) as store:
+                    event, = [e for e in store.event_pending() if e.get("reply_to") == qid]
+                self.assertEqual(event["body"], expected)
+
+    def test_a_chat_message_leaves_the_question_open(self):
+        self.grant()
+        self.allow_answers()
+        data = dict(self.api(self.send), text="Which card?", thread=None, request_id=self.RID)
+        self.api(self.send, data)
+        self.assertEqual(self.stored()[0], "open")
+        self.assertEqual(len(self.api("/api/v1/inbox")["needs_you"]), 1)
+
     def test_live_needs_state(self):
         self.owner_only()
         fern = self.root / "fern"

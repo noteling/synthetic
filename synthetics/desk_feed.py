@@ -124,6 +124,8 @@ def owner_inbox(scope):
                 card = _row(home.name, name, item["title"], item["created_at"], "question", item["id"])
                 card["employee_id"] = member.employee
                 card["body"] = item["body"]
+                for flag in ("approval", "answer", "do"):  # what the card may offer; the write checks again
+                    card[flag] = item.get(flag) is True
                 yield item["group"], card
 
     data = inbox(scope, (cards,))

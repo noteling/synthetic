@@ -18,6 +18,7 @@ def _questions(store, key, human, *, binding, session):
     if binding[1].owner_questions is not True or policy.get("owner_questions") is not True:
         raise ChannelError("not_routed", "Question read not enabled.")
     rows = []
+    answers = chat_history._answers_enabled(policy, channel["id"])
     with store._tx():
         # Project only addressed open questions. Never load a peer's question,
         # answer history, work, or outbox as a source of owner cards.
@@ -34,9 +35,11 @@ def _questions(store, key, human, *, binding, session):
             if not store.QUESTION_FULL_ID.fullmatch(q["id"]):
                 raise ValueError
             from . import desk_feed  # a third of the import time, and only needed here
-            group, title = desk_feed.question_title(q["body"], q["approval_id"] is not None)
-            rows.append(dict(id=q["id"], title=title, body=q["body"], group=group,
-                             created_at=q["created_at"]))
+            approval = q["approval_id"] is not None
+            group, title = desk_feed.question_title(q["body"], approval)
+            rows.append(dict(id=q["id"], title=title, body=q["body"], group=group, created_at=q["created_at"],
+                             approval=approval, answer=answers and not approval,
+                             do=desk_feed.asks_to_do(q["body"], approval)))
             store._audit("channel.question_read", q["id"], dict(channel=channel["id"], result="returned"))
     return dict(employee=employee, human=human, rows=rows)
 
@@ -89,6 +92,7 @@ def execute(data, payload=None):
             "history": chat_history.chat_history,
             "questions": _questions,
             "send": chat_history.chat_send,
+            "answer": chat_history.chat_answer,
             "remove": chat_history.chat_remove,
             "display": chat_history.chat_display,
             "typing": chat_history.chat_typing,
