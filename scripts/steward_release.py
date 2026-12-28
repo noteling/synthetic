@@ -62,6 +62,7 @@ synthetics/desk_feed.py
 synthetics/desk_policy.py
 synthetics/desk_stage.py
 synthetics/deskhand.py
+synthetics/deskhand_chrome.py
 synthetics/deskhand_trial.py
 synthetics/docket.py
 synthetics/doctor.py

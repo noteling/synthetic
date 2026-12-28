@@ -12,6 +12,70 @@ once background fill covers both uses.
 Both bundles are named Deskhand.app, so keep them in different folders. They have different bundle identifiers,
 so macOS grants them permissions separately.
 
+## Background read and fill in Chrome (signed helper not run live over the pipe yet)
+
+`--chrome-try probe|fill URL PROFILE PAGE SETTLE LAUNCH attribute|switch` is one whole try. It works only from the
+installed, signed helper. The helper:
+
+1. checks Chrome's signature and starts a **separate** copy in the background with an empty temporary profile. It never
+   reads or quits any other copy;
+2. opens one window without activating it, with our loopback page. `probe` waits for the page and its one field and
+   stops there. `fill` sets the field's value once, then needs both the exact value and the page's own mirror of it,
+   which its `input` event writes;
+3. records what Chrome exposes and checks that nothing of our Chrome listens for TCP connections;
+4. closes that one copy and confirms that it, its direct child processes and its detached crash handler are gone, and
+   that every other Chrome still runs a second later.
+
+**The start.** The helper starts Chrome itself and talks to it over a pipe (`--remote-debugging-pipe`, descriptors 3
+and 4). It never asks for a DevTools port and never falls back to one. Chrome starts suspended. It runs only if
+
+- a plain child belongs to the same responsible process as the helper (`controlInvalid`), otherwise the next checks
+  would prove nothing;
+- macOS says yes when a plain `osascript` asks whether it may use Accessibility, and no when one started like Chrome
+  asks. Anything else stops the kit (`trustUnclear`, `trustShared`): Chrome must not be able to use the helper's
+  permission. Both are always asked, and the report keeps both results under `info.trust`, the plain one first:
+  `exit 10` is yes, `exit 11` no, else `exit N`, `signal N`, `timeout`, `notStarted`, `notContinued` or `lost`. The
+  question should show nothing on screen;
+- Chrome is responsible for itself, holds descriptors 0 to 4 only, and has exactly our arguments and the signature found
+  on disk.
+
+A refusal kills a program that never ran. The setting that makes Chrome responsible for itself is a private macOS
+call; if it is missing, nothing starts (`symbolMissing`).
+
+**The end.** `Browser.close`, 10 s; closing the pipe, 10 s; one SIGTERM after checking pid, start time and profile
+again. Only the first counts as clean (`quitForced`, `notQuit`). Never SIGKILL to a Chrome that has run. If the helper
+dies, the pipe closes with it, and Chrome should end by itself.
+
+**Tested live (2026-12-28, Chrome 159):** the same start from an unsigned program, twice. Chrome never came to the front.
+It ended once by `Browser.close`, and once by itself after that program was killed. **Not tested yet:** this start and the
+Accessibility question from the signed helper, and filling the field. The tests use a stand-in app and a stand-in for the
+question. The TCP check looks once, just before the end.
+
+The switches keep Chrome from using the Keychain or asking about first run, the default browser, sync or device
+discovery. For page contents the helper sets `AXEnhancedUserInterface` and reads it back, because macOS can answer
+with an error although Chrome took the value.
+
+Around each step the helper checks that the front app never changed, that no system question is on screen, and that
+nobody has used the Mac for 60 seconds, nor since the helper started. An unreadable check stops the try. A question
+that is already open stops it before Chrome starts. So does a page tree too large to read to its end, at 1500 nodes or
+40 levels. The result records whether the screen was locked and which app was in front (bundle IDs only).
+
+`synthetics/deskhand_chrome.py` is the worker. Its run folder (0700) holds `go.json` (0600): the manager's GO event,
+the approved helper SHA-256 and a time window. Run each try as a job:
+
+    synthetics job start --work WORK -- /absolute/python3 -m synthetics.deskhand_chrome RUN_FOLDER probe page=30
+
+- At most five tries per GO. `fill` needs an earlier successful `probe`. A verified fill ends the kit.
+- Each try takes and drops the screen lock and writes `try-N.json`. A refusal before the try starts uses none.
+- Only `page`, `settle`, `launch` (seconds) and `ax` can change between tries, within fixed limits.
+- After an ordinary failure (`failure`) another try is allowed if our Chrome is confirmed gone.
+- The kit ends on any `end` reason (`ChromeEnd` in `Deskhand.swift`), a missing or unclear answer, or a crash. Nothing is
+  retried; the profile stays for inspection.
+- `setter: uncertain` means the value may have been set. It is only our page, and the next try starts fresh.
+
+`sh tests/deskhand-chrome.sh` and `tests/test_deskhand_chrome.py` run offline. They use synthetic elements and a
+windowless stand-in app, and make no real accessibility call. Run the first from a live session (see its header).
+
 ## Signed diag4 — owner steps (only after approval)
 
 1. Use an existing Developer ID Application identity with its private key on this Mac.
@@ -45,7 +109,8 @@ release, matching pins, grants and explicit manager decision are needed.
 
 Reveal focuses the fixed input in the page. The fixture helper requires
 a focused, writable, readable empty field and checks the fixture again
-before one AXValue set. Both finite idle ages must reach 600 seconds and
+before one AXValue set. Both finite idle ages must reach 60 seconds, and the
+time since the helper started, and
 both flag words must be zero before writing and around exact readback.
 No key posts, AX focus repair, retry, rollback or capture after a stop.
 The worker requires a single AXValue/read_back_ok receipt. This does not
@@ -107,7 +172,7 @@ A successful fill followed by an input or idle stop has helper exit 0
 but is inconclusive. The job stops nonzero.
 
 Both IOHIDSystem HIDIdleTime and CG HID any-input age must reach
-600 seconds. In this Safari worker any nonzero HID or combined flags stop,
+60 seconds. In this Safari worker any nonzero HID or combined flags stop,
 even non-modifier bits. The agenda worker and the helper's value gate ignore
 only 0x100 (kCGEventFlagMaskNonCoalesced: movement events not coalesced, not
 a held key; seen in both sources after 7.9 h idle, 2026-12-27). Every other
@@ -129,7 +194,7 @@ A perform stop with fixture_changed alone cannot distinguish an idle reset
 from a changed window, page, URL or target. Neither case permits retry.
 
 On that fill refusal only, record a second HID sample as idle_on_stop
-(ready = at least 600 seconds, below, or unknown). This is later than the
+(ready = at least 60 seconds, below, or unknown). This is later than the
 Swift check, not proof of its result or the source of activity. Report
 bounded Swift sleep_ms and typing_ms if available. Focus sleeps 150 ms,
 Cmd-A and each character sleep 2 x 8 ms, and readback sleeps another

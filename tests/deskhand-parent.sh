@@ -2,18 +2,19 @@
 set -eu
 s=helpers/deskhand4/Deskhand.swift
 echo "$PWD/$s"; shasum -a 256 "$s"
-for arg in --passive18 --preflight; do
+for arg in --passive18 --preflight --chrome-try; do
 for fault in ok path disk live mismatch; do
   result=$({
     echo 'import Foundation'
     sed -n '/^private let parentID =/p; /^private let parentPath =/p' "$s"
     cat <<SWIFT
 let fault = "$fault"
-let args = "$arg" == "--passive18" ? ["--passive18", "digest", "fake-job"] : ["--preflight", "--passive18"]
+let args = "$arg" == "--passive18" ? ["--passive18", "digest", "fake-job"] : "$arg" == "--chrome-try" ? ["--chrome-try", "probe"] : ["--preflight", "--passive18"]
 let command = args[0]
 enum Code { case usage, refused }
 func refuse(_ code: Code, _ reason: String) -> Never {print("stop"); exit(0)}
 func runViewer(_ x: String, _ job: String = "") {print(job == "fake-job" ? "go" : "stop")}
+func runChrome(_ x: [String]) {print(x == ["probe"] ? "go" : "stop")}
 func preflight() {print("go")}
 func verifiedHash(_ path: String, _ id: String, _ pid: Int32) -> Data? {
     guard id == "local.synthetics.deskhand4", fault != "path" else {return nil}

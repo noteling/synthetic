@@ -427,7 +427,7 @@ func capture(_ bundle: String?, _ out: String) -> Never {
     task.standardInput = FileHandle.nullDevice
     task.standardOutput = FileHandle.nullDevice
     task.standardError = FileHandle.nullDevice
-    if bundle == nil && hardwareIdle() < 600 { refuse(.refused, "not_idle") }
+    if bundle == nil && hardwareIdle() < 60 { refuse(.refused, "not_idle") }
     do { try task.run() } catch { refuse(.failed, "capture_failed") }
     task.waitUntilExit()
     var st = stat()
@@ -708,7 +708,7 @@ func fixtureFailure(_ expected: String, _ actual: String, _ sameWindow: Bool, _ 
     guard sameWindow else { return "window" }
     guard sameWeb else { return "web_area" }
     guard sameTarget else { return "prior_target" }
-    guard idle >= 600 else { return "hardware_idle" }
+    guard idle >= 60 else { return "hardware_idle" }
     return nil
 }
 
@@ -848,7 +848,9 @@ func valueQuiet() -> Bool {
     // Ignore only non-coalesced (0x100): it describes movement events, not a held key.
     let flags = CGEventSource.flagsState(.hidSystemState).rawValue |
         CGEventSource.flagsState(.combinedSessionState).rawValue
-    return age.isFinite && age >= 600 && hid.isFinite && hid >= 600 && flags & ~0x100 == 0
+    // Also nothing since this program started: 60 s alone would let input between two checks pass once it is old enough.
+    let wanted = max(60, Double(ticks() - nativeStart) / 1e9)
+    return age.isFinite && age >= wanted && hid.isFinite && hid >= wanted && flags & ~0x100 == 0
 }
 
 func valueSettable(_ target: AXUIElement) -> Bool {
@@ -878,7 +880,7 @@ func fixtureStep(_ url: String, _ click: Bool) -> Never {
         for _ in 0..<5 {
             if candidate != nil { break }
             timedSleep(500_000)
-            guard hardwareIdle() >= 600 else { refuse(.refused, "not_idle") }
+            guard hardwareIdle() >= 60 else { refuse(.refused, "not_idle") }
             let current = frontWindow(bundle, app)
             guard CFEqual(window, current) else {
                 refuse(.refused, "fixture_changed", FixturePoint.initial.diagnostic("window"))
@@ -969,15 +971,15 @@ func selftest() -> Never {
     let later = FixturePoint.beforeKey(4).diagnostic("hardware_idle")
     expect(later["fixture_input"] as? String == "hardware_idle" &&
            later["fixture_point"] as? String == "before_key" && later["key_index"] as? Int == 4, "later key")
-    expect(fixtureFailure(url, url, true, true, true, 600) == nil, "ready")
-    expect(fixtureFailure(url, url+"x", true, true, true, 600) == "url", "navigation")
-    expect(fixtureFailure(url, url, false, true, true, 600) == "window", "window")
-    expect(fixtureFailure(url, url, true, false, true, 600) == "web_area", "tab")
-    expect(fixtureFailure(url, url, true, true, false, 600) == "prior_target", "target")
-    expect(fixtureFailure(url, url, true, true, true, 599) == "hardware_idle", "activity")
+    expect(fixtureFailure(url, url, true, true, true, 60) == nil, "ready")
+    expect(fixtureFailure(url, url+"x", true, true, true, 60) == "url", "navigation")
+    expect(fixtureFailure(url, url, false, true, true, 60) == "window", "window")
+    expect(fixtureFailure(url, url, true, false, true, 60) == "web_area", "tab")
+    expect(fixtureFailure(url, url, true, true, false, 60) == "prior_target", "target")
+    expect(fixtureFailure(url, url, true, true, true, 59) == "hardware_idle", "activity")
     expect(fixtureFailure(url, url, true, true, true, .nan) == "hardware_idle", "invalid idle")
     expect(fixtureFailure(url, url, false, false, false, -1) == "window", "first failure")
-    expect(fixtureFailure("", "", true, true, true, 600) == "url", "invalid URL")
+    expect(fixtureFailure("", "", true, true, true, 60) == "url", "invalid URL")
     let calc = "com.apple.calculator"
     expect(policyFor("com.apple.Terminal") == nil, "terminal not allowed")
     expect(labelAllowed(calc, "7") && labelAllowed(calc, "All Clear"), "labels allowed")
@@ -1443,8 +1445,8 @@ private func parentVerified() -> Bool {
     return verifiedHash(parentPath + "/Contents/MacOS/Deskhand", parentID, getpid()) == outer
 }
 
-private func verifiedHash(_ path: String, _ id: String, _ pid: pid_t) -> Data? {
-    let rule = "anchor apple generic and identifier \"\(id)\" and certificate leaf[subject.OU] = \"99DTFK53X4\" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate 1[field.1.2.840.113635.100.6.2.6] exists"
+private func verifiedHash(_ path: String, _ id: String, _ pid: pid_t, team: String = "99DTFK53X4") -> Data? {
+    let rule = "anchor apple generic and identifier \"\(id)\" and certificate leaf[subject.OU] = \"\(team)\" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate 1[field.1.2.840.113635.100.6.2.6] exists"
     var req: SecRequirement?
     var code: SecStaticCode?
     let url = URL(fileURLWithPath: path)
@@ -1968,11 +1970,14 @@ private final class AgendaSession {
         var visited = [AXUIElement]()
         // Only the fixed two-level viewer layout. Complete all structural
         // checks (including later siblings) before requesting any AXValue.
+        func named(_ el: AXUIElement) -> String? {
+            let role = str(el, "AXRole")
+            return note(role != nil, "role") ? role : nil
+        }
         func visit(_ el: AXUIElement, parent: String, direct: AXUIElement) -> Bool {
             guard note(visited.count < 32 && !visited.contains(el), "repeated"), quiet(),
                   note(agendaPID(el, app.processIdentifier), "nodeOwner"),
-                  note(str(el, "AXRole") != nil, "role"),
-                  let role = str(el, "AXRole"), isolated(el, window: parent.isEmpty),
+                  let role = named(el), isolated(el, window: parent.isEmpty),
                   note(parent.isEmpty || bound(el, to: w), "bound"),
                   note(parent.isEmpty || directChild(el, direct), "parent") else { return false }
             visited.append(el)
@@ -2117,6 +2122,759 @@ func runViewer(_ digest: String, _ job: String) -> Never {
     emit(r.closed ? .ok : .failed, row)
 }
 
+// MARK: background read and fill in a separate Chrome (docs/deskhand4.md)
+// BEGIN chrome policy
+
+// The page is ours: one field, a mirror its input event writes, an event line.
+let chromeText = "Cedar"
+let chromeEmpty = "Mirror: empty"
+let chromeMirror = "Mirror: Cedar"
+
+// What ends the whole kit. Anything else is an ordinary failure of one try.
+enum ChromeEnd: String {
+    case foreground, prompt, promptUnreadable, otherPage, otherProcess, notOurs, identity, launchUnknown,
+         launchRefused, exitedEarly, notQuit, quitForced, childrenLeft, othersChanged,
+         symbolMissing, controlFailed, controlInvalid, trustUnclear, trustShared,
+         notItself, extraDescriptors, wrongArguments, listener, listenersUnknown
+}
+
+enum ChromeStop: Equatable {
+    case end(ChromeEnd), fail(String)
+}
+
+struct ChromeOptions: Equatable {
+    let fill: Bool, url: String, profile: String
+    let page, settle, launch: Int   // seconds
+    let axSwitch: Bool
+
+    // probe|fill URL PROFILE PAGE SETTLE LAUNCH attribute|switch
+    init?(_ a: [String], profileOK: (String) -> Bool) {
+        guard a.count == 7, ["probe", "fill"].contains(a[0]), fixtureURL(a[1]), profileOK(a[2]),
+              let page = Int(a[3]), (5...40).contains(page), let settle = Int(a[4]), (1...15).contains(settle),
+              let launch = Int(a[5]), (5...30).contains(launch), ["attribute", "switch"].contains(a[6]) else { return nil }
+        fill = a[0] == "fill"
+        url = a[1]
+        profile = a[2]
+        (self.page, self.settle, self.launch) = (page, settle, launch)
+        axSwitch = a[6] == "switch"
+    }
+
+    // No Keychain, first-run or default-browser question, no sync, updates or
+    // device discovery, and no name lookup: only the loopback page is reachable.
+    // No window by itself (PageOpener opens ours) and no DevTools port, only the pipe on descriptors 3 and 4.
+    var arguments: [String] {
+        ["--user-data-dir=" + profile, "--use-mock-keychain", "--no-first-run", "--no-default-browser-check",
+         "--disable-search-engine-choice-screen", "--disable-sync", "--disable-extensions", "--disable-default-apps",
+         "--disable-background-networking", "--disable-component-update", "--disable-breakpad",
+         "--disable-notifications", "--disable-features=MediaRouter,DialMediaRouteProvider",
+         "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1",
+         "--window-position=60,60", "--window-size=900,600"]
+            + (axSwitch ? ["--force-renderer-accessibility"] : []) + ["--no-startup-window", "--remote-debugging-pipe"]
+    }
+}
+
+struct ChromeView {
+    var stop: ChromeStop?
+    var windows = 0, ours = 0, fields = 0
+    var eligible = false, same = true
+    var value: String?
+    var texts = [String]()
+    var ready: Bool { ours == 1 && fields == 1 && texts.contains(chromeEmpty) }
+}
+
+struct ChromeReceipt {
+    var stage = "launch", setter = "untouched"
+    var failure: String?, end: ChromeEnd?
+    var bound = false, quit = false, done = false
+    var marks = [String: Int]()
+
+    mutating func note(_ stop: ChromeStop) {
+        switch stop {
+        case .end(let why): if end == nil { end = why }
+        case .fail(let why): if failure == nil { failure = why }
+        }
+    }
+}
+
+protocol ChromeWorld: AnyObject {
+    var bound: Bool { get }
+    func seconds() -> Double
+    func check() -> ChromeStop?             // front app, prompts, idle, time limit
+    func launch() -> ChromeStop?
+    func prepare()                          // open our page once, ask Chrome for its page tree
+    func view(record: Bool) -> ChromeView
+    func write() -> Bool                    // once, on the field of the last view
+    func pause()
+    func audit() -> ChromeStop?             // nothing of ours listens for connections
+    func quit() -> [ChromeStop]             // our instance only; empty means confirmed gone
+    func untouched() -> ChromeStop?         // a moment later: everybody else's Chrome still runs
+    func settled() -> ChromeStop?           // front app and prompts after the quit
+}
+
+/// One try. Whatever stops it, our own Chrome is asked to quit and that is confirmed.
+func chromeTry(_ options: ChromeOptions, _ world: ChromeWorld) -> ChromeReceipt {
+    var r = ChromeReceipt()
+    func mark(_ name: String) { if r.marks[name] == nil { r.marks[name] = Int(world.seconds() * 1000) } }
+
+    // Poll until `wanted`, checking the guards around every look.
+    func wait(_ limit: Int, _ timeout: (ChromeView) -> String, _ wanted: (ChromeView) -> Bool) -> ChromeStop? {
+        let start = world.seconds()
+        while true {
+            if let stop = world.check() { return stop }
+            let view = world.view(record: false)
+            if view.windows > 0 { mark("window") }
+            if view.ours > 0 { mark("page") }
+            if view.fields > 0 { mark("field") }
+            if let stop = view.stop ?? world.check() { return stop }
+            if wanted(view) { return nil }
+            if world.seconds() - start >= Double(limit) { return .fail(timeout(view)) }
+            world.prepare()
+            world.pause()
+        }
+    }
+
+    func body() -> ChromeStop? {
+        if let stop = world.check() { return stop }
+        if let stop = world.launch() { return stop }
+        mark("launched")
+        r.stage = "page"
+        if let stop = wait(options.page, { $0.windows == 0 ? "noWindow" : $0.ours == 0 ? "noPage" :
+            $0.ours > 1 ? "manyPages" : $0.fields == 0 ? "noField" : $0.fields > 1 ? "manyFields" : "noMirror" },
+            { $0.ready }) { return stop }
+        mark("ready")
+        guard options.fill else { return nil }
+        r.stage = "field"
+        let view = world.view(record: false)
+        if let stop = view.stop { return stop }
+        guard view.ready else { return .fail("pageChanged") }
+        guard view.eligible else { return .fail("notEligible") }
+        guard view.value == "" else { return .fail("notEmpty") }
+        if let stop = world.check() { return stop }
+        r.stage = "write"
+        r.setter = "uncertain"
+        mark("write")
+        guard world.write() else { return .fail("writeRefused") }
+        r.stage = "readback"
+        if let stop = wait(options.settle, { !$0.same || $0.fields != 1 ? "fieldChanged" :
+            $0.value != chromeText ? "valueMismatch" : "mirrorMismatch" },
+            { $0.ours == 1 && $0.fields == 1 && $0.same && $0.value == chromeText
+                && $0.texts.contains(chromeMirror) && !$0.texts.contains(chromeEmpty) }) { return stop }
+        r.setter = "verified"
+        mark("verified")
+        return nil
+    }
+
+    if let stop = body() {
+        r.note(stop)
+    } else {
+        r.stage = "complete"
+    }
+    r.bound = world.bound
+    // Record what is there on success and on failure, unless the kit must end.
+    if world.bound && r.end == nil, let stop = world.view(record: true).stop { r.note(stop) }
+    if world.bound, let stop = world.audit() { r.note(stop) }
+    mark("quit")
+    let left = world.quit()
+    left.forEach { r.note($0) }
+    r.quit = left.isEmpty
+    r.bound = world.bound
+    if let stop = world.untouched() { r.note(stop) }
+    if let stop = world.settled() { r.note(stop) }
+    mark("end")
+    r.done = r.stage == "complete" && r.failure == nil && r.end == nil && r.quit
+    return r
+}
+// END chrome policy
+
+private let chromeID = "com.google.Chrome"
+private let chromeTeam = "EQHXZ8M8AV"
+private let chromePath = "/Applications/Google Chrome.app"
+
+private struct ProcessMark: Equatable {
+    let pid: pid_t, seconds, micros: UInt64
+
+    init?(_ pid: pid_t) {
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+        guard pid > 1, proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size, info.pbi_status != UInt32(SZOMB)
+        else { return nil }
+        self.pid = pid
+        (seconds, micros) = (info.pbi_start_tvsec, info.pbi_start_tvusec)
+    }
+
+    var alive: Bool { ProcessMark(pid) == self }
+}
+
+func chromeProfile(_ path: String) -> Bool {
+    var info = stat()
+    guard let real = realpath(path, nil) else { return false }
+    defer { free(real) }
+    return path.range(of: #"\A/[A-Za-z0-9._/-]{1,240}/profile-[1-5]\z"#, options: .regularExpression) != nil
+        && String(cString: real) == path && lstat(path, &info) == 0
+        && info.st_mode & S_IFMT == S_IFDIR && info.st_mode & 0o777 == 0o700 && info.st_uid == getuid()
+        && (try? FileManager.default.contentsOfDirectory(atPath: path)) == []
+}
+
+/// The arguments a process was started with, or nil.
+func processArguments(_ pid: pid_t) -> [String]? {
+    var name = [CTL_KERN, KERN_PROCARGS2, pid]
+    var size = 0
+    guard sysctl(&name, 3, nil, &size, nil, 0) == 0, size > 4 else { return nil }
+    var raw = [UInt8](repeating: 0, count: size)
+    guard sysctl(&name, 3, &raw, &size, nil, 0) == 0, size > 4 else { return nil }
+    let count = raw.withUnsafeBytes { Int($0.loadUnaligned(as: Int32.self)) }
+    var at = 4
+    while at < size && raw[at] != 0 { at += 1 }   // executable path
+    while at < size && raw[at] == 0 { at += 1 }
+    guard count > 0, at < size else { return nil }
+    let parts = raw[at..<size].split(separator: 0, maxSplits: count, omittingEmptySubsequences: false)
+    guard parts.count >= count else { return nil }
+    return parts.prefix(count).map { String(decoding: $0, as: UTF8.self) }
+}
+
+// MARK: starting a program that is responsible for itself
+
+/// Both are private calls. A macOS that lacks either one stops the run before anything starts.
+struct Responsibility {
+    typealias Get = @convention(c) (pid_t) -> pid_t
+    typealias Set = @convention(c) (UnsafeMutablePointer<posix_spawnattr_t?>, Int32) -> Int32
+    let of: Get, disclaim: Set
+    init?() {
+        let any = UnsafeMutableRawPointer(bitPattern: -2)   // RTLD_DEFAULT
+        guard let get = dlsym(any, "responsibility_get_pid_responsible_for_pid"),
+              let set = dlsym(any, "responsibility_spawnattrs_setdisclaim") else { return nil }
+        of = unsafeBitCast(get, to: Get.self)
+        disclaim = unsafeBitCast(set, to: Set.self)
+    }
+}
+
+/// Start suspended: no instruction of the program runs before SIGCONT. It gets descriptors 0-2 on /dev/null and `ends` as 3 and 4.
+func spawnSuspended(_ path: String, _ arguments: [String], ends: (Int32, Int32)?, own: Responsibility?) -> pid_t? {
+    var attr: posix_spawnattr_t?, files: posix_spawn_file_actions_t?
+    guard posix_spawnattr_init(&attr) == 0 else { return nil }
+    defer { posix_spawnattr_destroy(&attr) }
+    guard posix_spawn_file_actions_init(&files) == 0 else { return nil }
+    defer { posix_spawn_file_actions_destroy(&files) }
+    // Signals we ignore or block would stay ignored in the child.
+    var all = sigset_t(), none = sigset_t()
+    sigfillset(&all); sigemptyset(&none)
+    let flags = POSIX_SPAWN_START_SUSPENDED | POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK
+    var ok = posix_spawnattr_setflags(&attr, Int16(flags)) == 0
+        && posix_spawnattr_setsigdefault(&attr, &all) == 0 && posix_spawnattr_setsigmask(&attr, &none) == 0
+        && posix_spawn_file_actions_addopen(&files, 0, "/dev/null", O_RDONLY, 0) == 0
+        && posix_spawn_file_actions_addopen(&files, 1, "/dev/null", O_WRONLY, 0) == 0
+        && posix_spawn_file_actions_addopen(&files, 2, "/dev/null", O_WRONLY, 0) == 0
+        && posix_spawn_file_actions_addchdir_np(&files, "/") == 0
+    if let ends = ends {
+        ok = ok && posix_spawn_file_actions_adddup2(&files, ends.0, 3) == 0 && posix_spawn_file_actions_adddup2(&files, ends.1, 4) == 0
+    }
+    if let own = own { ok = ok && own.disclaim(&attr, 1) == 0 }
+    guard ok else { return nil }
+    // Not our own environment: it names this employee and this job. An app opened normally would not see it either.
+    let mine = ProcessInfo.processInfo.environment
+    let env = ["HOME", "USER", "LOGNAME", "SHELL", "TMPDIR"].compactMap { k in mine[k].map { "\(k)=\($0)" } } + ["PATH=/usr/bin:/bin:/usr/sbin:/sbin"]
+    var argv = ([path] + arguments).map { strdup($0) } + [nil], envp = env.map { strdup($0) } + [nil]
+    defer { argv.forEach { free($0) }; envp.forEach { free($0) } }
+    var pid: pid_t = 0
+    return posix_spawn(&pid, path, &files, &attr, &argv, &envp) == 0 ? pid : nil
+}
+
+/// Only for a child that never ran.
+func discard(_ pid: pid_t) { kill(pid, SIGKILL); var s: Int32 = 0; waitpid(pid, &s, 0) }
+
+/// A child started WITHOUT the setting must belong to the same process as we do. If it is already its own, "Chrome is
+/// responsible for itself" would say nothing about the setting.
+func controlStop() -> ChromeEnd? {
+    guard let r = Responsibility() else { return .symbolMissing }
+    guard let plain = spawnSuspended("/usr/bin/true", [], ends: nil, own: nil) else { return .controlFailed }
+    let owner = r.of(plain)
+    discard(plain)
+    return owner > 0 && owner != plain && owner == r.of(getpid()) ? nil : .controlInvalid
+}
+
+// Asks macOS whether it may use Accessibility, without a question on screen. Exit status 10 is yes, 11 is no.
+private let trustProgram = "/usr/bin/osascript"
+private let trustArguments = ["-l", "JavaScript", "-e", "ObjC.import('stdlib'); "
+    + "ObjC.bindFunction('AXIsProcessTrusted', ['bool', []]); $.exit($.AXIsProcessTrusted() ? 10 : 11)"]
+
+/// How one question ended, in plain words for the report: "exit 10", "signal 9", "timeout", or
+/// "notStarted", "notContinued", "lost" (it could not be waited for).
+private func askTrust(_ own: Responsibility?) -> String {
+    guard let pid = spawnSuspended(trustProgram, trustArguments, ends: nil, own: own) else { return "notStarted" }
+    guard kill(pid, SIGCONT) == 0 else { discard(pid); return "notContinued" }
+    let until = ticks() + 5_000_000_000
+    var status: Int32 = 0
+    while ticks() < until {
+        let got = waitpid(pid, &status, WNOHANG)
+        if got == pid { return status & 0x7f == 0 ? "exit \((status >> 8) & 0xff)" : "signal \(status & 0x7f)" }
+        if got < 0 && errno != EINTR { return "lost" }
+        usleep(20_000)
+    }
+    discard(pid)
+    return "timeout"
+}
+
+/// Our Accessibility permission must not reach a program started with the setting. A plain start has to get a yes
+/// first, or the no would prove nothing. Both are always asked, and `said` keeps what came back, the plain start's first.
+func trustStop() -> (why: ChromeEnd?, said: [String]) {
+    guard let own = Responsibility() else { return (.symbolMissing, []) }
+    let said = [askTrust(nil), askTrust(own)]
+    if said == ["exit 10", "exit 11"] { return (nil, said) }
+    return (said == ["exit 10", "exit 10"] ? .trustShared : .trustUnclear, said)
+}
+
+private func descriptorRows(_ pid: pid_t) -> [proc_fdinfo]? {
+    let one = MemoryLayout<proc_fdinfo>.stride
+    var room = 256
+    while room <= 65536 {
+        var rows = [proc_fdinfo](repeating: proc_fdinfo(), count: room)
+        let size = Int(proc_pidinfo(pid, PROC_PIDLISTFDS, 0, &rows, Int32(room * one)))
+        guard size > 0 else { return nil }
+        if size < room * one { return Array(rows.prefix(size / one)) }
+        room *= 4   // a full buffer may be a cut one
+    }
+    return nil
+}
+
+/// How many TCP sockets of these processes wait for connections, or nil if that can't be told.
+private func listeners(_ marks: [ProcessMark]) -> Int? {
+    var count = 0
+    for mark in marks {
+        guard let rows = descriptorRows(mark.pid) else {
+            if mark.alive { return nil }
+            continue
+        }
+        for row in rows where row.proc_fdtype == UInt32(PROX_FDTYPE_SOCKET) {
+            var s = socket_fdinfo()
+            let size = Int32(MemoryLayout<socket_fdinfo>.size)
+            guard proc_pidfdinfo(mark.pid, row.proc_fd, PROC_PIDFDSOCKETINFO, &s, size) == size else {
+                // Closed since the list was read is fine, unreadable isn't.
+                if errno == EBADF || !mark.alive { continue }
+                return nil
+            }
+            if s.psi.soi_kind == Int32(SOCKINFO_TCP) && s.psi.soi_proto.pri_tcp.tcpsi_state == Int32(TSI_S_LISTEN) { count += 1 }
+        }
+    }
+    return count
+}
+
+/// Our own Chrome over its pipe: open one window that isn't activated, and close Chrome. Nothing else is asked.
+/// Messages are JSON, each ended by a zero byte.
+private final class PageOpener: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored = "notAsked", toChrome: Int32 = -1
+    private(set) var closing = "notAsked"
+    private func locked<T>(_ body: () -> T) -> T { lock.lock(); defer { lock.unlock() }; return body() }
+    var state: String { locked { stored } }
+
+    func attach(write: Int32, read: Int32) {
+        signal(SIGPIPE, SIG_IGN)   // a Chrome that is gone must not end us before we report
+        toChrome = write
+        Thread.detachNewThread {
+            var held = Data(), part = [UInt8](repeating: 0, count: 65536)
+            while true {
+                let n = Darwin.read(read, &part, part.count)
+                if n < 0 && errno == EINTR { continue }
+                guard n > 0 else { return }
+                held.append(contentsOf: part[0..<n])
+                while let end = held.firstIndex(of: 0) {
+                    self.take(Data(held[held.startIndex..<end]))
+                    held = Data(held[(end + 1)...])
+                }
+                if held.count > 8 << 20 { self.locked { self.stored = "tooLong" }; return }
+            }
+        }
+    }
+
+    private func send(_ id: Int, _ name: String, _ params: [String: Any] = [:]) -> Bool {
+        guard toChrome >= 0 else { return false }
+        let data = try! JSONSerialization.data(withJSONObject: ["id": id, "method": name, "params": params]) + [0]
+        return data.withUnsafeBytes { raw in
+            var at = 0
+            while at < raw.count {
+                let n = Darwin.write(toChrome, raw.baseAddress! + at, raw.count - at)
+                if n < 0 && errno == EINTR { continue }
+                if n <= 0 { return false }
+                at += n
+            }
+            return true
+        }
+    }
+
+    private func take(_ data: Data) {
+        // Events have no id; only answers to our own requests count.
+        guard let row = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any], let id = row["id"] as? Int else { return }
+        locked {
+            if id == 1, stored == "greeted" { stored = row["result"] == nil ? "refused" : "answered" }
+            if id == 2, stored == "asked" { stored = row["result"] == nil ? "refused" : "opened" }
+        }
+    }
+
+    /// Called on every look: waits for a first answer, then asks for the page once.
+    func ask(_ page: String) {
+        func step(_ next: String, _ id: Int, _ name: String, _ params: [String: Any] = [:]) {
+            locked { stored = next }
+            if !send(id, name, params) { locked { stored = "sendFailed" } }
+        }
+        switch state {
+        case "notAsked": step("greeted", 1, "Browser.getVersion")
+        case "answered": step("asked", 2, "Target.createTarget", ["url": page, "newWindow": true, "background": true])
+        default: break
+        }
+    }
+
+    /// Only Chrome's exit counts as an answer.
+    func close() { closing = send(3, "Browser.close") ? "asked" : "noPipe" }
+
+    /// Closing our end is what a crash of this program does to Chrome.
+    func drop() { if toChrome >= 0 { Darwin.close(toChrome); toChrome = -1 } }
+}
+
+/// Which app was in front, and when: the app before launch, every activation notice, and every change a
+/// regular check saw. Bundle IDs only.
+private final class FrontLog {
+    private var seen = [(ms: Int, app: String, pid: pid_t, how: String)]()
+    private var token: NSObjectProtocol?
+    private(set) var looks = 0
+    private let before = NSWorkspace.shared.frontmostApplication
+    var first: pid_t? { before?.processIdentifier }
+    init() {
+        add(before, "before")
+        // A short switch can fall between two looks, so take every activation too.
+        token = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: nil) { [weak self] note in
+            self?.add(note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication, "activated")
+        }
+    }
+    private func add(_ app: NSRunningApplication?, _ how: String) {
+        guard seen.count < 40 else { return }
+        seen.append((Int(Double(ticks() - nativeStart) / 1e6), app?.bundleIdentifier ?? "none", app?.processIdentifier ?? -1, how))
+    }
+    func look() {
+        looks += 1
+        let app = NSWorkspace.shared.frontmostApplication
+        if seen.last?.pid != app?.processIdentifier ?? -1 { add(app, "seen") }
+    }
+    func rows(_ ours: pid_t?) -> [[String: Any]] {
+        seen.map { ["ms": $0.ms, "app": $0.app, "how": $0.how, "ours": $0.pid > 0 && $0.pid == ours,
+                    "first": $0.pid > 0 && $0.pid == first] }
+    }
+}
+private final class ChromeApp: ChromeWorld {
+    private static let prompters: Set<String> = ["SecurityAgent", "UserNotificationCenter", "CoreServicesUIAgent",
+                                                 "universalAccessAuthWarn", "Installer Progress"]
+    private let options: ChromeOptions
+    private let front = ExternalFront()
+    private let moves = FrontLog()
+    private let opener = PageOpener()
+    private var asked = false
+    private var app: NSRunningApplication?
+    private var mark: ProcessMark?
+    private var root: AXUIElement?
+    private var field: AXUIElement?
+    private var written: AXUIElement?
+    private let others: [ProcessMark]
+    private(set) var nodes = [[String: Any]]()
+    private(set) var info = [String: Any]()
+
+    init(_ options: ChromeOptions) {
+        self.options = options
+        others = ChromeApp.instances().compactMap { ProcessMark($0.processIdentifier) }
+    }
+
+    var bound: Bool { app != nil }
+    var state: [String: Any] {
+        ["info": info, "nodes": nodes, "front": moves.rows(mark?.pid), "opener": opener.state, "closing": opener.closing]
+    }
+    func seconds() -> Double { Double(ticks() - nativeStart) / 1e9 }
+    func pause() { pump(0.25) }
+
+    // Workspace notifications need the run loop.
+    private func pump(_ seconds: Double) {
+        let end = Date(timeIntervalSinceNow: seconds)
+        while Date() < end {
+            if !RunLoop.current.run(mode: .default, before: min(end, Date(timeIntervalSinceNow: 0.05))) { usleep(20_000) }
+        }
+    }
+
+    private static func instances() -> [NSRunningApplication] {
+        NSRunningApplication.runningApplications(withBundleIdentifier: chromeID)
+    }
+
+    // Owner names only. Any open system question counts, also one that was there
+    // before us: a new one could wait behind it. Before the launch it stops only this try.
+    private func question() -> ChromeStop? {
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]]
+        else { return asked ? .end(.promptUnreadable) : .fail("promptUnreadable") }
+        guard list.contains(where: { ChromeApp.prompters.contains($0[kCGWindowOwnerName as String] as? String ?? "") })
+        else { return nil }
+        return asked ? .end(.prompt) : .fail("promptOpen")
+    }
+
+    // Our profile folder is new and unique, so this argument marks the copy we started.
+    private func ours(_ pid: pid_t) -> Bool {
+        processArguments(pid)?.dropFirst().contains("--user-data-dir=" + options.profile) == true
+    }
+
+    func settled() -> ChromeStop? {
+        pump(0.05)
+        moves.look()
+        if front.same() != true { return .end(.foreground) }
+        return question()
+    }
+
+    func check() -> ChromeStop? {
+        if let stop = settled() { return stop }
+        guard valueQuiet() else { return .fail("notIdle") }
+        guard seconds() < 90 else { return .fail("deadline") }
+        if let mark = mark, !mark.alive { return .end(.exitedEarly) }
+        return nil
+    }
+
+    /// Start Chrome ourselves: only a child can be handed a pipe. It is suspended until every check has passed, so a
+    /// refusal ends a program that never ran. From SIGCONT on, `mark` is ours to quit even if macOS never lists it as an app.
+    func launch() -> ChromeStop? {
+        let program = chromePath + "/Contents/MacOS/Google Chrome"
+        guard let disk = verifiedHash(chromePath, chromeID, 0, team: chromeTeam) else { return .fail("chromeSignature") }
+        info["others"] = others.count
+        // The key is missing while the screen is unlocked.
+        info["locked"] = (CGSessionCopyCurrentDictionary() as? [String: Any]).map { $0["CGSSessionScreenIsLocked"] as? Bool ?? false } ?? "unknown"
+        if let why = controlStop() { return .end(why) }
+        let trust = trustStop()
+        info["trust"] = trust.said
+        if let why = trust.why { return .end(why) }
+        guard let own = Responsibility() else { return .end(.symbolMissing) }
+        var a: [Int32] = [-1, -1], b: [Int32] = [-1, -1]
+        guard pipe(&a) == 0, pipe(&b) == 0 else { return .fail("noPipe") }
+        // All ends on 20 or above: one left on 3 or 4 would be overwritten in the child and hide a leak.
+        let high = [a[0], b[1], a[1], b[0]].map { fcntl($0, F_DUPFD_CLOEXEC, 20) }
+        (a + b).forEach { close($0) }
+        guard high.allSatisfy({ $0 >= 20 }) else { return .fail("noPipe") }
+        if let stop = check() { return stop }
+        guard let pid = spawnSuspended(program, options.arguments, ends: (high[0], high[1]), own: own) else { return .end(.launchRefused) }
+        // Close our copies of Chrome's two ends, or neither side would see the other one go.
+        close(high[0]); close(high[1])
+        func refusal() -> ChromeStop? {
+            guard own.of(pid) == pid else { return .end(.notItself) }
+            guard descriptorRows(pid)?.map({ $0.proc_fd }).sorted() == [0, 1, 2, 3, 4] else { return .end(.extraDescriptors) }
+            // Exactly ours: the switches that prevent questions, our folder, the pipe, no port.
+            guard processArguments(pid).map({ Array($0.dropFirst()) }) == options.arguments else { return .end(.wrongArguments) }
+            guard verifiedHash(program, chromeID, pid, team: chromeTeam) == disk else { return .end(.identity) }
+            return check()
+        }
+        guard let started = ProcessMark(pid) else { discard(pid); return .end(.launchUnknown) }
+        if let stop = refusal() { discard(pid); return stop }
+        opener.attach(write: high[2], read: high[3])
+        guard kill(pid, SIGCONT) == 0 else { discard(pid); return .end(.launchUnknown) }
+        asked = true
+        mark = started
+        let limit = seconds() + Double(options.launch)
+        while app == nil {
+            app = NSRunningApplication(processIdentifier: pid)
+            if let stop = check() { return stop }
+            guard seconds() < limit else { return .end(.launchUnknown) }
+            pump(0.05)
+        }
+        guard ours(pid) else { return .end(.notOurs) }
+        let element = AXUIElementCreateApplication(pid)
+        guard AXUIElementSetMessagingTimeout(element, 1.0) == .success else { return .fail("axTimeout") }
+        root = element
+        return nil
+    }
+
+    func prepare() {
+        opener.ask(options.url)
+        // Chrome builds page contents for accessibility clients only after this.
+        guard !options.axSwitch, let root = root, info["enabled"] as? Bool != true else { return }
+        let key = "AXEnhancedUserInterface"
+        let status = AXUIElementSetAttributeValue(root, key as CFString, kCFBooleanTrue)
+        // macOS can answer with an error although the value was taken (seen with -25208), so the value itself decides.
+        let (read, raw) = fixtureRead(root, key)
+        info["enable"] = Int(status.rawValue)
+        info["enableRead"] = Int(read.rawValue)
+        info["enabled"] = read == .success ? raw as? Bool == true : status == .success
+    }
+
+    private func mine(_ el: AXUIElement) -> Bool {
+        var pid: pid_t = -1
+        return AXUIElementGetPid(el, &pid) == .success && pid == app?.processIdentifier
+    }
+
+    private func address(_ el: AXUIElement) -> String? {
+        let raw = attr(el, "AXURL")
+        return (raw as? URL)?.absoluteString ?? raw as? String
+    }
+
+    private func describe(_ el: AXUIElement, _ depth: Int, _ page: Bool) -> [String: Any] {
+        var row: [String: Any] = ["depth": depth, "page": page]
+        for key in ["AXRole", "AXSubrole", "AXTitle", "AXDescription", "AXValue", "AXIdentifier", "AXPlaceholderValue",
+                    "AXDOMIdentifier", "AXEnabled", "AXFocused", "AXMinimized"] {
+            let (status, raw) = fixtureRead(el, key)
+            if status == .success {
+                if let text = raw as? String { row[key] = String(text.prefix(120)) }
+                else if let number = raw as? NSNumber { row[key] = number }
+                else { row[key] = "(other type)" }
+            } else if status != .attributeUnsupported && status != .noValue {
+                row[key] = "(error \(status.rawValue))"
+            }
+        }
+        return row
+    }
+
+    func view(record: Bool) -> ChromeView {
+        var out = ChromeView()
+        guard let root = root else { return out }
+        let (status, raw) = fixtureRead(root, kAXWindowsAttribute)
+        if record { info["windows"] = Int(status.rawValue) }
+        guard status == .success, let windows = raw as? [AXUIElement] else { return out }
+        out.windows = windows.count
+        if record {
+            nodes = []
+            info["shown"] = layer0Windows(pid: app!.processIdentifier).count
+        }
+        var hits = [AXUIElement]()
+        var level = windows.map { ($0, false) }
+        var depth = 0, seen = 0, cut = false
+        while !level.isEmpty && depth < WEB_DEPTH {
+            var next = [(AXUIElement, Bool)]()
+            for (el, page) in level {
+                guard seen < 1500, seconds() < 100 else {
+                    cut = true
+                    level = []
+                    next = []
+                    break
+                }
+                seen += 1
+                guard mine(el) else { out.stop = .end(.otherProcess); return out }
+                let role = str(el, kAXRoleAttribute)
+                var inside = page
+                if record { nodes.append(describe(el, depth, page)) }
+                if role == "AXWebArea" {
+                    let at = address(el) ?? ""
+                    if record { nodes[nodes.count - 1]["url"] = at == options.url ? "ours" : String(at.prefix(24)) }
+                    if at == options.url {
+                        if !page { out.ours += 1 }
+                        inside = true
+                    } else {
+                        // Chrome's own surfaces and a page not loaded yet. Never read inside them.
+                        guard at.isEmpty || at.hasPrefix("about:") || at.hasPrefix("chrome://")
+                                || at.hasPrefix("chrome-untrusted://") else { out.stop = .end(.otherPage); return out }
+                        continue
+                    }
+                }
+                if page {
+                    if role == "AXTextField" { hits.append(el) }
+                    if role == "AXStaticText", let text = str(el, kAXValueAttribute) { out.texts.append(text) }
+                }
+                next += children(el).map { ($0, inside) }
+            }
+            level = next
+            depth += 1
+        }
+        // An unread part could hold another page or field.
+        if cut || !level.isEmpty { out.stop = .fail("treeCut") }
+        out.fields = hits.count
+        field = hits.count == 1 ? hits[0] : nil
+        if let el = field {
+            out.value = fieldValue(el)
+            out.same = written.map { CFEqual($0, el) } ?? true
+            let labels = labelSources(el)
+            let writable = valueSettable(el)
+            out.eligible = labels.values.contains("Sample note") && writable && !isSecure(el) && isVisible(el)
+                && (attr(el, kAXEnabledAttribute) as? Bool) == true
+            if record { info["field"] = ["labels": labels, "settable": writable, "visible": isVisible(el)] }
+        }
+        if record { info["texts"] = out.texts.map { String($0.prefix(120)) } }
+        return out
+    }
+
+    func write() -> Bool {
+        guard let target = field, written == nil, mine(target) else { return false }
+        written = target
+        let status = AXUIElementSetAttributeValue(target, kAXValueAttribute as CFString, chromeText as CFString)
+        info["write"] = Int(status.rawValue)
+        return status == .success
+    }
+
+    private func descendants(_ pid: pid_t) -> [ProcessMark] {
+        var pids = [pid_t](repeating: 0, count: 512)
+        let count = proc_listchildpids(pid, &pids, Int32(pids.count * MemoryLayout<pid_t>.size))
+        return pids.prefix(max(0, Int(count))).compactMap { ProcessMark($0) }
+    }
+
+    /// Our Chrome, its child processes, and those that detached from it (the crash handler's parent is launchd). Those run a
+    /// program inside Chrome's bundle and name our profile folder; no other program's arguments are read.
+    private func family() -> [ProcessMark] {
+        guard let mark = mark else { return [] }
+        var out = [mark] + descendants(mark.pid)
+        var pids = [pid_t](repeating: 0, count: 16384), name = [CChar](repeating: 0, count: 4096)
+        let size = proc_listpids(UInt32(PROC_UID_ONLY), getuid(), &pids, Int32(pids.count * MemoryLayout<pid_t>.size))
+        for pid in pids.prefix(max(0, Int(size)) / MemoryLayout<pid_t>.size) where pid > 1 {
+            guard proc_pidpath(pid, &name, 4096) > 0, String(cString: name).hasPrefix(chromePath + "/"),
+                  let row = ProcessMark(pid), !out.contains(row),
+                  processArguments(pid)?.contains(where: { $0.hasSuffix(options.profile) || $0.contains(options.profile + "/") }) == true
+            else { continue }
+            out.append(row)
+        }
+        return out
+    }
+
+    func audit() -> ChromeStop? {
+        guard mark?.alive == true else { return nil }   // quit() reports that
+        let all = family(), open = listeners(all)
+        info["family"] = all.count
+        info["listeners"] = open ?? -1
+        return open == 0 ? nil : .end(open == nil ? .listenersUnknown : .listener)
+    }
+
+    /// Browser.close, then closing the pipe, then one SIGTERM. Only the first is a clean end; never SIGKILL.
+    func quit() -> [ChromeStop] {
+        guard let mark = mark else { return [] }
+        var left = [ChromeStop]()
+        func within(_ limit: Double, _ done: () -> Bool) -> Bool {   // by the clock: pump(0.1) takes about 0.2 s
+            let until = seconds() + limit
+            while !done() && seconds() < until { pump(0.1) }
+            return done()
+        }
+        let helpers = family().filter { $0 != mark }
+        info["children"] = helpers.count
+        // Once it is dead its children can't be listed, so they may still run.
+        if !mark.alive { left.append(.end(.exitedEarly)) } else {
+            opener.close()
+            if opener.closing == "asked", within(10, { !mark.alive }) { info["quitBy"] = "browserClose" } else {
+                left.append(.end(.quitForced))
+                opener.drop()
+                if within(10, { !mark.alive }) { info["quitBy"] = "pipeClosed" }
+                // Same pid and start time as at launch, still with our own profile folder in its arguments.
+                else if ours(mark.pid), mark.alive, kill(mark.pid, SIGTERM) == 0, within(5, { !mark.alive }) { info["quitBy"] = "signal" }
+            }
+            if mark.alive { left.insert(.end(.notQuit), at: 0) }
+        }
+        var status: Int32 = 0
+        if waitpid(mark.pid, &status, WNOHANG) == mark.pid { info["status"] = Int(status) }
+        // Listed again as well: one may have started after the first list.
+        if !within(5, { !helpers.contains { $0.alive } && !family().contains { $0 != mark && $0.alive } }) { left.append(.end(.childrenLeft)) }
+        return left
+    }
+
+    func untouched() -> ChromeStop? {
+        if mark != nil { pump(1) }   // one that goes because of ours may take a moment longer
+        return others.allSatisfy { $0.alive } ? nil : .end(.othersChanged)
+    }
+}
+
+func runChrome(_ arguments: [String]) -> Never {
+    guard let options = ChromeOptions(arguments, profileOK: chromeProfile) else { refuse(.usage, "bad_arguments") }
+    requireTrust()
+    let app = ChromeApp(options)
+    let r = chromeTry(options, app)
+    var row: [String: Any] = ["schema": "chrome1", "mode": options.fill ? "fill" : "probe", "stage": r.stage,
+        "setter": r.setter, "bound": r.bound, "quit": r.quit, "done": r.done, "marks": r.marks].merging(app.state) { a, _ in a }
+    if let why = r.failure { row["failure"] = why }
+    if let why = r.end { row["end"] = why.rawValue }
+    emit(r.done ? .ok : .failed, row)
+}
+
 // MARK: main
 let args = Array(CommandLine.arguments.dropFirst())
 
@@ -2126,6 +2884,9 @@ case "--passive18":
     guard args.count == 3 else { refuse(.usage, "bad_arguments") }
     guard parentVerified() else { refuse(.refused, "parent_identity") }
     runViewer(args[1], args[2])
+case "--chrome-try":
+    guard parentVerified() else { refuse(.refused, "parent_identity") }
+    runChrome(Array(args.dropFirst()))
 case "--fill", "--type": refuse(.refused, "typing_disabled")
 case "--fixture-click", "--fixture-fill":
     guard args.count == 2 else { refuse(.usage, "bad_arguments") }
