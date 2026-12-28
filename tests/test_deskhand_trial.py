@@ -230,8 +230,8 @@ class Trial(unittest.TestCase):
     def test_fixture_stop_observations(self):
         self.bad = "--fixture-fill"
         for sample, state, timing, expected in (
-            (0.2, "below", dict(sleep_ms=171, typing_ms=7, extra="Cedar"), {"sleep_ms": 171, "typing_ms": 7}),
-            (600, "ready", dict(sleep_ms=0, typing_ms=0), {"sleep_ms": 0, "typing_ms": 0}),
+            (59, "below", dict(sleep_ms=171, typing_ms=7, extra="Cedar"), {"sleep_ms": 171, "typing_ms": 7}),
+            (60, "ready", dict(sleep_ms=0, typing_ms=0), {"sleep_ms": 0, "typing_ms": 0}),
             (None, "unknown", dict(sleep_ms=True, typing_ms="Cedar"), {}),
             (RuntimeError("Cedar"), "unknown", ["Cedar"], {}),
         ):
@@ -251,14 +251,14 @@ class Trial(unittest.TestCase):
             with self.subTest(reason=reason):
                 self.lock.reset_mock()
                 self.pin.return_value = "Cedar" if reason == "helper_check" else None
-                self.idle.side_effect = [599] if reason == "idle_before" else [600, 599] if reason == "idle_after" else None
+                self.idle.side_effect = [59] if reason == "idle_before" else [60, 59] if reason == "idle_after" else None
                 self.open.side_effect = RuntimeError("private-url") if reason == "perform" else None
                 row = self.trial()[-1]
                 self.assertEqual(row.get("stage"), reason)
                 self.assertEqual(row.get("exit"), 0 if reason == "idle_after" else None)
 
     def test_idle(self):
-        for value in (599, None, float("nan")):
+        for value in (59, None, float("nan")):
             self.lock.reset_mock()
             self.idle.return_value = value
             self.trial()
@@ -392,9 +392,9 @@ class Trial(unittest.TestCase):
                     launch.assert_not_called()
 
     def test_sources(self):
-        quiet = (600, 0, 0)
-        for sample in [(599, 0, 0), (float("inf"), 0, 0), (float("nan"), 0, 0),
-                       (600, 1<<20, 0), (600, 0, 1<<20), RuntimeError("Cedar")]:
+        quiet = (60, 0, 0)
+        for sample in [(59, 0, 0), (float("inf"), 0, 0), (float("nan"), 0, 0),
+                       (60, 1<<20, 0), (60, 0, 1<<20), RuntimeError("Cedar")]:
             for index in range(10):
                 with self.subTest(index=index, sample=sample):
                     self.lock.reset_mock()

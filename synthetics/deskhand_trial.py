@@ -129,7 +129,7 @@ def reading():
 
 
 def quiet(value):
-    return value is not None and value["hid_seconds"] >= 600 and not (value["hid"] | value["combined"])
+    return value is not None and value["hid_seconds"] >= 60 and not (value["hid"] | value["combined"])
 
 
 class Fixture(BaseHTTPRequestHandler):
@@ -164,7 +164,7 @@ def run(cfg, root, url, opener):
 
     def idle():
         age = d._idle() or 0
-        return math.isfinite(age) and age >= 600
+        return math.isfinite(age) and age >= 60
 
     def invoke(args):
         fill = args[0] == "--fixture-fill"
@@ -209,7 +209,7 @@ def run(cfg, root, url, opener):
                         diagnostic[key] = value
             sample = d._idle()
             if sample is not None:
-                diagnostic["idle_on_stop"] = "ready" if sample >= 600 else "below"
+                diagnostic["idle_on_stop"] = "ready" if sample >= 60 else "below"
         if type(code) is not int or code != 0:
             raise ValueError
         return report
@@ -480,7 +480,7 @@ def agenda_idle():
     if value is not None:
         # Ignore only non-coalesced (0x100): it describes movement events, not a held key.
         value.update(hid=value["hid"] & ~0x100, combined=value["combined"] & ~0x100)
-    return age is not None and math.isfinite(age) and age >= 600 and quiet(value)
+    return age is not None and math.isfinite(age) and age >= 60 and quiet(value)
 
 
 def main(app, sha, mode=None):

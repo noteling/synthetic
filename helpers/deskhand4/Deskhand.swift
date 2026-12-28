@@ -848,7 +848,7 @@ func valueQuiet() -> Bool {
     // Ignore only non-coalesced (0x100): it describes movement events, not a held key.
     let flags = CGEventSource.flagsState(.hidSystemState).rawValue |
         CGEventSource.flagsState(.combinedSessionState).rawValue
-    return age.isFinite && age >= 600 && hid.isFinite && hid >= 600 && flags & ~0x100 == 0
+    return age.isFinite && age >= 60 && hid.isFinite && hid >= 60 && flags & ~0x100 == 0
 }
 
 func valueSettable(_ target: AXUIElement) -> Bool {
