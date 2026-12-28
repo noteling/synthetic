@@ -35,12 +35,21 @@ labels or values from outside.
   try stops with every field `untouched`: `noMatch`, `manyMatches`, `sameField`, `wrongKind`, `notEligible`, `notEmpty`.
 - One password field that Chrome exposes on the page, visible or not, stops the try whenever it is seen (`passwordField`). So does a frame inside our
   page that the helper doesn't read (`unreadFrame`).
+- Another web page in this Chrome ends the kit (`otherPage`). A page with an empty address, or one that starts with `about:`,
+  `chrome://` or `chrome-untrusted://`, is skipped without reading it. The helper can't tell which program serves our page.
+- **A failed read is not an answer.** If macOS returns an error for a role, a list of children, an address, a label, a text or a
+  value, the helper doesn't know what is there, so that look can't pass (`unreadable`). While it waits for the page or for a
+  written value it looks again until the time is up. In the look right before a write, one failed read stops the try. An
+  attribute that an element simply doesn't have is an answer; only a missing role counts as failed. A failed read of a field's
+  size, enabled state or whether it can be set refuses that field as `notEligible`. The report names the first five failed
+  reads of the try's last look (`info.unread`), how many looks had any (`info.unreadLooks`), and those of the extra look at
+  the end (`info.unreadAtEnd`), which decides nothing.
 - Before each write the whole form is read and checked again. After it, the field must hold the exact value, the page must show
   that its own `input` event got it, and all other fields must be as they were. The first thing that isn't so within `settle`
   seconds stops the try. Nothing is written twice and nothing is undone.
 - `fields` in the report has a state for each field: `verified`, `uncertain` or `untouched`. When a try stops, a field stays
   `verified` only if the last look before the stop still shows it: the same element, the exact value and the page's own line.
-  If that look couldn't read the fields, none is `verified`. Every other field that a write was tried on is `uncertain`.
+  If any read failed in that look, or it couldn't find the fields, none is `verified`. Every other field that a write was tried on is `uncertain`.
   `at` names the field the failure is about. `setter` sums it up: `untouched`, `partial` (some verified, the rest
   untouched), `uncertain`, `verified`.
 - The nodes and `info.texts` in the report come from one more look, newer than `fields`, and the helper doesn't compare the
