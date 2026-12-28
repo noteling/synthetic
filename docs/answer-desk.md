@@ -205,6 +205,66 @@ messages. No dynamic imports from requests. Only real local channel questions
 can be answered here. Chat and provider transport belong in
 [the channel contract](channel-contract.md), not in the feed.
 
+## Settings tabs (#391)
+
+A deployment can let the owner edit its own JSON files in Desk, for example which channels each employee listens to.
+Desk carries no code for any deployment: the tabs, and the rules for a file, live beside the service. With nothing
+registered, Desk looks as before. A working made-up example is in [examples/desk-settings](examples/desk-settings).
+
+**Register a tab** in `ROOT/answer-desk/deployment.json` (yours, not writable by others; `chmod 600`), then restart
+Answer Desk. The file, the schema and the hook command are read once, at start.
+
+```json
+{"v": 1, "tabs": [{
+  "id": "sites", "name": "Site access",
+  "file": "{home}/sites.json",
+  "schema": "sites.schema.json",
+  "submit": ["/usr/bin/python3", "/opt/acme/sites_hook.py"]
+}]}
+```
+
+- `file` must contain `{home}`, the name of the employee's folder: one file per home. A relative path starts at ROOT;
+  an absolute path may point outside it.
+- `schema` (optional; relative to `answer-desk/`) refines the form. Desk reads `title`, `description`, `type`, `enum`
+  (a menu), `default`, `required`, `readOnly`, `properties` and `items`, and ignores the rest. It is not validation:
+  the hook is. A changed `readOnly` field is refused, except inside list rows or when the object around it is removed
+  or becomes another type. There only the form holds it back. `default` and `required` fill in new rows and a first
+  file. They never add anything to what is already there.
+- `submit` (optional) is a list of arguments, never a shell line. Without it every edit is accepted.
+- A wrong entry turns all settings tabs off and Desk shows why. Everything else keeps working.
+
+**The form comes from the file.** Lists can add and remove rows, other values are fields. A new row copies the shape
+of the schema's `items` or of the rows already there; an empty list with no schema takes text. Fields missing from the
+file show "Not set" and stay missing unless the owner fills them in; filling in one adds only that one. A missing file can be started only from a schema.
+
+**The hook** gets `{"v":1,"tab","home","file","owner","old","new"}` on stdin (`old` is null for a first file) and has
+30 seconds to print one of:
+
+- `{"result": "accept"}`
+- `{"result": "accept", "value": <the file to save instead>}`
+- `{"result": "reject", "message": "shown beside the form"}`
+
+Anything else, including an error exit, saves nothing. Processes the hook leaves behind in its group are stopped.
+Desk doesn't tell the adapter to reload: "saved" means the file was saved.
+
+**The write.** Only the owner's paired session, only that owner's homes, only registered files. After the hook accepts,
+the service checks the session and the file again, adds a line to `ROOT/answer-desk/owner-actions.jsonl` (0600: time,
+owner, tab, home, file, hashes before and after, never the content) and replaces the file atomically with the same
+mode. If the line can't be written, neither is the file. Another program that writes in the instant between the last
+check and the replacement can still be overwritten. The file must be plain UTF-8 JSON up to 256 KiB, not a link, with no
+decimal too long for a double to hold; Desk rewrites it with two-space indentation and keeps the order. This is a stop for mistakes, not a boundary against other
+programs running as the same user.
+
+**Endpoints** (native session; older services answer 404, older apps never ask):
+
+* GET `/api/v1/settings` → `{tabs:[{id,name}],homes:[{home,employee_id,employee}],error?}`.
+* GET `/api/v1/settings/<tab>/<home>` → `{tab,home,file,version,form,nonce,token}`. `form` is a tree, described at the
+  top of `synthetics/desk_settings.py`.
+* POST to the same URL, with Origin and JSON `{nonce,token,version,form}` → the same shape as GET plus
+  `receipt:"saved"` and `rewritten` (the hook changed something), ready for the next save.
+* Errors are `{error,message}`, and the message is for the owner: 409 `changed`, 422 `rejected` (the hook's words),
+  `invalid`, `unreadable` or `no_file`, 503 `not_saved`. After a lost reply, load the file again to see what it holds.
+
 ## Pages
 
 | Path | What |

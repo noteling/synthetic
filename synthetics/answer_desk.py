@@ -44,7 +44,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
-from . import capture, chat_history, chat_pages, desk_blob, desk_content, desk_enrollment, desk_feed, desk_fix, desk_policy, lookout, sharedstatus
+from . import (capture, chat_history, chat_pages, desk_blob, desk_content, desk_enrollment, desk_feed, desk_fix,
+               desk_policy, desk_settings, lookout, sharedstatus)
 from .store import SESSION_ENV
 
 BIND = "127.0.0.1"
@@ -928,6 +929,7 @@ def status_page(root, slug, event_id, event_status, replies=None):
 
 def make_handler(root, key_file, *, manifest=None, sources=(desk_feed.local,)):
     root = str(root)
+    settings = desk_settings.Settings(root, Path(root) / "answer-desk", lambda: _locked(root))
 
     if manifest is not None:
         sources = (desk_feed.questions,)
@@ -1304,6 +1306,9 @@ def make_handler(root, key_file, *, manifest=None, sources=(desk_feed.local,)):
                 return self._json(200, {"receipt": "disconnected"})
             if parts[:1] == ["fix"]:
                 return self._fix(parts, cookie, post, head_only)
+            if parts[:1] == ["settings"]:
+                return desk_settings.handle(self, settings, cookie, parts, post, head_only, csrf,
+                                            lambda: self._recheck_chat(cookie))
             if parts[:1] == ["chat"]:
                 split = urlsplit(self.path)
                 path = "/api/v1/" + "/".join(parts)

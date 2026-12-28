@@ -12,6 +12,9 @@
   `owner_answers` in the home's desk-chat.json, on top of `owner_questions` and `compose`; without it nothing changes.
 - The owner can fix two health states from Desk, each after a confirmation: Restart when an employee is down, and Raise
   today's limit when the daily limit is reached (docs/answer-desk.md, "Fix buttons"). No setting is needed.
+- Settings tabs in Desk (#391): a deployment can register JSON files, one per employee home, that the owner edits in a
+  form, with its own submit hook to accept, correct or reject a change (docs/answer-desk.md, "Settings tabs"). Nothing
+  registered, nothing changes.
 
 ## 0.2.1
 
