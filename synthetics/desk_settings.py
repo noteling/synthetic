@@ -10,7 +10,8 @@ happens here, so the app only draws rows and fields:
     {"type": "boolean", "value": BOOL}
 
 Any node may carry label, help, read_only, and state: "absent" (not in the file) or "null". A field left alone keeps
-its state, so opening and saving a file never adds what the owner didn't touch.
+its state, so opening and saving a file never adds what the owner didn't touch. Such a node shows no value, and
+everything inside it is absent too: schema defaults are only for new rows and a first file.
 """
 import hashlib
 import hmac
@@ -20,6 +21,7 @@ import re
 import secrets
 import tempfile
 from dataclasses import dataclass
+from decimal import Decimal
 from pathlib import Path
 
 from . import desk_deployment, sharedstatus
@@ -156,14 +158,23 @@ def _text(value):
     return value if isinstance(value, str) else json.dumps(value)
 
 
+def exact(text):
+    """The decimal as a float, or ValueError if writing it back would change the number."""
+    number = float(text)
+    try:
+        if Decimal(text) == Decimal(repr(number)):
+            return number
+    except ArithmeticError:  # an exponent beyond even Decimal's
+        pass
+    raise ValueError("a number Desk can't keep")
+
+
 def form(value, schema, depth=0):
     """The node for a value in the file. The value decides the type; the schema only adds to it."""
     if depth > MAX_DEPTH:
         raise ValueError("nested too deeply")
     if value is None:
-        node = blank([], schema, depth)
-        node["state"] = "null"
-        return node
+        return blank([], schema, depth, "null")
     kind = _kind(value)
     if kind == "object":
         properties = _part(schema, "properties")
@@ -171,9 +182,7 @@ def form(value, schema, depth=0):
                   for name, item in value.items()]
         for name in properties:
             if name not in value:
-                node = blank([], _part(properties, name), depth + 1)
-                node["state"] = "absent"
-                fields.append(dict(name=name, node=node))
+                fields.append(dict(name=name, node=blank([], _part(properties, name), depth + 1, "absent")))
         node = dict(type=kind, fields=fields)
     elif kind == "array":
         items = _part(schema, "items")
@@ -189,13 +198,14 @@ def form(value, schema, depth=0):
     return _hints(node, schema)
 
 
-def blank(samples, schema, depth=0):
-    """An unfilled node: what a new row or an unset field looks like, from the schema and the rows beside it."""
+def blank(samples, schema, depth=0, state=None):
+    """An unfilled node, from the schema and the rows beside it: a new row, or with a state, a field that isn't set."""
     if depth > MAX_DEPTH:
         raise ValueError("nested too deeply")
-    if schema.get("default") is not None:
+    default = schema.get("default")
+    if default is not None and state is None:
         return form(schema["default"], {k: v for k, v in schema.items() if k != "default"}, depth)
-    kind = _schema_kind(schema) or next((_kind(s) for s in samples if s is not None), "string")
+    kind = _schema_kind(schema) or next((_kind(s) for s in [default, *samples] if s is not None), "string")
     samples = [s for s in samples if _kind(s) == kind]
     if kind == "object":
         properties = _part(schema, "properties")
@@ -204,14 +214,13 @@ def blank(samples, schema, depth=0):
         fields = []
         for name in names:
             part = _part(properties, name)
-            node = blank([row[name] for row in samples if name in row], part, depth + 1)
             if name in properties:
                 needed = name in required or part.get("default") is not None
             else:
                 needed = all(name in row for row in samples)
-            if not needed or part.get("readOnly") is True:
-                node["state"] = "absent"
-            fields.append(dict(name=name, node=node))
+            needed = needed and state is None and part.get("readOnly") is not True
+            fields.append(dict(name=name, node=blank([row[name] for row in samples if name in row], part, depth + 1,
+                                                     None if needed else "absent")))
         node = dict(type=kind, fields=fields)
     elif kind == "array":
         node = dict(type=kind, items=[],
@@ -220,8 +229,10 @@ def blank(samples, schema, depth=0):
         node = dict(type=kind, value=False)
     else:
         node = _hints(dict(type=kind, value=""), schema)
-        if node.get("choices"):
+        if node.get("choices") and state is None:
             node["value"] = node["choices"][0]
+    if state is not None:
+        node["state"] = state
     return _hints(node, schema)
 
 
@@ -265,15 +276,13 @@ def value_of(node, name="", depth=0):
         return left_alone
     if kind != "number":
         return value
+    label = node["label"] if isinstance(node.get("label"), str) else name or "This field"
+    if not NUMBER.fullmatch(value.strip()):
+        raise Problem(422, "invalid", "“%s” needs a number." % label)
     try:
-        if NUMBER.fullmatch(value.strip()):
-            number = json.loads(value)
-            if number not in (float("inf"), float("-inf")):
-                return number
+        return json.loads(value, parse_float=exact)
     except ValueError:
-        pass
-    raise Problem(422, "invalid", "“%s” needs a number." % (node.get("label") if isinstance(node.get("label"), str)
-                                                           else name or "This field"))
+        raise Problem(422, "invalid", "Desk can’t keep the number in “%s” exactly." % label) from None
 
 
 def same(a, b):
@@ -315,7 +324,7 @@ def read(path):
     """(value, version, mode); value None and version "missing" when there is no file."""
     try:
         raw, mode = desk_deployment.read_owned(path, MAX_FILE)
-        value = desk_deployment.strict(raw)
+        value = desk_deployment.strict(raw, exact)
         if value is None:
             raise ValueError("null")
         json.dumps(value, ensure_ascii=False, allow_nan=False).encode("utf-8")

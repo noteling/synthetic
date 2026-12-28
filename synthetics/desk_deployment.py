@@ -32,11 +32,11 @@ def _refuse_constant(_):
     raise ValueError("not a JSON number")
 
 
-def strict(raw):
-    """JSON without the parts that would not survive being read and written again."""
+def strict(raw, number=None):
+    """JSON without the parts that would not survive being read and written again. ``number`` reads a decimal."""
     try:
         return json.loads(raw.decode("utf-8"), object_pairs_hook=desk_enrollment._unique,
-                          parse_constant=_refuse_constant)
+                          parse_constant=_refuse_constant, parse_float=number)
     except RecursionError:
         raise ValueError("nested too deeply") from None
 

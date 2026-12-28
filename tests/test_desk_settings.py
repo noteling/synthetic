@@ -25,6 +25,49 @@ class Pure(unittest.TestCase):
                 back = desk_settings.value_of(desk_settings.form(value, schema))
                 self.assertEqual(json.dumps(back), json.dumps(value))  # order and number types too
 
+    # Things a schema describes that the file may not have, each with something that wants a value.
+    OPTIONAL = {"text": {"required": ["host"], "properties": {"host": {"type": "string"}}},
+                "number": {"required": ["port"], "properties": {"port": {"type": "number"}}},
+                "choice": {"required": ["mode"], "properties": {"mode": {"enum": ["a", "b"]}}},
+                "flag": {"required": ["on"], "properties": {"on": {"type": "boolean"}}},
+                "list": {"type": "array", "default": ["x"]},
+                "object": {"type": "object", "default": {"a": 1}},
+                "locked": {"readOnly": True, "properties": {"v": {"default": 1}}},
+                "deep": {"required": ["in"], "properties": {"in": {"required": ["x"],
+                                                                   "properties": {"x": {"default": 2}}}}}}
+
+    def test_what_the_file_lacks_stays_out(self):
+        for name, part in self.OPTIONAL.items():
+            for value, schema in (({"a": 1}, {"properties": {name: part}}),
+                                  ({name: None}, {"properties": {name: part}}),
+                                  ([None, {"b": 1}], {"items": part}),
+                                  ([{"b": 1}, {name: None}], {"items": {"properties": {name: part}}})):
+                with self.subTest(name, value=value):
+                    back = desk_settings.value_of(desk_settings.form(value, schema))
+                    self.assertEqual(json.dumps(back), json.dumps(value))
+
+    def test_a_missing_field_shows_no_value(self):
+        schema = {"properties": {"mode": {"type": "string", "default": "read"}, "pick": {"enum": ["a", "b"]}}}
+        for field in desk_settings.form({}, schema)["fields"]:
+            self.assertEqual((field["node"]["value"], field["node"]["state"]), ("", "absent"))
+
+    def test_filling_in_one_field_adds_only_that(self):
+        schema = {"properties": {"proxy": {"required": ["host", "port"], "properties": {
+            "host": {"type": "string"}, "port": {"type": "number"}, "mode": {"default": "x"}}}}}
+        for value in ({}, {"proxy": None}):
+            node = desk_settings.form(value, schema)
+            host = node["fields"][0]["node"]["fields"][0]["node"]
+            host["value"] = "h"
+            del host["state"]
+            self.assertEqual(desk_settings.value_of(node), {"proxy": {"host": "h"}})
+
+    def test_a_row_added_to_a_missing_list_has_its_defaults(self):
+        schema = {"properties": {"rows": {"items": {"properties": {"a": {"default": "read"}}}}}}
+        node = desk_settings.form({}, schema)
+        rows = node["fields"][0]["node"]
+        rows["items"].append(rows["row"])
+        self.assertEqual(desk_settings.value_of(node), {"rows": [{"a": "read"}]})
+
     def test_new_row_without_a_schema(self):
         rows = [{"id": "C1", "post": True}, {"id": "C2", "post": False, "note": "x"}]
         row = desk_settings.form(rows, {})["row"]
@@ -52,6 +95,14 @@ class Pure(unittest.TestCase):
         for text in ("", "x", "NaN", "1e999", "0x1", "01", "1 2", "٣"):
             with self.subTest(text), self.assertRaises(desk_settings.Problem):
                 desk_settings.value_of({"type": "number", "value": text})
+
+    def test_a_number_too_long_to_keep(self):
+        for text in ("0.12345678901234567890123", "1e-400", "1e999", "1e-99999999999999999999"):
+            with self.subTest(text), self.assertRaises(desk_settings.Problem) as caught:
+                desk_settings.value_of({"type": "number", "value": text}, "Share")
+            self.assertEqual(str(caught.exception), "Desk can’t keep the number in “Share” exactly.")
+        for text in ("1.50", "0.1", "1E3", "0.30000000000000004", "123456789012345678901234567890"):
+            desk_settings.value_of({"type": "number", "value": text})
 
     def test_not_a_form(self):
         for node in (None, {}, {"type": "object"}, {"type": "array", "items": [1]}, {"type": "boolean", "value": 1},
@@ -228,6 +279,18 @@ class SettingsHTTP(DeskBase):
         self.assertEqual(self.file.stat().st_ino, before)
         self.unchanged()
 
+    def test_a_save_adds_nothing_else(self):
+        plain = json.loads((self.state / "sites.schema.json").read_text())
+        for name, part in Pure.OPTIONAL.items():
+            with self.subTest(name):
+                self.put(self.SITES)
+                schema = dict(plain, properties=dict(plain["properties"], extra=part))
+                (self.state / "sites.schema.json").write_text(json.dumps(schema))
+                self.register(self.tab)
+                self.api(data=self.edit(self.add("a.example.test", "read")))
+                self.assertEqual(self.saved(), dict(self.SITES, sites=self.SITES["sites"] + [
+                    {"site": "a.example.test", "access": "read"}]))
+
     def test_a_number_that_is_not_one(self):
         def change(form):
             form["fields"][1]["node"]["fields"][0]["node"]["value"] = "many"
@@ -323,6 +386,7 @@ class SettingsHTTP(DeskBase):
         for name, make in (("broken", lambda: self.file.write_text("{")), ("null", lambda: self.file.write_text("null")),
                            ("twice", lambda: self.file.write_text('{"a":1,"a":2}')),
                            ("infinite", lambda: self.file.write_text("[1e999]")),
+                           ("long number", lambda: self.file.write_text("[0.12345678901234567890123]")),
                            ("deep", lambda: self.file.write_text("[" * 40 + "]" * 40)),
                            ("very deep", lambda: self.file.write_text("[" * 100000 + "]" * 100000)),
                            ("large", lambda: self.file.write_text("{}" + " " * (256 << 10))), ("link", link)):
