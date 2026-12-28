@@ -336,6 +336,7 @@ for fault in Array(form.keys) + Array(stops.keys) {
     if !["ok", "crlf"].contains(fault) { continue }
     let kinds = r.info["controls"] as! [[String: Any]]
     expect(kinds.map { $0["role"] as! String } == ["AXTextField", "AXTextField", "AXTextField", "AXTextArea", "AXPopUpButton", "AXCheckBox"], "kinds")
+    guard kinds.count == 6 else { continue }
     expect(kinds[4]["actions"] as? [String] == ["AXPress", "AXShowMenu"] && kinds[4]["settable"] as? Bool == false
            && kinds[5]["actions"] as? [String] == ["(error -25200)"], "what the others allow")
     for i in chromePlan.indices {
@@ -399,6 +400,7 @@ if CommandLine.arguments.contains("--remote-debugging-pipe") {
     put("handed", "\(handed) \(owner(getpid()) == getpid() ? "itself" : "other") "
         + "\(action.__sigaction_u.__sa_handler == nil ? "default" : "ignored") \(FileManager.default.currentDirectoryPath) "
         + ProcessInfo.processInfo.environment.keys.filter { $0 != "__CF_USER_TEXT_ENCODING" }.sorted().joined(separator: ","))
+    signal(SIGPIPE, SIG_IGN)   // answering a helper that was just killed must not end us: only the closed pipe may
     put("pid", "\(getpid())")
     if has("early") { exit(3) }
     let child = start("/bin/sleep", ["47"])
