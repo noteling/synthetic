@@ -19,6 +19,12 @@ from tests.gateway_fixture import GatewayFixture
 @unittest.skipUnless(os.environ.get('SYNTHETICS_TEST_CODEX'), 'explicit installed Codex CLI required')
 class ConfiguredCLIIntegrationTests(unittest.TestCase):
     def test_configured_gateway_routes_tools_and_preserves_bystander_login(self):
+        self.gateway_loop(managed=False)
+
+    def test_managed_gateway_routes_tools_without_storing_credential_in_employee_home(self):
+        self.gateway_loop(managed=True)
+
+    def gateway_loop(self, managed):
         with tempfile.TemporaryDirectory(prefix='synthetics-gateway-cli-') as temporary:
             root = Path(temporary)
             home = root / 'employee'
@@ -39,16 +45,29 @@ class ConfiguredCLIIntegrationTests(unittest.TestCase):
                               connection=dict(protocol='openai-responses', base_url=gateway.base_url,
                               model='company-maintainer', auth=dict(type='bearer-env',
                               variable='EMPLOYEE_GATEWAY_TEST_TOKEN')))
+                if managed:
+                    config['connection']['auth'] = dict(type='bearer-secret', name='gateway')
                 path = root / 'brain.json'
                 path.write_text(json.dumps(config))
                 path.chmod(0o600)
-                env = dict(os.environ, EMPLOYEE_GATEWAY_TEST_TOKEN=gateway.token,
-                           CODEX_HOME=str(bystander))
+                env = dict(os.environ, HOME=str(root), CODEX_HOME=str(bystander))
+                if managed:
+                    cmd = [sys.executable, '-m', 'synthetics', '--home', str(home), 'secret']
+                    subprocess.run(cmd + ['create', 'gateway', '--stdin'], input=gateway.token,
+                                   env=env, text=True, capture_output=True, check=True)
+                    subprocess.run(cmd + ['grant', 'gateway', '--brain-config', str(path)],
+                                   env=env, capture_output=True, check=True)
+                else:
+                    env['EMPLOYEE_GATEWAY_TEST_TOKEN'] = gateway.token
                 run = subprocess.run([sys.executable, '-m', 'synthetics', '--home', str(home),
                                       'run', '--brain-config', str(path), '--timeout', '120'],
                                      env=env, capture_output=True, text=True, timeout=150)
                 facts = gateway.facts
                 self.assertEqual(run.returncode, 0, run.stderr[-2000:])
+            if managed:
+                for f in home.rglob('*'):
+                    if f.is_file():
+                        self.assertNotIn(gateway.token.encode(), f.read_bytes(), f.name)
             self.assertEqual(auth.read_bytes(), before)
             self.assertEqual(len(facts), 2, facts)
             self.assertTrue(all(f['auth_ok'] and f['model'] == 'company-maintainer' for f in facts))

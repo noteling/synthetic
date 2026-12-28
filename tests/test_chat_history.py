@@ -133,6 +133,40 @@ class History(unittest.TestCase):
         self.assertEqual(self.history(), before)
         self.assertNotIn("secret7", json.dumps(before))
 
+    def test_only_the_owners_messages_are_decoded(self):
+        from unittest.mock import patch
+        from synthetics import chat_history
+        self.incoming("mine")
+        self.s.message_send("human", "reply", key="reply")
+        before = self.history()
+        self.incoming("PRIVATE group", direct_chat=False)
+        self.incoming("PRIVATE other", sender="other")
+        self.s.message_send("other", "PRIVATE peer", key="peer")
+        decoded = []
+
+        class Recorder:
+            def __getattr__(self, name):
+                return getattr(json, name)
+
+            def loads(self, text, **kwargs):
+                decoded.append(text)
+                return json.loads(text, **kwargs)
+
+        with patch.object(chat_history, "json", Recorder()):
+            self.assertEqual(self.history(), before)
+        self.assertTrue(any("mine" in text for text in decoded))
+        self.assertFalse([text for text in decoded if "PRIVATE" in text])
+
+    def test_the_checks_do_not_lean_on_the_query(self):
+        """A row the query lets through is still judged by the checks in Python."""
+        self.incoming("mine")
+        event = self.incoming("ODD")
+        for change in (dict(direct_chat=1), dict(auth=None), dict(auth=dict(channel="unknown"))):
+            with self.subTest(change=change):
+                self.s.db.execute("UPDATE events SET data=? WHERE id=?",
+                                  (json.dumps(dict(event, **change)), event["id"]))
+                self.assertNotIn("ODD", json.dumps(self.history()))
+
     def test_connector_revoke(self):
         self.incoming("ok", "mail")
         self.enable(connectors={"desk": "Desk"})
