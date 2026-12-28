@@ -168,7 +168,7 @@ A successful fill followed by an input or idle stop has helper exit 0
 but is inconclusive. The job stops nonzero.
 
 Both IOHIDSystem HIDIdleTime and CG HID any-input age must reach
-600 seconds. In this Safari worker any nonzero HID or combined flags stop,
+60 seconds. In this Safari worker any nonzero HID or combined flags stop,
 even non-modifier bits. The agenda worker and the helper's value gate ignore
 only 0x100 (kCGEventFlagMaskNonCoalesced: movement events not coalesced, not
 a held key; seen in both sources after 7.9 h idle, 2026-12-27). Every other
@@ -190,7 +190,7 @@ A perform stop with fixture_changed alone cannot distinguish an idle reset
 from a changed window, page, URL or target. Neither case permits retry.
 
 On that fill refusal only, record a second HID sample as idle_on_stop
-(ready = at least 600 seconds, below, or unknown). This is later than the
+(ready = at least 60 seconds, below, or unknown). This is later than the
 Swift check, not proof of its result or the source of activity. Report
 bounded Swift sleep_ms and typing_ms if available. Focus sleeps 150 ms,
 Cmd-A and each character sleep 2 x 8 ms, and readback sleeps another
