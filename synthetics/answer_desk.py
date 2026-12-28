@@ -44,7 +44,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
-from . import capture, chat_history, chat_pages, desk_blob, desk_content, desk_enrollment, desk_feed, desk_policy, lookout, sharedstatus
+from . import capture, chat_history, chat_pages, desk_blob, desk_content, desk_enrollment, desk_feed, desk_fix, desk_policy, lookout, sharedstatus
 from .store import SESSION_ENV
 
 BIND = "127.0.0.1"
@@ -1126,6 +1126,56 @@ def make_handler(root, key_file, *, manifest=None, sources=(desk_feed.local,)):
                 raise Refused(503, "Not confirmed.")
             return self._json(200, {k: result[k] for k in ("thread", "id", "receipt")})
 
+        def _small_json(self, names):
+            """A native POST body: one small JSON object with exactly these string fields."""
+            self._origin()
+            if (self.headers.get("Content-Type") or "").split(";")[0].strip().lower() != "application/json":
+                raise Refused(400, "Wrong content type.")
+            length = self.headers.get("Content-Length") or ""
+            if not re.fullmatch("[0-9]{1,4}", length):
+                raise Refused(400, "Missing or oversized body.")
+            try:
+                fields = json.loads(self.rfile.read(int(length)).decode("utf-8"),
+                                    object_pairs_hook=desk_enrollment._unique)
+            except (ValueError, RecursionError):
+                raise Refused(400, "Invalid body.") from None
+            if (not isinstance(fields, dict) or set(fields) != set(names)
+                    or not all(isinstance(v, str) for v in fields.values())):
+                raise Refused(400, "Invalid body.")
+            return fields
+
+        def _fix(self, parts, cookie, post, head_only):
+            """#392: GET says what one fix would do now, POST does it. The token covers what GET said."""
+            path = "/api/v1/" + "/".join(parts)
+            if (manifest is None or len(parts) != 3 or self.path != path
+                    or not re.fullmatch("employee-[0-9a-f]{32}", parts[1]) or parts[2] not in desk_fix.LABELS):
+                raise Refused(404, "Unknown fix.")
+            employee, action = parts[1:]
+            request = dict(employee=employee, action=action, step="prepare")
+            if post:
+                fields = self._small_json(("nonce", "token", "seen"))
+                nonce, seen = fields["nonce"], fields["seen"]
+                if (not NONCE.fullmatch(nonce) or not fields["token"].isascii() or not seen.isascii()
+                        or not hmac.compare_digest(csrf(cookie, path + "\n" + seen, nonce), fields["token"])):
+                    raise Refused(403, "Bad token.")
+                request.update(step="run", nonce=nonce, seen=seen)
+            home = next((h for h in self.scope.homes() if self.scope.members[h.name].employee == employee), None)
+            if home is None:
+                raise Refused(404, "Unknown employee.")
+            self._recheck_chat(cookie)
+            result = ChatBinding(home, employee, self.scope.human, manifest).call(key_file, "fix", request)
+            error = result.get("error")
+            if error:
+                if not error.get("text"):
+                    raise Refused(403 if error.get("code") == "not_routed" else 503, "Not confirmed.")
+                return self._json(503 if error["code"] == "failed" else 409,
+                                  dict(error=error["code"], message=error["text"]), head_only)
+            if post:
+                return self._json(200, {k: result[k] for k in ("receipt", "text")})
+            nonce = secrets.token_hex(16)
+            return self._json(200, dict({k: result[k] for k in ("title", "text", "confirm", "seen")}, nonce=nonce,
+                                        token=csrf(cookie, path + "\n" + result["seen"], nonce)), head_only)
+
         def _upload_info(self, path, cookie):
             self._origin()
             if ("Transfer-Encoding" in self.headers or "Content-Encoding" in self.headers
@@ -1252,6 +1302,8 @@ def make_handler(root, key_file, *, manifest=None, sources=(desk_feed.local,)):
                     raise Refused(400, "No body expected.")
                 revoke(root, cookie)
                 return self._json(200, {"receipt": "disconnected"})
+            if parts[:1] == ["fix"]:
+                return self._fix(parts, cookie, post, head_only)
             if parts[:1] == ["chat"]:
                 split = urlsplit(self.path)
                 path = "/api/v1/" + "/".join(parts)

@@ -145,6 +145,14 @@ def read_limit_override(home):
     return value if isinstance(value, dict) else {}
 
 
+def limit_today(home, standing, override=None):
+    """The soft USD limit in force now: today's override, else the standing one. None: no limit."""
+    override = read_limit_override(home) if override is None else override
+    if override.get("date") == utc_day() and isinstance(override.get("limit_usd"), (int, float)):
+        return float(override["limit_usd"]) or None
+    return standing or None
+
+
 def write_limit_override(home, **fields):
     path = Path(home).expanduser().resolve() / LIMIT_FILE
     value = read_limit_override(path.parent)
@@ -311,9 +319,7 @@ class Engine:
         if provider is not None:
             return provider
         today = utc_day()
-        limit = self.daily_limit
-        if override.get("date") == today and isinstance(override.get("limit_usd"), (int, float)):
-            limit = float(override["limit_usd"]) or None
+        limit = limit_today(self.home, self.daily_limit, override)
         if not limit:
             return None
         usage = store.usage(day=today, days=1)["today"]

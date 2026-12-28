@@ -10,6 +10,8 @@
 - The owner can answer an open question on its Desk card. Done is offered only on `[do]` questions and tells the asker
   "<owner> pressed Done, no text". A question takes one answer, and approvals can't be answered here. It needs
   `owner_answers` in the home's desk-chat.json, on top of `owner_questions` and `compose`; without it nothing changes.
+- The owner can fix two health states from Desk, each after a confirmation: Restart when an employee is down, and Raise
+  today's limit when the daily limit is reached (docs/answer-desk.md, "Fix buttons"). No setting is needed.
 
 ## 0.2.1
 

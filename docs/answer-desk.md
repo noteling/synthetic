@@ -117,7 +117,8 @@ boundary against malicious processes running as that user. Lookout remains keyle
   Reason is null or fixed wording with an optional UTC wake time; no work
   or question text. Waiting rows with a future wake include the earliest
   as `next_check` (ISO 8601 UTC Z, optional fractional seconds); use it
-  instead of reason for local time labels. This is shared status, not authority to act.
+  instead of reason for local time labels. This is shared status, not authority to act:
+  a fix (below) looks at the home again.
   `today` is null when the current UTC day's export isn't available, else
   `{runs,unknown_cost_runs,cost_usd,window_start}` as of the last status
   write. Window starts at midnight UTC (ISO 8601); running sessions count
@@ -160,6 +161,26 @@ boundary against malicious processes running as that user. Lookout remains keyle
   (confirmed direct recipients only), `wake_at` and `since` (null: update
   time is **not** the start of a wait). Shared exports may lag or be missing;
   recent accepted desk answers are filtered out even before refresh.
+* **Fix buttons** (#392, enrolled sessions only). A team row may carry `fixes`, a list of `{action,label,text}`.
+  `text` is the reason, because an open question can hide the light. The service chooses them from the health
+  state; an app shows one button for each, and none when the field is absent.
+  `restart` appears when health is `down` and this Mac has a launch agent for that home. `raise_limit` appears when
+  health is `limit` and today's limit is still used up.
+  - GET `/api/v1/fix/<employee_id>/<action>` changes nothing and returns `{title,text,confirm,seen,nonce,token}`:
+    the confirmation to show, the word for its button, and what the click will be held to.
+  - POST to the same URL with Origin, cookie, `application/json` and exactly `{nonce,token,seen}` does it. 200 is
+    `{receipt,text}`. `done` means it was checked afterwards; `unconfirmed` means the Mac accepted the start but the
+    worker was not up within 8 seconds. After a lost reply send **the identical body** again: it can't count twice, and
+    a click that already acted is never answered with "nothing was changed".
+  - 409 `{error,message}`: nothing was changed, because the state or amount is no longer the one shown (`changed`) or
+    work is still running (`busy`). 503 with a `message` (`failed`): the Mac refused the start.
+  - Restart only ever starts a stopped worker; it never replaces a running one. It is refused while a session's
+    processes outlive their worker, or while something else holds the home (an install, a meeting).
+  - Raise today's limit sets today's override, as `limit raise` does: what is spent plus half the usual daily limit,
+    rounded up to a whole dollar. It ends at midnight UTC. It is never permanent.
+  - Both run as the owner through the authority path (`authority.owner` with `worker.manage` or `limit.raise`), and
+    each click that acts is recorded as `desk.fix` in the employee's audit first. If that record can't be written,
+    nothing is done.
 * GET `/api/v1/q/<home>/<question-id>` checks the contract and returns
   `{question_id,body,nonce,token}`. Use the row's home and ref.id, not the row id.
   Approval requests return 409 `approval_required`; use the existing web page instead.
