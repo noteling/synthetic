@@ -150,7 +150,7 @@ Keep v2 and the live opt-in unchanged. The worker must import the reviewed
 module (job cwd is inherited). The job uses the Darwin stdout file path to
 locate its private job directory; a terminal or pipe isn't a supported target.
 It starts a temporary loopback-only page on a random port and path. Under the
-host glance lock, with at least ten minutes HID idle before and after each step:
+host glance lock, with at least 60 seconds HID idle before and after each step:
 check all three grants, open Safari, press Reveal sample via AX, fill the one
 revealed Sample note field via Formhand and verify its value, capture the
 whole main display. No submit, coordinate fallback or retry. It leaves the
@@ -211,7 +211,7 @@ also have failed.
 
 Before the first click candidate only, if the web area is absent, the
 helper waits up to five additional 500 ms intervals. Each new lookup
-requires ten minutes HID idle and the same focused front Safari window
+requires 60 seconds HID idle and the same focused front Safari window
 (a window change reports initial/window). This cannot prove tab continuity.
 Once an area appears, the usual full fixture checks apply without polling.
 No action is retried. Fill acquisition is unchanged.
