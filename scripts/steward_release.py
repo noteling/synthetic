@@ -61,6 +61,7 @@ synthetics/desk_deployment.py
 synthetics/desk_enrollment.py
 synthetics/desk_feed.py
 synthetics/desk_policy.py
+synthetics/desk_settings.py
 synthetics/desk_stage.py
 synthetics/deskhand.py
 synthetics/deskhand_chrome.py
