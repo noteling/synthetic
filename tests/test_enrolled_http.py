@@ -331,13 +331,19 @@ class EnrolledHTTP(DeskBase):
                 store.db.execute("UPDATE %s SET data=? WHERE id=?" % table, (json.dumps(row), row["id"]))
 
             asked = store._get("questions", self.question["id"])
+            # Trusted for chat too, with its own label, so only its name tells it from Desk.
+            store.channel_register("other", Store.credential_hash(b"other-key-long-enough-to-use"), ["other:"], "test")
+        path = self.home / "desk-chat.json"
+        policy = json.loads(path.read_bytes())
+        desk._write_private(path, dict(policy, connectors=dict(policy["connectors"], other="Other")))
         rows = self.timeline()
         self.assertEqual([row["text"] for row in rows], ["Friday"])
         # Each check alone keeps the row out, even when everything else about it is right.
         event = lambda **changes: ("events", dict(real, **changes), real)
         question = lambda **changes: ("questions", dict(asked, **changes), asked)
         for name, (table, changed, back) in dict(
-                sender=event(sender="peer"), channel=event(auth=dict(channel="telegram", at=real["auth"]["at"])),
+                sender=event(sender="peer"), channel=event(auth=dict(channel="other", at=real["auth"]["at"])),
+                unlabelled=event(auth=dict(channel="telegram", at=real["auth"]["at"])),
                 unkeyed=event(auth=None), source=event(source="telegram:1"), kind=event(kind="image"),
                 request=event(external_id="desk:web-form"),
                 employee=event(external_id=real["external_id"].replace(":", ":0", 1)),

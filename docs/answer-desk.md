@@ -444,9 +444,10 @@ request's title and whether he pressed Done. `text` is what he wrote, or "Done"
 when he pressed it without a note. It shows only while the home shares its
 questions (`owner_questions` in both the policy and the manifest), because the
 title comes from one. Turning off `owner_answers` stops new answers and keeps
-the old ones in view. The row is in no thread, takes no replies and never sets
-`processing`. Answers given elsewhere, such as Telegram or the web desk, aren't
-shown.
+the old ones in view. No row in `{employee}/threads` names it and it takes no
+replies, though `threads/{thread}` with the row's own id returns just that row.
+It never sets `processing`. Answers given elsewhere, such as Telegram or the
+web desk, aren't shown.
 
 ### Attachments in an enrolled Desk
 
