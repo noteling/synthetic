@@ -25,7 +25,7 @@ def _questions(store, key, human, *, binding, session):
         selected = store.db.execute("""
             SELECT id, json_extract(data,'$.body') AS body,
                    json_extract(data,'$.created_at') AS created_at,
-                   json_extract(data,'$.approval_id') AS approval_id
+                   coalesce(json_extract(data,'$.approval_id'), json_extract(data,'$.click_id')) AS approval_id
             FROM questions WHERE json_extract(data,'$.status')='open'
               AND json_extract(data,'$.to')=:owner
               AND coalesce(json_extract(data,'$.to_id'),:owner)=:owner
