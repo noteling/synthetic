@@ -396,7 +396,7 @@ def team(scope, as_of, closed, *, live=None):
         row = dict(employee_id=employee, employee=_name(status, home), state=state, health=health,
                    reason=reason, today=_today(status.get("usage_today"), as_of[:10]))
         try:
-            fixes = desk_fix.offered(home, employee, health, status)
+            fixes = desk_fix.offered(home, employee, row["employee"], health, status)
         except (KeyError, ValueError, TypeError, AttributeError, OSError):
             fixes = []  # No button is better than one based on incomplete evidence.
         if fixes:

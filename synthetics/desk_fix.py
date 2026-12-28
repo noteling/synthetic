@@ -14,7 +14,8 @@ from . import authority, chat_history, install, lookout, service
 from .engine import limit_today, read_limit_override, utc_day, write_limit_override
 
 LABELS = {"restart": "Restart", "raise_limit": "Raise today’s limit"}
-START_WAIT = 10.0
+REASONS = {"restart": "%s isn’t running", "raise_limit": "%s has reached today’s limit"}
+START_WAIT = 8.0  # the app gives one request 15 seconds
 
 
 class Refusal(Exception):
@@ -50,8 +51,8 @@ def _limits(home):
     return float(standing), limit_today(home, standing) or 0.0
 
 
-def offered(home, employee, health, status):
-    """What Desk may show beside this light."""
+def offered(home, employee, name, health, status):
+    """What Desk may show beside this light, and why. The light itself can be hidden by a question."""
     action = None
     if health == "down" and _job(home, employee):
         action = "restart"
@@ -60,7 +61,7 @@ def offered(home, employee, health, status):
         # The light can lag a raise or midnight UTC by a moment. Don't offer a second raise meanwhile.
         if pause.get("day") == utc_day() and 0 < _limits(home)[1] <= pause["cost_usd"]:
             action = "raise_limit"
-    return [dict(action=action, label=LABELS[action])] if action else []
+    return [dict(action=action, label=LABELS[action], text=REASONS[action] % name)] if action else []
 
 
 def _usd(value):

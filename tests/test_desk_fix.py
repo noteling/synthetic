@@ -110,6 +110,9 @@ class Fix(unittest.TestCase):
 
     def test_offered(self):
         self.assertEqual(self.fixes(), ("down", ["restart"]))
+        _, _, body = self.request("GET", "/api/v1/inbox", cookie=self.cookie)
+        self.assertEqual(json.loads(body)["team"][0]["fixes"],
+                         [dict(action="restart", label="Restart", text="Fern isn’t running")])
         self.limit()
         self.assertEqual(self.fixes(), ("limit", ["raise_limit"]))
         engine.write_limit_override(self.home, date=engine.utc_day(), limit_usd=50.0)
