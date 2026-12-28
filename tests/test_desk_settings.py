@@ -234,6 +234,17 @@ class SettingsHTTP(DeskBase):
         self.assertIn("“b” needs a number", self.api(data=self.edit(change), status=422)["message"])
         self.unchanged()
 
+    def test_a_read_only_field_stays(self):
+        (self.state / "sites.schema.json").write_text(json.dumps({"properties": {"kept": {"properties": {
+            "b": {"readOnly": True, "title": "Batch"}}}}}))
+        self.register(self.tab)
+        def change(form):
+            node = form["fields"][1]["node"]["fields"][0]["node"]
+            self.assertTrue(node["read_only"])
+            node["value"] = "5"
+        self.assertIn("“Batch” can’t be changed", self.api(data=self.edit(change), status=422)["message"])
+        self.unchanged()
+
     # ---- two writers
 
     def test_changed_since_it_was_loaded(self):
@@ -241,6 +252,13 @@ class SettingsHTTP(DeskBase):
         self.api(data=first)
         self.assertEqual(self.api(data=second, status=409)["error"], "changed")
         self.assertEqual(self.saved()["sites"][-1]["site"], "a.example.test")
+
+    def test_a_stale_form_never_reaches_the_hook(self):
+        self.hook("pathlib.Path(%r).touch(); print(json.dumps({'result':'accept'}))" % str(self.state / "asked"))
+        data = self.edit(self.add("a", "read"))
+        self.put({"sites": []})
+        self.api(data=data, status=409)
+        self.assertFalse((self.state / "asked").exists())
 
     def test_changed_or_removed_while_the_hook_ran(self):
         for step in ("write_text('{}')", "unlink()"):
@@ -307,7 +325,7 @@ class SettingsHTTP(DeskBase):
                            ("infinite", lambda: self.file.write_text("[1e999]")),
                            ("deep", lambda: self.file.write_text("[" * 40 + "]" * 40)),
                            ("very deep", lambda: self.file.write_text("[" * 100000 + "]" * 100000)),
-                           ("large", lambda: self.file.write_text('"%s"' % ("x" * (256 << 10)))), ("link", link)):
+                           ("large", lambda: self.file.write_text("{}" + " " * (256 << 10))), ("link", link)):
             with self.subTest(name):
                 self.file.unlink()
                 self.file.touch()

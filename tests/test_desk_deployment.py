@@ -27,8 +27,8 @@ class Config(Base):
         self.assertEqual(deployment.load(self.state), {})
 
     def test_each_reader_finds_its_own_key(self):
-        self.write('{"v": 1, "tabs": [1], "actions": [2]}')
-        self.assertEqual(deployment.load(self.state)["actions"], [2])
+        self.write('{"v": 1, "tabs": [1], "other": [2]}')
+        self.assertEqual(deployment.load(self.state)["tabs"], [1])
 
     def test_refused_files(self):
         for text in ("{", "[]", "{}", '{"v": 2}', '{"v": true}', '{"v": 1, "v": 1}', '{"v": 1, "x": NaN}'):

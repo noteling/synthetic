@@ -1,7 +1,7 @@
 """What a deployment adds to Desk, and the two things every such addition needs (docs/answer-desk.md).
 
-`ROOT/answer-desk/deployment.json` is the owner's own file: {"v": 1, "tabs": [...], "actions": [...]}. Each reader
-takes its own key. The service reads it once at start, so a running Desk never picks up a command that changed under it.
+`ROOT/answer-desk/deployment.json` is the owner's own file: {"v": 1, "tabs": [...]}. Each reader takes its own
+key. The service reads it once at start, so a running Desk never picks up a command that changed under it.
 
 This is a stop for mistakes, not a boundary against another process of the same OS user.
 """

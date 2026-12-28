@@ -10,6 +10,9 @@
 - The owner can answer an open question on its Desk card. Done is offered only on `[do]` questions and tells the asker
   "<owner> pressed Done, no text". A question takes one answer, and approvals can't be answered here. It needs
   `owner_answers` in the home's desk-chat.json, on top of `owner_questions` and `compose`; without it nothing changes.
+- Settings tabs in Desk (#391): a deployment can register JSON files, one per employee home, that the owner edits in a
+  form, with its own submit hook to accept, correct or reject a change (docs/answer-desk.md, "Settings tabs"). Nothing
+  registered, nothing changes.
 
 ## 0.2.1
 

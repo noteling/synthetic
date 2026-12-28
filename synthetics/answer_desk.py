@@ -929,7 +929,7 @@ def status_page(root, slug, event_id, event_status, replies=None):
 
 def make_handler(root, key_file, *, manifest=None, sources=(desk_feed.local,)):
     root = str(root)
-    settings = desk_settings.Settings(root, state_dir(root), lambda: _locked(root))
+    settings = desk_settings.Settings(root, Path(root) / "answer-desk", lambda: _locked(root))
 
     if manifest is not None:
         sources = (desk_feed.questions,)
