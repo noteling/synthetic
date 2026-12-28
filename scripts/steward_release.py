@@ -62,6 +62,7 @@ synthetics/desk_feed.py
 synthetics/desk_policy.py
 synthetics/desk_stage.py
 synthetics/deskhand.py
+synthetics/deskhand_chrome.py
 synthetics/deskhand_trial.py
 synthetics/docket.py
 synthetics/doctor.py
@@ -130,6 +131,8 @@ synthetics/runlease.py
 synthetics/runtime.py
 synthetics/satchel.py
 synthetics/saybridge.py
+synthetics/secret_cli.py
+synthetics/secretstore.py
 synthetics/service.py
 synthetics/setup.py
 synthetics/sharedstatus.py

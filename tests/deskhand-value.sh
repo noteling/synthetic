@@ -18,6 +18,7 @@ SWIFT
 sed -n '/^func ticks()/,/^var typingStart/p
 /^enum Exit:/,/^\/\/ MARK: argument/p' "$src" | sed '/var out = fields/a\
     out["trace"] = trace.joined()
+s/^let nativeStart = ticks()$/let nativeStart = ticks() - (scenario.hasPrefix("ran") ? 70_000_000_000 : 0)/
 ' >> "$tmp/main.swift"
 cat >> "$tmp/main.swift" <<'SWIFT'
 func CFEqual(_ a:Int,_ b:Int) -> Bool { a == b }
@@ -40,8 +41,8 @@ func fillTargetOK(_ b:String,_ a:Int,_ t:Int) -> String? {
     return fail("F") ? "focus_moved" : nil
 }
 func hardwareIdle() -> Double {
-    if fail("Q") { return 599 }
-    return scenario == "io" ? .infinity : 600
+    if fail("Q") { return 59 }
+    return scenario == "io" ? .infinity : ["ran", "ranHID"].contains(scenario) ? 100 : 60
 }
 struct CGEventType { init?(rawValue:UInt32) {} }
 extension NSNumber { var rawValue:UInt64 { uint64Value } }
@@ -49,7 +50,7 @@ enum CGEventSource {
     enum State { case hidSystemState, combinedSessionState }
     static func secondsSinceLastEventType(_ state:State,eventType:CGEventType) -> Double {
         precondition(state == .hidSystemState)
-        return scenario == "age" ? 599 : scenario == "unknown" ? .nan : 600
+        return scenario == "age" ? 59 : scenario == "unknown" ? .nan : ["ran", "ranIO"].contains(scenario) ? 100 : 60
     }
     static func flagsState(_ state:State) -> NSNumber {
         // "hid:<n>", "combined:<n>" or "both:<n>": raw word from that source.
@@ -103,7 +104,9 @@ def check(name, path, cause, code=5):
     print(name,":",got,"expected",expected)
     failed |= got != expected
 check("success",trace,None,0)
-for name in ("io","age","unknown"):
+# Running for 70 s: input 60 s ago came after the start, input 100 s ago before it.
+check("ran",trace,None,0)
+for name in ("io","age","unknown","ranIO","ranHID"):
     check(name,trace[:8],"not_idle")
 # Only non-coalesced (0x100) is ignored; every other bit refuses, alone or with it.
 for source in ("hid","combined","both"):

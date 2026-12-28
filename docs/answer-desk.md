@@ -430,7 +430,8 @@ so the card has a Done button) and `approval`.
 GET `/api/v1/chat/{employee}/answer` for a nonce and token, then POST
 `{"nonce","token","question","text","done","request_id"}`. With `"done": true`
 the asker gets "David pressed Done, no text" (the owner's name), or "David
-pressed Done and wrote:" and his text. It is never a yes or an approval. 200
+pressed Done and wrote:" and his text. It is never a yes or an approval. His
+text is at most 8192 UTF-8 bytes; anything longer is refused with 400. 200
 `{"question","receipt":"answered"}` means it is saved and the question closed.
 The same request ID and text returns that again. 409: same ID, other text.
 410: answered elsewhere or withdrawn, nothing saved. 404: not a question to

@@ -202,6 +202,26 @@ class EnrolledHTTP(DeskBase):
         with Store(self.home) as store:
             self.assertEqual([e["body"] for e in store.event_pending() if e.get("reply_to")], ["Friday"])
 
+    def test_answer_keeps_the_question_thread(self):
+        self.grant()
+        self.allow_answers()
+        qid = self.ask("Which Friday?", thread="room-7")
+        first = self.answer(question=qid)
+        self.assertEqual(self.answer(question=qid), first)  # sent again: the same saved answer, no conflict
+        with Store(self.home) as store:
+            event, = [e for e in store.event_pending() if e.get("reply_to") == qid]
+        self.assertEqual(event["thread"], "room-7")
+
+    def test_a_click_question_is_an_approval(self):
+        self.grant()
+        self.allow_answers()
+        with Store(self.home) as store:
+            q = store.question_ask("david", "Press it?", key="click")
+            store._save("questions", dict(q, click_id="click-1"), "question.asked")
+        card = next(r for r in self.api("/api/v1/inbox")["needs_you"] if r["ref"]["id"] == q["id"])
+        self.assertEqual([card.get(k) for k in ("answer", "approval")], [False, True])
+        self.answer(403, question=q["id"])
+
     def test_answer_needs_its_own_permission(self):
         self.grant()
         self.assertIs(self.api("/api/v1/inbox")["needs_you"][0].get("answer"), False)
@@ -348,7 +368,7 @@ class EnrolledHTTP(DeskBase):
                 request=event(external_id="desk:web-form"),
                 employee=event(external_id=real["external_id"].replace(":", ":0", 1)),
                 gone=event(reply_to="question-" + "0"*32), addressee=question(to="peer"),
-                routed=question(to_id="peer"), approval=question(approval_id="approval-1"),
+                routed=question(to_id="peer"), approval=question(approval_id="approval-1"), click=question(click_id="click-1"),
                 another=question(answer_event_id="event-" + "0"*32)).items():
             with self.subTest(name), Store(self.home) as store:
                 stored(table, changed)
@@ -375,6 +395,18 @@ class EnrolledHTTP(DeskBase):
         self.assertEqual((reply["text"], reply["parent"], reply.get("display_ack")), ("Thanks", None, True))
         path = "/api/v1/chat/%s/display" % member
         self.assertEqual(self.api(path, dict(self.api(path), id=reply["id"]))["receipt"], "delivered")
+
+    def test_answer_over_the_byte_limit_is_refused(self):
+        self.grant()
+        self.allow_answers()
+        qid = self.ask("[do] Read it")
+        for text in ("x"*8193, "\u00e9"*4096 + "x"):  # 8193 bytes each, the second in fewer characters
+            for done in (False, True):
+                with self.subTest(characters=len(text), done=done):
+                    self.answer(400, question=qid, text=text, done=done)
+        with Store(self.home) as store:
+            self.assertEqual(store._get("questions", qid)["status"], "open")
+            self.assertFalse([e for e in store.event_pending() if e.get("reply_to") == qid])
 
     def test_a_chat_message_leaves_the_question_open(self):
         self.grant()

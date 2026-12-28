@@ -81,7 +81,8 @@ def _card_answer(store, item, employee, human):
         return None
     asked = store._find("questions", qid)
     if (asked is None or asked["to"] != human or (asked.get("to_id") or human) != human
-            or asked.get("approval_id") is not None or asked.get("answer_event_id") != item["id"]):
+            or asked.get("approval_id") is not None or asked.get("click_id") is not None
+            or asked.get("answer_event_id") != item["id"]):
         return None
     from .desk_feed import asks_to_do, question_title
     done, text = False, item["body"]
