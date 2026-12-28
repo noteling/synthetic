@@ -532,7 +532,7 @@ if CommandLine.arguments.contains("--remote-debugging-pipe") {
     signal(SIGPIPE, SIG_IGN)   // answering a helper that was just killed must not end us: only the closed pipe may
     put("pid", "\(getpid())")
     if has("early") { exit(3) }
-    let child = start("/bin/sleep", ["47"])
+    let child = start("/bin/sleep", ["120"])   // longer than every wait of the helper together
     put("child", "\(child.processIdentifier)")
     func handler() {
         let profile = CommandLine.arguments.first { $0.hasPrefix("--user-data-dir=") }!.dropFirst(16)
@@ -609,9 +609,9 @@ int main(int n, char **a) {
         int s = socket(AF_INET, SOCK_STREAM, 0);
         bind(s, (struct sockaddr *)&at, sizeof at); listen(s, 1);
     }
-    int stays = has(a[3], "handlerStays");
+    int stays = has(a[3], "handlerStays"), slow = has(a[3], "handlerSlow");
     for (int i = 0; i < 900 && kill(atoi(a[2]), 0) == 0; i++) usleep(100000);
-    usleep(stays ? 15000000 : 500000);
+    usleep(stays ? 40000000 : slow ? 8000000 : 500000);
     return 0;
 }
 C
@@ -720,6 +720,7 @@ let r = chromeTry(o, a)
 func show(_ key: String) -> Any { a.info[key] ?? "-" }
 print(fault, "stage", r.stage, "failure", r.failure ?? "-", "end", r.end?.rawValue ?? "-", "bound", r.bound, "quit", r.quit,
       "others", show("others"), "opener", a.state["opener"]!, "by", show("quitBy"), "family", show("family"), "listeners", show("listeners"),
+      "left", (a.info["left"] as? [String])?.joined(separator: ", ") ?? "-", "waited", (a.info["childrenMs"] as? Int).map { $0 / 1000 } ?? "-",
       "trust", (a.info["trust"] as? [String])?.joined(separator: ", ") ?? "-")
 SWIFT
 } > "$dir/c/main.swift"
@@ -752,7 +753,7 @@ end_handler() {
     rm -f "$dir/handler-pid"
 }
 clean='bound true quit true'
-expect real "stage page failure noWindow end - $clean others 0 opener opened by browserClose family 2 listeners 0 trust exit 10, exit 11\$"
+expect real "stage page failure noWindow end - $clean others 0 opener opened by browserClose family 2 listeners 0 left - waited 0 trust exit 10, exit 11\$"
 none real
 [ "$(cat "$dir/handed")" = '[0, 1, 2, 3, 4] itself default / HOME,LOGNAME,PATH,SHELL,TMPDIR,USER' ] || say "handed: $(cat "$dir/handed")"
 printf 'Browser.getVersion - false false\nTarget.createTarget http://127.0.0.1:8123/deskhand/%s true true\nBrowser.close - false false' \
@@ -789,9 +790,12 @@ none takes
 expect listens "end listener $clean .*family 2 listeners 1" listen
 expect handler "failure noWindow end - $clean .*family 3 listeners 0" handler
 expect handlerListens "end listener $clean .*family 3 listeners 1" handler handlerListens
-expect handlerStays 'end childrenLeft bound true quit false .*family 3' handler handlerStays; end_handler handlerStays
-expect lateHandler 'end childrenLeft bound true quit false .*family 2' lateHandler handlerStays; end_handler lateHandler
-expect orphan 'end childrenLeft bound true quit false .*by browserClose' orphan; end_child orphan
+# One that goes a while after Chrome, as its updater does, isn't left behind; one that stays is named.
+expect handlerSlow "failure noWindow end - $clean .*family 3 listeners 0 left - waited [6-9] " handler handlerSlow
+none handlerSlow
+expect handlerStays 'end childrenLeft bound true quit false .*family 3 .*left crash_handler [0-9]* waited 2[0-2] ' handler handlerStays; end_handler handlerStays
+expect lateHandler 'end childrenLeft bound true quit false .*family 2 .*left crash_handler [0-9]* ' lateHandler handlerStays; end_handler lateHandler
+expect orphan 'end childrenLeft bound true quit false .*by browserClose .*left sleep [0-9]* ' orphan; end_child orphan
 # Browser.close, then the pipe, then one signal.
 expect deaf 'end quitForced bound true quit false .*by pipeClosed' deaf; [ ! -e "$dir/signalled" ] || say 'signalled too early'
 expect signal 'end quitForced bound true quit false .*by signal' deaf staysOpen; none signal

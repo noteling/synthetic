@@ -2373,6 +2373,12 @@ private struct ProcessMark: Equatable {
     }
 
     var alive: Bool { ProcessMark(pid) == self }
+
+    /// The program's file name only: no path, no arguments.
+    var program: String {
+        var name = [CChar](repeating: 0, count: 4096)
+        return proc_pidpath(pid, &name, 4096) > 0 ? (String(cString: name) as NSString).lastPathComponent : "?"
+    }
 }
 
 func chromeProfile(_ path: String) -> Bool {
@@ -2983,8 +2989,18 @@ private final class ChromeApp: ChromeWorld {
         }
         var status: Int32 = 0
         if waitpid(mark.pid, &status, WNOHANG) == mark.pid { info["status"] = Int(status) }
-        // Listed again as well: one may have started after the first list.
-        if !within(5, { !helpers.contains { $0.alive } && !family().contains { $0 != mark && $0.alive } }) { left.append(.end(.childrenLeft)) }
+        // Listed again as well: one may have started after the first list. After about 20 s Chrome starts its updater, which was
+        // seen to outlive it by 6 s. One that stays longer than this is still a failure, and the report names it.
+        let since = seconds()
+        func remaining() -> [ProcessMark] {
+            let late = family().filter { $0 != mark && !helpers.contains($0) }
+            return (helpers + late).filter { $0.alive }
+        }
+        if !within(20, { remaining().isEmpty }) {
+            left.append(.end(.childrenLeft))
+            info["left"] = remaining().prefix(10).map { "\($0.program) \($0.pid)" }
+        }
+        info["childrenMs"] = Int((seconds() - since) * 1000)
         return left
     }
 
