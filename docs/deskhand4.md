@@ -55,7 +55,7 @@ two expected answers to the Accessibility question, no system question was seen 
 - `ax=attribute`, one probe, failed: setting the attribute returned -25208 although it read back as set, our page never became readable
   within 30 s (`noPage`), and then at least one of Chrome's processes outlived the helper's wait (`childrenLeft`; which one is unknown).
 - `ax=switch`, which starts Chrome with `--force-renderer-accessibility`, two probes and the fill, passed: the page and its
-  field were readable within 3 s and nothing was left running.
+  field were readable within 3 s and nothing of ours was left running.
 - The fill set the field once. macOS took the value (`write 0`), the field held it exactly, and the page's mirror showed it.
   The page got an `input` and a `change` event and counted as visible.
 
