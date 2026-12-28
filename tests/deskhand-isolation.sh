@@ -146,7 +146,7 @@ cat <<'SWIFT'
         if key == "AXMinimized" { return fault == "missingMin" ? (.attributeUnsupported,nil) : (.success,true) }
         if key == "AXSubrole" && node == w {
             if fault == "noSub" { return (.attributeUnsupported,nil) }
-            return (.success,fault == "standard" ? "AXStandardWindow" : fault == "oddSub" ? "AX secret" : "AXDialog")
+            return (.success,fault == "standard" ? "AXStandardWindow" : fault == "systemDialog" ? "AXSystemDialog" : fault == "oddSub" ? "AX secret" : "AXDialog")
         }
         if key == "AXTabs" && fault == "emptyTabs" { return (.noValue,nil) }
         if key == "AXTabs" && fault == "errorTabs" { return (.failure,nil) }
@@ -254,7 +254,7 @@ let once = OpenTrace(), later = OpenTrace()
 _ = once.note(true, "none"); _ = once.note(false, "first"); _ = once.note(false, "second")
 _ = later.check(false, .idle); _ = later.note(false, "second")
 if once.detail != "first" || later.detail != nil { print("FAIL detail is not the first refusal"); bad = true }
-for (fault, detail) in [("standard","window:AXStandardWindow"),("noSub","window:unsupported"),("oddSub","window:other"),
+for (fault, detail) in [("standard","window:AXStandardWindow"),("systemDialog","window:AXSystemDialog"),("noSub","window:unsupported"),("oddSub","window:other"),
                         ("tabButton","node:AXTabButton"),("windowKids","children:noValue"),("fieldKids","children:noValue"),
                         ("unknownKids","children:error2"),("decoy","query:other"),("missingClose","noClose"),
                         ("wrongClose","closeControl"),("duplicateID","nodeIdentifier"),("unknown","nodeIdentifier"),("misplaced","parent"),("strayHit","layout"),

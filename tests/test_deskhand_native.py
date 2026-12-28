@@ -142,14 +142,14 @@ class Native(unittest.TestCase):
 
     def test_idle_flags(self):
         # Only non-coalesced (0x100) is ignored; every other bit refuses, alone or with it.
-        def idle(hid, combined, age=600, hardware=600):
+        def idle(hid, combined, age=60, hardware=60):
             with patch.object(t.d, "_idle", return_value=hardware), \
                     patch.object(t, "sample", return_value=(age, hid, combined)):
                 return t.agenda_idle()
         for hid, combined in ((0, 0), (0x100, 0), (0, 0x100), (0x100, 0x100)):
             self.assertIs(idle(hid, combined), True, (hid, combined))
-            self.assertIs(idle(hid, combined, age=599), False)
-            self.assertIs(idle(hid, combined, hardware=599), False)
+            self.assertIs(idle(hid, combined, age=59), False)
+            self.assertIs(idle(hid, combined, hardware=59), False)
         for bit in range(64):
             if bit != 8:
                 for word in (1 << bit, 1 << bit | 0x100):

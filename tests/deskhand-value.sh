@@ -40,8 +40,8 @@ func fillTargetOK(_ b:String,_ a:Int,_ t:Int) -> String? {
     return fail("F") ? "focus_moved" : nil
 }
 func hardwareIdle() -> Double {
-    if fail("Q") { return 599 }
-    return scenario == "io" ? .infinity : 600
+    if fail("Q") { return 59 }
+    return scenario == "io" ? .infinity : 60
 }
 struct CGEventType { init?(rawValue:UInt32) {} }
 extension NSNumber { var rawValue:UInt64 { uint64Value } }
@@ -49,7 +49,7 @@ enum CGEventSource {
     enum State { case hidSystemState, combinedSessionState }
     static func secondsSinceLastEventType(_ state:State,eventType:CGEventType) -> Double {
         precondition(state == .hidSystemState)
-        return scenario == "age" ? 599 : scenario == "unknown" ? .nan : 600
+        return scenario == "age" ? 59 : scenario == "unknown" ? .nan : 60
     }
     static func flagsState(_ state:State) -> NSNumber {
         // "hid:<n>", "combined:<n>" or "both:<n>": raw word from that source.

@@ -1,0 +1,232 @@
+"""Background read and fill in a separate Chrome with an empty profile, on our own loopback page (docs/deskhand4.md).
+
+    python -m synthetics.deskhand_chrome RUN_FOLDER probe|fill [page=20] [settle=5] [launch=20] [ax=attribute|switch]
+
+RUN_FOLDER holds go.json, the manager's GO. One GO covers at most MAX tries. Each try takes and drops the screen lock,
+keeps its own result file and starts only when the one before it ended cleanly. No retry inside a try, no kill.
+"""
+import json
+import math
+import os
+import re
+import secrets
+import shutil
+import stat
+import sys
+import threading
+import time
+from contextlib import closing
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+
+from . import deskhand as d
+from . import deskhand_trial as t
+
+MAX = 5
+WINDOW_MAX = 24 * 3600
+# The helper stops looking at 90 s and spends at most 30 s more on quitting.
+TIMEOUT = 180
+SETTINGS = {"page": (20, 5, 40), "settle": (5, 1, 15), "launch": (20, 5, 30)}
+AX = ("attribute", "switch")
+SHA = re.compile("[0-9a-f]{64}")
+WORD = re.compile("[A-Za-z_]{1,40}")
+
+PAGE = b"""<!doctype html><html lang="en"><meta charset="utf-8"><title>Deskhand test page</title>
+<p><label for="note">Sample note</label> <input id="note" type="text" autocomplete="off"></p>
+<p id="mirror">Mirror: empty</p>
+<p id="events">Events: none</p>
+<script>
+const note = document.getElementById("note"), seen = [];
+for (const kind of ["focus", "input", "change"]) note.addEventListener(kind, () => {
+  seen.push(kind);
+  document.getElementById("events").textContent = "Events: " + seen.slice(0, 8).join(" ") + "; page " + document.visibilityState;
+  if (kind === "input") document.getElementById("mirror").textContent = "Mirror: " + (note.value || "empty");
+});
+</script></html>"""
+
+
+class Page(t.Fixture):
+    page = PAGE
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def handle_error(self, request, client_address):
+        pass  # A browser may drop a spare connection. Never print into the job log.
+
+
+class Stop(Exception):
+    """Nothing was started and no try was used."""
+
+
+def private(path, mode, kind):
+    info = os.lstat(path)
+    return kind(info.st_mode) and info.st_uid == os.getuid() and stat.S_IMODE(info.st_mode) == mode
+
+
+def load(path):
+    if not private(path, 0o600, stat.S_ISREG):
+        raise ValueError
+    return json.loads(Path(path).read_text())
+
+
+def number(value):
+    return type(value) in (int, float) and math.isfinite(value)
+
+
+def go(folder, now):
+    """The approved helper SHA-256, while the GO's window is open."""
+    try:
+        value = load(folder / "go.json")
+        good = (set(value) == {"event", "helper", "from", "until"} and
+                re.fullmatch("event-[0-9a-f]{32}", value["event"]) and SHA.fullmatch(value["helper"]) and
+                number(value["from"]) and number(value["until"]) and
+                0 < value["until"] - value["from"] <= WINDOW_MAX)
+    except (OSError, ValueError, TypeError, KeyError):
+        good = False
+    if not good:
+        raise Stop("no_go")
+    if not value["from"] <= now <= value["until"] - TIMEOUT:
+        raise Stop("outside_window")
+    return value["helper"]
+
+
+def settings(items):
+    out = {name: spec[0] for name, spec in SETTINGS.items()}
+    out["ax"] = AX[0]
+    seen = set()
+    for item in items:
+        name, _, text = item.partition("=")
+        if name in seen:
+            raise Stop("bad_settings")
+        seen.add(name)
+        if name == "ax" and text in AX:
+            out[name] = text
+        elif name in SETTINGS and re.fullmatch("[1-9][0-9]?", text) and SETTINGS[name][1] <= int(text) <= SETTINGS[name][2]:
+            out[name] = int(text)
+        else:
+            raise Stop("bad_settings")
+    return out
+
+
+def following(folder, mode):
+    """The next try's number. Anything unclear about an earlier try ends the kit."""
+    probed = False
+    for n in range(1, MAX + 1):
+        path = folder / ("try-%d.json" % n)
+        if not os.path.lexists(path):
+            if any(os.path.lexists(folder / ("%s-%d%s" % (a, m, b)))
+                   for m in range(n, MAX + 1) for a, b in (("try", ".json"), ("profile", ""))):
+                raise Stop("kit_ended")
+            if mode == "fill" and not probed:
+                raise Stop("read_first")
+            return n
+        try:
+            last = load(path)
+            again = last["next"] is True and last["try"] == n
+            probed = probed or (last["mode"] == "probe" and last["ok"] is True)
+        except (OSError, ValueError, TypeError, KeyError):
+            again = False
+        if not again:
+            raise Stop("kit_ended")
+    raise Stop("no_tries_left")
+
+
+def judge(report, mode):
+    """(ok, next, reason) from the helper's report. Only a complete, clean report allows another try."""
+    code = report.get("exit")
+    if report.get("schema") != "chrome1" or report.get("mode") != mode:
+        # The helper refused before it could start Chrome, or gave no usable answer.
+        why = report.get("reason")
+        return False, False, why if isinstance(why, str) and d.REASON.match(why) else "no_answer"
+    end, failure = report.get("end"), report.get("failure")
+    why = end or failure
+    why = why if isinstance(why, str) and WORD.fullmatch(why) else None if why is None else "unknown"
+    clean = end is None and report.get("quit") is True
+    setter = {"probe": "untouched", "fill": "verified"}[mode]
+    ok = (type(code) is int and code == 0 and clean and failure is None and report.get("done") is True
+          and report.get("bound") is True and report.get("stage") == "complete" and report.get("setter") == setter)
+    if not ok and why is None:
+        return False, False, "unclear"
+    # A verified fill is the goal: nothing is left to try.
+    return ok, clean and not (ok and mode == "fill"), why
+
+
+def store(path, value, create=False):
+    data = json.dumps(value, indent=1, sort_keys=True).encode() + b"\n"
+    flags = os.O_WRONLY | os.O_NOFOLLOW | (os.O_CREAT | os.O_EXCL if create else os.O_TRUNC)
+    with os.fdopen(os.open(path, flags, 0o600), "wb") as out:
+        out.write(data)
+        out.flush()
+        os.fsync(out.fileno())
+
+
+def attempt(folder, mode, chosen):
+    if mode not in ("probe", "fill"):
+        raise Stop("bad_mode")
+    chosen = settings(chosen)
+    if not folder.is_absolute() or os.path.realpath(folder) != str(folder) or not private(folder, 0o700, stat.S_ISDIR):
+        raise Stop("bad_folder")
+    go(folder, time.time())
+    try:
+        lock = d._lock()
+    except d.Refused as exc:
+        raise Stop(exc.reason)
+    with closing(lock):
+        helper = go(folder, time.time())
+        n = following(folder, mode)
+        placed = t.receipt()
+        cfg = dict(helper=t.APP, sha256=helper)
+        if placed is None or placed[0] != helper or d.helper_check(cfg) is not None or not t.signed():
+            raise Stop("helper_changed")
+        if not t.agenda_idle():
+            raise Stop("not_idle")
+        result = folder / ("try-%d.json" % n)
+        row = dict(mode=mode, ok=False, next=False, reason="unfinished", settings=chosen, started=time.time())
+        row["try"] = n
+        store(result, row, create=True)  # From here the try is used, whatever happens.
+        profile = folder / ("profile-%d" % n)
+        os.mkdir(profile, 0o700)
+        server = Server(("127.0.0.1", 0), Page)
+        try:
+            server.route = "/deskhand/" + secrets.token_hex(16)
+            server.authority = "127.0.0.1:%d" % server.server_port
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            # Never list other processes' arguments or kill anything on a timeout.
+            launch = d.Launcher(t.APP, timeout=TIMEOUT, opener="/usr/bin/open", processes=lambda: ())
+            report = launch(["--chrome-try", mode, "http://" + server.authority + server.route, str(profile),
+                             str(chosen["page"]), str(chosen["settle"]), str(chosen["launch"]), chosen["ax"]])
+        finally:
+            server.shutdown()
+            server.server_close()
+        ok, again, why = judge(report, mode)
+        idle = t.agenda_idle()
+        if again or ok:
+            # Our Chrome is confirmed gone, so its empty-start profile is ours to delete.
+            shutil.rmtree(profile, ignore_errors=True)
+            if os.path.lexists(profile):
+                again, why = False, why or "profile_left"
+        row.update(ok=ok, next=again and n < MAX, reason=why, idle_after=idle, ended=time.time(), report=report)
+        store(result, row)
+    marks = report.get("marks")
+    return {"try": n, "mode": mode, "ok": ok, "next": row["next"], "reason": why, "stage": report.get("stage"),
+            "setter": report.get("setter"), "quit": report.get("quit"), "marks": marks if isinstance(marks, dict) else None,
+            "result": str(result)}
+
+
+def main(argv):
+    os.umask(0o077)
+    try:
+        row = attempt(Path(argv[0]), argv[1], argv[2:])
+    except Stop as exc:
+        row = dict(ok=False, used=False, reason=str(exc))
+    except Exception as exc:
+        # A try file without a finished result ends the kit.
+        row = dict(ok=False, reason="error", kind=type(exc).__name__)
+    print(json.dumps(row), flush=True)
+    return 0 if row["ok"] else 3
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
