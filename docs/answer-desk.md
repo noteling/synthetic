@@ -420,6 +420,24 @@ not absorb later sends. Telegram and other inputs keep their own timing.
 
 ### Attachments in an enrolled Desk
 
+### Answering a question on its card
+
+On a manifest-pinned server only. Off unless the home's `desk-chat.json` has
+`"owner_answers": true` as well as `owner_questions` and `compose`. This is a
+separate permission: reading the questions doesn't allow answering them.
+Inbox cards say what they offer: `answer`, `do` (the body starts with `[do] `,
+so the card has a Done button) and `approval`.
+
+GET `/api/v1/chat/{employee}/answer` for a nonce and token, then POST
+`{"nonce","token","question","text","done","request_id"}`. With `"done": true`
+the answer is "Done", followed by the text if there is any. 200
+`{"question","receipt":"answered"}` means it is saved and the question closed.
+The same request ID and text returns that again. 409: same ID, other text.
+410: answered elsewhere or withdrawn, nothing saved. 404: not a question to
+this owner. 403: not allowed, or an approval, which Desk never answers.
+The permission, addressee and open state are checked in the transaction that
+saves the answer. A chat message (`/send`) never answers a question.
+
 On a manifest-pinned server only, under `/api/v1/chat/{employee}/`:
 
 1. GET `attachments` for nonce and token. POST raw bytes there with the
