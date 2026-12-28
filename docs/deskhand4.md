@@ -43,6 +43,8 @@ labels or values from outside.
   If that look couldn't read the fields, none is `verified`. Every other field that a write was tried on is `uncertain`.
   `at` names the field the failure is about. `setter` sums it up: `untouched`, `partial` (some verified, the rest
   untouched), `uncertain`, `verified`.
+- The nodes and `info.texts` in the report come from one more look, newer than `fields`, and the helper doesn't compare the
+  two. A change after the try's last look shows only there. Compare them by eye before calling a live fill good.
 - The Chrome part has no way to press anything. The page also reports a press of Send or a change of the drop-down or checkbox,
   and the fill doesn't pass then (`restChanged`).
 - **The drop-down and checkbox are not filled.** `info.controls` records what macOS would allow on them, without using it.
