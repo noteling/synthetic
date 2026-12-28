@@ -12,7 +12,7 @@ once background fill covers both uses.
 Both bundles are named Deskhand.app, so keep them in different folders. They have different bundle identifiers,
 so macOS grants them permissions separately.
 
-## Background read and fill in Chrome (not run live yet)
+## Background read and fill in Chrome (signed helper not run live over the pipe yet)
 
 `--chrome-try probe|fill URL PROFILE PAGE SETTLE LAUNCH attribute|switch` is one whole try. It works only from the
 installed, signed helper. The helper:
@@ -44,8 +44,10 @@ call; if it is missing, nothing starts (`symbolMissing`).
 again. Only the first counts as clean (`quitForced`, `notQuit`). Never SIGKILL to a Chrome that has run. If the helper
 dies, the pipe closes with it, and Chrome should end by itself.
 
-**Not tested yet:** this start with a real Chrome, and the Accessibility question from the signed helper. The tests use
-a stand-in app and a stand-in for the question. The TCP check looks once, just before the end.
+**Tested live (2026-12-28, Chrome 159):** the same start from an unsigned program, twice. Chrome never came to the front.
+It ended once by `Browser.close`, and once by itself after that program was killed. **Not tested yet:** this start and the
+Accessibility question from the signed helper, and filling the field. The tests use a stand-in app and a stand-in for the
+question. The TCP check looks once, just before the end.
 
 The switches keep Chrome from using the Keychain or asking about first run, the default browser, sync or device
 discovery. For page contents the helper sets `AXEnhancedUserInterface` and reads it back, because macOS can answer

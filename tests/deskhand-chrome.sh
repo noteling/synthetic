@@ -312,11 +312,13 @@ if CommandLine.arguments.contains("--remote-debugging-pipe") {
     if has("early") { exit(3) }
     let child = start("/bin/sleep", ["47"])
     put("child", "\(child.processIdentifier)")
-    if has("handler") {
+    func handler() {
         let profile = CommandLine.arguments.first { $0.hasPrefix("--user-data-dir=") }!.dropFirst(16)
         start(Bundle.main.bundlePath + "/Contents/Helpers/crash_handler", ["--database=\(profile)/Crashpad", "\(getpid())", side]).waitUntilExit()
     }
+    if has("handler") { handler() }
     func leave() -> Never {
+        if has("lateHandler") { handler() }   // after the helper made its list
         if has("takes") { _ = start("/bin/sh", ["-c", "(sleep 0.6; kill $(cat '\(side)takes')) & exit 0"]) }
         if !has("orphan") { kill(child.processIdentifier, SIGKILL); child.waitUntilExit() }
         exit(0)
@@ -377,6 +379,9 @@ static int has(const char *side, const char *name) { char p[2048]; snprintf(p, s
 int main(int n, char **a) {
     if (fork()) _exit(0);
     setsid();
+    char p[2048]; snprintf(p, sizeof p, "%shandler-pid", a[3]);
+    FILE *f = fopen(p, "w"); if (!f) return 1;
+    fprintf(f, "%d", getpid()); fclose(f);
     if (has(a[3], "handlerListens")) {
         struct sockaddr_in at = {.sin_family = AF_INET, .sin_addr.s_addr = inet_addr("127.0.0.1")};
         int s = socket(AF_INET, SOCK_STREAM, 0);
@@ -469,6 +474,7 @@ guard let o = ChromeOptions(["probe", "http://127.0.0.1:8123/deskhand/" + String
                              profile, "5", "1", "10", "attribute"], profileOK: chromeProfile) else { print("options"); exit(3) }
 // Left open on purpose: nothing but 0-4 may reach Chrome.
 precondition(fcntl(1, F_DUPFD, 40) >= 40)
+signal(SIGPIPE, SIG_IGN)   // and Chrome must not inherit what we ignore
 private let a = ChromeApp(o)
 if fault == "gone" {
     // It dies after the last check, so its children can't be listed any more.
@@ -505,6 +511,13 @@ none() { [ "$(count)" = 0 ] || say "left running after $1"; }
 unrun() { [ ! -e "$dir/handed" ] || say "$1: Chrome ran before the refusal"; }
 # Only processes our stand-in wrote down.
 end_child() { kill "$(cat "$dir/child")" || say "$1: no child to leave behind"; }
+# One that stays must not reach the next case: it names the same profile folder and would count there too.
+end_handler() {
+    kill -KILL "$(cat "$dir/handler-pid")" || say "$1: no handler left behind"
+    i=0; while kill -0 "$(cat "$dir/handler-pid")" 2>/dev/null && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+    [ $i -lt 50 ] || say "$1: handler still there"
+    rm -f "$dir/handler-pid"
+}
 clean='bound true quit true'
 expect real "stage page failure noWindow end - $clean others 0 opener opened by browserClose family 2 listeners 0"
 none real
@@ -531,7 +544,8 @@ none takes
 expect listens "end listener $clean .*family 2 listeners 1" listen
 expect handler "failure noWindow end - $clean .*family 3 listeners 0" handler
 expect handlerListens "end listener $clean .*family 3 listeners 1" handler handlerListens
-expect handlerStays 'end childrenLeft bound true quit false .*family 3' handler handlerStays
+expect handlerStays 'end childrenLeft bound true quit false .*family 3' handler handlerStays; end_handler handlerStays
+expect lateHandler 'end childrenLeft bound true quit false .*family 2' lateHandler handlerStays; end_handler lateHandler
 expect orphan 'end childrenLeft bound true quit false .*by browserClose' orphan; end_child orphan
 # Browser.close, then the pipe, then one signal.
 expect deaf 'end quitForced bound true quit false .*by pipeClosed' deaf; [ ! -e "$dir/signalled" ] || say 'signalled too early'
@@ -542,6 +556,22 @@ kill -KILL "$(cat "$dir/pid")"; end_child stubborn
 expect early 'stage launch failure - end exitedEarly bound .* quit false' early
 expect crash 'stage page failure - end exitedEarly bound true quit false' crash; end_child crash
 expect gone 'gone true .*exitedEarly'; end_child gone
+# The helper is killed while Chrome runs: the pipe closes and Chrome ends by itself, without a signal.
+orphaned() {
+    rm -rf "$dir/profile-1"; rm -f "$dir/asked" "$dir/signalled" "$dir/pid" "$dir/child"; mkdir -m 700 "$dir/profile-1"
+    "$dir/c/run" killed "$dir/profile-1" > /dev/null 2>&1 & helper=$!
+    i=0; until grep -q createTarget "$dir/asked" 2>/dev/null || [ $i = 100 ]; do sleep 0.1; i=$((i + 1)); done
+    [ $i -lt 100 ] || say "$1: page never asked for"
+    kill -KILL $helper || say "$1: the helper had ended before the kill"
+    wait $helper 2>/dev/null || true
+    i=0; while kill -0 "$(cat "$dir/pid")" 2>/dev/null && [ $i -lt $2 ]; do sleep 0.1; i=$((i + 1)); done
+    [ ! -e "$dir/signalled" ] || say "$1: signalled"
+}
+orphaned killed 50; none killed
+# One that ignores the closed pipe is seen to stay, so the check above can fail.
+touch "$dir/staysOpen"; orphaned killedStays 20; rm "$dir/staysOpen"
+if kill -KILL "$(cat "$dir/pid")"; then end_child killedStays; else say 'killedStays: gone too'; fi
+echo "killed checked"
 expect promptFirst 'stage launch failure promptOpen end - bound false quit true'; unrun promptFirst
 expect nolistFirst 'stage launch failure promptUnreadable end - bound false quit true'
 expect promptLater "end prompt .*quit true"
