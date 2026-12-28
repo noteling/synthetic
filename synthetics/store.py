@@ -2361,7 +2361,7 @@ class Store(_MeetingStore):
                 asked = self._find("questions", reply_to)
                 if asked is None or asked["to"] != sender or (asked.get("to_id") or sender) != sender:
                     raise ChannelError("unknown_message", "No such question.")
-                if asked.get("approval_id") is not None:
+                if asked.get("approval_id") is not None or asked.get("click_id") is not None:
                     raise ChannelError("not_routed", "Desk can't answer an approval.")
                 if asked["status"] != "open":
                     raise ChannelError("invalid_state", "The question is closed.")
@@ -2389,6 +2389,8 @@ class Store(_MeetingStore):
             # auth is outside the idempotency payload: the same input fed again
             # returns the first event, whatever its stamp.
             stamped = dict(payload, auth=dict(channel=channel["id"], at=timestamp()) if channel else None)
+            if desk_answer is not None and question.get("thread"):
+                stamped["thread"] = question["thread"]  # outside the idempotency payload, like auth
             ref = stamped.pop("recipient_work_id", None)
             tag_project, tag_by = stamped.pop("project", None), stamped.pop("project_by", None)
             if tag_project is not None:
