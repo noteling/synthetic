@@ -16,9 +16,14 @@ SHA = "a" * 64
 EVENT = "event-" + "1" * 32
 
 
+def rows(*states):
+    return [dict(label=label, state=state) for label, state in zip(("Name", "Email", "Phone", "Message"), states)]
+
+
 def good(mode, **change):
-    r = dict(exit=0, schema="chrome1", mode=mode, stage="complete", quit=True, bound=True, done=True, marks={"end": 9},
+    r = dict(exit=0, schema="chrome2", mode=mode, stage="complete", quit=True, bound=True, done=True, marks={"end": 9},
              setter="verified" if mode == "fill" else "untouched")
+    r["fields"] = rows(*[r["setter"]] * 4)
     r.update(change)
     return r
 
@@ -95,6 +100,7 @@ class Worker(unittest.TestCase):
         self.assertTrue(re.fullmatch(r"http://127\.0\.0\.1:[1-9][0-9]{3,4}/deskhand/[0-9a-f]{32}", self.calls[0][2]))
         row = self.run_try("fill")
         self.assertEqual((row["try"], row["ok"], row["next"], row["setter"]), (2, True, False, "verified"))
+        self.assertEqual((row["fields"], row["at"]), (dict.fromkeys(("Name", "Email", "Phone", "Message"), "verified"), None))
         self.assertNotEqual(self.calls[0][2], self.calls[1][2])
         self.assertEqual(self.held, ["take", "drop"] * 3)
         self.assertEqual(sorted(os.listdir(self.folder)), ["go.json", "try-1.json", "try-2.json"])
@@ -122,7 +128,7 @@ class Worker(unittest.TestCase):
                   (good("probe", exit=6, done=False, quit=False, failure="noPage"), "noPage"),
                   (good("probe", quit="true"), "unclear"), (good("probe", exit=False), "unclear"),
                   (good("probe", setter="uncertain"), "unclear"), (good("probe", bound=False), "unclear"),
-                  (good("fill"), "no_answer"), (good("probe", schema="chrome2"), "no_answer"),
+                  (good("fill"), "no_answer"), (good("probe", schema="chrome1"), "no_answer"),
                   (dict(exit=-1, reason="timeout"), "timeout"), (dict(exit=5, reason="parent_identity"), "parent_identity"),
                   (dict(exit=4, reason="Some private text"), "no_answer"), ({}, "no_answer"),
                   (good("probe", exit=6, done=False, end="Cedar text!"), "unknown")]
@@ -139,6 +145,29 @@ class Worker(unittest.TestCase):
                 # The profile may still be in use, so it stays.
                 self.assertTrue((self.folder / "profile-1").is_dir())
                 self.refused("kit_ended")
+
+    def test_a_fill_needs_every_field(self):
+        # A report that says verified as a whole but not for each planned field is no success.
+        for states in (rows("verified", "verified", "verified", "untouched"), rows("verified", "verified", "verified"),
+                       rows("verified", "uncertain", "verified", "verified"), rows(*["done"] * 4), rows(*[["verified"]] * 4),
+                       rows(*["verified"] * 4)[::-1], [dict(r, extra=1) for r in rows(*["verified"] * 4)], ["verified"] * 4, None):
+            with self.subTest(states=states):
+                self.assertEqual(c.judge(good("fill", fields=states), "fill"), (False, False, "unclear"))
+        self.assertEqual(c.judge(good("probe", fields=rows("untouched", "untouched", "untouched", "uncertain")), "probe"),
+                         (False, False, "unclear"))
+        self.assertEqual(c.judge(good("fill"), "fill"), (True, False, None))
+
+    def test_says_which_fields_were_filled(self):
+        self.run_try()
+        self.report = lambda a: good("fill", exit=6, stage="readback", done=False, setter="uncertain", failure="valueMismatch",
+                                     at="Email", fields=rows("verified", "uncertain", "untouched", "untouched"))
+        row = self.run_try("fill")
+        self.assertEqual((row["ok"], row["next"], row["reason"], row["at"]), (False, True, "valueMismatch", "Email"))
+        self.assertEqual(row["fields"], dict(Name="verified", Email="uncertain", Phone="untouched", Message="untouched"))
+        self.report = lambda a: good("fill", exit=6, done=False, failure="noMatch", at="Private label", fields=[dict(label="Private")])
+        row = self.run_try("fill")
+        self.assertEqual((row["fields"], row["at"]), (None, None))
+        self.assertNotIn("Private", json.dumps(row))
 
     def test_crash_uses_the_try_and_ends_the_kit(self):
         def crash(args):
@@ -163,7 +192,8 @@ class Worker(unittest.TestCase):
         os.chmod(self.folder / "go.json", 0o644)
         self.refused("no_go")
         self.go()
-        for bad in ("page=4", "page=41", "page=", "page=5.5", "page=05", "settle=16", "launch=31", "ax=none", "wait=5", "page"):
+        for bad in ("page=4", "page=41", "page=", "page=5.5", "page=05", "settle=16", "launch=31", "ax=none", "wait=5", "page", "form=other", "ax=plain",
+                    "form=switch"):
             self.refused("bad_settings", "probe", bad)
         self.refused("bad_settings", "probe", "page=6", "page=7")
         self.refused("bad_mode", "click")
@@ -218,17 +248,40 @@ class Worker(unittest.TestCase):
         self.assertTrue(self.run_try()["ok"])
         self.assertEqual(got["page"], (200, c.PAGE))
         self.assertEqual((got["root"][0], got["rebound"][0]), (404, 404))
+        for form in ("password", "twice", "missing"):
+            self.assertTrue(self.run_try("probe", "form=" + form)["ok"])
+            self.assertEqual(got["page"], (200, c.FORMS[form]))
 
     def test_page_matches_the_helper(self):
         source = (Path(c.__file__).resolve().parents[1] / "helpers/deskhand4/Deskhand.swift").read_text()
-        empty = re.search(r'let chromeEmpty = "(.*)"', source).group(1)
-        text = re.search(r'let chromeText = "(.*)"', source).group(1)
-        mirror = re.search(r'let chromeMirror = "(.*)"', source).group(1)
+        plan = re.findall(r'ChromeField\(label: "(.*?)", role: "(.*?)", text: "(.*?)"\)', source)
+        self.assertEqual(tuple(label for label, _, _ in plan), c.LABELS)
         page = c.PAGE.decode()
-        self.assertIn('<p id="mirror">%s</p>' % empty, page)
-        self.assertEqual(mirror, "Mirror: " + text)
-        self.assertIn('"Mirror: " + (note.value', page)
-        self.assertIn('for="note">Sample note</label>', page)
+        self.assertIn('>%s</p>' % re.search(r'let chromeRest = "(.*)"', source).group(1), page)
+        kinds = {}
+        for label, role, text in plan:
+            name = re.search(r'<label for="(\w+)">%s</label> <(input|textarea) id="\1"' % label, page)
+            self.assertEqual(role, "AXTextArea" if name.group(2) == "textarea" else "AXTextField")
+            self.assertIn('<p id="%s-heard">%s heard: empty</p>' % (name.group(1), label), page)
+            kinds[label] = name.group(2)
+        self.assertEqual(kinds, dict(Name="input", Email="input", Phone="input", Message="textarea"))
+        self.assertIn('replace(/\\n/g, " / ")', page)
+        for part in ('<select id="topic">', '<input id="copy" type="checkbox">', '<button id="send">Send</button>'):
+            self.assertIn(part, page)
+
+    def test_forms_that_must_be_refused(self):
+        def labels(form):
+            return re.findall(r"<label for=[^>]*>(.*?)</label>", c.FORMS[form].decode())
+        plain = labels("plain")
+        self.assertEqual(plain, ["Name", "Email", "Phone", "Topic", "Send me a copy", "Message"])
+        self.assertNotIn(b'type="password"', c.FORMS["plain"])
+        self.assertEqual(c.FORMS["password"].count(b'type="password"'), 1)
+        self.assertEqual(sorted(labels("password")), sorted(plain + ["Password"]))
+        self.assertEqual(sorted(labels("twice")), sorted(plain + ["Phone"]))
+        self.assertEqual(sorted(labels("missing") + ["Phone"]), sorted(plain))
+
+    def test_settings_match_the_helper(self):
+        source = (Path(c.__file__).resolve().parents[1] / "helpers/deskhand4/Deskhand.swift").read_text()
         for name, (default, low, high) in c.SETTINGS.items():
             self.assertIn("(%d...%d).contains(%s)" % (low, high, name), source)
             self.assertTrue(low <= default <= high)

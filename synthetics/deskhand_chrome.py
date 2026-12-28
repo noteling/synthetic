@@ -1,6 +1,7 @@
 """Background read and fill in a separate Chrome with an empty profile, on our own loopback page (docs/deskhand4.md).
 
     python -m synthetics.deskhand_chrome RUN_FOLDER probe|fill [page=20] [settle=5] [launch=20] [ax=attribute|switch]
+                                          [form=plain|password|twice|missing]
 
 RUN_FOLDER holds go.json, the manager's GO. One GO covers at most MAX tries. Each try takes and drops the screen lock,
 keeps its own result file and starts only when the one before it ended cleanly. No retry inside a try, and nothing here
@@ -29,25 +30,54 @@ WINDOW_MAX = 24 * 3600
 TIMEOUT = 180
 SETTINGS = {"page": (20, 5, 40), "settle": (5, 1, 15), "launch": (20, 5, 30)}
 AX = ("attribute", "switch")
+LABELS = ("Name", "Email", "Phone", "Message")
+STATES = ("untouched", "uncertain", "verified")
 SHA = re.compile("[0-9a-f]{64}")
 WORD = re.compile("[A-Za-z_]{1,40}")
 
 PAGE = b"""<!doctype html><html lang="en"><meta charset="utf-8"><title>Deskhand test page</title>
-<p><label for="note">Sample note</label> <input id="note" type="text" autocomplete="off"></p>
-<p id="mirror">Mirror: empty</p>
+<form id="form" autocomplete="off">
+<p><label for="name">Name</label> <input id="name" type="text"></p>
+<p><label for="email">Email</label> <input id="email" type="email"></p>
+<p><label for="phone">Phone</label> <input id="phone" type="tel"></p>
+<p><label for="topic">Topic</label> <select id="topic"><option>Choose one</option><option>Support</option><option>Billing</option></select></p>
+<p><label for="copy">Send me a copy</label> <input id="copy" type="checkbox"></p>
+<p><label for="message">Message</label> <textarea id="message" rows="3" cols="40"></textarea></p>
+<p><button id="send">Send</button></p>
+</form>
+<p id="name-heard">Name heard: empty</p>
+<p id="email-heard">Email heard: empty</p>
+<p id="phone-heard">Phone heard: empty</p>
+<p id="message-heard">Message heard: empty</p>
+<p id="rest">Sent: no; changed otherwise: none</p>
 <p id="events">Events: none</p>
 <script>
-const note = document.getElementById("note"), seen = [];
-for (const kind of ["focus", "input", "change"]) note.addEventListener(kind, () => {
-  seen.push(kind);
-  document.getElementById("events").textContent = "Events: " + seen.slice(0, 8).join(" ") + "; page " + document.visibilityState;
-  if (kind === "input") document.getElementById("mirror").textContent = "Mirror: " + (note.value || "empty");
+const form = document.getElementById("form"), seen = [], others = [];
+let sent = "no";
+const rest = () => { document.getElementById("rest").textContent = "Sent: " + sent + "; changed otherwise: " + (others.join(" ") || "none"); };
+for (const kind of ["focusin", "input", "change"]) form.addEventListener(kind, event => {
+  const at = event.target, line = document.getElementById(at.id + "-heard");
+  seen.push(at.id + "-" + kind);
+  document.getElementById("events").textContent = "Events, page " + document.visibilityState + ": " + seen.slice(0, 12).join(" ");
+  if (kind === "focusin") return;
+  if (!line) { others.push(at.id); rest(); }
+  else if (kind === "input") line.textContent = line.textContent.split(":")[0] + ": " + (at.value.replace(/\\n/g, " / ") || "empty");
 });
+document.getElementById("send").addEventListener("click", () => { sent = "yes"; rest(); });
+form.addEventListener("submit", event => { event.preventDefault(); sent = "yes"; rest(); });
 </script></html>"""
+PHONE = b'<p><label for="phone">Phone</label> <input id="phone" type="tel"></p>\n'
+# The other three must be refused with every field untouched.
+FORMS = {"plain": PAGE,
+         "password": PAGE.replace(PHONE, PHONE + b'<p><label for="secret">Password</label> <input id="secret" type="password"></p>\n'),
+         "twice": PAGE.replace(PHONE, PHONE + PHONE.replace(b'"phone"', b'"phone2"')),
+         "missing": PAGE.replace(PHONE, b"")}
 
 
 class Page(t.Fixture):
-    page = PAGE
+    @property
+    def page(self):
+        return self.server.page
 
 
 class Server(ThreadingHTTPServer):
@@ -95,14 +125,14 @@ def go(folder, now):
 
 def settings(items):
     out = {name: spec[0] for name, spec in SETTINGS.items()}
-    out["ax"] = AX[0]
+    out.update(ax=AX[0], form="plain")
     seen = set()
     for item in items:
         name, _, text = item.partition("=")
         if name in seen:
             raise Stop("bad_settings")
         seen.add(name)
-        if name == "ax" and text in AX:
+        if (name == "ax" and text in AX) or (name == "form" and text in FORMS):
             out[name] = text
         elif name in SETTINGS and re.fullmatch("[1-9][0-9]?", text) and SETTINGS[name][1] <= int(text) <= SETTINGS[name][2]:
             out[name] = int(text)
@@ -134,10 +164,20 @@ def following(folder, mode):
     raise Stop("no_tries_left")
 
 
+def told(report):
+    """The state of each planned field, or None unless the report gives exactly that."""
+    rows = report.get("fields")
+    if (isinstance(rows, list) and len(rows) == len(LABELS) and
+            all(isinstance(row, dict) and set(row) == {"label", "state"} and row["label"] == label and row["state"] in STATES
+                for row, label in zip(rows, LABELS))):
+        return {row["label"]: row["state"] for row in rows}
+    return None
+
+
 def judge(report, mode):
     """(ok, next, reason) from the helper's report. Only a complete, clean report allows another try."""
     code = report.get("exit")
-    if report.get("schema") != "chrome1" or report.get("mode") != mode:
+    if report.get("schema") != "chrome2" or report.get("mode") != mode:
         # The helper refused before it could start Chrome, or gave no usable answer.
         why = report.get("reason")
         return False, False, why if isinstance(why, str) and d.REASON.match(why) else "no_answer"
@@ -146,8 +186,10 @@ def judge(report, mode):
     why = why if isinstance(why, str) and WORD.fullmatch(why) else None if why is None else "unknown"
     clean = end is None and report.get("quit") is True
     setter = {"probe": "untouched", "fill": "verified"}[mode]
+    states = told(report)
     ok = (type(code) is int and code == 0 and clean and failure is None and report.get("done") is True
-          and report.get("bound") is True and report.get("stage") == "complete" and report.get("setter") == setter)
+          and report.get("bound") is True and report.get("stage") == "complete" and report.get("setter") == setter
+          and states is not None and set(states.values()) == {setter})
     if not ok and why is None:
         return False, False, "unclear"
     # A verified fill is the goal: nothing is left to try.
@@ -191,6 +233,7 @@ def attempt(folder, mode, chosen):
         os.mkdir(profile, 0o700)
         server = Server(("127.0.0.1", 0), Page)
         try:
+            server.page = FORMS[chosen["form"]]
             server.route = "/deskhand/" + secrets.token_hex(16)
             server.authority = "127.0.0.1:%d" % server.server_port
             threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -210,9 +253,9 @@ def attempt(folder, mode, chosen):
                 again, why = False, why or "profile_left"
         row.update(ok=ok, next=again and n < MAX, reason=why, idle_after=idle, ended=time.time(), report=report)
         store(result, row)
-    marks = report.get("marks")
+    marks, at = report.get("marks"), report.get("at")
     return {"try": n, "mode": mode, "ok": ok, "next": row["next"], "reason": why, "stage": report.get("stage"),
-            "setter": report.get("setter"), "quit": report.get("quit"), "marks": marks if isinstance(marks, dict) else None,
+            "setter": report.get("setter"), "fields": told(report), "at": at if at in LABELS else None, "quit": report.get("quit"), "marks": marks if isinstance(marks, dict) else None,
             "result": str(result)}
 
 
