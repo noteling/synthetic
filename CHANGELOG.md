@@ -5,6 +5,11 @@
 - Owners can use [managed credentials](docs/secrets.md) for model gateways and
   single-home Telegram bots. The new `secret` command manages local values,
   employee grants and access roles independently of employee memory.
+- Desk service, for Desk 0.3.0 (docs/answer-desk.md): the people list and the inbox ask every enrolled home at the
+  same time instead of one after another, and sending a chat message starts one process instead of three.
+- The owner can answer an open question on its Desk card. Done is offered only on `[do]` questions and tells the asker
+  "<owner> pressed Done, no text". A question takes one answer, and approvals can't be answered here. It needs
+  `owner_answers` in the home's desk-chat.json, on top of `owner_questions` and `compose`; without it nothing changes.
 
 ## 0.2.1
 
