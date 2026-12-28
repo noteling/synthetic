@@ -13,7 +13,7 @@ import unittest
 from unittest import mock
 from pathlib import Path
 
-from synthetics import jobs
+from synthetics import jobrun, jobs
 from synthetics.store import Store
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -57,9 +57,10 @@ class Base(unittest.TestCase):
         # Stop only the processes this test started, never by pattern. The true pids come from each job's
         # started.json (some tests fake the store record); the wrapper goes first so it can't write into a
         # directory that the temp cleanup is removing.
-        for job in self.store._all("jobs"):
+        # Read the folders, not the store: a start that failed before its record was made may still have a process.
+        for marker in (self.home / "workspace" / "jobs").glob("*/started.json"):
             try:
-                real = json.loads((Path(job["dir"]) / "started.json").read_text())
+                real = json.loads(marker.read_text())
             except (OSError, ValueError):
                 continue
             for pid, started in ((real.get("pid"), real.get("lstart")),
@@ -313,8 +314,9 @@ class T8Wake(Base):
 
 class T9StaleSession(Base):
     def test_job_keeps_session_env_and_cannot_act_after_the_run_ends(self):
-        probe = ("echo RUN=$SYNTHETICS_SESSION_RUN; echo HOME=$SYNTHETICS_HOME; "
-                 "while [ ! -e %s ]; do sleep 0.1; done; "
+        # The wait is bounded (about a minute): if this test is killed or fails, the probe still ends by itself.
+        probe = ("echo RUN=$SYNTHETICS_SESSION_RUN; echo HOME=$SYNTHETICS_HOME; n=0; "
+                 "while [ ! -e %s ]; do n=$((n+1)); [ $n -le 600 ] || exit 9; sleep 0.1; done; "
                  "%s -m synthetics --home %s job start --work %s -- true; echo cli-rc=$?"
                  % (self.home / "go", sys.executable, self.home, self.work["id"]))
         job = self.start(["sh", "-c", probe])
@@ -327,6 +329,34 @@ class T9StaleSession(Base):
         self.assertIn("run_inactive", log)
         self.assertNotIn("cli-rc=0", log)
         self.assertEqual(len(self.store._all("jobs")), 1)
+
+
+class T9WrapperFailure(Base):
+    def test_a_wrapper_that_fails_after_starting_the_command_stops_it(self):
+        # The job folder disappears between the start and the started marker. Nothing else knows the command's
+        # pid then, so the wrapper must not exit and leave it running without a time limit.
+        job_dir = self.home / "workspace" / "jobs" / "job-gone"
+        job_dir.mkdir(parents=True)
+        (job_dir / "cmd.json").write_text(json.dumps({"argv": ["sleep", "30"], "cwd": str(self.home),
+                                                      "max_seconds": 60}))
+        pids = []
+
+        def no_folder(path, data):
+            pids.append(data["child_pid"])
+            raise FileNotFoundError(str(path))
+
+        def kill_leftover():
+            for pid in pids:
+                if alive(pid):
+                    os.killpg(pid, signal.SIGKILL)
+
+        self.addCleanup(kill_leftover)
+        self.addCleanup(signal.signal, signal.SIGTERM, signal.getsignal(signal.SIGTERM))
+        with mock.patch.object(jobrun, "write_atomic", no_folder):
+            with self.assertRaises(FileNotFoundError):
+                jobrun.supervise(job_dir)
+        self.assertEqual(len(pids), 1)
+        self.assertFalse(alive(pids[0]), "the command outlived its wrapper")
 
 
 class T10Tail(Base):

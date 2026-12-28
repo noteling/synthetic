@@ -40,9 +40,14 @@ Connection configuration cannot replace those instructions or grant authority.
 }
 ```
 
-The host makes the referenced variables available to the worker through its own
-credential mechanism. Configuration contains variable names, never their secret
-values. Credentials are not added to process arguments, employee context or run
+For a [managed credential](secrets.md), replace the auth object above with
+`{"type":"bearer-secret","name":"model-gateway"}` and grant that name to the employee
+with `synthetics --home "$H" secret grant model-gateway --brain-config "$CONFIG"`.
+The grant pins this normalized gateway configuration. The worker resolves the
+credential when launching a session. Doctor and config validation never fetch it.
+
+For `bearer-env` and extra headers, the host supplies the referenced variables.
+Configuration contains only references. Credentials are not added to process arguments, employee context or run
 provenance. The selected variables are excluded from the runtime's shell-tool
 environment; MCP and host-account execution are still not an external isolation
 boundary. See [executor boundaries](executors.md).
@@ -50,7 +55,7 @@ boundary. See [executor boundaries](executors.md).
 `base_url` is the gateway's API base, without `/responses`. HTTPS is required
 except for literal loopback/localhost HTTP used in local testing. URL credentials,
 queries and fragments are rejected. This version supports bearer credentials
-from an environment variable and additional headers from environment references.
+from an environment variable or managed store and additional headers from environment references.
 Extra `Authorization`, `Cookie` and `Host` headers are rejected. Native OAuth,
 credential-helper commands, custom CA settings and header-only authentication
 need additional explicit connection support; unknown fields fail validation.
@@ -188,7 +193,7 @@ cannot select another connection. Editing the selected file causes refusal
 rather than reloading midway or falling back to another provider. The host must
 deliberately restart/reinstall the worker with its selected config. Whitespace
 and JSON key-order changes do not change the fingerprint. Credential rotation
-through the same environment references does not change the config identity.
+under the same managed name or environment reference leaves the config identity unchanged.
 
 Runs record adapter, protocol, model and normalized-config fingerprint. They do
 not record credential values, variable names, header mappings or the endpoint in

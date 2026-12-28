@@ -251,3 +251,4 @@ separate restricted tool surface. See [Claude Code tool search](https://code.cla
 The snapshot's `project_uncovered` keeps `project` (unconsidered sources in every project the home can read, added up)
 and adds `by_project` {project: count}, listing only projects that have some, so one project's backlog is not read as
 another's; the `project_uncovered` tool with `project=` lists that project's sources.
+Pass `next_cursor` unchanged as `cursor` with the same filter until null (project name + sequence and private sequence advance separately; a bare integer skips through that sequence in private and, if explicitly filtered, in that project); restart for new earlier sources.

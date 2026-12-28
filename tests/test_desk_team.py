@@ -40,7 +40,7 @@ class Team(unittest.TestCase):
         self.live()
         for usage in (None, {"day": "2000-01-01", "runs": 0, "unknown_cost_runs": 0, "cost_usd": 0}):
             self.assertEqual(self.rows(session={}, usage_today=usage), [
-                dict(employee_id=self.employee, employee="Fern", state="unknown", reason=None, today=None)])
+                dict(employee_id=self.employee, employee="Fern", state="unknown", reason=None, today=None, health="unknown")])
 
     def test_next_check(self):
         self.live()
@@ -72,3 +72,44 @@ class Team(unittest.TestCase):
             today = store.usage()["today"]
         self.assertEqual([r["today"] for r in self.rows()], [dict(
             runs=12, unknown_cost_runs=11, cost_usd=1.5, window_start=today["day"]+"T00:00:00Z")])
+
+    def test_health(self):
+        company = self.home.parent / "company"
+        company.mkdir(exist_ok=True)
+        log = company / "log.jsonl"
+
+        def record(n, kind):
+            with log.open("a") as f:
+                print(json.dumps(dict(seq=n, id=str(n), kind=kind, at="now", author="operator",
+                                      body=dict(id=self.employee, kind="employee"))), file=f)
+
+        def check(expected, **changes):
+            with self.subTest(expected=expected, changes=changes):
+                self.assertEqual(self.rows(**changes)[0].get("health"), expected)
+
+        check("unknown")
+        self.live()
+        runtime = self.home / "runtime.state.json"
+        record(1, "person")
+        check("unknown")
+        runtime.write_text(json.dumps(dict(pid=os.getpid(), started_at="2020-01-01T00:00:00Z")))
+        original = sharedstatus.read(self.home)
+        check("up")
+        check("up", session=dict(state="running", paused=None))
+        for date in (None, "2001-01-01T00:00:00Z", "2099-01-01T00:00:00Z"):
+            check("unknown", written_at=date)
+        check("unknown", written_at=original["written_at"], works=None)
+        check("unknown", works=[], outbox_stuck={})
+        for problem in ("no_route", "uncertain", "stalled"):
+            counts = dict(no_route=0, uncertain=0, stalled=0)
+            counts[problem] = 1
+            check("route", outbox_stuck=dict(problems=counts))
+        check("quarantine", works=[dict(routine=dict(quarantined=True))])
+        check("paused", session=dict(state="running", paused=dict(reason="manual")))
+        check("limit", session=dict(state="idle", paused=dict(reason="daily_limit")))
+        with patch("synthetics.lookout._alive", return_value=False):
+            check("down")
+            record(2, "retire")
+            check("retired")
+        runtime.write_text(json.dumps(dict(pid=os.getpid(), started_at="2020-01-01")))
+        check("retired")  # Even a broken worker timestamp cannot hide retirement.

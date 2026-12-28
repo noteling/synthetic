@@ -37,8 +37,12 @@ class ConfiguredBrain:
                        budget=budget, stream_output=stream_output)
         if config.adapter == "codex-cli":
             from .codexbrain import CodexBrain
-            self.delegate = CodexBrain(home, connection=config.to_dict()["connection"], sandbox=config.sandbox,
-                                       **options)
+            connection = config.to_dict()["connection"]
+            if connection.get("auth", {}).get("type") == "bearer-secret":
+                # Only the normalized snapshot supplies the pin. No scope or environment key is user-selectable.
+                from .secretstore import gateway_scope
+                connection["auth"].update(variable="SYNTHETICS_GATEWAY_BEARER", scope=gateway_scope(config.fingerprint))
+            self.delegate = CodexBrain(home, connection=connection, sandbox=config.sandbox, **options)
         else:
             sandbox, _ = file_needs.shell(config, self._identity)
             self.delegate = ClaudeBrain(home, configured_login=True, sandbox=sandbox, **options)

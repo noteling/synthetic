@@ -1,11 +1,12 @@
 import hashlib
 import json
 import os
+import uuid
 from unittest.mock import patch
 
 from synthetics import answer_desk as desk, capture, sharedstatus
 from synthetics.store import SESSION_ENV, Store
-from tests.test_i25_answer_desk import DeskBase
+from tests.test_i25_answer_desk import BODY, DeskBase
 
 
 class EnrolledHTTP(DeskBase):
@@ -52,6 +53,241 @@ class EnrolledHTTP(DeskBase):
         self.assertEqual(code, status)
         return json.loads(raw)
 
+    def grant(self, second=True):
+        for member, enabled in zip(self.members, (True, second)):
+            member["owner_questions"] = enabled
+            path = self.root / member["home"] / "desk-chat.json"
+            desk._write_private(path, dict(json.loads(path.read_bytes()), owner_questions=enabled))
+        desk._write_private(self.manifest, dict(v=2, generation="b"*32, human="david", homes=self.members))
+        pin = hashlib.sha256(self.manifest.read_bytes()).hexdigest()
+        self.server.RequestHandlerClass = desk.make_handler(self.root, self.key, manifest=pin)
+        self.cookie = desk.redeem(self.root, desk.pair(self.root, human="david", manifest=pin), manifest=pin)
+
+    def test_pinned_read(self):
+        member = self.members[0]
+        path = self.home / "desk-chat.json"
+        desk._write_private(path, dict(json.loads(path.read_bytes()), owner_questions=True))
+
+        def read():
+            pin = hashlib.sha256(self.manifest.read_bytes()).hexdigest()
+            binding = desk.ChatBinding(self.home, member["employee"], "david", pin)
+            return binding.call(None, "questions")
+
+        self.assertIn("error", read())  # v1, even with policy drift
+        self.grant()
+        self.assertNotIn("error", read())
+        self.assertEqual(read()["rows"][0].get("body"), BODY)
+        member["owner_questions"] = False
+        desk._write_private(self.manifest, dict(v=2, generation="b"*32, human="david", homes=self.members))
+        self.assertIn("error", read())
+
+    def test_missing_owner_row(self):
+        self.grant()
+        sharedstatus.path(self.home).unlink()
+        data = self.api("/api/v1/inbox")
+        self.assertTrue(data.get("questions_incomplete"))
+        self.assertEqual(len(data["team"]), 1)
+        self.assertFalse(data["needs_you"])
+
+    def test_partial_grant(self):
+        self.grant(False)
+        data = self.api("/api/v1/inbox")
+        self.assertTrue(data.get("questions_incomplete"))
+        self.assertEqual([(r.get("questions_state"), r.get("needs_count")) for r in data["team"]],
+                         [("ok", 1), ("not_shared", None)])
+        # Even a real legacy key cannot enable detail or writes under this scope.
+        path = "/api/v1/q/rowan/" + self.question["id"]
+        self.assertEqual(self.api(path, status=404), {"error": "not_open"})
+        card = data["needs_you"][0]
+        self.assertEqual(card.get("body"), BODY)
+        self.assertFalse({"nonce", "token", "can_answer"} & card.keys())
+        nonce = "a"*32
+        token = desk.csrf(self.cookie, "v1/rowan/" + self.question["id"], nonce)
+        self.api(path, dict(nonce=nonce, token=token, answer="no"), status=403)
+        self.assertEqual(self.request("GET", "/", cookie=self.cookie)[0], 403)
+        for kind in ("answer", "approve"):
+            qid = self.question["id"]
+            fields = dict(nonce=nonce, csrf=desk.csrf(self.cookie, qid, nonce), kind=kind, answer="no")
+            self.assertEqual(self.request("POST", "/a/rowan/" + qid, fields, cookie=self.cookie)[0], 403)
+        self.assertEqual(self.stored()[0], "open")
+
+    def test_failed_owner_read(self):
+        self.grant()
+        with patch.object(desk.ChatBinding, "call", side_effect=desk.Refused(503, "failed")):
+            data = self.api("/api/v1/inbox")
+        self.assertTrue(data.get("questions_incomplete"))
+        self.assertEqual([r.get("questions_state") for r in data["team"]], ["error", "error"])
+        self.assertFalse(data["needs_you"])
+
+    def test_owner_policy(self):
+        self.grant()
+        path = self.home / "desk-chat.json"
+        desk._write_private(path, dict(json.loads(path.read_bytes()), owner_questions=1))
+        data = self.api("/api/v1/inbox")
+        self.assertTrue(data.get("questions_incomplete"))
+        self.assertEqual([(r.get("questions_state"), r.get("needs_count")) for r in data["team"]],
+                         [("refused", None), ("ok", 0)])
+        self.assertFalse(data["needs_you"])
+
+    def owner_only(self):
+        self.grant()
+        # Start Desk deliberately has no legacy credential.
+        self.key.write_bytes(b"")
+        with Store(self.root / "fern") as store:
+            q = store.question_ask("david", "Second owner ask?\n雪\x00end", key="second")
+            store.question_ask("david", "[suggest] Second suggestion?", key="opt")
+            store.question_ask("peer", "PRIVATE peer?", key="peer")
+            closed = store.question_ask("david", "PRIVATE closed?", key="closed")
+            # Reproduce a historical withdrawal whose delivery was never cancelled.
+            with patch.object(store, "_cancel_question_message", return_value={}):
+                withdrawn = store.question_close(closed["id"], "withdrawn")
+            self.assertEqual(withdrawn["status"], "withdrawn")
+            self.assertIn(closed["id"], [m.get("question_id") for m in store.outbox_list("pending")])
+            drift = store.question_ask("david", "PRIVATE routed elsewhere", key="drift")
+            store.question_routed(drift["id"], "peer", "fixture")
+            # Deliberately leave the shared docket stale.
+        return q["id"]
+
+    def test_owner_inbox(self):
+        second = self.owner_only()
+        data = self.api("/api/v1/inbox")
+        self.assertEqual({r["ref"]["id"]: r.get("employee_id") for r in data["needs_you"]},
+                         {self.question["id"]: self.members[0]["employee"], second: self.members[1]["employee"]})
+        self.assertEqual([r["title"] for r in data["you_could"]], ["Second suggestion?"])
+        card = next(r for r in data["needs_you"] if r["ref"]["id"] == second)
+        self.assertEqual(card.get("body"), "Second owner ask?\n雪\x00end")
+        self.assertEqual(data["you_could"][0].get("body"), "[suggest] Second suggestion?")
+        self.assertNotIn("PRIVATE", json.dumps(data))
+        self.assertNotIn("body", json.dumps(data["team"]))
+        self.assertIs(data.get("questions_incomplete"), False)
+        self.assertEqual(data["you_could"][0].get("employee_id"), self.members[1]["employee"])
+        self.assertEqual([(r.get("questions_state"), r.get("needs_count")) for r in data["team"]],
+                         [("ok", 1), ("ok", 1)])
+        with Store(self.root / "fern") as store:
+            audit = list(store.db.execute("SELECT record_id FROM audit WHERE action='channel.question_read'"))
+            self.assertIn(second, [r[0] for r in audit])
+
+    RID = "de4728a9-7937-4518-8015-be2350338255"
+
+    def allow_answers(self, value=True):
+        path = self.home / "desk-chat.json"
+        desk._write_private(path, dict(json.loads(path.read_bytes()), owner_answers=value))
+
+    def answer(self, status=200, question=None, **changes):
+        path = self.send[:-4] + "answer"
+        data = dict(question=question or self.question["id"], text="Friday", done=False, request_id=self.RID)
+        return self.api(path, dict(self.api(path), **dict(data, **changes)), status)
+
+    def ask(self, body, **kwargs):
+        with Store(self.home) as store:
+            return store.question_ask("david", body, key=body, **kwargs)["id"]
+
+    def test_answer_closes_the_question(self):
+        self.grant()
+        self.allow_answers()
+        card, = self.api("/api/v1/inbox")["needs_you"]
+        self.assertEqual([card.get(k) for k in ("answer", "approval", "do")], [True, False, False])
+        first = self.answer()
+        self.assertEqual(first, dict(question=self.question["id"], receipt="answered"))
+        self.assertEqual(self.answer(), first)  # sent again after a lost reply
+        with Store(self.home) as store:
+            event, = [e for e in store.event_pending() if e.get("reply_to") == self.question["id"]]
+            question = store._get("questions", self.question["id"])
+        self.assertEqual((event["body"], event["sender"], event["level"]), ("Friday", "david", "urgent"))
+        self.assertEqual(event["auth"]["channel"], "desk-owner-v1")
+        self.assertEqual((question["status"], question["answer_event_id"]), ("answered", event["id"]))
+        self.assertFalse(self.api("/api/v1/inbox")["needs_you"])
+        self.answer(409, text="Monday")  # same request, other words
+        self.answer(410, request_id=self.RID[:-1] + "6")  # a second answer: too late, nothing stored
+        with Store(self.home) as store:
+            self.assertEqual([e["body"] for e in store.event_pending() if e.get("reply_to")], ["Friday"])
+
+    def test_answer_needs_its_own_permission(self):
+        self.grant()
+        self.assertIs(self.api("/api/v1/inbox")["needs_you"][0].get("answer"), False)
+        self.answer(403)
+        for value in (False, 1, "yes"):
+            self.allow_answers(value)
+            self.answer(403)
+        self.allow_answers()
+        self.members[0]["owner_questions"] = False
+        desk._write_private(self.manifest, dict(v=2, generation="b"*32, human="david", homes=self.members))
+        pin = hashlib.sha256(self.manifest.read_bytes()).hexdigest()
+        self.server.RequestHandlerClass = desk.make_handler(self.root, self.key, manifest=pin)
+        self.cookie = desk.redeem(self.root, desk.pair(self.root, human="david", manifest=pin), manifest=pin)
+        self.answer(403)
+        self.assertEqual(self.stored()[0], "open")
+
+    def test_answer_only_what_the_owner_was_asked(self):
+        self.grant()
+        self.allow_answers()
+        with Store(self.home) as store:
+            peer = store.question_ask("peer", "PRIVATE?", key="peer")["id"]
+            approval = store.question_ask("david", "Press it?", key="approval")
+            store._save("questions", dict(approval, approval_id="approval-1"), "question.asked")
+        self.answer(404, question=peer)
+        self.answer(404, question="question-" + "0"*32)
+        self.answer(403, question=approval["id"])
+        self.answer(400, question="question-1")
+        self.answer(400, text="  ")
+        self.answer(400, done="yes")
+        card = next(r for r in self.api("/api/v1/inbox")["needs_you"] if r["ref"]["id"] == approval["id"])
+        self.assertEqual([card.get(k) for k in ("answer", "approval")], [False, True])
+        with Store(self.home) as store:
+            self.assertEqual({store._get("questions", q)["status"] for q in (peer, approval["id"])}, {"open"})
+
+    def test_done_only_where_something_is_to_be_done(self):
+        self.grant()
+        self.allow_answers()
+        self.answer(400, done=True)
+        self.assertEqual(self.stored()[0], "open")
+        for body, text, expected in (
+                ("[do] Renew it", "", "David pressed Done, no text"),
+                ("[do] Close it", " \n", "David pressed Done, no text"),
+                ("[do] Sign it", "Used the  blue pen.\n\nNot the red one", "David pressed Done and wrote:\n\nUsed the  blue pen.\n\nNot the red one"),
+                ("[do] Read it", "x"*8192, "David pressed Done and wrote:\n\n" + "x"*8192)):
+            with self.subTest(body=body):
+                qid = self.ask(body)
+                self.answer(question=qid, text=text, done=True, request_id=str(uuid.uuid4()))
+                with Store(self.home) as store:
+                    event, = [e for e in store.event_pending() if e.get("reply_to") == qid]
+                self.assertEqual(event["body"], expected)
+
+    def test_a_chat_message_leaves_the_question_open(self):
+        self.grant()
+        self.allow_answers()
+        data = dict(self.api(self.send), text="Which card?", thread=None, request_id=self.RID)
+        self.api(self.send, data)
+        self.assertEqual(self.stored()[0], "open")
+        self.assertEqual(len(self.api("/api/v1/inbox")["needs_you"]), 1)
+
+    def test_live_needs_state(self):
+        self.owner_only()
+        fern = self.root / "fern"
+        (fern / "worker.lock").write_text(str(os.getpid()))
+        data = self.api("/api/v1/inbox")
+        self.assertEqual(data["team"][1]["reason"], "Waiting on you")
+        with Store(fern) as store:
+            sharedstatus.write(store)
+            for q in store.question_list("open"):
+                if q["body"].startswith("Second owner"):
+                    store.question_close(q["id"], "withdrawn")
+        # Shared status is stale, and the remaining asks are optional or not addressed here.
+        data = self.api("/api/v1/inbox")
+        self.assertEqual(data["team"][1]["needs_count"], 0)
+        self.assertIsNone(data["team"][1]["reason"])
+
+    def test_refused_owner_read(self):
+        second = self.owner_only()
+        key = self.manifest.parent / self.members[1]["slot"]
+        key.write_bytes(b"3"*64)
+        data = self.api("/api/v1/inbox")
+        self.assertTrue(data.get("questions_incomplete"))
+        self.assertEqual([r["ref"]["id"] for r in data["needs_you"]], [self.question["id"]])
+        self.assertEqual(data["team"][1].get("questions_state"), "refused")
+        self.assertNotIn(second, json.dumps(data))
+        self.assertNotIn("Second", json.dumps(data))
+
     def test_scope(self):
         with patch.object(desk.lookout, "homes", side_effect=AssertionError), patch.object(
                 desk, "home_of", wraps=desk.home_of) as lookup:
@@ -85,12 +321,12 @@ class EnrolledHTTP(DeskBase):
             self.api(self.send, data, 503)
         key = self.manifest.parent / self.members[0]["slot"]
         key.write_bytes(b"2"*64)
-        self.api(self.send, data, 404)
+        self.api(self.send, data, 403)  # refused by the write itself
         key.write_bytes(b"1"*64)
         capture.write_humans(self.home, dict(default_human="other", senders=["other"]))
         self.api(self.send, data, 404)
         self.manifest.unlink()
-        self.api(self.send, data, 401)
+        self.api(self.send, data, 503)  # can't check, not ended: test_desk_keep
         with Store(self.home) as store:
             self.assertFalse(store.event_pending())
 

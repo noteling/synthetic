@@ -157,8 +157,19 @@ class CodexBrain(ClaudeBrain):
                if not k.startswith(("ANTHROPIC_", "CLAUDE_CODE_", "OPENAI_"))
                and (not k.startswith("CODEX_") or k == "CODEX_HOME")
                and k != "CLAUDECODE"}
+        env.pop("SYNTHETICS_GATEWAY_BEARER", None)
+        auth = self.connection.get("auth", {})
         for variable in self._credential_variables():
-            value = os.environ.get(variable)
+            if auth.get("type") == "bearer-secret" and variable == auth["variable"]:
+                from .secretstore import resolve, SecretError
+                try:
+                    value = resolve(auth["name"], self.home, auth["scope"])
+                except SecretError:
+                    raise BrainError("Managed gateway credential unavailable. Check the store and pinned grant.") from None
+                if not value.isascii() or any(c.isspace() for c in value):
+                    raise BrainError("Managed gateway bearer token is invalid.")
+            else:
+                value = os.environ.get(variable)
             if not value or "\r" in value or "\n" in value or "\x00" in value:
                 raise BrainError("Configured gateway credential environment is missing or invalid: %s" % variable)
             env[variable] = value
@@ -212,6 +223,7 @@ class CodexBrain(ClaudeBrain):
         error_path = records / (record_id + ".stderr.txt")
         process, reader, feeder, timed_out = None, None, None, False
         lifecycle_failed = False
+        managed_token = None
         try:
             with tempfile.TemporaryDirectory(prefix=".codex-", dir=str(records)) as temporary:
                 gateway_home = None
@@ -232,9 +244,12 @@ class CodexBrain(ClaudeBrain):
                 descriptor = os.open(error_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
                 with os.fdopen(descriptor, "w", encoding="utf-8") as errors:
                     try:
-                        process = subprocess.Popen(command, cwd=str(workspace),
-                                                   env=self._environment(record_id, gateway_home=gateway_home),
-                                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors,
+                        env = self._environment(record_id, gateway_home=gateway_home)
+                        managed_token = env.get("SYNTHETICS_GATEWAY_BEARER")
+                        # Raw diagnostics can echo a gateway header. For managed tokens keep structured errors only.
+                        process = subprocess.Popen(command, cwd=str(workspace), env=env,
+                                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                                   stderr=subprocess.DEVNULL if managed_token else errors,
                                                    text=True, encoding="utf-8", errors="replace", start_new_session=True)
                     except OSError as exc:
                         raise BrainError("Could not start Codex CLI: %s" % exc) from exc
@@ -266,6 +281,8 @@ class CodexBrain(ClaudeBrain):
         finally:
             result = reducer.finish()
             reducer.close()
+            if managed_token and result.get("summary"):
+                result["summary"] = result["summary"].replace(managed_token, "[credential redacted]")
             outcome = ("executor_error" if lifecycle_failed else "timeout" if timed_out
                        else "executor_exit" if process is not None and process.returncode
                        else result.get("error_kind") or ("incomplete" if process is None else None))
