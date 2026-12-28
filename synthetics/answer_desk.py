@@ -41,9 +41,10 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
-from . import capture, chat_pages, desk_blob, desk_content, desk_enrollment, desk_feed, desk_policy, lookout, sharedstatus
+from . import capture, chat_history, chat_pages, desk_blob, desk_content, desk_enrollment, desk_feed, desk_policy, lookout, sharedstatus
 from .store import SESSION_ENV
 
 BIND = "127.0.0.1"
@@ -536,7 +537,7 @@ class Scope:
                 yield home
 
     def histories(self, employee=None):
-        seen = set()
+        seen, bindings = set(), []
         for home in self.homes():
             if not (home / "desk-chat.json").is_file():
                 continue
@@ -545,8 +546,11 @@ class Scope:
                 continue
             if self.members is not None and target != self.members[home.name].employee:
                 continue
-            binding = ChatBinding(home, target, self.human, self.manifest)
-            result = binding.call(self.key_file, "history", session=self.session)
+            bindings.append(ChatBinding(home, target, self.human, self.manifest))
+        results = desk_feed.together(
+            lambda binding: binding.call(self.key_file, "history", session=self.session), bindings)
+        for binding, result in zip(bindings, results):
+            target = binding.employee
             if result.get("error"):
                 if result["error"].get("code") == "not_routed":
                     continue
@@ -577,6 +581,25 @@ class Scope:
         if history.get("compose") is not True:
             raise Refused(403, "Compose disabled.")
         return binding
+
+    def write_binding(self, employee):
+        """For one write, without reading the chat first. The write's own process checks the pin, key, grant and
+        compose permission again, inside its transaction, so a read before it would add only waiting."""
+        if self.members is None:  # no pinned list: only a read tells whose home this is
+            return self.compose_binding(employee)
+        for home in self.homes():
+            if self.members[home.name].employee != employee:
+                continue
+            try:
+                policy = chat_history._policy(SimpleNamespace(home=home))
+            except FileNotFoundError:
+                break
+            except (OSError, ValueError):
+                raise Refused(403, "Compose disabled.") from None
+            if policy.get("compose") is not True:
+                raise Refused(403, "Compose disabled.")
+            return ChatBinding(home, employee, self.human, self.manifest)
+        raise Refused(404, "Unknown employee.")
 
     def chat_rows(self, parts):
         if parts == ["employees"]:
@@ -995,6 +1018,13 @@ def make_handler(root, key_file, *, manifest=None, sources=(desk_feed.local,)):
                             raise ValueError
                         return fields
                     fields = json.loads(raw.decode("utf-8"))
+                    if chat == "answer":
+                        names = {"nonce", "token", "question", "text", "request_id"}
+                        if (not isinstance(fields, dict) or set(fields) != names | {"done"}
+                                or type(fields["done"]) is not bool
+                                or not all(isinstance(fields[k], str) for k in names)):
+                            raise ValueError
+                        return fields
                     if chat == "display":
                         if (not isinstance(fields, dict) or set(fields) != {"nonce", "token", "id"}
                                 or not all(isinstance(v, str) for v in fields.values())):
@@ -1048,7 +1078,7 @@ def make_handler(root, key_file, *, manifest=None, sources=(desk_feed.local,)):
 
         def _compose(self, path, employee, cookie, post, head_only):
             if not post:
-                self.scope.compose_binding(employee)
+                self.scope.write_binding(employee)
                 self._recheck_chat(cookie)
                 nonce = secrets.token_hex(16)
                 return self._json(200, dict(nonce=nonce, token=csrf(cookie, path, nonce)), head_only)
@@ -1058,13 +1088,19 @@ def make_handler(root, key_file, *, manifest=None, sources=(desk_feed.local,)):
             if (not NONCE.fullmatch(nonce) or not token.isascii()
                     or not hmac.compare_digest(csrf(cookie, path, nonce), token)):
                 raise Refused(403, "Bad token.")
-            binding = self.scope.compose_binding(employee)
+            binding = self.scope.write_binding(employee)
             self._recheck_chat(cookie)
             result = binding.call(key_file, action, dict(fields, employee=employee), session=self.scope.session)
             if result.get("error"):
                 code = result["error"].get("code")
+                if action == "answer" and code == "invalid_state":
+                    raise Refused(410, "Already closed.")  # answered elsewhere or withdrawn; nothing was saved
                 raise Refused({"conflict": 409, "bad_line": 400, "not_routed": 403,
                                "unknown_message": 404}.get(code, 503), "Not confirmed.")
+            if action == "answer":
+                if result.get("receipt") != "answered" or result.get("question") != fields["question"]:
+                    raise Refused(503, "Not confirmed.")
+                return self._json(200, dict(question=result["question"], receipt="answered"))
             if action == "remove":
                 if result != {"receipt": "removed"}:
                     raise Refused(503, "Not confirmed.")
@@ -1198,7 +1234,7 @@ def make_handler(root, key_file, *, manifest=None, sources=(desk_feed.local,)):
                 if (manifest is not None and len(parts) == 4 and parts[1] == "employees"
                         and parts[3] == "typing" and not split.query):
                     return self._compose(path, parts[2], cookie, post, head_only)
-                if manifest and len(parts) == 3 and parts[2] == "remove" and not split.query:
+                if manifest and len(parts) == 3 and parts[2] in ("remove", "answer") and not split.query:
                     return self._compose(path, parts[1], cookie, post, head_only)
                 if len(parts) == 3 and parts[2] in ("send", "display") and not split.query:
                     return self._compose(path, parts[1], cookie, post, head_only)

@@ -1,5 +1,6 @@
 """Read-only attention sources. Sources emit (group, row), never actions."""
 import math
+import re
 from datetime import datetime, timezone
 
 from . import capture, docket, lookout, projectlog, remoteproject, sharedstatus
@@ -43,10 +44,35 @@ def _mark(line, prefix):
     return None
 
 
+# The line a manager puts above a message to say who is speaking: "🟦 Codex · Synthetics".
+_HEADER = re.compile("[🟥🟧🟨🟩🟦🟪🟫⬛⬜🔴🟠🟡🟢🔵🟣🟤⚫⚪]\ufe0f? [^·]{1,40} · [^·]{1,40}")
+_NEED = "NEED FROM YOU:"
+
+
+def _opening(body):
+    """The first line that says something, without a manager's header or a leading NEED FROM YOU."""
+    lines = body.splitlines() or [""]
+    rest = lines
+    if _HEADER.fullmatch(lines[0].strip()):
+        rest = [line for line in lines[1:] if line.strip()]
+    if rest and rest[0].strip().startswith(_NEED):
+        after = rest[0].strip()[len(_NEED):].strip()
+        rest = [after] if after else [line for line in rest[1:] if line.strip()]
+    return rest[0].strip() if rest else lines[0]
+
+
 def question_title(body, approval):
     first = (body.splitlines() or [""])[0]
     label = None if approval else _mark(first, "[suggest] ")
-    return ("you_could" if label else "needs_you"), docket.summary(label or first)
+    if label:
+        return "you_could", docket.summary(label)
+    opening = _opening(body)
+    return "needs_you", docket.summary((None if approval else _mark(opening, "[do] ")) or opening)
+
+
+def asks_to_do(body, approval):
+    """The owner has to do something himself, so the card offers Done. Never for an approval."""
+    return not approval and _mark(_opening(body), "[do] ") is not None
 
 
 def _questions(scope, home, status):
@@ -69,20 +95,37 @@ def _questions(scope, home, status):
         yield group, _row(home.name, _name(status, home), title, created, "question", qid)
 
 
+READERS = 8  # child processes one request may run at once
+
+
+def together(read, items):
+    """Results in the order given. Each read is its own process that repeats every access
+    check, so running them side by side changes only the wait. The first error in that
+    order is raised, after all of them have ended."""
+    from concurrent.futures import ThreadPoolExecutor  # only the service needs it, not its readers
+    items = list(items)
+    if len(items) < 2:
+        return [read(item) for item in items]
+    with ThreadPoolExecutor(max_workers=min(READERS, len(items))) as pool:
+        return list(pool.map(read, items))
+
+
 def owner_inbox(scope):
     """V2 members are explicit. A missing row or failed read is never an empty success."""
     states = {}
 
     def cards(scope):
-        for home in scope.homes():
-            member = scope.members[home.name]
-            state, rows = scope.owner_questions(member)
+        homes = list(scope.homes())
+        members = [scope.members[home.name] for home in homes]
+        for home, member, (state, rows) in zip(homes, members, together(scope.owner_questions, members)):
             states[member.employee] = state
             name = _name(sharedstatus.read(home) or {}, home)
             for item in rows:
                 card = _row(home.name, name, item["title"], item["created_at"], "question", item["id"])
                 card["employee_id"] = member.employee
                 card["body"] = item["body"]
+                for flag in ("approval", "answer", "do"):  # what the card may offer; the write checks again
+                    card[flag] = item.get(flag) is True
                 yield item["group"], card
 
     data = inbox(scope, (cards,))
