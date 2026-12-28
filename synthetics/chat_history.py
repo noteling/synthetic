@@ -71,24 +71,56 @@ def _grant(store, credential, human, employee, binding):
     raise ChannelError("not_routed", "Direct history not enabled for this audience.")
 
 
-def _visible(store, employee, human, labels, routed):
+def _card_answer(store, item, employee, human):
+    """What a saved answer from a Desk card shows in the chat: his words and the request, or None if it isn't one.
+    The caller has checked who sent it and through which channel."""
+    prefix = _answer_id(employee, human, "")
+    external, qid = item.get("external_id"), item.get("reply_to")
+    if (item.get("source") != "lookout:desk" or item.get("kind") != "message" or not isinstance(qid, str)
+            or not isinstance(external, str) or not external.startswith(prefix)):
+        return None
+    asked = store._find("questions", qid)
+    if (asked is None or asked["to"] != human or (asked.get("to_id") or human) != human
+            or asked.get("approval_id") is not None or asked.get("answer_event_id") != item["id"]):
+        return None
+    from .desk_feed import asks_to_do, question_title
+    done, text = False, item["body"]
+    pressed = _pressed(human)
+    if asks_to_do(asked["body"], False):
+        if text == pressed + NO_NOTE:
+            done, text = True, "Done"  # never an empty row in an app that doesn't know `answered`
+        elif text.startswith(pressed + NOTE):
+            done, text = True, text[len(pressed + NOTE):]
+    return dict(text=text, request_id=external[len(prefix):],
+                answered=dict(title=question_title(asked["body"], False)[1], done=done))
+
+
+def _visible(store, employee, human, labels, routed, answers=None):
+    """answers: the enrolled reader whose card answers to show too, or None."""
     # Audit order establishes causality even for identical timestamps. Never import
     # historical transcripts or infer authorization from thread or provider fields.
     # The query only leaves out rows the checks below would refuse, so most of a
     # home's traffic is never decoded. The checks still decide on their own.
     records = store.db.execute("""
         SELECT a.seq, 1 AS inbound, e.data, e.processed_run FROM audit a JOIN events e ON e.id=a.record_id
-          WHERE a.action='event.received' AND json_extract(e.data,'$.direct_chat')=1
-            AND json_extract(e.data,'$.sender')=:human
+          WHERE a.action='event.received' AND json_extract(e.data,'$.sender')=:human
+            AND (json_extract(e.data,'$.direct_chat')=1
+                 OR :answers IS NOT NULL AND json_extract(e.data,'$.source')='lookout:desk')
         UNION ALL
         SELECT a.seq, 0 AS inbound, m.data, NULL FROM audit a JOIN messages m ON m.id=a.record_id
           WHERE a.action='outbox.queued' AND json_extract(m.data,'$.to')=:human
         ORDER BY 1
-    """, {"human": human})
+    """, {"human": human, "answers": answers})
     for record in records:
         item = json.loads(record["data"])
         if record["inbound"]:
             origin = (item.get("auth") or {}).get("channel")
+            if (answers is not None and origin == answers and origin in labels and item["sender"] == human
+                    and "direct_chat" not in item):
+                answer = _card_answer(store, item, employee, human)
+                if answer:
+                    yield dict(item, card=answer), origin, labels[origin], "human", "accepted", None
+                continue
             if (item.get("direct_chat") is not True or item["sender"] != human
                     or origin not in labels):
                 continue
@@ -201,7 +233,13 @@ def project(store, credential, human, send=None, display=None, binding=None, *, 
         data = json.dumps([me["id"], human, *parts]).encode()
         return hmac.new(key, data, hashlib.sha256).hexdigest()
 
+    # The request's title is question content, so it needs the permission to read questions, on both sides,
+    # like the cards themselves. A write or a file fetch has no use for these rows.
+    answers = (reader if binding is not None and binding[1].owner_questions is True
+               and policy.get("owner_questions") is True and send is None and display is None and fetch is None
+               else None)
     threads, messages, seen, groups = {}, {}, {}, {}
+    order = []
     desk_threads = {}
     roots = {}
     if display is not None and (display["employee"] != me["id"] or not compose):
@@ -216,9 +254,16 @@ def project(store, credential, human, send=None, display=None, binding=None, *, 
         scope = desk_stage.scope(binding, human, session)
         uploads = {r["event"]: r for r in store.db.execute(
             "SELECT * FROM desk_upload WHERE state IN ('bound','removed')")}
-    visible = _visible(store, me["id"], human, trusted, routed)
+    visible = _visible(store, me["id"], human, trusted, routed, answers)
     for item, origin, label, direction, status, pending_seq in visible:
         mid = opaque("row", item["id"])
+        order.append(mid)
+        if "card" in item:
+            # In the timeline only. It starts no conversation and nothing hangs from it, so replies keep
+            # the threads and receipts they have without it.
+            messages[mid] = [dict(item["card"], id=mid, direction=direction, channel=label, time=item["created_at"],
+                                  parent=None, kind="message", receipt=status)]
+            continue
         if direction == "employee":
             latest_reply_id = mid
         if pending_seq is not None:
@@ -297,8 +342,7 @@ def project(store, credential, human, send=None, display=None, binding=None, *, 
             if target == tid:
                 return channel, (raw, desk_thread)  # oldest visible anchor; never pick a moving latest row
         raise ChannelError("unknown_message", "Unknown thread.")
-    timeline = [mid for _, mid, _ in reversed(seen.values())]
-    return dict(timeline=timeline, latest_reply_id=latest_reply_id,
+    return dict(timeline=order[::-1], latest_reply_id=latest_reply_id,
                 v=1, compose=compose, error=None, employee=me["id"], name=me["name"], human=human,
                 processing=_processing(store, pending), route="configured" if routed else "unavailable",
                 threads=list(reversed(threads.values())), messages=messages)
@@ -368,6 +412,13 @@ def _answer_id(employee, human, rid):
     return "desk-answer:" + scope + ":" + rid
 
 
+NO_NOTE, NOTE = " pressed Done, no text", " pressed Done and wrote:\n\n"
+
+
+def _pressed(human):
+    return human[:1].upper() + human[1:]
+
+
 def _answers_enabled(policy, reader):
     """Answering is its own permission, on top of reading the owner's questions and writing in chat."""
     return (policy.get("owner_answers") is True and policy.get("owner_questions") is True
@@ -405,8 +456,7 @@ def chat_answer(store, credential, human, request, *, binding=None):
         if asked is None or not asks_to_do(asked["body"], asked.get("approval_id") is not None):
             raise ChannelError("bad_line", "This question doesn't ask for something to be done.")
         # Say what happened. A bare "Done" would read as words he wrote, or as a yes.
-        who = human[:1].upper() + human[1:]
-        text = who + (" pressed Done and wrote:\n\n" + text if text else " pressed Done, no text")
+        text = _pressed(human) + (NOTE + text if text else NO_NOTE)
     store.feed(human, text, source="lookout:desk", credential=credential, reply_to=qid,
                external_id=_answer_id(employee, human, rid), desk_answer=(employee, rid, binding))
     return dict(v=1, error=None, question=qid, receipt="answered")
