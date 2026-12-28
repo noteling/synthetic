@@ -253,6 +253,18 @@ class EnrolledHTTP(DeskBase):
                     event, = [e for e in store.event_pending() if e.get("reply_to") == qid]
                 self.assertEqual(event["body"], expected)
 
+    def test_answer_over_the_byte_limit_is_refused(self):
+        self.grant()
+        self.allow_answers()
+        qid = self.ask("[do] Read it")
+        for text in ("x"*8193, "\u00e9"*4096 + "x"):  # 8193 bytes each, the second in fewer characters
+            for done in (False, True):
+                with self.subTest(characters=len(text), done=done):
+                    self.answer(400, question=qid, text=text, done=done)
+        with Store(self.home) as store:
+            self.assertEqual(store._get("questions", qid)["status"], "open")
+            self.assertFalse([e for e in store.event_pending() if e.get("reply_to") == qid])
+
     def test_a_chat_message_leaves_the_question_open(self):
         self.grant()
         self.allow_answers()
