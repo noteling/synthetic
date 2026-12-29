@@ -2457,17 +2457,33 @@ func spawnSuspended(_ path: String, _ arguments: [String], ends: (Int32, Int32)?
     return posix_spawn(&pid, path, &files, &attr, &argv, &envp) == 0 ? pid : nil
 }
 
-/// Only for a child that never ran.
-func discard(_ pid: pid_t) { kill(pid, SIGKILL); var s: Int32 = 0; waitpid(pid, &s, 0) }
+/// Only for a child that never ran, or for our own question. Waits up to 5 s for it to end; one that is still there
+/// is added to `left` by name. It is never waited for without a limit: a helper that hangs reports nothing.
+func discard(_ pid: pid_t, _ left: inout [String]) {
+    // Read first: a process on its way out may not tell any more.
+    let mark = ProcessMark(pid), name = mark?.program ?? "?"
+    kill(pid, SIGKILL)
+    let until = ticks() + 5_000_000_000
+    var status: Int32 = 0
+    while true {
+        let got = waitpid(pid, &status, WNOHANG)
+        if got == pid || (got < 0 && errno != EINTR) { return }   // an error: we have no such child any more
+        if ticks() >= until { break }
+        usleep(20_000)
+    }
+    let began = mark.map { String($0.seconds) } ?? "?"   // seconds since 1970
+    left.append("\(name) pid \(pid) started \(began)")
+}
 
 /// A child started WITHOUT the setting must belong to the same process as we do. If it is already its own, "Chrome is
 /// responsible for itself" would say nothing about the setting.
-func controlStop() -> ChromeEnd? {
+func controlStop(_ left: inout [String]) -> ChromeEnd? {
     guard let r = Responsibility() else { return .symbolMissing }
     guard let plain = spawnSuspended("/usr/bin/true", [], ends: nil, own: nil) else { return .controlFailed }
     let owner = r.of(plain)
-    discard(plain)
-    return owner > 0 && owner != plain && owner == r.of(getpid()) ? nil : .controlInvalid
+    discard(plain, &left)
+    guard owner > 0 && owner != plain && owner == r.of(getpid()) else { return .controlInvalid }
+    return left.isEmpty ? nil : .childrenLeft
 }
 
 // Asks macOS whether it may use Accessibility, without a question on screen. Exit status 10 is yes, 11 is no.
@@ -2477,9 +2493,9 @@ private let trustArguments = ["-l", "JavaScript", "-e", "ObjC.import('stdlib'); 
 
 /// How one question ended, in plain words for the report: "exit 10", "signal 9", "timeout", or
 /// "notStarted", "notContinued", "lost" (it could not be waited for).
-private func askTrust(_ own: Responsibility?) -> String {
+private func askTrust(_ own: Responsibility?, _ left: inout [String]) -> String {
     guard let pid = spawnSuspended(trustProgram, trustArguments, ends: nil, own: own) else { return "notStarted" }
-    guard kill(pid, SIGCONT) == 0 else { discard(pid); return "notContinued" }
+    guard kill(pid, SIGCONT) == 0 else { discard(pid, &left); return "notContinued" }
     let until = ticks() + 5_000_000_000
     var status: Int32 = 0
     while ticks() < until {
@@ -2488,15 +2504,15 @@ private func askTrust(_ own: Responsibility?) -> String {
         if got < 0 && errno != EINTR { return "lost" }
         usleep(20_000)
     }
-    discard(pid)
+    discard(pid, &left)
     return "timeout"
 }
 
 /// Our Accessibility permission must not reach a program started with the setting. A plain start has to get a yes
 /// first, or the no would prove nothing. Both are always asked, and `said` keeps what came back, the plain start's first.
-func trustStop() -> (why: ChromeEnd?, said: [String]) {
+func trustStop(_ left: inout [String]) -> (why: ChromeEnd?, said: [String]) {
     guard let own = Responsibility() else { return (.symbolMissing, []) }
-    let said = [askTrust(nil), askTrust(own)]
+    let said = [askTrust(nil, &left), askTrust(own, &left)]
     if said == ["exit 10", "exit 11"] { return (nil, said) }
     return (said == ["exit 10", "exit 10"] ? .trustShared : .trustUnclear, said)
 }
@@ -2760,8 +2776,11 @@ private final class ChromeApp: ChromeWorld {
         info["others"] = others.count
         // The key is missing while the screen is unlocked.
         info["locked"] = (CGSessionCopyCurrentDictionary() as? [String: Any]).map { $0["CGSSessionScreenIsLocked"] as? Bool ?? false } ?? "unknown"
-        if let why = controlStop() { return .end(why) }
-        let trust = trustStop()
+        // Children we killed that didn't end. quit() reports them too: without `mark` it has nothing else to look at.
+        var left = [String]()
+        defer { if !left.isEmpty { info["left"] = left } }
+        if let why = controlStop(&left) { return .end(why) }
+        let trust = trustStop(&left)
         info["trust"] = trust.said
         if let why = trust.why { return .end(why) }
         guard let own = Responsibility() else { return .end(.symbolMissing) }
@@ -2783,10 +2802,10 @@ private final class ChromeApp: ChromeWorld {
             guard verifiedHash(program, chromeID, pid, team: chromeTeam) == disk else { return .end(.identity) }
             return check()
         }
-        guard let started = ProcessMark(pid) else { discard(pid); return .end(.launchUnknown) }
-        if let stop = refusal() { discard(pid); return stop }
+        guard let started = ProcessMark(pid) else { discard(pid, &left); return .end(.launchUnknown) }
+        if let stop = refusal() { discard(pid, &left); return stop }
         opener.attach(write: high[2], read: high[3])
-        guard kill(pid, SIGCONT) == 0 else { discard(pid); return .end(.launchUnknown) }
+        guard kill(pid, SIGCONT) == 0 else { discard(pid, &left); return .end(.launchUnknown) }
         asked = true
         mark = started
         let limit = seconds() + Double(options.launch)
@@ -2968,7 +2987,7 @@ private final class ChromeApp: ChromeWorld {
 
     /// Browser.close, then closing the pipe, then one SIGTERM. Only the first is a clean end; never SIGKILL.
     func quit() -> [ChromeStop] {
-        guard let mark = mark else { return [] }
+        guard let mark = mark else { return info["left"] == nil ? [] : [.end(.childrenLeft)] }
         var left = [ChromeStop]()
         func within(_ limit: Double, _ done: () -> Bool) -> Bool {   // by the clock: pump(0.1) takes about 0.2 s
             let until = seconds() + limit

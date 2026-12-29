@@ -661,7 +661,7 @@ let nativeStart = ticks()
 func valueQuiet() -> Bool { true }
 var team = ""
 func verifiedHash(_ path: String, _ id: String, _ pid: pid_t, team: String) -> Data? {
-    if CommandLine.arguments[1] == "wrongCode" && pid != 0 { return Data([2]) }
+    if ["wrongCode", "spare-chrome"].contains(CommandLine.arguments[1]) && pid != 0 { return Data([2]) }
     return CommandLine.arguments[1] == "badDisk" ? nil : Data([1])
 }
 let WEB_DEPTH = 40
@@ -669,8 +669,25 @@ let WEB_DEPTH = 40
 // trusted, so macOS would show a permission question. The fake element type
 // makes any call that isn't replaced a compile error.
 final class AXUIElement {}
-// Two failures no stand-in can cause: the question can't be resumed, or can't be waited for.
+// Failures no stand-in can cause: the question can't be resumed, or can't be waited for, or a killed child doesn't end.
+// The first SIGKILL is for the control's child, later ones for a question that hangs or for a refused Chrome.
+var kills = 0
 func kill(_ pid: pid_t, _ sig: Int32) -> Int32 {
+    if sig == SIGKILL {
+        kills += 1
+        let what = CommandLine.arguments[1]
+        if what == "late-control" && kills == 1 {
+            DispatchQueue.global().asyncAfter(deadline: .now() + 2) { _ = Darwin.kill(pid, SIGKILL) }
+            return 0
+        }
+        if what == "spare-control" ? kills == 1 : ["spare-trust", "spare-chrome"].contains(what) && kills > 1 {
+            // Written down, so the test can end it.
+            let path = (CommandLine.arguments[2] as NSString).deletingLastPathComponent + "/spared"
+            let old = (try? String(contentsOfFile: path, encoding: .utf8)) ?? ""
+            try! (old + "\(pid)\n").write(toFile: path, atomically: true, encoding: .utf8)
+            return 0
+        }
+    }
     if CommandLine.arguments[1] == "trust-stuck" && sig == SIGCONT { errno = EPERM; return -1 }
     return Darwin.kill(pid, sig)
 }
@@ -710,6 +727,7 @@ sed -n '/^\/\/ END chrome policy/,/^func runChrome(/{ /^func runChrome(/!p; }' "
 cat <<'SWIFT'
 let fault = CommandLine.arguments[1]
 let profile = CommandLine.arguments[2]
+alarm(90)   // a try that hangs prints nothing and fails its case
 guard let o = ChromeOptions(["probe", "http://127.0.0.1:8123/deskhand/" + String(repeating: "a", count: 32),
                              profile, "5", "1", "10", "attribute"], profileOK: chromeProfile) else { print("options"); exit(3) }
 // Left open on purpose: nothing but 0-4 may reach Chrome.
@@ -788,6 +806,25 @@ chmod -x "$dir/who"; expect trust-none 'end trustUnclear bound false quit true .
 chmod +x "$dir/who"
 rm "$dir/who-says"
 [ -z "$(pgrep -f "^$dir/who")" ] || say 'trust question left running'
+# A killed child that doesn't end: the try still ends, names it, starts nothing more and never says all is gone.
+end_spared() {   # NAME PROGRAM COUNT, after its expect
+    [ "$(wc -l < "$dir/spared" | tr -d ' ')" = "$3" ] || say "$1: not $3 spared"
+    for pid in $(cat "$dir/spared" 2>/dev/null); do
+        printf '%s' "$out" | grep -q "$2 pid $pid started 1[0-9]*" || say "$1: $pid not named"
+        kill -KILL "$pid" || say "$1: $pid had ended"
+        i=0; while kill -0 "$pid" 2>/dev/null && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+        [ $i -lt 50 ] || say "$1: $pid still there"
+    done
+    rm -f "$dir/spared"
+}
+expect spare-control 'stage launch failure - end childrenLeft bound false quit false .* trust -$'; unrun spare-control; end_spared spare-control true 1
+echo hangs > "$dir/who-says"
+expect spare-trust 'stage launch failure - end trustUnclear bound false quit false .* trust timeout, timeout$'; unrun spare-trust; end_spared spare-trust who 2
+rm "$dir/who-says"
+expect spare-chrome 'stage launch failure - end identity bound false quit false .* trust exit 10, exit 11$'; unrun spare-chrome; end_spared spare-chrome Standin 1
+none spare-chrome
+# One that takes 2 s to end is waited for and spoils nothing.
+expect late-control "stage page failure noWindow end - $clean .*left - "; none late-control
 # Another copy already running stays untouched, and one that ends just after ours is noticed.
 open -n -g -a "$app"; sleep 1; first=$(pgrep -f "$mine")
 expect second "failure noWindow end - $clean others 1 .*family 2 "

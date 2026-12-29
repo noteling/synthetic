@@ -74,7 +74,9 @@ and 4). It never asks for a DevTools port and never falls back to one. Chrome st
 - Chrome is responsible for itself, holds descriptors 0 to 4 only, and has exactly our arguments and the signature found
   on disk.
 
-A refusal kills a program that never ran. The setting that makes Chrome responsible for itself is a private macOS
+A refusal kills a program that never ran. The helper waits up to 5 s for a child it killed to end. If one is still there,
+the try ends without starting anything more, `quit` is false, and `info.left` gives its program name, pid and start time. `end` is
+`childrenLeft` unless something else had already stopped the try. The setting that makes Chrome responsible for itself is a private macOS
 call; if it is missing, nothing starts (`symbolMissing`).
 
 **The end.** `Browser.close`, 10 s; closing the pipe, 10 s; one SIGTERM after checking pid, start time and profile
@@ -104,10 +106,14 @@ Three more kits that day tried the four fields. On the plain form Name was fille
 kit the page also reported to our own server: Email held its text at once, in both fills that wrote it, and the helper still read it as empty
 5 s later. In all three fills the page had turned `hidden` about 1 s after it loaded, and where drawing was counted it had stopped. The
 likely cause is that Chrome stops updating a window that another one covers. The helper now starts Chrome with
-`--disable-backgrounding-occluded-windows`. **Whether that helps hasn't been tested live**, so no fill of all four fields has passed yet.
+`--disable-backgrounding-occluded-windows`.
 
-These few runs suggest using `switch`, but don't prove that the setting made the difference. **Not tested live yet:** a complete
-fill of several fields, a real site, or a locked screen. The automated tests use a stand-in app and a stand-in for the
+Release25 has that switch. On 2026-12-29 it ran one probe and one fill of the plain form, with another window covering Chrome's. All four
+fields were filled and read back, and the page reported itself visible and drawing from the first write to the last read-back.
+That is one fill. It doesn't prove that the switch was the reason.
+
+These few runs suggest using `switch`, but don't prove that the setting made the difference. **Not tested live yet:** a real
+site, or a locked screen. The automated tests use a stand-in app and a stand-in for the
 question. The TCP check looks once, just before the end.
 
 The switches keep Chrome from using the Keychain or asking about first run, the default browser, sync or device
