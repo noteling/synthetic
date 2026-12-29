@@ -271,6 +271,36 @@ programs running as the same user.
 * Errors are `{error,message}`, and the message is for the owner: 409 `changed`, 422 `rejected` (the hook's words),
   `invalid`, `unreadable` or `no_file`, 503 `not_saved`. After a lost reply, load the file again to see what it holds.
 
+## Setting Desk up from the app
+
+The app runs two commands with the Python, package folder and employees' folder it found, the way it runs
+`desk connect`. They do what `synthetics desk setup` does, without a Terminal:
+
+```
+python -m synthetics desk plan  --root ROOT [--human ID] [--approvals on|off]
+python -m synthetics desk apply --root ROOT [--human ID] [--approvals on|off] --plan ID
+```
+
+`plan` changes nothing. `apply` takes the same options and the plan's `id`, and does exactly that plan. If anything the
+plan was made from has changed, it refuses before its first change. The id also covers the Python, the package folder,
+the Synthetics version and the port. An id isn't a secret or a permission: any program on this account can make a plan
+and apply it.
+
+Each prints one line of JSON and nothing else on stdout. Readers ignore fields they don't know.
+
+* `plan`, exit 0: `{"v":1,"plan":{id, engine, python, package, root, port, human, employees, left_out, no_longer,
+  approvals, first, changes, signs_out, can}}`. `employees` is a list of `{id, name, home, new}` and `left_out` of
+  `{home, why}`; `no_longer` holds folder names. `can` says what the owner agrees to, in the sentences Terminal shows.
+  `changes` false: apply only restarts the service and rewrites `connect.json`. `signs_out`: the app has to Connect again.
+* `apply`, exit 0: `{"v":1,"done":{root, port, employees}}`, with `{id, name, home, started}` per employee. One that
+  hasn't `started` shows up in Desk after its first start.
+* Any failure, exit 1: `{"v":1,"error":{code, message, unchanged}}`. `unchanged` false: apply got partway, and a new
+  plan and apply finish the job. The codes: `in_session`, `plan_changed`, `several_owners` (with `owners`),
+  `unknown_owner`, `no_employees`, `same_employee_twice`, `other_folder` (with `root`), `other_setup`, `unreadable`,
+  `port_in_use`, `busy`, `not_mac`, `start_refused`, `not_started`, and `failed` for everything else. `message` is
+  worded for Terminal.
+* Exit 2 with nothing on stdout: this Synthetics is too old for these commands.
+
 ## Pages
 
 | Path | What |

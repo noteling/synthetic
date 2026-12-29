@@ -16,6 +16,10 @@
 - Desk service: the question before raising today's limit gives the time as 7:00 PM, like the rest of Desk. A settings
   tab whose file doesn't exist and can't be started from Desk says who to ask and which file is missing.
 
+- The Desk app can set itself up: `synthetics desk plan` returns the setup plan as data and changes nothing, and
+  `desk apply` does exactly that plan or refuses (docs/answer-desk.md, "Setting Desk up from the app"). For a coming
+  version of the app; `synthetics desk setup` works as before. It now also stops when anything it showed changed while
+  you were reading, not only the list of employees. The same employees in another order no longer sign the app out.
 - The owner can approve or decline an employee's request on its Desk card. The app asks for Touch ID or the Mac
   password before every approval. `synthetics desk setup` turns this on (`--approvals off` leaves it out), so after an
   update run setup again and choose Connect. Homes without `owner_approvals` in desk-chat.json are unchanged

@@ -1,4 +1,4 @@
-"""`synthetics desk setup | connect | remove` on throwaway homes. No launchd: the agent here is a stand-in that
+"""`synthetics desk setup | plan | apply | connect | remove` on throwaway homes. No launchd: the agent here is a stand-in that
 starts the same `desk serve` command as a child process, or nothing at all."""
 import contextlib
 import fcntl
@@ -9,6 +9,7 @@ import re
 import shutil
 import signal
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -17,7 +18,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from synthetics import answer_desk as desk, capture, desk_enrollment, desk_setup, roster, service, sharedstatus
+from synthetics import (answer_desk as desk, capture, cli, desk_enrollment, desk_setup, roster, service,
+                        sharedstatus)
 from synthetics.store import SESSION_ENV, Store
 
 REPO = str(Path(__file__).resolve().parents[1])
@@ -35,7 +37,7 @@ class Agent:
 
     def __init__(self):
         self.running, self.starts, self.deleted = False, 0, 0
-        self.logs, self.label = Path("/logs"), "test"
+        self.logs, self.label, self.path = Path("/logs"), "test", Path("/logs/test.plist")
 
     def loaded(self):
         return self.running
@@ -231,6 +233,18 @@ class Setup(Case):
         self.assertEqual(self.files(), before)
         self.assertTrue(desk.valid_session(self.root, cookie, manifest=desk_setup.pin(self.root)))
 
+    def test_another_order_of_the_same_people_is_no_change(self):
+        self.setup_desk()
+        path = self.state / "enrollment.json"
+        value = json.loads(path.read_text())
+        desk._write_private(path, dict(value, homes=value["homes"][::-1]))
+        cookie, before = self.login(), self.files()
+        self.assertIn("up to date", self.setup_desk("no"))
+        self.assertEqual(self.files(), before)
+        self.assertTrue(desk.valid_session(self.root, cookie, manifest=desk_setup.pin(self.root)))
+        desk._write_private(path, dict(value, homes=value["homes"][:1]))
+        self.assertIn("New: Bo", self.setup_desk())
+
     def test_people_added_and_gone(self):
         self.setup_desk()
         cookie, key = self.login(), self.policy(self.ada)["enrollment"]
@@ -289,6 +303,16 @@ class Setup(Case):
         self.assertEqual(self.agent.starts, 0)
         self.assertFalse((self.ada / "desk-chat.json").exists())
         self.assertFalse((self.state / "setup.json").exists())
+
+    def test_anything_shown_changed_while_the_owner_was_reading(self):
+        """Not only the employees Desk gets: here someone it would have named as left out."""
+        def ask(prompt):
+            self.hire("cy", "Cy", owner="kim")
+            return "yes"
+        with self.assertRaisesRegex(desk_setup.SetupError, "changed while you were reading"):
+            desk_setup.setup(self.root, human="sam", agent=self.agent, connection=self.connection, port=self.port,
+                             ask=ask, out=io.StringIO())
+        self.assertEqual(self.agent.starts, 0)
 
     def test_one_setup_at_a_time(self):
         with open(desk.state_dir(self.root) / "setup.lock", "w") as other:
@@ -561,6 +585,261 @@ class Remove(Case):
             self.remove_desk()
         self.assertEqual(self.files(), before)
         self.assertTrue(self.agent.running)
+
+
+class App(Case):
+    """`desk plan` and `desk apply`, which the app runs in place of Terminal."""
+
+    def given(self, **more):
+        return dict(dict(agent=self.agent, connection=self.connection, port=self.port), **more)
+
+    def plan(self, **more):
+        return desk_setup.app_plan(self.root, **self.given(**more))
+
+    def apply(self, wanted, **more):
+        return desk_setup.app_apply(self.root, wanted, **self.given(**more))
+
+    def everything(self):
+        """Folders and lock files too."""
+        return self.files(), sorted(str(p) for p in self.base.rglob("*") if "sqlite3" not in p.name)
+
+    def assert_refused(self, code, call):
+        before, starts, running = self.everything(), self.agent.starts, self.agent.running
+        with self.assertRaises(desk_setup.SetupError) as caught:
+            call()
+        self.assertEqual((caught.exception.code, getattr(caught.exception, "unchanged", True)), (code, True))
+        self.assertEqual((self.everything(), self.agent.starts, self.agent.running), (before, starts, running))
+        return caught.exception
+
+    def test_the_plan_shows_what_it_covers_and_changes_nothing(self):
+        self.hire("cy", "Cy", owner="kim")
+        before = self.everything()
+        plan = self.plan(human="sam")
+        self.assertEqual((self.everything(), self.agent.starts), (before, 0))
+        self.assertRegex(plan.pop("id"), "^[0-9a-f]{64}$")
+        can = plan.pop("can")
+        self.assertTrue(any("Touch ID" in text for text in can))
+        with Store(self.ada) as ada, Store(self.bo) as bo:
+            ids = ada.identity()["id"], bo.identity()["id"]
+        self.assertEqual(plan, dict(
+            engine=desk_setup.__version__, python=str(Path(sys.executable).absolute()), package=REPO,
+            root=str(self.root), port=self.port, human="sam",
+            employees=[dict(id=ids[0], name="Ada", home=str(self.ada), new=True),
+                       dict(id=ids[1], name="Bo", home=str(self.bo), new=True)],
+            left_out=[dict(home=str(self.root / "cy"), why="its owner is kim")], no_longer=[], approvals=True,
+            first=True, changes=True, signs_out=False))
+        said = " ".join(self.setup_desk("no", human="sam").split())
+        for text in can:
+            self.assertIn(text, said)
+        self.assertFalse(any("Touch ID" in text for text in self.plan(human="sam", approvals=False)["can"]))
+
+    def test_apply_does_the_whole_setup(self):
+        with Store(self.ada) as store:
+            self.assertTrue(sharedstatus.write(store))
+        first = self.plan()
+        self.assertEqual(first["id"], self.plan()["id"])
+        done = self.apply(first["id"])
+        self.assertEqual([(e["name"], e["started"]) for e in done["employees"]], [("Ada", True), ("Bo", False)])
+        self.assertEqual((done["root"], done["port"], self.agent.starts), (str(self.root), self.port, 1))
+        self.assertEqual(json.loads(self.connection.path.read_text())["port"], self.port)
+        cookie = self.login()
+        again = self.plan()
+        self.assertEqual((again["first"], again["changes"], again["signs_out"]), (False, False, False))
+        self.apply(again["id"])
+        self.assertTrue(desk.valid_session(self.root, cookie, manifest=desk_setup.pin(self.root)))
+        self.hire("cy", "Ada")  # the same name, another folder
+        shutil.rmtree(self.bo)
+        update = self.plan()
+        self.assertEqual([e["new"] for e in update["employees"]], [False, True])
+        self.assertEqual((update["no_longer"], update["changes"], update["signs_out"]), (["bo"], True, True))
+        self.apply(update["id"])
+        self.assertFalse(desk.valid_session(self.root, cookie, manifest=desk_setup.pin(self.root)))
+        self.assertEqual(len(desk_enrollment.load(self.root, desk_setup.pin(self.root)).members), 2)
+
+    def rename(self, home, name):
+        with contextlib.closing(sqlite3.connect(home / "state.sqlite3")) as db, db:
+            (raw,), = db.execute("SELECT data FROM identity")
+            db.execute("UPDATE identity SET data=?", (json.dumps(dict(json.loads(raw), name=name)),))
+
+    def changes(self):
+        """(name, change) for things that can change after the plan was shown."""
+        def humans(**value):
+            return lambda: capture.write_humans(self.bo, value)
+
+        def text(path, value):
+            return lambda: path.write_text(value)
+        record = self.state / "setup.json"
+        yield "someone new", lambda: self.hire("cy", "Cy")
+        yield "someone new who is left out", lambda: self.hire("cy", "Cy", owner="kim")
+        yield "someone gone", lambda: shutil.rmtree(self.bo)
+        yield "another name", lambda: self.rename(self.bo, "Bob")
+        yield "the launch agent", text(self.agent.path, "another")
+        yield "another owner", humans(default_human="kim", senders=["kim"])
+        if record.exists():
+            value = json.loads(record.read_text())
+            yield "approvals switched", text(record, json.dumps(dict(value, approvals=False)))
+            yield "our record", text(record, json.dumps(dict(value, more=1)))
+            manifest = json.loads((self.state / "enrollment.json").read_text())
+            yield "the list of employees", text(self.state / "enrollment.json", json.dumps(dict(manifest, more=1)))
+            yield "a cut setup", (self.state / "maintenance").touch
+            yield "a key gone", lambda: next(p for p in self.state.iterdir() if len(p.name) == 32).unlink()
+            yield "settings of ours edited", lambda: desk._write_private(
+                self.ada / "desk-chat.json", dict(self.policy(self.ada), owner_answers=False))
+            yield "the app's file", text(self.connection.path, json.dumps(dict(root=str(self.root), port=1)))
+
+    def test_refuses_when_anything_changed_since_the_plan(self):
+        kept = self.base.parent / (self.base.name + "-kept")
+        self.addCleanup(shutil.rmtree, kept, True)
+        agent_file = self.base / "agent.plist"
+        self.agent.path = agent_file
+        for setup_first in (False, True):
+            if setup_first:
+                self.setup_desk()
+            shutil.copytree(self.base, kept, symlinks=True)
+            for at, (name, _) in enumerate(list(self.changes())):
+                with self.subTest(name, setup_first=setup_first):
+                    shown = self.plan(human="sam")
+                    list(self.changes())[at][1]()
+                    self.assert_refused("plan_changed", lambda: self.apply(shown["id"], human="sam"))
+                    self.apply(self.plan(human="sam")["id"], human="sam")  # a new plan goes through
+                shutil.rmtree(self.base)
+                shutil.copytree(kept, self.base, symlinks=True)
+                self.agent.__init__()
+                self.agent.running, self.agent.path = setup_first, agent_file
+            shutil.rmtree(kept)
+
+    def test_refuses_other_options_another_id_and_another_engine(self):
+        shown = self.plan()["id"]
+        for wanted, more in (("", {}), ("0" * 64, {}), (shown, dict(approvals=False)), (shown, dict(port=free_port()))):
+            with self.subTest(wanted=wanted[:4], more=more):
+                self.assert_refused("plan_changed", lambda: self.apply(wanted, **more))
+        for target, name, value in ((desk_setup, "__version__", "9"), (sys, "executable", "/other/python3"),
+                                    (desk, "PACKAGE_ROOT", "/other"),
+                                    (desk_setup, "abilities", lambda plan: ["more"])):
+            with self.subTest(name), patch.object(target, name, value):
+                self.assert_refused("plan_changed", lambda: self.apply(shown))
+        self.apply(shown)
+        self.assert_refused("plan_changed", lambda: self.apply(shown))  # good for one use
+
+    def test_checks_again_once_no_other_setup_can_run(self):
+        """A change between the first check and the lock."""
+        shown, real = self.plan()["id"], desk_setup._one_at_a_time
+
+        @contextlib.contextmanager
+        def slow(root):
+            self.hire("cy", "Cy")
+            with real(root):
+                yield
+        with patch.object(desk_setup, "_one_at_a_time", slow), self.assertRaises(desk_setup.SetupError) as caught:
+            self.apply(shown)
+        self.assertEqual((caught.exception.code, self.agent.starts), ("plan_changed", 0))
+        self.assertFalse((self.ada / "desk-chat.json").exists())
+
+    def test_every_refusal_has_its_code(self):
+        shown = self.plan()["id"]
+
+        def both(code, **more):
+            self.assert_refused(code, lambda: self.plan(**more))
+            return self.assert_refused(code, lambda: self.apply(shown, **more))
+        with patch.dict(os.environ, {SESSION_ENV: "run-1"}):
+            both("in_session")
+        both("unknown_owner", human="kim")
+        for path in (self.ada / "desk-chat.json", self.state / "enrollment.json", self.state / "sessions.json"):
+            path.parent.mkdir(exist_ok=True)
+            path.write_text("{}")
+            both("other_setup")
+            path.unlink()
+        (self.state / "setup.json").write_text("broken")
+        both("unreadable")
+        (self.state / "setup.json").unlink()
+        self.connection.write(self.base / "other", 1)
+        self.assertEqual(both("other_folder").facts, dict(root=str(self.base / "other")))
+        self.connection.path.write_text("broken")
+        both("unreadable")
+        self.connection.path.unlink()
+        shutil.copytree(self.ada, self.root / "copy")
+        both("same_employee_twice")
+        shutil.rmtree(self.root / "copy")
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            sock.listen()
+            both("port_in_use", port=sock.getsockname()[1])
+        with open(self.state / "setup.lock", "w") as other:
+            fcntl.flock(other, fcntl.LOCK_EX)
+            self.assert_refused("busy", lambda: self.apply(shown))
+        self.hire("cy", "Cy", owner="kim")
+        self.assertEqual(both("several_owners").facts, dict(owners=["kim", "sam"]))
+        for home in (self.ada, self.bo, self.root / "cy"):
+            shutil.rmtree(home)
+        both("no_employees")
+
+    def run_main(self, *args, loaded=None):
+        """The command line, without a real launchctl."""
+        loaded, out = [False] if loaded is None else loaded, io.StringIO()
+
+        def launchctl(*call):
+            if call[0] == "print":
+                return 0 if loaded[0] else 113
+            loaded[0] = call[0] == "bootstrap"
+            return 0
+        with patch.object(desk_setup.Agent, "_launchctl", staticmethod(launchctl)), contextlib.redirect_stdout(out), \
+                patch.object(desk_setup, "answering", side_effect=lambda port: loaded[0]):
+            status = cli.main(["desk", *args, "--root", str(self.root), "--port", str(self.port), "--launch-agents",
+                               str(self.base / "agents"), "--app-folder", str(self.app)])
+        line, = out.getvalue().splitlines()
+        return status, json.loads(line)
+
+    @unittest.skipUnless(sys.platform == "darwin", "Desk needs a Mac")
+    def test_the_command_line_from_plan_to_done(self):
+        status, reply = self.run_main("plan", "--approvals", "off")
+        self.assertEqual((status, set(reply), reply["v"], reply["plan"]["approvals"]), (0, {"v", "plan"}, 1, False))
+        status, refused = self.run_main("apply", "--plan", reply["plan"]["id"])
+        self.assertEqual((status, set(refused)), (1, {"v", "error"}))
+        self.assertEqual((refused["error"]["code"], refused["error"]["unchanged"]), ("plan_changed", True))
+        status, done = self.run_main("apply", "--approvals", "off", "--plan", reply["plan"]["id"])
+        self.assertEqual((status, set(done), done["done"]["port"]), (0, {"v", "done"}, self.port))
+        self.assertIs(self.policy(self.ada)["owner_approvals"], False)
+        self.assertEqual(len(list((self.base / "agents").glob("*.plist"))), 1)
+
+    @unittest.skipUnless(sys.platform == "darwin", "Desk needs a Mac")
+    def test_a_failure_halfway_says_so_and_a_new_plan_finishes(self):
+        shown = self.run_main("plan")[1]["plan"]["id"]
+        for step in ("_write_text", "_start"):
+            with self.subTest(step), patch.object(desk_setup, step, side_effect=OSError(28, "No space left")):
+                status, reply = self.run_main("apply", "--plan", shown)
+                self.assertEqual((status, reply["error"]["code"], reply["error"]["unchanged"]), (1, "failed", False))
+            shown = self.run_main("plan")[1]["plan"]["id"]
+        self.assertEqual(self.run_main("apply", "--plan", shown)[0], 0)
+        desk_enrollment.load(self.root, desk_setup.pin(self.root))
+
+    def test_every_failure_is_one_line_of_json(self):
+        for error, code in ((SystemExit("Use protected Desk."), "failed"), (ValueError(), "failed"),
+                            (desk_setup.SetupError("x", "busy"), "busy")):
+            out = io.StringIO()
+            with patch.object(sys, "platform", "darwin"):
+                self.assertEqual(desk_setup.for_app("plan", unittest.mock.Mock(side_effect=error), out), 1)
+            self.assertEqual(json.loads(out.getvalue())["error"]["code"], code)
+            self.assertTrue(json.loads(out.getvalue())["error"]["message"])
+        out = io.StringIO()
+        with patch.object(sys, "platform", "linux"):
+            desk_setup.for_app("plan", self.fail, out)
+        self.assertEqual(json.loads(out.getvalue())["error"]["code"], "not_mac")
+
+    def test_as_the_app_runs_it(self):
+        def run(*args, **env):
+            base = {k: v for k, v in os.environ.items() if k != SESSION_ENV}
+            return subprocess.run([sys.executable, "-m", "synthetics", "desk", *args, "--root", str(self.root)],
+                                  cwd="/", env=dict(base, PYTHONPATH=REPO, **env), stdin=subprocess.DEVNULL,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+        before = self.everything()
+        for args in (["plan"], ["apply", "--plan", "0" * 64]):
+            run_it = run(*args, **{SESSION_ENV: "run-1"})
+            error = json.loads(run_it.stdout)["error"]
+            self.assertEqual((run_it.returncode, error["unchanged"]), (1, True))
+            self.assertEqual(error["code"], "in_session" if sys.platform == "darwin" else "not_mac")
+        old = run("no-such-command")  # how a Synthetics without these commands answers
+        self.assertEqual((old.returncode, old.stdout), (2, b""))
+        self.assertEqual(self.everything(), before)
 
 
 class Connect(Case):
