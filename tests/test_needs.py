@@ -4,6 +4,7 @@ import json
 import tempfile
 import unittest
 from contextlib import redirect_stdout
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -608,12 +609,17 @@ class DoctorTests(_Base):
         self.assertEqual(self.waits(), (dict(no_reason=0, clock_only=0, needs_to_check=0), {}))
 
     def test_counts(self):
-        self.answer(self.open())  # to_check; its work is ready
+        need = self.open()
+        self.answer(need)  # to_check; its work is ready
         self.open("n2", title="Who signs?", work_ids=[self.store.work_put("Has a question")["id"]])
         text = self.store.work_put("Text only", status="waiting", waiting_for="via David")
         clock = self.store.work_put("Clock only", status="waiting", wake_at=FAR)
         routine = self.store.work_put("Routine", status="waiting", wake_at=FAR)
         self.store._save("works", dict(routine, routine=dict(kind="dream")), "test.routine")
+        self.assertEqual(self.waits()[0]["needs_to_check"], 0)  # just answered: its session comes first
+        question = self.store._get("questions", need["question_ids"][-1])
+        long_ago = datetime.now(timezone.utc) - timedelta(minutes=needs.TO_CHECK_MINUTES + 1)
+        self.store._save("questions", dict(question, answered_at=long_ago.strftime("%Y-%m-%dT%H:%M:%S.%fZ")), "test.old")
         counts, found = self.waits()
         self.assertEqual(counts, dict(no_reason=1, clock_only=1, needs_to_check=1))
         self.assertIn(text["id"], found["waits_no_reason"]["detail"])

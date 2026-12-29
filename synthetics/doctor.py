@@ -931,7 +931,8 @@ def wait_checks(db, add, report):
     for name, level, text in (
             ("no_reason", "warning", "%d waiting work(s) with no open question, running job or wake-up, so nothing "
                                      "will end the wait"),
-            ("needs_to_check", "warning", "%d need(s) from a human answered but neither closed nor asked again"),
+            ("needs_to_check", "warning", "%d need(s) from a human answered over an hour ago but neither closed nor "
+                                          "asked again"),
             ("clock_only", "info", "%d waiting work(s) that only a wake-up time ends; check that none is really "
                                    "waiting for a person")):
         if found[name]:

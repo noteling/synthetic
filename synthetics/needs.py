@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import re
 import uuid
+from datetime import datetime, timedelta, timezone
 
 from . import roster
 
@@ -24,6 +25,7 @@ OUTCOMES = ("met", "withdrawn")
 TITLE_CHARS = 55  # with "[do] " in front it still fits docket.SUMMARY_CHARS, so no list cuts it
 FIELD_CHARS = 600
 LINE_ROWS = 20
+TO_CHECK_MINUTES = 60  # doctor says nothing earlier: the answer wakes a session, which settles the need
 DETAIL_CHARS = 6000
 NEED_ID = re.compile(r"\bneed-[0-9a-f]{8,32}\b")
 _CHECK = "it was answered, so it is yours to settle: need_close it, or need_ask_again."
@@ -340,10 +342,14 @@ def wait_problem(store, work):
             "need_open to a human), a running job or a wake_at, or leave it ready.")
 
 
-def waits(works, questions, jobs, reminders, needs):
-    """For doctor: IDs of waiting works nothing will end, of those only a clock ends, and of answered needs that
-    nobody settled. Routines are left out: they always wait on the clock."""
-    status = {q["id"]: q.get("status") for q in questions}
+def waits(works, questions, jobs, reminders, needs, now=None):
+    """For doctor: IDs of waiting works nothing will end, of those only a clock ends, and of needs answered over
+    TO_CHECK_MINUTES ago that nobody settled. Routines are left out: they always wait on the clock."""
+    asked = {q["id"]: q for q in questions}
+    late = ((now or datetime.now(timezone.utc)) - timedelta(minutes=TO_CHECK_MINUTES)).strftime("%Y-%m-%dT%H:%M:%S")
+
+    def overdue(question):
+        return question.get("status") != "open" and (question.get("answered_at") or "") < late
     found = dict(no_reason=[], clock_only=[], needs_to_check=[])
     for work in works:
         if work.get("status") == "waiting" and not isinstance(work.get("routine"), dict):
@@ -351,7 +357,7 @@ def waits(works, questions, jobs, reminders, needs):
             if end in (None, "clock"):
                 found["clock_only" if end else "no_reason"].append(work["id"])
     found["needs_to_check"] = [n["id"] for n in needs if n["status"] == "open"
-                               and status.get(n["question_ids"][-1]) != "open"]
+                               and overdue(asked.get(n["question_ids"][-1]) or {})]
     return found
 
 
