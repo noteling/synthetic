@@ -458,7 +458,7 @@ final class Left: ChromeKept {
     var answers: [Int?], lives: Int, trace = ""
     init(_ answers: [Int?], lives: Int = 99) { (self.answers, self.lives) = (answers, lives) }
     func alive() -> Bool { lives -= 1; return lives >= 0 }
-    func windows() -> Int? { trace += "w"; return answers.isEmpty ? 1 : answers.removeFirst() }
+    func windows() -> Int? { trace += "w"; return answers.isEmpty ? (trace.count > 40 ? 0 : 1) : answers.removeFirst() }   // a wait that never ends is a failure, not a hang
     func rest() { trace += "r" }
     func close() { trace += "C" }
 }
