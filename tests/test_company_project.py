@@ -13,6 +13,7 @@ import tempfile
 import threading
 import time
 import unittest
+import urllib.error
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -141,7 +142,7 @@ class CompanyConfig(Home):
             seen["args"], seen["kwargs"] = args, kwargs
             return Resp()
 
-        with mock.patch.object(remoteproject.urlrequest, "urlopen", fake_urlopen):
+        with mock.patch("urllib.request.urlopen", fake_urlopen):
             self.assertEqual(remoteproject.urllib_transport("GET", "https://relay.test/v1/project", {}, None, 3),
                              (200, b"{}"))
         self.assertEqual(seen["args"], ())
@@ -149,8 +150,8 @@ class CompanyConfig(Home):
 
     def test_transport_failure_text_names_no_url_or_token(self):
         def boom(req, timeout=None):
-            raise remoteproject.urlerror.URLError(ConnectionRefusedError("refused " + req.full_url))
-        with mock.patch.object(remoteproject.urlrequest, "urlopen", boom):
+            raise urllib.error.URLError(ConnectionRefusedError("refused " + req.full_url))
+        with mock.patch("urllib.request.urlopen", boom):
             with self.assertRaises(remoteproject.Unreachable) as cm:
                 remoteproject.urllib_transport("GET", "https://relay.test/x", {"Authorization": "Bearer " + TOKEN},
                                                None, 1)

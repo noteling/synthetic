@@ -10,7 +10,6 @@ from pathlib import Path
 
 from . import authmark
 from .brain import BrainError, ClaudeBrain, SessionDeadline, SessionTimeout
-from .browser_host import BrowserWorker, browser_run
 from . import asks
 from . import board
 from . import capture
@@ -891,6 +890,7 @@ class Engine:
         lease = runlease.begin(self.home, run_id)
         before = self._clock_reading()
         try:
+            from .browser_host import browser_run  # Lazy: it loads asyncio, which most commands never use.
             with browser_run(self.home, run_id):
                 return self.brain.run(context)
         finally:
@@ -1004,6 +1004,7 @@ class Engine:
         if poll_seconds <= 0 or retry_seconds <= 0:
             raise ValueError("poll and retry intervals must be positive")
         stop = stop or threading.Event()
+        from .browser_host import BrowserWorker  # Lazy: it loads asyncio. Loaded before the first step, not during one.
         with WorkerLock(self.home), BrowserWorker(self.home) as browser:
             with Store(self.home) as store:
                 store.identity()

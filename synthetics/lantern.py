@@ -34,9 +34,7 @@ import stat
 import sys
 import tempfile
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -836,6 +834,8 @@ class Exporter:
 
 def post(url, token, body, opener=None, timeout=HTTP_TIMEOUT):
     """(status or None, headers or {}, response bytes). Never raises for HTTP or network errors."""
+    import urllib.error  # Lazy: every command builds the parser, and these load http.client and ssl.
+    import urllib.request
     opener = opener or urllib.request.urlopen
     request = urllib.request.Request(url, data=body, method="POST", headers={
         "Content-Type": "application/x-ndjson", "Authorization": "Bearer " + token,
