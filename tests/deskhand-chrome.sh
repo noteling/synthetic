@@ -24,7 +24,7 @@ if printf '%s\n' "$chrome" | grep -n 'fixtureStep(\|[^a-zA-Z]finish(\|CGEvent\|S
     [ "$(printf '%s\n' "$chrome" | sed -n '/^    func show(/,/^    }$/p' | grep -c 'let status = AXUIElementPerformAction(fields\[i\], "AXScrollToVisible" as CFString)$')" = 1 ] &&
     [ "$(printf '%s\n' "$chrome" | sed -n '/^    private func press(/,/^    }$/p' | grep -c 'return AXUIElementPerformAction(el, kAXPressAction as CFString)$')" = 1 ] &&
     [ "$(printf '%s\n' "$chrome" | grep -v 'func press(' | grep -c '[^a-zA-Z]press(')" = 1 ] &&
-    printf '%s\n' "$chrome" | grep -q 'let status = press(i)$' ||
+    printf '%s\n' "$chrome" | grep 'let status = press(i)$' > /dev/null ||
     { echo 'FAIL the Chrome part presses more than its one checkbox, or does more than scroll'; exit 1; }
 # The three outside it are in press(), fixtureStep() and finish(). A new one must be ruled out above first.
 [ "$(grep -c 'PerformAction(' "$src")" = 5 ] || { echo 'FAIL another function presses'; exit 1; }
@@ -404,6 +404,7 @@ for a in [["fill", url], ["fill", "httpbin"]] {
     expect(ChromeOptions(a + ["/p", "5", "1", "5", "attribute", "keep"], profileOK: { _ in true }) == nil, "\(a[1]) kept")
     expect(ChromeOptions(a + ["/p", "5", "1", "5", "attribute", "close"], profileOK: { _ in true }) == nil, "another eighth word")
 }
+expect(ChromeOptions(["fill", "/r/plan-1.json", "/p", "5", "1", "5", "attribute", "close"], profileOK: { _ in true }, load: { _ in plan(three) }) == nil, "another eighth word for a plan")
 do {
     let o = planned()!
     expect(o.url == "https://example.com/form" && o.site.host == "example.com" && o.site.proof == "readBack" && !o.keep && planned(keep: true)!.keep, "plan")
@@ -429,7 +430,9 @@ for raw in ["", "[]", "{}", "{\"url\":\"https://example.com/\"}", "{\"url\":\"ht
     expect(planned("probe", Data(raw.utf8)) == nil, "plan file \(raw)")
 }
 for (text, card) in [("4111111111111111", true), ("4111 1111 1111 1111", true), ("4111-1111-1111-1111", true), ("4111.1111.1111.1111", true), ("x4111111111111111x", true), ("004111111111111111", true), ("5500 0000 0000 0004", true), ("3400 0000 0000 009", true), ("4222222222222", true),
-                     ("4111 1111 1111 1112", false), ("411111111111", false), ("555-0100", false), ("+1 (555) 010-0100", false), ("4111  1111  1111  1111", false), ("2026-12-29", false), ("", false)] {
+                     ("4111 1111 1111 1112", false), ("411111111111", false), ("555-0100", false), ("+1 (555) 010-0100", false), ("4111  1111  1111  1111", false), ("2026-12-29", false), ("", false),
+                     // Twelve and twenty digits, right by the sum alone.
+                     (String(repeating: "0", count: 12), false), (String(repeating: "0", count: 20), false), (String(repeating: "0", count: 19), true)] {
     expect(chromeCard(text) == card, "card \(text)")
 }
 // The file itself: ours alone, small, no link, and only under the name the worker gives it.
