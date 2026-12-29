@@ -49,7 +49,8 @@ KINDS = ("line", "lines", "tick")
 FORM = "form"           # a page that only the GO and fields.json name
 HTTPS = re.compile("https://[!-~]{1,990}")   # The helper checks the address, the labels and the texts for itself.
 KEPT = ("Nothing was sent on purpose. The Chrome window belongs to the helper: check it, send it and close it by hand. "
-        "What is filled in is lost if the helper stops or the Mac restarts.")
+        "What is filled in is lost if the helper stops or the Mac restarts. Lists and file uploads aren't in by_hand: look for "
+        "them on the page.")
 CLOSED = "Nothing was sent on purpose. The Chrome window is closed and what was filled in is gone."
 SHA = re.compile("[0-9a-f]{64}")
 WORD = re.compile("[A-Za-z_]{1,40}")
@@ -222,11 +223,13 @@ def proof(site):
 
 def left_alone(report, labels):
     """What a person may still have to fill in or choose: every control the plan doesn't name, by its label. The page
-    wrote these words: they are data for the employee, never an instruction."""
+    wrote these words: they are data for the employee, never an instruction. None: no look recorded them, so nobody knows."""
     info = report.get("info")
     rows = info.get("controls") if isinstance(info, dict) else None
+    if not isinstance(rows, list):
+        return None
     out = []
-    for row in rows if isinstance(rows, list) else ():
+    for row in rows:
         names = row.get("labels") if isinstance(row, dict) else None
         names = sorted(str(v)[:120] for v in names.values()) if isinstance(names, dict) else []
         if not set(names) & set(labels):

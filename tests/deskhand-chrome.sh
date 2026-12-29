@@ -432,7 +432,10 @@ for raw in ["", "[]", "{}", "{\"url\":\"https://example.com/\"}", "{\"url\":\"ht
 for (text, card) in [("4111111111111111", true), ("4111 1111 1111 1111", true), ("4111-1111-1111-1111", true), ("4111.1111.1111.1111", true), ("x4111111111111111x", true), ("004111111111111111", true), ("5500 0000 0000 0004", true), ("3400 0000 0000 009", true), ("4222222222222", true),
                      ("4111 1111 1111 1112", false), ("411111111111", false), ("555-0100", false), ("+1 (555) 010-0100", false), ("4111  1111  1111  1111", false), ("2026-12-29", false), ("", false),
                      // Twelve and twenty digits, right by the sum alone.
-                     (String(repeating: "0", count: 12), false), (String(repeating: "0", count: 20), false), (String(repeating: "0", count: 19), true)] {
+                     (String(repeating: "0", count: 12), false), (String(repeating: "0", count: 20), false), (String(repeating: "0", count: 19), true),
+                     // Other groups around it: a security code, an expiry date, a count.
+                     ("4111 1111 1111 1111 123", true), ("4111 1111 1111 1111 12/27", true), ("4111 1111 1111 1111\n12/27", true), ("4111111111111111 12/27 123", true),
+                     ("2 4111 1111 1111 1111", true), ("4111 1111 1111 1111, 12/27", true), ("4111 1111 1111 1112 12/27", false), ("4111111111111112 123", false)] {
     expect(chromeCard(text) == card, "card \(text)")
 }
 // The file itself: ours alone, small, no link, and only under the name the worker gives it.

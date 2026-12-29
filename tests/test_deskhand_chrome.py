@@ -218,6 +218,12 @@ class Worker(unittest.TestCase):
         self.go(site="form", url=self.AT + "2")
         self.refused("kit_ended", "fill")   # that probe was of another page
 
+    def test_nobody_knows_what_is_left_without_a_last_look(self):
+        for info in ({}, None, {"controls": None}):
+            self.assertIsNone(c.left_alone(dict(info=info), []))
+        self.assertEqual(c.left_alone(dict(info={"controls": []}), []), [])
+        self.assertIn("Lists and file uploads aren't in by_hand", c.KEPT)
+
     def test_what_to_fill_in(self):
         self.go(site="form", url=self.AT)
         one = self.PLAN[0]

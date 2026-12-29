@@ -2219,22 +2219,38 @@ func chromePlain(_ text: String, lines: Bool) -> Bool {
     text.unicodeScalars.allSatisfy { ![.control, .format, .lineSeparator, .paragraphSeparator].contains($0.properties.generalCategory) || (lines && $0 == "\n") }
 }
 
-/// Whether some 13 to 19 digits in a row, with single blanks, dashes or dots between them or not, could be a card's number.
+/// Whether a text holds what could be a card's number: 13 to 19 digits in whole groups, with single blanks, dashes, dots or slashes
+/// between the groups or none. More groups may stand before and after it, such as an expiry date or a security code.
 func chromeCard(_ text: String) -> Bool {
-    var run = [Int](), gap = 0
-    func card() -> Bool {
-        guard (13...19).contains(run.count) else { return false }
-        return run.reversed().enumerated().reduce(0) { sum, one in
+    var groups = [[Int]](), gap = 1
+    func sums(_ digits: [Int]) -> Bool {
+        digits.reversed().enumerated().reduce(0) { sum, one in
             let twice = one.offset % 2 == 1 ? one.element * 2 : one.element
             return sum + (twice > 9 ? twice - 9 : twice)
         } % 10 == 0
     }
+    func card() -> Bool {
+        for first in groups.indices {
+            var digits = [Int]()
+            for group in groups[first...] {
+                digits += group
+                if digits.count > 19 { break }
+                if digits.count >= 13 && sums(digits) { return true }
+            }
+        }
+        return false
+    }
     for letter in text {
-        if let digit = letter.wholeNumberValue, (0...9).contains(digit) { run.append(digit); gap = 0; continue }
+        if let digit = letter.wholeNumberValue, (0...9).contains(digit) {
+            if gap > 0 { groups.append([]) }
+            groups[groups.count - 1].append(digit)
+            gap = 0
+            continue
+        }
         gap += 1
         if gap == 1 && (letter.isWhitespace || "-.–/".contains(letter)) { continue }
         if card() { return true }
-        run = []
+        groups = []
     }
     return card()
 }
