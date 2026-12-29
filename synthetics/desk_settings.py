@@ -37,7 +37,8 @@ MISSING = "missing"
 CHANGED = "This file changed after you opened it. Nothing was saved. Load it again, then make your change."
 HOOK_FAILED = "The check for this tab didn’t finish, so nothing was saved. Try again."
 UNREADABLE = "Desk can’t edit this file: it isn’t plain JSON that Desk can read and write back."
-NO_FILE = "This file doesn’t exist yet, and this tab has no schema to start one from."
+NO_FILE = ("%s doesn’t have this file yet, and Desk can’t create it from here. Ask whoever set up this tab to add the "
+           "first one, then choose Load again. The file: %s")
 WRITE_FAILED = "Desk couldn’t write the file. Nothing was saved."
 UNLOGGED = "Desk couldn’t write its owner log, so nothing was saved."
 
@@ -380,7 +381,8 @@ class Settings:
         path = path_of(tab, self.root, home)
         value, version, _ = read(path)
         if value is None and not tab.schema:
-            raise Problem(422, "no_file", NO_FILE)
+            name = (sharedstatus.read(home) or {}).get("name") or home.name
+            raise Problem(422, "no_file", NO_FILE % (name, path))
         return self.shown(tab, home, path, value, version)
 
     def shown(self, tab, home, path, value, version):
