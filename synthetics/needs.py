@@ -253,7 +253,8 @@ def close(store, need_id, outcome, reason, evidence=None):
             store._save(TABLE, need, "need.question_withdrawn")
             stranded = result["work_unlinked"]
         elif question.get("status") == "withdrawn":  # by an older engine, which left the works waiting
-            stranded = need["work_ids"]
+            # and put "(withdrawn)" in their waiting_for. Without it a work waits for something else by now.
+            stranded = [i for i in need["work_ids"] if "(withdrawn)" in store._get("works", i)["waiting_for"]]
         for work_id in stranded:
             if store._without_wake(work_id):
                 work = store._get("works", work_id)

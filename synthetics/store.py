@@ -1977,8 +1977,10 @@ class Store(_MeetingStore):
         return message
 
     def _queue_hops(self, question, hop, now, links=None):
+        """Tell the askers this question carries, except those whose link is settled: they are owed nothing more."""
         for link in links if links is not None else question.get("relays") or []:
-            self._queue_hop(question, link, hop, now)
+            if not link.get("settled"):
+                self._queue_hop(question, link, hop, now)
 
     RELAY_SETTLE_REASON_MAX = 300  # relay-answer A1: a settle reason is required, non-empty and capped
 
@@ -2040,13 +2042,15 @@ class Store(_MeetingStore):
             asked = self._find("messages", question.get("message_id") or "")
             if asked is not None and asked.get("sender") not in (None, self.identity()["id"]):
                 raise ValueError("Only the asker can settle relay links on a question.")
+            wanted = list(dict.fromkeys(_text(item, "settle item") for item in settle))
+            if not {link["question_id"] for link in question.get("relays") or []}.issuperset(wanted):
+                question = needs.carrier(self, question)  # asking again moved the links to the need's newest question
             links = [dict(link) for link in question.get("relays") or []]
             by_id = {link["question_id"]: link for link in links}
-            wanted = list(dict.fromkeys(_text(item, "settle item") for item in settle))
             unknown = [item for item in wanted if item not in by_id]
             if unknown:
                 raise ValueError("unknown_relay: %s not linked to %s; only its own relay links can be settled."
-                                 % (", ".join(unknown), question_id))
+                                 % (", ".join(unknown), question["id"]))
             fresh = [item for item in wanted if not by_id[item].get("settled")]
             if not fresh:
                 return question

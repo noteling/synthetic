@@ -170,6 +170,15 @@ class LifeTests(_Base):
                          [self.work["id"]])
         self.assertEqual(self.w()["status"], "ready")
 
+    def test_closing_leaves_a_work_that_waits_for_something_else_by_now(self):
+        need = self.open()
+        question = self.store._get("questions", need["question_id"])
+        with self.store._tx():
+            self.store._question_withdraw(question, "older engine", question["created_at"])
+        self.store.work_put(id=self.work["id"], waiting_for="Wren's delivery")
+        self.assertEqual(needs.close(self.store, need["id"], "withdrawn", "Not needed")["work_ready"], [])
+        self.assertEqual((self.w()["status"], self.w()["waiting_for"]), ("waiting", "Wren's delivery"))
+
     def test_asking_again_keeps_the_choice_of_no_project(self):
         note = dict(work_id=self.work["id"], project="synthetics", applied=True)
         with mock.patch.object(Store, "_work_project_default", return_value=note), \
@@ -275,6 +284,29 @@ class CarriedQuestionTests(_Base):
         needs.close(self.store, self.need["id"], "met", "Small plan chosen")
         self.assertEqual(sorted(self.owed()), sorted([self.asked, late, later]))
 
+    def test_a_settled_asker_hears_nothing_more(self):
+        self.answer(self.need)
+        self.store.question_relays(self.need["question_id"], settle=[self.asked], reason="Rowan closed it")
+        before = self.hops()
+        again = needs.ask_again(self.store, self.need["id"], "The office one.", "n2")
+        self.answer(again, "The small one.", "a2")
+        needs.close(self.store, self.need["id"], "met", "Small plan chosen")
+        self.assertEqual((self.hops(), self.owed()), (before, []))
+
+    def test_a_settled_asker_hears_nothing_when_the_need_is_met_without_a_reply(self):
+        self.store.question_relays(self.need["question_id"], settle=[self.asked], reason="Rowan closed it")
+        event = self.store.feed("david", "I bought the small one.", external_id="m1")
+        needs.close(self.store, self.need["id"], "met", "He bought it", event["id"])
+        self.assertEqual((self.hops(), self.owed()), (["with-person"], []))
+
+    def test_settling_by_the_first_question_after_asking_again(self):
+        self.answer(self.need)
+        again = needs.ask_again(self.store, self.need["id"], "The office one.", "n2")
+        out = self.store.question_relays(self.need["question_id"], settle=[self.asked], reason="Rowan closed it")
+        self.assertEqual((out["id"], bool(out["relays"][0].get("settled"))), (again["question_id"], True))
+        with self.assertRaisesRegex(ValueError, "unknown_relay"):
+            self.store.question_relays(self.need["question_id"], settle=["question-" + "e" * 32], reason="x")
+
     def test_the_age_of_an_owed_relay_starts_when_the_need_is_closed(self):
         self.answer(self.need, "The small one.")
         question = self.store._get("questions", self.need["question_id"])
@@ -324,10 +356,10 @@ class SurfaceTests(_Base):
         self.assertEqual(self.store.docket()["items"][0]["summary"], "[do] " + title)
 
     def test_the_snapshot_says_how_many_more(self):
-        for number in range(needs.LINE_ROWS + 1):
+        for number in range(21):
             self.open("k%d" % number, work_ids=None)
         context = self.store.context()
-        self.assertEqual((len(context["needs"]), context["needs_more"]), (needs.LINE_ROWS, 1))
+        self.assertEqual((len(context["needs"]), context["needs_more"]), (20, 1))
 
     def test_desk_card_offers_done_only_for_something_to_do(self):
         for number, kind in enumerate(needs.KINDS):
