@@ -91,6 +91,13 @@ final class World: ChromeWorld {
         case "twoChanged" where writes.count == 3: v.found[0].value = "Cedar"; v.texts.remove(at: 2)
         case "passwordBefore2" where views >= 4: v.stop = .fail("passwordField")
         case "otherAtEnd" where record: v.stop = .end(.otherProcess)
+        // Everything looks right, but one read failed.
+        case "unread": v.unread = 1
+        case "unreadFirst" where now < 2: v.unread = 1
+        case "unreadBefore1" where views == 2: v.unread = 1
+        case "unreadBefore2" where views >= 4: v.unread = 1
+        case "unreadOnce" where views == 5: v.unread = 1
+        case "unreadRecord" where record: v.unread = 1
         default: break
         }
         // From here on faults show after the second write, so one field is done and two never start.
@@ -109,6 +116,7 @@ final class World: ChromeWorld {
         case "secondPage": v.ours = 2
         case "unreadLater": (v.found, v.texts, v.stop) = ([], [], .end(.otherProcess))
         case "passwordLater": v.stop = .fail("passwordField")
+        case "unreadAfter2": v.unread = 1
         default: break
         }
         return v
@@ -150,6 +158,15 @@ let rows: [(String, String, String, String, String?, Int?, ChromeEnd?, String)] 
     ("notEligible", "probe", "page", "uuuu", "notEligible", 3, nil, "LARIQUS"),
     ("notEmpty", "fill", "page", "uuuu", "notEmpty", 3, nil, "LARIQUS"),
     ("unreadable", "fill", "page", "uuuu", "notEmpty", 3, nil, "LARIQUS"),
+    // A look with a failed read never passes. While waiting there is another look, right before a write there isn't.
+    ("unread", "probe", "page", "uuuu", "unreadable", nil, nil, "LARIQUS"),
+    ("unread", "fill", "page", "uuuu", "unreadable", nil, nil, "LARIQUS"),
+    ("unreadFirst", "fill", "complete", "vvvv", nil, nil, nil, "LA0123RIQUS"),
+    ("unreadBefore1", "fill", "field", "uuuu", "unreadable", nil, nil, "LRIQUS"),
+    ("unreadBefore2", "fill", "field", "?uuu", "unreadable", nil, nil, "L0RIQUS"),
+    ("unreadAfter2", "fill", "readback", "??uu", "unreadable", nil, nil, "L01ARIQUS"),
+    ("unreadOnce", "fill", "complete", "vvvv", nil, nil, nil, "L01A23RIQUS"),
+    ("unreadRecord", "fill", "complete", "vvvv", nil, nil, nil, "L0123RIQUS"),
     ("changedBefore1", "fill", "field", "uuuu", "notEmpty", 3, nil, "LRIQUS"),
     ("changedBefore2", "fill", "field", "?uuu", "valueMismatch", 0, nil, "L0RIQUS"),
     ("passwordBefore2", "fill", "field", "vuuu", "passwordField", nil, nil, "L0RIQUS"),
@@ -210,6 +227,9 @@ let list = options()!.arguments
 for need in ["--user-data-dir=/p", "--use-mock-keychain", "--no-first-run", "--no-default-browser-check"] {
     expect(list.contains(need), "missing " + need)
 }
+for mode in ["attribute", "switch"] {
+    expect(options("fill", "5", "1", "5", mode)!.arguments.contains("--disable-backgrounding-occluded-windows"), "a covered window may go stale, " + mode)
+}
 expect(list.allSatisfy { $0.hasPrefix("--") && !$0.contains("remote-debugging-port") && !$0.contains(url) }, "a port, or a page Chrome opens itself")
 expect(list.suffix(2) == ["--no-startup-window", "--remote-debugging-pipe"], "pipe")
 expect(!list.contains("--force-renderer-accessibility") &&
@@ -222,7 +242,8 @@ swiftc -swift-version 5 -o "$dir/a/run" "$dir/a/main.swift"; offline "$dir/a/run
 
 { cat <<'SWIFT'
 import Foundation
-enum AXError: Int { case success, attributeUnsupported, noValue, failure = -25200, handedOn = -25208 }
+enum AXError: Int { case success = 0, attributeUnsupported = -25205, noValue = -25212, failure = -25200, invalidUIElement = -25202,
+    cannotComplete = -25204, handedOn = -25208 }
 final class AXUIElement: NSObject {
     var a: [String: Any], kids: [AXUIElement], pid: Int32 = 7
     init(_ role: String, _ a: [String: Any] = [:], _ kids: [AXUIElement] = []) {
@@ -230,30 +251,27 @@ final class AXUIElement: NSObject {
     }
 }
 let kAXWindowsAttribute = "AXWindows", kAXChildrenAttribute = "AXChildren", kAXRoleAttribute = "AXRole",
-    kAXValueAttribute = "AXValue", kAXEnabledAttribute = "AXEnabled"
+    kAXValueAttribute = "AXValue", kAXEnabledAttribute = "AXEnabled", kAXSubroleAttribute = "AXSubrole",
+    kAXTitleAttribute = "AXTitle", kAXDescriptionAttribute = "AXDescription", kAXPlaceholderValueAttribute = "AXPlaceholderValue",
+    kAXTitleUIElementAttribute = "AXTitleUIElement", kAXSecureTextFieldSubrole = "AXSecureTextField", kAXStaticTextRole = "AXStaticText"
 let WEB_DEPTH = 40, nativeStart: UInt64 = 0
 var readsInsideOther = 0
 func fixtureRead(_ el: AXUIElement, _ key: String) -> (AXError, Any?) {
     if el.a["trap"] != nil { readsInsideOther += 1 }
-    if key == kAXWindowsAttribute { return (.success, el.kids) }
+    if let status = el.a["fail " + key] as? AXError { return (status, nil) }
+    if key == kAXWindowsAttribute || (key == kAXChildrenAttribute && el.a[key] == nil) { return (.success, el.kids) }
     if key == enhanced, el.a["enable"] as? String == "unreadable" { return (.failure, nil) }
     return el.a[key].map { (.success, $0) } ?? (.attributeUnsupported, nil)
 }
 func attr(_ el: AXUIElement, _ key: String) -> AnyObject? { fixtureRead(el, key).1 as AnyObject? }
 func str(_ el: AXUIElement, _ key: String) -> String? { attr(el, key) as? String }
-func children(_ el: AXUIElement) -> [AXUIElement] { el.kids }
 func AXUIElementGetPid(_ el: AXUIElement, _ pid: inout Int32) -> AXError { pid = el.pid; return .success }
 func AXUIElementCopyActionNames(_ el: AXUIElement, _ names: inout CFArray?) -> AXError {
     guard let list = el.a["actions"] as? [String] else { return .failure }
     names = list as CFArray; return .success
 }
 func layer0Windows(pid: Int32) -> [Int] { [1] }
-func fieldValue(_ el: AXUIElement) -> String? { str(el, "AXValue") }
-func labelSources(_ el: AXUIElement) -> [String: String] {
-    ["title": "AXTitle", "placeholder": "AXPlaceholderValue"].compactMapValues { str(el, $0) }
-}
 func valueSettable(_ el: AXUIElement) -> Bool { el.a["fixed"] == nil }
-func isSecure(_ el: AXUIElement) -> Bool { str(el, "AXSubrole") == "AXSecureTextField" }
 func isVisible(_ el: AXUIElement) -> Bool { el.a["hidden"] == nil }
 var setValues = 0
 let enhanced = "AXEnhancedUserInterface"
@@ -271,6 +289,9 @@ final class Opener { var asked = [String](); func ask(_ page: String) { asked.ap
 struct App { let processIdentifier: Int32 = 7 }
 SWIFT
 policy
+echo 'let FORM_LABEL_MAX = 120'
+sed -n '/^typealias AXRead/p; /^func normalizeLabel(/,/^}/p; /^func isSecure(/,/^}/p; /^func elementText(/,/^}/p; /^func labelSources(/,/^}/p' "$src"
+sed -n '/^final class ChromeLook {/,/^}/p' "$src"
 cat <<'SWIFT'
 final class Reader {
     let options: ChromeOptions
@@ -344,6 +365,7 @@ for fault in Array(form.keys) + Array(stops.keys) {
     let r = Reader(options, [AXUIElement("AXWindow", ["AXTitle": "t"], kids)])
     let v = r.view(record: true)
     expect(v.stop == stops[fault], "\(fault) stop \(String(describing: v.stop))")
+    expect(v.unread == 0 && (r.info["unreadAtEnd"] as? [String]) == [], "\(fault) failed reads \(r.info)")
     expect(readsInsideOther == 0, "\(fault) read inside something else")
     guard v.stop == nil, let want = form[fault] else { continue }
     let wrong = v.wrong(0)
@@ -369,6 +391,100 @@ for fault in Array(form.keys) + Array(stops.keys) {
     // Another element with the same label and value is not the field we chose.
     body[0].kids = [AXUIElement("AXTextField", ["AXTitle": "Name", "AXValue": chromePlan[0].text, "AXEnabled": true])]
     expect(r.view(record: false).wrong(4)?.why == "fieldChanged", "replaced field")
+}
+// One read fails, on an otherwise good page. What it hides would refuse the form, or is a line that contradicts it.
+// Each must stop the look from passing, and the same page passes when the read works or the thing isn't there.
+func good() -> (page: AXUIElement, bar: AXUIElement, body: AXUIElement, email: AXUIElement, line: AXUIElement, r: Reader) {
+    let inputs = chromePlan.map { AXUIElement($0.role, ["AXTitle": $0.label, "AXValue": "", "AXEnabled": true]) }
+    let lines = [text(chromeRest)] + chromePlan.map { text($0.line + "empty") }
+    let body = AXUIElement("AXGroup", [:], inputs + lines)
+    let page = AXUIElement("AXWebArea", ["AXURL": url], [body]), bar = AXUIElement("AXToolbar")
+    return (page, bar, body, inputs[1], lines[2], Reader(options, [AXUIElement("AXWindow", [:], [bar, page])]))
+}
+func field(_ a: [String: Any]) -> AXUIElement { AXUIElement("AXTextField", ["AXValue": ""].merging(a) { _, b in b }) }
+let secret: [String: Any] = ["AXTitle": "Password", "AXSubrole": "AXSecureTextField"]
+typealias Good = (page: AXUIElement, bar: AXUIElement, body: AXUIElement, email: AXUIElement, line: AXUIElement, r: Reader)
+// name, the attribute that fails, the element it fails on (put into the page if need be), and what the page is refused for when it can be read
+let hides: [(String, String, String?, (Good) -> AXUIElement)] = [
+    ("password in a group", "AXChildren", "stop", { let g = row(field(secret)); $0.body.kids.append(g); return g }),
+    ("password's kind", "AXSubrole", "stop", { let f = field(secret); $0.body.kids.append(f); return f }),
+    ("the kind of something that isn't a field", "AXSubrole", "stop", { let g = AXUIElement("AXGroup", secret); $0.body.kids.append(g); return g }),
+    ("second field's role", "AXRole", "manyMatches", { let f = field(["AXTitle": "Email"]); $0.body.kids.append(f); return f }),
+    ("second field's title", "AXTitle", "manyMatches", { let f = field(["AXTitle": "Email"]); $0.body.kids.append(f); return f }),
+    ("second field's description", "AXDescription", "manyMatches", { let f = field(["AXDescription": "Email"]); $0.body.kids.append(f); return f }),
+    ("second field's placeholder", "AXPlaceholderValue", "manyMatches", { let f = field(["AXPlaceholderValue": "Email"]); $0.body.kids.append(f); return f }),
+    ("second field's label", "AXTitleUIElement", "manyMatches", { let f = field(["AXTitleUIElement": text("Email")]); $0.body.kids.append(f); return f }),
+    ("the label's text", "AXValue", "manyMatches", { let l = text("Email"); $0.body.kids.append(field(["AXTitleUIElement": l])); return l }),
+    ("the label's parts", "AXChildren", "manyMatches", { let l = row(text("Email")); $0.body.kids.append(field(["AXTitleUIElement": l])); return l }),
+    ("the part's role", "AXRole", "manyMatches", { let l = text("Email"); $0.body.kids.append(field(["AXTitleUIElement": row(l)])); return l }),
+    ("a second line", "AXValue", "mirrorMismatch", { let l = text("Email heard: x"); $0.body.kids.append(l); return l }),
+    ("a second page", "AXURL", "manyPages", { let p = AXUIElement("AXWebArea", ["AXURL": url]); $0.bar.kids.append(p); return p }),
+    ("a page in Chrome's own part", "AXChildren", "manyPages", { $0.bar.kids.append(AXUIElement("AXWebArea", ["AXURL": url])); return $0.bar }),
+    ("the field's value", "AXValue", nil, { $0.email }),
+    ("the field's line", "AXValue", nil, { $0.line }),
+    ("the page's children", "AXChildren", nil, { $0.page }),
+    ("the page's role", "AXRole", nil, { $0.page }),
+    ("the windows", "AXWindows", nil, { $0.r.root! }),
+]
+expect(good().r.view(record: false).wrong(0) == nil, "good page")
+for (name, key, seen, make) in hides {
+    let g = good(), el = make(g)
+    let v = g.r.view(record: false)
+    expect(v.unread == 0 && (seen == "stop" ? v.stop == .fail("passwordField") : v.stop == nil && v.wrong(0)?.why == seen), "\(name), readable: \(v)")
+    for status in [AXError.failure, .cannotComplete, .invalidUIElement] {
+        el.a["fail " + key] = status
+        let v = g.r.view(record: false)
+        expect(v.stop == nil && v.wrong(0)?.why == "unreadable" && v.wrong(0)?.at == nil, "\(name), \(status): \(v)")
+        let first = (g.r.info["unread"] as? [String])?.first ?? ""
+        expect(first.hasPrefix(key + " error \(status.rawValue)"), "\(name), reported: \(first)")
+        expect(JSONSerialization.isValidJSONObject(g.r.info), "\(name), report")
+    }
+    expect(g.r.info["unreadLooks"] as? Int == 3, "\(name), looks \(g.r.info)")
+    el.a["fail " + key] = nil
+    let again = g.r.view(record: false)
+    expect(again.unread == 0 && (g.r.info["unread"] as? [String]) == [], "\(name), read again")
+}
+// An attribute that an element doesn't have is no failed read. Every element has a role, and a wrong kind of answer is no answer.
+for status in [AXError.noValue, .attributeUnsupported] {
+    let g = good()
+    for key in ["AXSubrole", "AXDescription", "AXPlaceholderValue", "AXTitleUIElement"] { g.email.a["fail " + key] = status }
+    for el in [g.line, g.bar] { el.a["fail AXChildren"] = status }
+    let v = g.r.view(record: false)
+    expect(v.unread == 0 && v.wrong(0) == nil, "\(status) is an answer: \(v)")
+    g.body.a["fail AXRole"] = status
+    expect(g.r.view(record: false).wrong(0)?.why == "unreadable", "\(status) for a role")
+}
+for (key, value) in [("AXRole", 5), ("AXSubrole", 5), ("AXTitle", 5), ("AXDescription", 5), ("AXChildren", "x")] as [(String, Any)] {
+    let g = good()
+    g.email.a[key] = value
+    let v = g.r.view(record: false)
+    expect(v.wrong(0)?.why == "unreadable", "\(key) of the wrong kind: \(v)")
+}
+for (el, key) in [({ $0.line }, "AXValue"), ({ $0.page }, "AXURL")] as [((Good) -> AXUIElement, String)] {
+    let g = good()
+    el(g).a[key] = 5
+    expect(g.r.view(record: false).wrong(0)?.why == "unreadable", "\(key) of the wrong kind")
+}
+// Another web page still ends the kit although a read failed, and a password field that was seen still refuses.
+do {
+    let g = good()
+    g.line.a["fail AXValue"] = AXError.failure
+    g.body.kids.append(field(secret))
+    expect(g.r.view(record: false).stop == .fail("passwordField"), "password beside a failed read")
+    g.bar.kids.append(AXUIElement("AXWebArea", ["AXURL": "https://example.com/"]))
+    expect(g.r.view(record: false).stop == .end(.otherPage), "other page beside a failed read")
+}
+// A filled field counts as held only in a look without a failed read; the record's own look is kept apart.
+do {
+    let g = good()
+    _ = g.r.view(record: false)
+    for i in chromePlan.indices { _ = g.r.write(i); g.body.kids[5 + i].a["AXValue"] = chromePlan[i].heard }
+    let v = g.r.view(record: false)
+    expect(v.wrong(4) == nil && chromePlan.indices.allSatisfy { v.holds($0) }, "held \(v)")
+    g.bar.a["fail AXChildren"] = AXError.failure
+    expect(!chromePlan.indices.contains { g.r.view(record: true).holds($0) }, "held in an unread look")
+    expect(g.r.info["unread"] as? [String] == [] && g.r.info["unreadAtEnd"] as? [String] == ["AXChildren error -25200, depth 1"]
+           && g.r.info["unreadLooks"] == nil, "the record's look apart \(g.r.info)")
 }
 // Chrome's answer can be an error although it took the value, or a yes although it didn't. Asked again until it is on.
 for (how, axSwitch, writes, on) in [("plain", false, 1, true), ("handedOn", false, 1, true), ("error", false, 3, true),
@@ -419,7 +535,7 @@ if CommandLine.arguments.contains("--remote-debugging-pipe") {
     signal(SIGPIPE, SIG_IGN)   // answering a helper that was just killed must not end us: only the closed pipe may
     put("pid", "\(getpid())")
     if has("early") { exit(3) }
-    let child = start("/bin/sleep", ["47"])
+    let child = start("/bin/sleep", ["120"])   // longer than every wait of the helper together
     put("child", "\(child.processIdentifier)")
     func handler() {
         let profile = CommandLine.arguments.first { $0.hasPrefix("--user-data-dir=") }!.dropFirst(16)
@@ -428,6 +544,11 @@ if CommandLine.arguments.contains("--remote-debugging-pipe") {
     if has("handler") { handler() }
     func leave() -> Never {
         if has("lateHandler") { handler() }   // after the helper made its list
+        if has("lateChild") {   // like the updater: not in our bundle, and doesn't name the profile
+            put("child", "\(start("/bin/sleep", ["120"]).processIdentifier)")
+            kill(child.processIdentifier, SIGKILL); child.waitUntilExit()
+            sleep(2); exit(0)
+        }
         if has("takes") { _ = start("/bin/sh", ["-c", "(sleep 0.6; kill $(cat '\(side)takes')) & exit 0"]) }
         if !has("orphan") { kill(child.processIdentifier, SIGKILL); child.waitUntilExit() }
         exit(0)
@@ -496,9 +617,9 @@ int main(int n, char **a) {
         int s = socket(AF_INET, SOCK_STREAM, 0);
         bind(s, (struct sockaddr *)&at, sizeof at); listen(s, 1);
     }
-    int stays = has(a[3], "handlerStays");
+    int stays = has(a[3], "handlerStays"), slow = has(a[3], "handlerSlow");
     for (int i = 0; i < 900 && kill(atoi(a[2]), 0) == 0; i++) usleep(100000);
-    usleep(stays ? 15000000 : 500000);
+    usleep(stays ? 40000000 : slow ? 8000000 : 500000);
     return 0;
 }
 C
@@ -540,7 +661,7 @@ let nativeStart = ticks()
 func valueQuiet() -> Bool { true }
 var team = ""
 func verifiedHash(_ path: String, _ id: String, _ pid: pid_t, team: String) -> Data? {
-    if CommandLine.arguments[1] == "wrongCode" && pid != 0 { return Data([2]) }
+    if ["wrongCode", "spare-chrome"].contains(CommandLine.arguments[1]) && pid != 0 { return Data([2]) }
     return CommandLine.arguments[1] == "badDisk" ? nil : Data([1])
 }
 let WEB_DEPTH = 40
@@ -548,8 +669,25 @@ let WEB_DEPTH = 40
 // trusted, so macOS would show a permission question. The fake element type
 // makes any call that isn't replaced a compile error.
 final class AXUIElement {}
-// Two failures no stand-in can cause: the question can't be resumed, or can't be waited for.
+// Failures no stand-in can cause: the question can't be resumed, or can't be waited for, or a killed child doesn't end.
+// The first SIGKILL is for the control's child, later ones for a question that hangs or for a refused Chrome.
+var kills = 0
 func kill(_ pid: pid_t, _ sig: Int32) -> Int32 {
+    if sig == SIGKILL {
+        kills += 1
+        let what = CommandLine.arguments[1]
+        if what == "late-control" && kills == 1 {
+            DispatchQueue.global().asyncAfter(deadline: .now() + 2) { _ = Darwin.kill(pid, SIGKILL) }
+            return 0
+        }
+        if what == "spare-control" ? kills == 1 : ["spare-trust", "spare-chrome"].contains(what) && kills > 1 {
+            // Written down, so the test can end it.
+            let path = (CommandLine.arguments[2] as NSString).deletingLastPathComponent + "/spared"
+            let old = (try? String(contentsOfFile: path, encoding: .utf8)) ?? ""
+            try! (old + "\(pid)\n").write(toFile: path, atomically: true, encoding: .utf8)
+            return 0
+        }
+    }
     if CommandLine.arguments[1] == "trust-stuck" && sig == SIGCONT { errno = EPERM; return -1 }
     return Darwin.kill(pid, sig)
 }
@@ -563,13 +701,10 @@ func AXUIElementGetPid(_ el: AXUIElement, _ pid: inout pid_t) -> AXError { .fail
 func AXUIElementCopyActionNames(_ el: AXUIElement, _ names: inout CFArray?) -> AXError { .failure }
 func fixtureRead(_ el: AXUIElement, _ key: String) -> (AXError, Any?) { (.noValue, nil) }
 func attr(_ el: AXUIElement, _ key: String) -> AnyObject? { nil }
-func str(_ el: AXUIElement, _ key: String) -> String? { nil }
-func children(_ el: AXUIElement) -> [AXUIElement] { [] }
-func fieldValue(_ el: AXUIElement) -> String? { nil }
 func valueSettable(_ el: AXUIElement) -> Bool { false }
 SWIFT
 sed -n '/^func layer0Windows(/,/^}/p' "$src"
-echo 'func labelSources(_ el: AXUIElement) -> [String: String] { [:] }; func isSecure(_ el: AXUIElement) -> Bool { true }; func isVisible(_ el: AXUIElement) -> Bool { false }'
+echo 'typealias AXRead = (AXUIElement, String) -> AnyObject?; func labelSources(_ el: AXUIElement, _ read: AXRead = attr) -> [String: String] { [:] }; func isSecure(_ el: AXUIElement, _ read: AXRead = attr) -> Bool { true }; func isVisible(_ el: AXUIElement) -> Bool { false }'
 # A stand-in for the front app: the real one may change while tests run.
 echo 'final class ExternalFront { func same() -> Bool? { true } }'
 cat <<X
@@ -592,6 +727,7 @@ sed -n '/^\/\/ END chrome policy/,/^func runChrome(/{ /^func runChrome(/!p; }' "
 cat <<'SWIFT'
 let fault = CommandLine.arguments[1]
 let profile = CommandLine.arguments[2]
+alarm(90)   // a try that hangs prints nothing and fails its case
 guard let o = ChromeOptions(["probe", "http://127.0.0.1:8123/deskhand/" + String(repeating: "a", count: 32),
                              profile, "5", "1", "10", "attribute"], profileOK: chromeProfile) else { print("options"); exit(3) }
 // Left open on purpose: nothing but 0-4 may reach Chrome.
@@ -610,6 +746,7 @@ let r = chromeTry(o, a)
 func show(_ key: String) -> Any { a.info[key] ?? "-" }
 print(fault, "stage", r.stage, "failure", r.failure ?? "-", "end", r.end?.rawValue ?? "-", "bound", r.bound, "quit", r.quit,
       "others", show("others"), "opener", a.state["opener"]!, "by", show("quitBy"), "family", show("family"), "listeners", show("listeners"),
+      "left", (a.info["left"] as? [String])?.joined(separator: ", ") ?? "-", "waited", (a.info["childrenMs"] as? Int).map { $0 / 1000 } ?? "-",
       "trust", (a.info["trust"] as? [String])?.joined(separator: ", ") ?? "-")
 SWIFT
 } > "$dir/c/main.swift"
@@ -642,7 +779,7 @@ end_handler() {
     rm -f "$dir/handler-pid"
 }
 clean='bound true quit true'
-expect real "stage page failure noWindow end - $clean others 0 opener opened by browserClose family 2 listeners 0 trust exit 10, exit 11\$"
+expect real "stage page failure noWindow end - $clean others 0 opener opened by browserClose family 2 listeners 0 left - waited 0 trust exit 10, exit 11\$"
 none real
 [ "$(cat "$dir/handed")" = '[0, 1, 2, 3, 4] itself default / HOME,LOGNAME,PATH,SHELL,TMPDIR,USER' ] || say "handed: $(cat "$dir/handed")"
 printf 'Browser.getVersion - false false\nTarget.createTarget http://127.0.0.1:8123/deskhand/%s true true\nBrowser.close - false false' \
@@ -669,6 +806,25 @@ chmod -x "$dir/who"; expect trust-none 'end trustUnclear bound false quit true .
 chmod +x "$dir/who"
 rm "$dir/who-says"
 [ -z "$(pgrep -f "^$dir/who")" ] || say 'trust question left running'
+# A killed child that doesn't end: the try still ends, names it, starts nothing more and never says all is gone.
+end_spared() {   # NAME PROGRAM COUNT, after its expect
+    [ "$(wc -l < "$dir/spared" | tr -d ' ')" = "$3" ] || say "$1: not $3 spared"
+    for pid in $(cat "$dir/spared" 2>/dev/null); do
+        printf '%s' "$out" | grep -q "$2 pid $pid started 1[0-9]*" || say "$1: $pid not named"
+        kill -KILL "$pid" || say "$1: $pid had ended"
+        i=0; while kill -0 "$pid" 2>/dev/null && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+        [ $i -lt 50 ] || say "$1: $pid still there"
+    done
+    rm -f "$dir/spared"
+}
+expect spare-control 'stage launch failure - end childrenLeft bound false quit false .* trust -$'; unrun spare-control; end_spared spare-control true 1
+echo hangs > "$dir/who-says"
+expect spare-trust 'stage launch failure - end trustUnclear bound false quit false .* trust timeout, timeout$'; unrun spare-trust; end_spared spare-trust who 2
+rm "$dir/who-says"
+expect spare-chrome 'stage launch failure - end identity bound false quit false .* trust exit 10, exit 11$'; unrun spare-chrome; end_spared spare-chrome Standin 1
+none spare-chrome
+# One that takes 2 s to end is waited for and spoils nothing.
+expect late-control "stage page failure noWindow end - $clean .*left - "; none late-control
 # Another copy already running stays untouched, and one that ends just after ours is noticed.
 open -n -g -a "$app"; sleep 1; first=$(pgrep -f "$mine")
 expect second "failure noWindow end - $clean others 1 .*family 2 "
@@ -679,9 +835,13 @@ none takes
 expect listens "end listener $clean .*family 2 listeners 1" listen
 expect handler "failure noWindow end - $clean .*family 3 listeners 0" handler
 expect handlerListens "end listener $clean .*family 3 listeners 1" handler handlerListens
-expect handlerStays 'end childrenLeft bound true quit false .*family 3' handler handlerStays; end_handler handlerStays
-expect lateHandler 'end childrenLeft bound true quit false .*family 2' lateHandler handlerStays; end_handler lateHandler
-expect orphan 'end childrenLeft bound true quit false .*by browserClose' orphan; end_child orphan
+# One that goes a while after Chrome, as its updater does, isn't left behind; one that stays is named.
+expect handlerSlow "failure noWindow end - $clean .*family 3 listeners 0 left - waited [6-9] " handler handlerSlow
+none handlerSlow
+expect handlerStays 'end childrenLeft bound true quit false .*family 3 .*left crash_handler pid [0-9]* started 1[0-9]* waited 2[0-2] ' handler handlerStays; end_handler handlerStays
+expect lateHandler 'end childrenLeft bound true quit false .*family 2 .*left crash_handler pid [0-9]* started 1[0-9]* ' lateHandler handlerStays; end_handler lateHandler
+expect orphan 'end childrenLeft bound true quit false .*by browserClose .*left sleep pid [0-9]* started 1[0-9]* ' orphan; end_child orphan
+expect lateChild 'end childrenLeft bound true quit false .*family 2 .*left sleep pid [0-9]* started 1[0-9]* ' lateChild; end_child lateChild
 # Browser.close, then the pipe, then one signal.
 expect deaf 'end quitForced bound true quit false .*by pipeClosed' deaf; [ ! -e "$dir/signalled" ] || say 'signalled too early'
 expect signal 'end quitForced bound true quit false .*by signal' deaf staysOpen; none signal
