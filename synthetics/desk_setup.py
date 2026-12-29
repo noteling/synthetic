@@ -1,11 +1,12 @@
-"""`synthetics desk setup | code | remove`: the owner's one command to put the Desk app on this Mac's employees.
+"""`synthetics desk setup | remove`: the owner's one command to put the Desk app on this Mac's employees.
 
 It writes the same enrollment the service already checks (desk_enrollment.py, chat_history._grant): one pinned list
 of homes in ROOT/answer-desk, one key per home, one desk-chat.json in each home. Nothing here answers a request, so
 every owner, session and permission check stays where it was.
 
-Setup converges instead of stopping halfway: what a home had before is saved first, then a `maintenance` marker makes
-the service refuse everyone until the last file is in place. A run that was cut is finished by running it again.
+Setup only ever adds files of its own: a desk-chat.json, enrollment or login it didn't make stops it before the first
+change, so remove has nothing to put back and only deletes what is ours. A `maintenance` marker makes the service
+refuse everyone until the last file is in place. A run that was cut is finished by running the same command again.
 """
 from __future__ import annotations
 
@@ -18,6 +19,7 @@ import os
 import plistlib
 import re
 import secrets
+import shlex
 import signal
 import socket
 import stat
@@ -32,7 +34,7 @@ from pathlib import Path
 from . import answer_desk as desk, capture, desk_enrollment, desk_policy, lookout, service
 from .store import SESSION_ENV, Store, read_credential_file
 
-RECORD = "setup.json"      # ours: the port, and what each home's desk-chat.json was before
+RECORD = "setup.json"      # ours: the generation, the port and the homes that got a desk-chat.json
 MANIFEST = "enrollment.json"
 MARKER = "maintenance"
 NO_KEY = "no-legacy-key"   # an enrolled service resolves keys by home; it never uses the older shared one
@@ -41,6 +43,9 @@ READER = "desk-owner-v1"
 LABEL = "com.synthetics.desk."
 START_WAIT = 60.0
 LOG_LIMIT = 64 * 1024
+CONNECT = "connect.json"   # in the app's own folder: how the app reaches this setup; never a secret
+APP_FOLDER = "org.noteling.SyntheticsDesk"
+CONNECT_SECONDS = 30       # the app uses the code at once; a typed `answer-desk pair` code keeps its 5 minutes
 
 
 class SetupError(ValueError):
@@ -66,7 +71,7 @@ class Agent:
 
     def __init__(self, root, folder=None):
         self.root = Path(root)
-        self.folder = Path(folder) if folder else Path.home() / "Library" / "LaunchAgents"
+        self.folder = Path(folder).expanduser().resolve() if folder else Path.home() / "Library" / "LaunchAgents"
         self.label = LABEL + hashlib.sha256(os.fsencode(str(self.root))).hexdigest()[:16]
         self.path = self.folder / (self.label + ".plist")
         self.logs = self.root / "answer-desk" / "logs"
@@ -138,6 +143,39 @@ def _plist_arguments(folder, prefix):
             continue
         if isinstance(argv, list) and all(isinstance(item, str) for item in argv):
             yield argv
+
+
+class Connection:
+    """The file that tells the app which command to run. Written last, when the service answers; the app checks that
+    only its owner can have written it."""
+
+    def __init__(self, folder=None):
+        self.folder = (Path(folder).expanduser().resolve() if folder
+                       else Path.home() / "Library" / "Application Support" / APP_FOLDER)
+        self.path = self.folder / CONNECT
+
+    def root(self):
+        """The employees' folder it names, or None without a file. One we can't read is never replaced."""
+        if self.folder.is_symlink():
+            raise SetupError("%s is a link, not a folder. Nothing was changed." % self.folder)
+        if not os.path.lexists(self.path):
+            return None
+        value = None if self.path.is_symlink() else desk._read_private(self.path)
+        root = value.get("root") if value else None
+        if not isinstance(root, str) or not root.startswith("/"):
+            raise SetupError("%s can't be read. Nothing was changed. Delete that file, then run the same command again."
+                             % self.path)
+        return Path(root)
+
+    def write(self, root, port):
+        self.folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        os.chmod(self.folder, 0o700)
+        desk._write_private(self.path, dict(v=1, python=str(Path(sys.executable).absolute()),
+                                            package=desk.PACKAGE_ROOT, root=str(root), port=port))
+
+    def delete(self, root):
+        if self.root() == root:
+            self.path.unlink()
 
 
 def port_free(port):
@@ -266,10 +304,24 @@ def _kept_key(state, row):
         return False
 
 
-def _enrolled(policy, generation):
-    """True for a policy this setup wrote: only then may it be replaced or taken back."""
-    enrollment = (policy or {}).get("enrollment")
-    return isinstance(enrollment, dict) and enrollment.get("generation") == generation
+def _ours(path, generation):
+    """True for a settings file this setup wrote: only then may it be replaced or deleted."""
+    enrollment = None if path.is_symlink() else (desk._read_private(path) or {}).get("enrollment")
+    return bool(generation) and isinstance(enrollment, dict) and enrollment.get("generation") == generation
+
+
+def _foreign(path, generation):
+    return os.path.lexists(path) and not _ours(path, generation)
+
+
+def _in_use(state):
+    """What another way of using Desk leaves behind. A missing record means none of it can be ours."""
+    if any(os.path.lexists(state / name) for name in ("controller.json", MANIFEST, MARKER)):
+        raise SetupError("Desk was already set up here in another way. Nothing was changed.")
+    if any(os.path.lexists(state / name) for name in ("sessions.json", "pairing.json")):
+        raise SetupError("The answer page is already in use here, and setup would sign it out. Nothing was changed. If "
+                         "you don't need it any more, sign it out yourself with `%s logout-all`, then run setup again."
+                         % command().replace("synthetics desk", "synthetics answer-desk"))
 
 
 def make_plan(root, human=None):
@@ -278,19 +330,32 @@ def make_plan(root, human=None):
     if state.is_symlink():
         raise SetupError("%s is a link, not a folder. Nothing was changed." % state)
     record = desk._read_private(state / RECORD)
-    if record is None and ((state / "controller.json").exists() or (state / MANIFEST).exists()):
-        raise SetupError("Desk was already set up here in another way. Nothing was changed.")
-    record = record or dict(v=1, homes={})
+    if record is None:
+        if os.path.lexists(state / RECORD):
+            raise SetupError("Desk's own record in %s can't be read. Nothing was changed." % state)
+        _in_use(state)
+        record = dict(v=1, homes=[])
     old = desk._read_private(state / MANIFEST) or {}
     found, skipped = people(root)
     if not found:
         raise SetupError("No employees with an owner were found in %s. If yours are in another folder, name it: "
                          "%s setup --root FOLDER" % (root, command()))
-    human = choose_owner(found, human or old.get("human"))
+    before_owner = old.get("human")
+    if human is None and any(p.owner == before_owner for p in found):
+        human = before_owner
+    human = choose_owner(found, human)
     for person in found:
         if person.owner != human:
             skipped[person.home.name] = "its owner is %s" % person.owner
     chosen = [p for p in found if p.owner == human]
+    twice = sorted({p.home.name for p in chosen for q in chosen if p.employee == q.employee and p.home != q.home})
+    if twice:
+        raise SetupError("These folders hold the same employee: %s. Nothing was changed. Move the copy out of %s, then "
+                         "run the same command again." % (", ".join(twice), root))
+    foreign = [p.name for p in chosen if _foreign(p.home / POLICY, record.get("generation"))]
+    if foreign:
+        raise SetupError("These employees already have Desk settings that this command didn't make: %s. Nothing was "
+                         "changed." % ", ".join(foreign))
     generation = record.get("generation") or secrets.token_hex(16)
     before = {row["home"]: row for row in old.get("homes") or []}
     rows, keys, same = [], {}, True
@@ -321,19 +386,12 @@ def _write_text(path, text):
         fh.write(text)
 
 
-def _restore(root, record, name):
-    """Put back what the home had. A file someone changed to something else since is theirs: leave it."""
-    saved = record["homes"].get(name)
+def _take_back(root, record, name):
+    """Delete the settings file setup wrote. One that someone replaced since is theirs, and a home that is gone has
+    nothing left to delete."""
     path = root / name / POLICY
-    if saved is None or not path.parent.is_dir() or not _enrolled(desk._read_private(path), record["generation"]):
-        return
-    if saved["prior"] is None:
+    if _ours(path, record.get("generation")):
         path.unlink()
-        return
-    tmp = path.with_name(path.name + ".restore")
-    _write_text(tmp, saved["prior"])
-    os.chmod(tmp, saved["mode"])
-    os.replace(tmp, path)
 
 
 def _save(state, record):
@@ -349,16 +407,9 @@ def apply(plan, port):
     root, record = plan.root, plan.record
     state = desk.state_dir(root)
     with desk._locked(root):
-        record.update(generation=plan.generation, port=port)
-        for person in plan.people:
-            path = person.home / POLICY
-            if _enrolled(desk._read_private(path), plan.generation):
-                continue
-            try:
-                record["homes"][person.home.name] = dict(prior=path.read_text(encoding="utf-8"),
-                                                         mode=stat.S_IMODE(path.stat().st_mode))
-            except FileNotFoundError:
-                record["homes"][person.home.name] = dict(prior=None, mode=None)
+        wanted = {row["home"] for row in plan.rows}
+        # Named before anything is written, so a remove after a cut run finds every file.
+        record.update(generation=plan.generation, port=port, homes=sorted(set(record["homes"]) | wanted))
         _save(state, record)
         _write_text(state / MARKER, "setup")
         _end_logins(state)
@@ -367,12 +418,10 @@ def apply(plan, port):
             _write_text(state / slot, key)
         for row in plan.rows:
             desk._write_private(root / row["home"] / POLICY, _policy(row, plan.human, plan.generation))
-        wanted = {row["home"] for row in plan.rows}
         for name in sorted(set(record["homes"]) - wanted):
-            _restore(root, record, name)
+            _take_back(root, record, name)
         desk._write_private(state / MANIFEST, plan.manifest)
-        for name in set(record["homes"]) - wanted:
-            del record["homes"][name]
+        record["homes"] = sorted(wanted)
         _save(state, record)
         _drop_keys(state, {row["slot"] for row in plan.rows})
         (state / MARKER).unlink()
@@ -429,23 +478,13 @@ def notice(plan, port):
               "  - show the questions they have open for you, with their full text",
               "  - send your answers to those questions (approvals can't be answered in Desk)", ""]
     if first:
-        lines += ["Setup changes one settings file per employee (desk-chat.json) and starts a",
+        lines += ["Setup adds one settings file per employee (desk-chat.json) and starts a",
                   "background service when you log in. Only this Mac can reach it (%s:%d)." % (desk.BIND, port),
                   "Slack and your other channels stay as they are."]
     else:
-        lines += ["The Desk app will ask for a new code, because the list of employees or",
-                  "their Desk settings changed."]
+        lines += ["You'll need to choose Connect in the Desk app again, because the list of",
+                  "employees or their Desk settings changed."]
     return "\n".join(lines + ["To undo this later: %s remove" % command(), ""])
-
-
-def _connected(root):
-    """True while an app holds a login for exactly this list of employees."""
-    now = pin(root)
-    try:
-        sessions = desk._sessions(root, time.time())
-    except desk.Unavailable:
-        return False
-    return any(isinstance(s, dict) and s.get("manifest") == now for s in sessions.values())
 
 
 def _start(agent, port):
@@ -465,18 +504,17 @@ def _start(agent, port):
         time.sleep(.2)
 
 
-def _show_code(root, human, out):
-    code = desk.pair(root, human=human, manifest=pin(root))
-    print("Open the Desk app and enter this code within 5 minutes:\n\n    %s\n\nIf the code expires: %s code"
-          % (code, command()), file=out)
-
-
-def setup(root, *, human=None, port=None, agent=None, ask=_ask, out=None):
+def setup(root, *, human=None, port=None, agent=None, connection=None, ask=_ask, out=None):
     refuse_in_session("setup")
     desk_policy.require_legacy()
     root = Path(root).expanduser().resolve()
     agent = agent or Agent(root)
+    connection = connection or Connection()
     out = out or sys.stdout
+    other = connection.root()
+    if other not in (None, root):
+        raise SetupError("The Desk app is already set up for the employees in %s. Nothing was changed. To switch, first "
+                         "run: %s remove --root %s" % (other, command(), shlex.quote(str(other))))
     plan = make_plan(root, human)
     port = port or plan.record.get("port") or desk.DEFAULT_PORT
     if not agent.loaded() and not port_free(port):
@@ -498,54 +536,68 @@ def setup(root, *, human=None, port=None, agent=None, ask=_ask, out=None):
             now.record["port"] = port
             _save(desk.state_dir(root), now.record)
         _start(agent, port)
+        connection.write(root, port)
         names = "%d employee%s: %s" % (len(now.people), "" if len(now.people) == 1 else "s",
                                        ", ".join(p.name for p in now.people))
         if now.changed:
-            print("\nDesk is ready for %s" % names, file=out)
-        elif _connected(root):
-            print("Desk is up to date for %s\nThe Desk app stays connected." % names, file=out)
-            return True
+            print("\nDesk is ready for %s\nOpen the Desk app and choose Connect." % names, file=out)
         else:
-            print("Desk is up to date for %s" % names, file=out)
-        _show_code(root, now.human, out)
+            print("Desk is up to date for %s\nIf the Desk app isn't connected, choose Connect in it." % names, file=out)
     return True
 
 
-def code(root, *, out=None):
-    refuse_in_session("code")
-    root = Path(root).expanduser().resolve()
+def connect(root, *, stdout=1):
+    """For the app's Connect button: one short-lived code, into the pipe the app holds and nowhere else.
+
+    Every refusal comes before the code exists, so it can't end up in a file or a Terminal's history."""
+    refuse_in_session("connect")
+    if not stat.S_ISFIFO(os.fstat(stdout).st_mode):
+        raise SetupError("The Desk app runs this command itself. Open Desk and choose Connect.")
+    root = Path(root).resolve(strict=True)
     state = root / "answer-desk"
     record, manifest = desk._read_private(state / RECORD), desk._read_private(state / MANIFEST)
-    if not record or not manifest or (state / MARKER).exists():
-        raise SetupError("Desk isn't set up here yet. Run: %s setup" % command())
+    if not record or not manifest or os.path.lexists(state / MARKER):
+        raise SetupError("Desk isn't set up here. Run: %s setup" % command())
     if not answering(record["port"]):
         raise SetupError("The Desk service isn't running. Run: %s setup" % command())
-    _show_code(root, manifest["human"], out or sys.stdout)
+    # pair() checks the pinned list, the owner and the marker again under the desk's own lock.
+    code = desk.pair(root, human=manifest["human"], manifest=pin(root), seconds=CONNECT_SECONDS)
+    os.write(stdout, (json.dumps(dict(v=1, port=record["port"], code=code)) + "\n").encode("ascii"))
     return True
 
 
-def remove(root, *, agent=None, out=None):
+def remove(root, *, agent=None, connection=None, out=None):
     refuse_in_session("remove")
     root = Path(root).expanduser().resolve()
     agent = agent or Agent(root)
+    connection = connection or Connection()
     out = out or sys.stdout
     state = root / "answer-desk"
+    mine = connection.root() == root
     if not desk._read_private(state / RECORD):
-        raise SetupError("Desk wasn't set up here with this command. Nothing was changed.")
+        if not mine:
+            raise SetupError("Desk wasn't set up here with this command. Nothing was changed.")
+        # The employees' folder is gone, or an earlier remove was cut at its very end.
+        agent.delete()
+        connection.delete(root)
+        print("Desk is removed.", file=out)
+        return True
     with _one_at_a_time(root):
         record = desk._read_private(state / RECORD)
         agent.delete()
         with desk._locked(root):
             _write_text(state / MARKER, "remove")
             _end_logins(state)
-            for name in sorted(record["homes"]):
-                _restore(root, record, name)
+            for name in record["homes"]:
+                _take_back(root, record, name)
             _drop_keys(state)
             # The record goes last, so a remove that was cut can be run again.
             for name in (MANIFEST, NO_KEY, MARKER, RECORD):
                 (state / name).unlink(missing_ok=True)
-    print("Desk is removed: its service is stopped, the app is signed out and the employees' settings are back as "
-          "they were.\nMessages and answers you already sent stay with the employees.", file=out)
+        if mine:
+            connection.delete(root)
+    print("Desk is removed: its service is stopped, the app is signed out and the files setup added are "
+          "gone.\nMessages and answers you already sent stay with the employees.", file=out)
     return True
 
 
@@ -587,10 +639,13 @@ def serve(root):
         return 1
 
 
-def find_root(given, home, folder=None):
+def find_root(given, home, folder=None, connection=None):
     """The named folder; else the one set up before; else the default; else where the workers' homes are."""
     if given:
         return Path(given)
+    named = (connection or Connection()).root()
+    if named:
+        return named
     known = installed_roots(folder)
     if len(known) == 1:
         return known[0]
@@ -610,9 +665,13 @@ def cli(args, home):
     if args.desk_setup_command == "serve":
         return serve(args.root)
     refuse_in_session(args.desk_setup_command)
+    if args.desk_setup_command == "connect":
+        return 0 if connect(args.root) else 1
     if sys.platform != "darwin":
         raise SetupError("Desk needs a Mac.")
-    root = find_root(args.root, home)
+    connection = Connection(args.app_folder)
+    root = find_root(args.root, home, args.launch_agents, connection)
+    agent = Agent(root.expanduser().resolve(), args.launch_agents)
     if args.desk_setup_command == "setup":
-        return 0 if setup(root, human=args.human, port=args.port) else 1
-    return 0 if {"code": code, "remove": remove}[args.desk_setup_command](root) else 1
+        return 0 if setup(root, human=args.human, port=args.port, agent=agent, connection=connection) else 1
+    return 0 if remove(root, agent=agent, connection=connection) else 1
