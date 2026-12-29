@@ -143,11 +143,12 @@ class Base(unittest.TestCase):
         return self.homes[name]
 
     def start(self, name, command, *options, minutes="5"):
-        """A booking in the background. Returns (process, booking id)."""
+        """A booking in the background; command None means `place`. Returns (process, booking id)."""
         before = {r["id"] for r in self.rows()}
         args = ["--minutes", minutes, "--why", "timing"] if minutes else []
-        process = subprocess.Popen([sys.executable, str(TOOL), "--root", str(self.dir / "mt"), "run"] + args +
-                                   list(options) + ["--", "/bin/sh", "-c", command], env=self.session(name),
+        kind, last = ("place", []) if command is None else ("run", ["--", "/bin/sh", "-c", command])
+        process = subprocess.Popen([sys.executable, str(TOOL), "--root", str(self.dir / "mt"), kind] + args +
+                                   list(options) + last, env=self.session(name),
                                    cwd=str(self.dir), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                    stderr=subprocess.STDOUT, universal_newlines=True)
         self.started.append(process)
@@ -302,6 +303,14 @@ class TheLine(Base):
         self.assertEqual(process.wait(timeout=30), 0)
         self.assertEqual(self.row(booking)["alone"], 1)
 
+    def test_a_screen_booking_starts_on_a_busy_computer_and_claims_nothing_about_it(self):
+        self.configure(calm_cpu=-1.0, calm_wait=20)
+        process, booking = self.start("ann", "true", "--why", "screen")
+        self.assertEqual(process.wait(timeout=60), 0)
+        row = self.row(booking)
+        self.assertEqual((row["state"], row["alone"], row["detail"]), ("done", None, "finished"))
+        self.assertLess(row["started_at"] - row["created_at"], 15)
+
 
 class Rules(Base):
     def test_limits_on_reason_length_and_number(self):
@@ -404,6 +413,30 @@ class Rules(Base):
         self.marker.write_text("up\n")
         self.assertEqual(self.tool(None, "clear").returncode, 1)
 
+    def waiting(self, name, minutes=5):
+        """A booking of this process that nobody starts: the moment between two bookings, held still."""
+        return self.line.book({"id": "employee-" + name, "name": name, "owner": False}, minutes, "timing", "x")["id"]
+
+    def test_clear_says_busy_while_a_booking_that_may_start_is_waiting(self):
+        a = self.waiting("ann")
+        done = self.tool(None, "clear")
+        self.assertEqual((done.returncode, a in done.stdout), (1, True), done.stdout)
+        self.assertEqual(self.tool(None, "cancel", a).returncode, 0)
+        self.assertEqual(self.tool(None, "clear").returncode, 0)
+        b = self.waiting("ben", 61)  # can't start before the manager's OK, which may take hours
+        self.assertEqual(self.tool(None, "clear").returncode, 0)
+        self.assertEqual(self.tool(None, "allow", b).returncode, 0)
+        self.assertEqual(self.tool(None, "clear").returncode, 1)
+
+    def test_clear_counts_a_kept_place_only_until_its_time_is_over(self):
+        a = self.waiting("ann")
+        until = time.time() + 3
+        with self.line.open() as db:
+            db.execute("UPDATE bookings SET runner_pid=NULL, hold_until=? WHERE id=?", (until, a))
+        self.assertEqual(self.tool(None, "clear", "--wait").returncode, 0)
+        self.assertGreaterEqual(time.time(), until)
+        self.assertEqual(self.row(a)["state"], "waiting")  # nobody skipped it; its time alone decided
+
     def test_setup_never_replaces_an_existing_line(self):
         with self.assertRaisesRegex(machine.MachineError, "already set up"):
             machine.Line.create(self.dir / "mt", self.dir / "lock.sh", self.marker, "employee-other")
@@ -426,6 +459,18 @@ class Stopping(Base):
         self.assertFalse(running(int(inner.read_text())))
         self.assertEqual(self.row(row["id"])["state"], "limit")
         self.assertFalse(self.lock.exists())
+
+    def test_a_screen_booking_stopped_or_cancelled_at_its_turn_never_starts_its_command(self):
+        for how, code in (("stopped", 143), ("cancelled", 76)):
+            row = self.line.book({"id": "employee-ann", "name": "ann", "owner": False}, 1, "screen", "x")
+            with self.line.open() as db:
+                self.assertEqual(self.line.try_start(db, row["id"]), (True, ""))
+                if how == "cancelled":
+                    db.execute("UPDATE bookings SET cancel='ann' WHERE id=?", (row["id"],))
+            runner = machine.Runner(self.line, row, ["/bin/sh", "-c", "echo ran > %s/ran" % self.dir])
+            runner.stopping = how == "stopped"
+            self.assertEqual((runner.turn(), self.row(row["id"])["state"], self.text("ran")), (code, how, ""))
+            self.assertFalse(self.lock.exists())
 
     def test_processes_left_by_a_finished_command_are_stopped(self):
         process, booking = self.start("ann", "sleep 60 & echo $! > inner; exit 3")
@@ -468,6 +513,32 @@ class Stopping(Base):
         self.marker.unlink()
         self.assertEqual(second.wait(timeout=30), 0)
         self.assertEqual((self.row(a)["state"], self.text("log")), ("skipped", "b\n"))
+
+    def test_a_place_whose_owner_never_comes_is_skipped_and_the_next_one_starts_by_itself(self):
+        self.configure(left_hold=3)
+        place, a = self.start("ann", None)
+        self.assertEqual(place.wait(timeout=30), 0)
+        until = self.row(a)["hold_until"]
+        other, b = self.start("ben", "echo ben >> log")
+        self.assertEqual(other.wait(timeout=30), 0)
+        self.assertGreaterEqual(self.row(b)["started_at"], until)
+        self.assertEqual((self.row(a)["state"], self.text("log")), ("skipped", "ben\n"))
+        late = self.tool("ann", "run", "--rejoin", a, "--", "/bin/sh", "-c", "echo ann >> log")
+        self.assertEqual((late.returncode, "already skipped" in late.stdout), (2, True), late.stdout)
+        self.assertEqual(self.text("log"), "ben\n")
+
+    def test_a_place_waits_for_the_running_booking_and_for_the_managers_ok(self):
+        first, a = self.start("ann", "sleep 60")
+        self.until_command(a)
+        place, b = self.start("ben", None, minutes="61")
+        time.sleep(1)
+        self.assertEqual((place.poll(), self.row(b)["runner_pid"]), (None, place.pid))
+        self.assertEqual(self.tool("ann", "cancel", a).returncode, 0)
+        self.assertEqual(first.wait(timeout=30), 76)
+        time.sleep(1)
+        self.assertEqual((place.poll(), self.row(b)["runner_pid"]), (None, place.pid))
+        self.assertEqual(self.tool(None, "allow", b).returncode, 0)
+        self.assertEqual(place.wait(timeout=30), 0)
 
 
 class Crashes(Base):
@@ -538,6 +609,7 @@ class Crashes(Base):
     def test_after_a_restart_nothing_is_signalled_and_the_line_is_kept(self):
         first, a = self.start("ann", "sleep 60")
         pid = self.until_command(a)["child_pid"]
+        self.marker.write_text("hold\n")  # ben's job is really still there, and could start once ann's run is settled
         second, b = self.start("ben", "echo b >> log")
         with mock.patch.object(machine, "boot_id", return_value="another-boot"):
             self.line.settle()
@@ -599,12 +671,112 @@ class InAJob(Base):
         self.assertIn("--max-seconds 21600", (folder / "log.txt").read_text())
         self.assertEqual(self.rows(), [])
 
+    def test_only_a_timing_booking_needs_room_for_the_calm_wait_in_its_job(self):
+        self.configure(calm_wait=300)
+        # 1 minute for the run and 1 to spare fit into 200 seconds; 5 more for the calm wait don't.
+        for name, why, code, count in (("ann", "timing", 2, 0), ("ben", "screen", 0, 1)):
+            folder = self.job(name, 200, "run", "--minutes", "1", "--why", why, "--", "true")
+            self.assertTrue(wait_for(lambda: (folder / "exit.json").exists()))
+            log = (folder / "log.txt").read_text()
+            rc = json.loads((folder / "exit.json").read_text())["rc"]
+            self.assertEqual((rc, len(self.rows())), (code, count), log)
+
     def test_a_job_leaves_the_line_before_its_own_end(self):
         self.marker.write_text("hold\n")
         folder = self.job("ann", 124, "run", "--minutes", "1", "--why", "timing", "--", "true")
         self.assertTrue(wait_for(lambda: (folder / "exit.json").exists()))
         self.assertEqual(json.loads((folder / "exit.json").read_text())["rc"], 75, (folder / "log.txt").read_text())
         self.assertIn("place kept", self.rows()[0]["detail"])
+
+    def warned(self, name, seconds, minutes="1", kind="run"):
+        """Book in a job of that length, cancel once it waits, and return the job's log."""
+        folder = self.job(name, seconds, kind, "--minutes", minutes, "--why", "timing",
+                          *(["--", "true"] if kind == "run" else []))
+        log = folder / "log.txt"
+        self.assertTrue(wait_for(lambda: log.exists() and "waits for" in log.read_text()), log.read_text())
+        booking = next(r["id"] for r in self.rows() if r["owner_name"] == name)
+        self.assertEqual(self.row(booking)["state"], "waiting")  # a warning refuses nothing
+        self.assertEqual(self.tool(name, "cancel", booking).returncode, 0)
+        self.assertTrue(wait_for(lambda: (folder / "exit.json").exists()))
+        return booking, log.read_text()
+
+    def test_a_wait_that_may_outlast_the_job_is_warned_about_at_booking(self):
+        _, first = self.start("ben", "sleep 60", minutes="10")
+        self.until_command(first)
+        self.start("cat", "true", minutes="10")
+        # 20 minutes of others, then 1 for the run and 1 to spare: 1320 seconds.
+        booking, log = self.warned("ann", 1000)
+        self.assertIn("WARNING", log)
+        self.assertIn("machine cancel %s" % booking, log)
+        self.assertIn("--rejoin %s" % booking, log)
+        self.assertLess(log.index("WARNING"), log.index("waits for"))
+        self.assertNotIn("WARNING", self.warned("dan", 1500)[1])
+
+    def test_the_warning_counts_only_what_can_run_before_it(self):
+        self.marker.write_text("hold\n")
+        _, first = self.start("ben", "true", minutes="200")  # needs the manager's OK, so others pass it
+        self.assertNotIn("WARNING", self.warned("ann", 1500)[1])
+        self.start("cat", "true", minutes="30")
+        self.assertIn("WARNING", self.warned("dan", 5000, minutes="61")[1])  # its own missing OK hides nothing
+        self.assertLess(self.line.expected_start(first), time.time() + 60)  # cat is behind it
+
+    def test_a_place_wakes_its_owner_at_its_turn_and_a_later_session_runs_in_it(self):
+        self.marker.write_text("hold\n")
+        folder = self.job("ann", 21600, "place", "--minutes", "5", "--why", "timing", "--label", "helper tests")
+        log = folder / "log.txt"
+        self.assertTrue(wait_for(lambda: self.rows() or (folder / "exit.json").exists()))
+        self.assertEqual(len(self.rows()), 1, log.read_text())
+        a = self.rows()[0]["id"]
+        other, b = self.start("ben", "echo ben >> log")
+        self.assertTrue(wait_for(lambda: "waits for" in log.read_text()), log.read_text())
+        self.assertFalse((folder / "exit.json").exists())  # not its turn yet
+        self.marker.unlink()
+        self.assertTrue(wait_for(lambda: (folder / "exit.json").exists()), log.read_text())
+        self.assertEqual(json.loads((folder / "exit.json").read_text())["rc"], 0, log.read_text())
+        self.assertIn("run --rejoin %s" % a, log.read_text())
+        # While the place is kept: the Mac is free, but nobody else gets it.
+        time.sleep(1)
+        kept = self.row(a)
+        self.assertEqual((kept["state"], kept["runner_pid"], self.row(b)["state"]), ("waiting", None, "waiting"))
+        self.assertAlmostEqual(kept["hold_until"], time.time() + 900, delta=60)
+        self.assertEqual((self.lock.exists(), self.marker.exists()), (False, False))
+        done = self.tool("cy", "clear")
+        self.assertEqual((done.returncode, a in done.stdout), (1, True), done.stdout)
+        # The session that booked has ended; the one the job woke is another run.
+        env = self.session("ann")
+        with Store(Path(env["SYNTHETICS_HOME"])) as store:
+            store.run_finish(env["SYNTHETICS_SESSION_RUN"], "booked")
+            self.homes["ann"] = dict(env, SYNTHETICS_SESSION_RUN=store.run_begin()["id"])
+        again, _ = self.start("ann", "cat screen.lock/info > held; echo ann >> log; exit 4", "--rejoin", a,
+                              minutes=None)
+        self.assertEqual((again.wait(timeout=30), other.wait(timeout=30)), (4, 0))
+        self.assertEqual(self.text("log").split(), ["ann", "ben"])
+        self.assertTrue(self.text("held").startswith("ann.%s " % a))
+        row = self.row(a)
+        self.assertEqual((row["state"], row["rc"], row["label"]), ("done", 4, "helper tests"))
+
+    def test_a_place_counts_only_its_own_wait_against_the_job(self):
+        # 60 minutes don't fit in this job, but they run outside it.
+        self.marker.write_text("hold\n")
+        folder = self.job("ann", 68, "place", "--minutes", "60", "--why", "timing")
+        log = folder / "log.txt"
+        self.assertTrue(wait_for(lambda: (folder / "exit.json").exists()))
+        self.assertEqual(json.loads((folder / "exit.json").read_text())["rc"], 75, log.read_text())
+        self.assertNotIn("WARNING", log.read_text())
+        a = self.rows()[0]["id"]
+        self.assertIn("place --rejoin %s" % a, log.read_text())
+        again, _ = self.start("ann", None, "--rejoin", a, minutes=None)
+        self.assertTrue(wait_for(lambda: self.row(a)["runner_pid"] == again.pid))
+        self.marker.unlink()
+        self.assertEqual(again.wait(timeout=30), 0)
+
+    def test_a_place_is_warned_about_a_wait_that_may_outlast_its_job(self):
+        _, first = self.start("ben", "sleep 60", minutes="10")
+        self.until_command(first)
+        booking, log = self.warned("ann", 500, "60", "place")
+        self.assertIn("WARNING", log)
+        self.assertIn("place --rejoin %s" % booking, log)
+        self.assertNotIn("WARNING", self.warned("dan", 1000, "60", "place")[1])
 
     def test_the_installed_command_reaches_the_same_line(self):
         env = dict(self.session("ann"), PYTHONPATH=str(ROOT), SYNTHETICS_MACHINE_DIR=str(self.dir / "mt"))

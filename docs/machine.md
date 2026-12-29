@@ -1,8 +1,13 @@
 # Machine time: booking this computer
 
-Some work needs the computer to itself: tests that use the screen, and runs whose timing matters. Employees book that
-time themselves. It is a waiting line, not a calendar: you book a length, and your run starts as soon as those before
-you are done. Everything else needs no booking.
+Two kinds of work need a booking: runs that use the screen, and blocking tests: tests shown to fail beside other work,
+and that can't be fixed. Employees book that time themselves. It is a waiting line, not a calendar: you book a length,
+and your run starts as soon as those before you are done.
+
+Everything else just runs, whatever else is running, full test suites included: no booking, no `clear`. If a test
+fails, run it again by itself. If it then passes, other work disturbed it: fix the test if it doesn't have to be
+written that way. Only if it does, mark it as a blocking test, with the reason, and book that test (not its whole suite)
+the next time it runs.
 
 A booking gives time, not permission. Reviews, GOs and idle checks stay as they are.
 
@@ -10,6 +15,7 @@ A booking gives time, not permission. Reviews, GOs and idle checks stay as they 
 
     synthetics job start --work WORK --wait --max-seconds 21600 -- \
         synthetics machine run --minutes 25 --why screen -- COMMAND ARGS...
+    synthetics machine place --minutes 25 --why timing --label TEXT     # for a command that needs an open session
     synthetics machine list
     synthetics machine cancel ID
     synthetics machine clear [--wait]
@@ -19,11 +25,22 @@ A booking gives time, not permission. Reviews, GOs and idle checks stay as they 
 - `run` joins the line, waits, runs COMMAND and frees the computer. The job then wakes its owner as usual. Its exit
   code is the command's, or 75 (left the line, place kept), 76 (cancelled), 124 (stopped at its limit), 143 (its job
   was stopped).
-- `--why` is `screen` or `timing`. `--minutes` is the limit; the command is stopped there.
-- Use `--max-seconds 21600`: the job's time includes the waiting.
-- `clear` is for heavy work that isn't booked. It exits 0 when no booking runs and the screen lock and the quiet
-  marker are both absent, else 1. With `--wait` it waits for that. Call it before each step. Inside the booking that
-  runs now it always exits 0; a job that outlives its booking is treated like any other work.
+- `--why` is `screen`, or `timing` for a blocking test. `--minutes` is the limit; the command is stopped there.
+- Use `--max-seconds 21600`: the job's time includes the waiting. If the line is so long that your turn may come too
+  late for this job, `run` books anyway and writes a WARNING with both times in the job's log. Then either cancel and
+  book later, or stay and use the `--rejoin` command when the job has left the line.
+- `place` is for a command that must run in an open session, not in a job. Start it as a job like `run`, but without a
+  command. At its turn the job ends with exit code 0, which wakes its owner, and the place is kept for 15 minutes.
+  Meanwhile the bookings behind it don't start and `clear` says busy. One further ahead still can, if the manager allows
+  or moves it in that time; `run --rejoin` then waits for it. The owner then runs `machine run --rejoin ID -- COMMAND`
+  directly in the session, with `--own-lock` or `--quiet-marker` if the command needs them. Nobody comes: the place is
+  skipped once another booking waits, and `--rejoin` is refused; book again. Exit code 75 means that the job had to
+  leave before its turn: take the place again with `machine place --rejoin ID`, in a new job.
+- `clear` tells a script whether the computer is free. It exits 0 when no booking runs, none is waiting that could
+  start, and the screen lock and the quiet marker are both absent, else 1. A kept place counts as waiting until its
+  time is over; a booking that still needs the manager's OK doesn't count. With `--wait` it waits for all of that, so
+  behind a long line it can take hours. Inside the booking that runs now it always exits 0; a job that outlives its
+  booking is treated like any other work.
 
 Rules in the code: at most 60 minutes unless the manager allows more, and two open bookings per employee.
 
@@ -48,14 +65,17 @@ The rules guide colleagues; they are not a security boundary.
 ## Starting
 
 A booking starts when it is first, the screen lock is free and the quiet marker is absent. It takes the same lock as
-the screen kits, through their own lock script. Then it waits up to 5 minutes until all other processes together use
-at most one processor core. If they don't calm down, it runs anyway: the result says "not alone" and names the busiest
-programs, and the owner decides whether it counts. Only the start is checked, not the whole run.
+the screen kits, through their own lock script. A `screen` booking then starts at once. It needs the screen, not a
+quiet processor, so nobody checks what else runs, and the result doesn't say.
+
+A `timing` booking first waits up to 5 minutes until all other processes together use at most one processor core. If
+they don't calm down, it runs anyway: the result says "not alone" and names the busiest programs, and the owner decides
+whether it counts. Only the start is checked, not the whole run.
 
 ## Leaving, crashes and restarts
 
 - **The job would end too soon, or is stopped while waiting:** the place is kept for 15 minutes.
-  `machine run --rejoin ID -- COMMAND` takes it again.
+  `machine run --rejoin ID -- COMMAND` takes it again. It keeps the label unless you give a new one.
 - **The job is gone without a word (crash, restart):** the place is kept for 10 minutes from when another booking
   notices.
 - **Nobody is there at its turn and the time is over:** the booking is skipped.

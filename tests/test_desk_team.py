@@ -113,3 +113,42 @@ class Team(unittest.TestCase):
             check("retired")
         runtime.write_text(json.dumps(dict(pid=os.getpid(), started_at="2020-01-01")))
         check("retired")  # Even a broken worker timestamp cannot hide retirement.
+
+    def test_health_without_roster_entry(self):
+        """A plain `setup` lists nobody in the company roster (Desk newcomer trial, 2026-12-29)."""
+        log = self.home.parent / "company" / "log.jsonl"
+        self.live()
+        (self.home / "runtime.state.json").write_text(json.dumps(dict(pid=os.getpid(), started_at="2020-01-01T00:00:00Z")))
+
+        def row(n, event, **body):
+            return json.dumps(dict(seq=n, id=str(n), kind=event, at="now", author="operator", body=body)) + "\n"
+
+        def check(expected, data=None):
+            with self.subTest(expected=expected, data=data):
+                if data is not None:
+                    log.write_bytes(data if isinstance(data, bytes) else data.encode())
+                self.assertEqual(self.rows()[0].get("health"), expected)
+
+        self.assertFalse(log.exists())
+        check("up")
+        with patch("synthetics.lookout._alive", return_value=False):
+            check("down")
+        log.parent.mkdir(exist_ok=True)
+        check("up")
+        check("up", "")
+        other, me = row(1, "person", id="employee-other", kind="employee"), row(2, "person", id=self.employee, kind="employee")
+        check("up", other)
+        check("unknown", row(1, "person", id=self.employee, kind="system"))
+        check("retired", me + row(3, "retire", id=self.employee))
+        # A damaged log may hide this person, or that they are retired. Whoever it still lists keeps their state.
+        for damage in ("{broken\n", "[]\n", "3\n", "{}\n", row(3, "person"), b"\xff\n"):
+            check("unknown", other.encode() + (damage if isinstance(damage, bytes) else damage.encode()))
+        check("up", me + "{broken\n")
+        check("retired", me + row(3, "retire", id=self.employee) + "{broken\n")
+        log.unlink()
+        log.mkdir()  # There, but it can't be read.
+        check("unknown")
+        log.rmdir()
+        check("up")
+        with patch("synthetics.remoteproject.is_company", return_value=True):
+            check("unknown")  # Its roster is on the server.

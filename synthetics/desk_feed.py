@@ -1,9 +1,10 @@
 """Read-only attention sources. Sources emit (group, row), never actions."""
+import json
 import math
 import re
 from datetime import datetime, timezone
 
-from . import capture, desk_fix, docket, lookout, needs, projectlog, remoteproject, sharedstatus
+from . import capture, desk_fix, docket, lookout, needs, projectlog, remoteproject, roster, sharedstatus
 
 GROUPS = ("needs_you", "worth_noticing", "blockers", "you_could")
 RECENT_LIMIT = 50
@@ -316,13 +317,27 @@ def _next_check(status, now):
         return min(wakes).astimezone(timezone.utc)
 
 
+def _roster(root):
+    """(people, whole) from the company log. A plain setup makes no log: nobody listed, and that is the whole truth.
+    `whole` is False if the log is there but some of it can't be read: whoever is missing may be listed, or retired."""
+    try:
+        with open(root / roster.COMPANY / "log.jsonl", encoding="utf-8") as log:
+            rows = [json.loads(line) for line in log if line.strip()]
+        return roster.company_fold(rows)["people"], True  # refuses a row that is no log entry
+    except FileNotFoundError:
+        return {}, True
+    except Exception:  # noqa: BLE001 - as in lookout.company, which skips what it can't read
+        return lookout.company(root)["people"], False
+
+
 def _health(home, employee, view, now, rosters):
     """Separate from activity: even a running session can have impaired delivery."""
-    person = None
+    person, whole = None, False  # A home on a company server has no roster here to ask.
     if not remoteproject.is_company(home):
         if home.parent not in rosters:
-            rosters[home.parent] = lookout.company(home.parent)["people"]
-        person = rosters[home.parent].get(employee)
+            rosters[home.parent] = _roster(home.parent)
+        people, whole = rosters[home.parent]
+        person = people.get(employee)
     if person and person.get("retired"):
         return "retired"
 
@@ -372,7 +387,7 @@ def _health(home, employee, view, now, rosters):
             complete = False
         elif count:
             return "route"
-    if (complete and person and person.get("kind") == "employee"
+    if (complete and (person.get("kind") == "employee" if person else whole)
             and "paused" in session and pause is None):
         return "up"
     return "unknown"
