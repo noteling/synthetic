@@ -6,7 +6,7 @@ import stat
 import sys
 from pathlib import Path
 
-from . import desk_policy, desk_feed
+from . import desk_policy
 from . import chat_history, desk_enrollment, desk_blob, desk_content, desk_stage
 from .store import SESSION_ENV, ChannelError, Store, read_credential_file
 
@@ -18,13 +18,15 @@ def _questions(store, key, human, *, binding, session):
     if binding[1].owner_questions is not True or policy.get("owner_questions") is not True:
         raise ChannelError("not_routed", "Question read not enabled.")
     rows = []
+    answers = chat_history._answers_enabled(policy, channel["id"])
     with store._tx():
         # Project only addressed open questions. Never load a peer's question,
         # answer history, work, or outbox as a source of owner cards.
         selected = store.db.execute("""
             SELECT id, json_extract(data,'$.body') AS body,
                    json_extract(data,'$.created_at') AS created_at,
-                   json_extract(data,'$.approval_id') AS approval_id
+                   coalesce(json_extract(data,'$.approval_id'), json_extract(data,'$.click_id')) AS approval_id,
+                   json_extract(data,'$.need_id') AS need_id
             FROM questions WHERE json_extract(data,'$.status')='open'
               AND json_extract(data,'$.to')=:owner
               AND coalesce(json_extract(data,'$.to_id'),:owner)=:owner
@@ -33,11 +35,21 @@ def _questions(store, key, human, *, binding, session):
         for q in selected:
             if not store.QUESTION_FULL_ID.fullmatch(q["id"]):
                 raise ValueError
-            group, title = desk_feed.question_title(q["body"], q["approval_id"] is not None)
-            rows.append(dict(id=q["id"], title=title, body=q["body"], group=group,
-                             created_at=q["created_at"]))
+            from . import desk_feed, needs  # a third of the import time, and only needed here
+            approval = q["approval_id"] is not None
+            need = needs.of(store, q["need_id"])
+            group, title = desk_feed.question_title(q["body"], approval, need)
+            rows.append(dict(id=q["id"], title=title, body=q["body"], group=group, created_at=q["created_at"],
+                             approval=approval, answer=answers and not approval,
+                             do=desk_feed.asks_to_do(q["body"], approval, need),
+                             need=need and dict(id=need["id"], kind=need["kind"])))
             store._audit("channel.question_read", q["id"], dict(channel=channel["id"], result="returned"))
     return dict(employee=employee, human=human, rows=rows)
+
+
+def _fix(store, key, human, request, *, binding):
+    from . import desk_fix  # not needed by a chat call
+    return desk_fix.contract(store, key, human, request, binding=binding)
 
 
 def _media(store, key, human, binding, session, action, request, payload):
@@ -88,9 +100,11 @@ def execute(data, payload=None):
             "history": chat_history.chat_history,
             "questions": _questions,
             "send": chat_history.chat_send,
+            "answer": chat_history.chat_answer,
             "remove": chat_history.chat_remove,
             "display": chat_history.chat_display,
             "typing": chat_history.chat_typing,
+            "fix": _fix,
         }[action]
         if action in ("history", "questions"):
             if request is not None:

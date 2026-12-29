@@ -2,9 +2,21 @@
 
 ## Unreleased
 
+- `synthetics machine`: employees book this computer for work that must run alone, as a waiting line without clock
+  times ([docs/machine.md](docs/machine.md)). Off until the manager runs `machine setup`.
 - Owners can use [managed credentials](docs/secrets.md) for model gateways and
   single-home Telegram bots. The new `secret` command manages local values,
   employee grants and access roles independently of employee memory.
+- Desk service, for Desk 0.3.0 (docs/answer-desk.md): the people list and the inbox ask every enrolled home at the
+  same time instead of one after another, and sending a chat message starts one process instead of three.
+- The owner can answer an open question on its Desk card. Done is offered only on `[do]` questions and tells the asker
+  "<owner> pressed Done, no text". A question takes one answer, and approvals can't be answered here. It needs
+  `owner_answers` in the home's desk-chat.json, on top of `owner_questions` and `compose`; without it nothing changes.
+- The owner can fix two health states from Desk, each after a confirmation: Restart when an employee is down, and Raise
+  today's limit when the daily limit is reached (docs/answer-desk.md, "Fix buttons"). No setting is needed.
+- Settings tabs in Desk (#391): a deployment can register JSON files, one per employee home, that the owner edits in a
+  form, with its own submit hook to accept, correct or reject a change (docs/answer-desk.md, "Settings tabs"). Nothing
+  registered, nothing changes.
 
 ## 0.2.1
 

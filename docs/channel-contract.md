@@ -56,7 +56,7 @@ python3 -m synthetics --home "$H" worker install --runtime-config --limit-notify
   `senders` or its `source` starts with one of these prefixes. Use one prefix for
   both, e.g. `postern:`, and send `source` values such as `postern:shell`.
 - **Reply address.** The employee answers with its own `message_send` /
-  `question_ask`. It normally addresses the inbound event's `sender` (the prompt
+  `question_ask`, or asks a human with `need_open`. It normally addresses the inbound event's `sender` (the prompt
   asks it to keep the thread and set `in_reply_to`). The adapter only sees a reply
   if that address is one of the channel's `--route`s. Route every sender you feed
   in. Otherwise the reply is still queued, but it waits undelivered: the
@@ -531,6 +531,12 @@ provider prefixes or a literal name in the code:
  "operators": {"senders": ["ops-desk"], "source_prefixes": ["operator-"]},
  "limit_bypass": {"senders": ["alex"], "channel_prefixes": ["mail:"], "require_auth": true}}
 ```
+
+**Adding a second human.** List them in `senders`, and also give them a profile in
+the company roster whose ID, name or alias is that sender ID. The docket counts
+every sender ID the roster doesn't know (`telegram:42`, say) as one more address of
+`default_human`, so without a profile the second person's open questions and needs
+also show up in the default human's list.
 
 A home without `humans.json` has no humans. Operators map to secretary, never
 human. The daily-limit bypass needs an authenticated event from a listed sender

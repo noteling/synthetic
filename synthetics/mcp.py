@@ -86,7 +86,7 @@ TOOLS = [
         "since": text_property("ISO timestamp with timezone. Only items created at or after it, oldest first, every query word required; the result is {memories, since, capped, unread_from, next_cursor, truncated_from}. capped=true means the limit or max_bytes cut the page: unread_from is the created_at of the first item not returned (an omission's from); pass next_cursor as cursor to read the next page."),
         "cursor": text_property("next_cursor of the previous since= page: continues strictly after its last item, so items with the same created_at are neither repeated nor skipped."),
     }),
-    tool("work_put", "Create or update ongoing work, including commitments and progress. Pass id to update; omitted fields retain their values. Waiting needs a blocker or future wake-up. A final summary alone does not update work. id, question IDs in waiting_for and evidence refs accept a unique prefix of 8+ hex characters; the full ID is stored. The result is a short echo (under 4 KB): the work's state, set (the fields this call gave), evidence_count and evidence_added (the items this call appended); it does not repeat earlier evidence. work_get reads the whole work.", {
+    tool("work_put", "Create or update ongoing work, including commitments and progress. Pass id to update; omitted fields retain their values. Waiting needs something that will end it: an open question or need (link it, or name its ID in waiting_for), a running job, or a future wake_at; waiting_for text alone is refused. A final summary alone does not update work. id, question IDs in waiting_for and evidence refs accept a unique prefix of 8+ hex characters; the full ID is stored. The result is a short echo (under 4 KB): the work's state, set (the fields this call gave), evidence_count and evidence_added (the items this call appended); it does not repeat earlier evidence. work_get reads the whole work.", {
         "title": text_property(), "description": text_property(), "id": text_property(),
         "status": {"type": "string", "enum": ["ready", "waiting", "done", "cancelled"]},
         "waiting_for": text_property(), "wake_at": text_property("ISO 8601 timestamp with an explicit timezone."),
@@ -134,7 +134,7 @@ TOOLS = [
         "title": text_property("Short title for the work."),
         "priority": {"type": "integer", "description": "Optional priority (default 0)."},
     }, ["meeting", "cid", "title"]),
-    tool("question_ask", "Queue a question addressed to a colleague and remember that you await their answer. Configured adapters may deliver it; queuing is not proof of receipt. Linked work waits until the answer arrives.", {
+    tool("question_ask", "Queue a question addressed to a colleague and remember that you await their answer. To a human use need_open instead; only an idea that blocks no work may go to them here, starting with \"[suggest] \". Configured adapters may deliver it; queuing is not proof of receipt. Linked work waits until the answer arrives.", {
         "to": text_property(), "body": text_property(), "work_id": text_property(), "key": KEY,
         "recipient_work_id": text_property("Optional: the recipient's own work ID this concerns, if they gave you one. work_id is always your own work; recipient_work_id is theirs and only a hint to them unless the delivery is authenticated."),
         "thread": text_property("Preserve the incoming conversation ID when asking in that conversation."),
@@ -243,6 +243,9 @@ TOOLS.extend(hire.TOOLS)
 from . import requestclaims  # noqa: E402  (claim C1: who's on a shared human request)
 
 TOOLS.extend(requestclaims.TOOLS)
+from . import needs  # noqa: E402  (needs from a human)
+
+TOOLS.extend(needs.TOOLS)
 from . import floortools  # noqa: E402  (MTG F2: meeting runs only)
 
 from . import browser_tools  # noqa: E402
@@ -253,7 +256,7 @@ TOOLS.extend(browser_tools.schemas(tool, text_property))
 METHODS = {entry["name"]: entry for entry in TOOLS + floortools.TOOLS}
 MUTATIONS = {"entity_put", "memory_put", "work_put", "floor_accept", "question_ask", "question_resolve", "question_close", "question_relays", "message_send", "reminder_set", "reminder_cancel", "routine_rearm",
              "runtime_restart"} | projecttools.MUTATIONS | rostertools.MUTATIONS | glance.MUTATIONS \
-    | click.MUTATIONS | deskhand.MUTATIONS | formhand.MUTATIONS | floortools.MUTATIONS | requestclaims.MUTATIONS | {"page_read"} | BROWSER_TOOLS
+    | click.MUTATIONS | deskhand.MUTATIONS | formhand.MUTATIONS | floortools.MUTATIONS | requestclaims.MUTATIONS | needs.MUTATIONS | {"page_read"} | BROWSER_TOOLS
 
 
 def validate_arguments(specification, arguments):
@@ -322,9 +325,13 @@ def offered(home):
 
 # VIS C1: tools whose success rewrites <home>/shared/status.json.
 STATUS_TOOLS = frozenset({"work_put", "floor_accept", "routine_rearm", "question_ask", "question_close", "question_resolve", "question_relays",
+                          "need_open", "need_ask_again", "need_close",
                           "screen_glance",  # RW-1: Lookout's Recent glances
                           "screen_click_request", "screen_click"})  # stage 2: Lookout's Recent clicks
 
+
+GROUP_HISTORY = tool("desk_group_history", "Older rows in this group turn only. Pass older as before.",
+                     {"before": {"type": "integer"}}, ["before"])
 
 SAY = tool("say", "Speak one lookup answer in this meeting. Never retry. Played is not listener confirmation.",
            {"text": text_property("Short printable answer for the room.")}, ["text"])
@@ -346,6 +353,7 @@ class Server:
         self.tool_use_id = None  # E4a: set by respond() for the duration of one tools/call
         # MTG F2 (C5): a meeting run sees only floortools.MEETING_TOOLS. Decided from the run row the attach created,
         # never from anything the model sends.
+        self.group = False
         self.meeting = None
         self.text_mode = "full"
         if run_id:
@@ -353,6 +361,8 @@ class Server:
                 run = store.run_get(run_id)
             except Exception:  # noqa: BLE001 - unknown run: ordinary tools; ownership is checked on each write
                 run = None
+            if run and run.get("status") == "running":
+                self.group = any(e.get("group_turn") for e in run.get("events", []))
             if run and run.get("kind") == "meeting":
                 self.meeting = run.get("meeting")
                 self.text_mode = run.get("text_mode") or "full"  # C8: the meeting's heard-text mode
@@ -363,9 +373,20 @@ class Server:
         if self.meeting:
             tools = floortools.filter_tools(TOOLS + floortools.TOOLS)
             return tools + [SAY] if self.say_grant else tools
-        return offered(self.store.home) + ([BOX] if self.boxed else [])
+        return (offered(self.store.home) + ([BOX] if self.boxed else [])
+                + ([GROUP_HISTORY] if self.group else []))
 
     def call(self, name, arguments):
+        if name == "desk_group_history" and self.group and not self.meeting:
+            try:
+                validate_arguments(GROUP_HISTORY, arguments)
+                from .group_paging import read
+                value = read(self.store.home, self.run_id, arguments["before"])
+            except Exception:
+                self.receipt(name, {}, success=False, error="Group history unavailable.")
+                raise ValueError("Group history unavailable.") from None
+            self.receipt(name, {}, success=True)
+            return value
         if name == "boxed_shell":
             try:
                 if not self.boxed or self.meeting:
@@ -427,6 +448,8 @@ class Server:
                                           notice=early if name == "board_read" else None)
             elif name in rostertools.NAMES:
                 value = rostertools.call(self.store, name, arguments)
+            elif name in needs.NAMES:
+                value = needs.call(self.store, name, arguments)
             elif name in requestclaims.NAMES:
                 value = requestclaims.call(self.store, name, arguments)
             elif name in glance.NAMES:
@@ -457,7 +480,11 @@ class Server:
             else:
                 method = getattr(self.store, name)
                 arguments = self._compact_defaults(name, arguments)
-                value = method(**arguments)
+                self.store.employee_tools = True  # needs.py: the rules for a session's waits and questions
+                try:
+                    value = method(**arguments)
+                finally:
+                    self.store.employee_tools = False
                 if name == "work_put":
                     value = workecho.echo(value, arguments)  # #64: the MCP result, not the whole stored work
         except Exception as exc:

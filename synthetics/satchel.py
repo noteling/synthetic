@@ -40,6 +40,7 @@ DEFAULT_TIMEOUT = 600.0
 DATA_TABLES = ("identity", "entities", "memories", "works", "questions", "messages", "reminders", "runs",
                "access_grants", "thread_records", "runtime_requests", "channels", "launch_ops", "glances", "clicks",
                "join_attempts", "jobs", "approvals",  # #180 s3: a restored running job has no live wrapper there, so it settles as lost
+               "needs",  # only in a home that opened one
                "app_acts")  # slice B: Deskhand plans (app, steps, capture path and sha256); masked like the rest
 OTHER_TABLES = ("events", "idempotency", "audit", "roster_log", "project_bindings", "capture_outbox",
                 "coverage_marks", "capture_meta", "sqlite_sequence", "run_works")  # #177: IDs only; restore folds them
@@ -53,6 +54,7 @@ CONFIG_JSON = ("profile.json", "attribution.json", "appearance.json", "humans.js
                "hire.json")  # D2c-3 C9: who hired this employee and the owner's pending setup step
 CONFIG_TEXT = ("prompt.local.md",)
 EXCLUDED_FILES = {
+    "desk-groups.json": "local Desk group grant",
     "desk-chat.json": "local Desk policy and enrollment",
     "state.sqlite3": "archived as a masked snapshot",
     "state.sqlite3-wal": "SQLite side file (the snapshot includes committed WAL content)",
@@ -72,6 +74,7 @@ EXCLUDED_FILES = {
 }
 EXCLUDED_PATTERNS = ((re.compile(r"source_manifest_[0-9a-f]+\.json\Z"), "regenerated source manifest"),)
 EXCLUDED_DIRS = {
+    "desk-groups": "private Desk group deliveries",
     "desk-media": "private inbound Desk files; upload bindings and bytes stay local",
     "runs": "exported through Ledgerline as runs.jsonl (raw side files never archived)",
     "workspace": "scratch and clones; repos live in their remotes (F2)",

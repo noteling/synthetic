@@ -112,11 +112,35 @@ fairness guarantee yet.
 - `synthetics docket [--person P] [--format text|json]` and the read-only MCP tool
   `docket(person?)` list this home's own open questions to one person (default
   `default_human`; matched by ID, roster name and aliases, and for the default human the
-  humans.json senders), oldest first. Each item has the first line of the question (60
+  humans.json senders, except one the company roster knows as somebody else; so a second
+  human must be in the roster), oldest first. Each item has the first line of the question (60
   chars), asked time and age, the delivery ack time and age when one exists, otherwise
   `ack: "not acked (route ...)"` with the age taken from the ask (never dropped), outbox
   `stuck`, and the waiting works it blocks; `text` is a paste-ready block. Home-local: it
   never reads another home or private views. JSON fields (v1) are stable: add, never rename.
+- Needs from a human (`synthetics/needs.py`): `need_open` records what only a person can give, with a kind (`decide`,
+  `approve`, `do`, `access`, `information`), a title, a recommendation, what the answer changes and when it is done,
+  and asks it as an ordinary question in the same transaction (`need_id` on the question). An answer closes the
+  question and wakes the work, never the need: the employee closes it with evidence (`need_close`) or sends it again
+  (`need_ask_again`). Colleagues' questions a need carries (`relays`) hear `with-manager` after an answer, move to the
+  next question when it is asked again, and hear `answered-pending-relay` only when the need is met. Closing it after a
+  reply, met or withdrawn, makes the relay owed from that moment. `with_human` and `to_check` are read from the
+  newest question, never stored. Withdrawing a need
+  withdraws its open question; a work left with nothing to wait for becomes ready. `docket` items carry `need`, and
+  `needs_to_check` lists the answered ones apart from what waits on the person; the shared status gets only a need's
+  ID, kind, title, opening time and number of asks. The snapshot has `needs` while one is open. The table is created
+  with the first need, so a home without one is unchanged. In a home that has one, an engine older than this ignores
+  it, with these limits: its `extract` (also with `--move`) refuses the unknown table; its `verify` and `recreate`
+  accept an archive with needs, and that engine then can't extract the restored home; its `question_close` can
+  withdraw a need's question; it tells a carried question's asker "answered" on any reply; and its plain question to
+  the same person takes the need's link off the work. CLI: `synthetics need open|again|close|list`.
+- What a session may wait on: through the tools, a `work_put` that makes a work wait, or changes its `waiting_for` or
+  `wake_at`, needs something that ends the wait: an open linked question or need, a running job, a pending reminder or
+  a future `wake_at`. Text alone and an answered need are refused. A note, evidence or priority on an older wait
+  without one is saved with a `warning`. `question_ask` to a human is refused and names `need_open`'s fields; an idea
+  that blocks no work (`[suggest] `) and the repeat of a question already sent stay allowed. The engine's own approval
+  questions, routines and the owner's command line are not held to this. `synthetics doctor` counts, under `waits`,
+  works nothing will end, works only a clock ends, and answered needs nobody settled.
 - Docket P1b (relays and hops): `question_ask(relays=[...])` and `question_relays(question_id, add)` link
   questions this home received (the `question-id:` header of an authenticated message, or of a Fieldpost
   event with auth null, stored as `link_auth` null) to the question that carries them onward. In the same
@@ -133,7 +157,9 @@ fairness guarantee yet.
   or it was answered another way), the carrier settles the link: `question_relays(question_id, settle=[...],
   reason)` (reason required, at most 300 characters; only links already on that question). The link stays on the
   question marked `settled {at, reason, by_run}`, `relay_owed` and doctor skip it, nothing is sent, and the store
-  audits `question.relays_settled` (relay-answer G1). Published works add
+  audits `question.relays_settled` (relay-answer G1). The asker gets no later notices either: when a link is
+  settled while the question is still open, the asker's side keeps showing the last hop it got (such as
+  `with-person`), also after the person answers. Published works add
   `blocked_by` lines `"<question ID> <hop>"` to their backlog row (ID and hop only; queued / with-<to> when
   no notice has arrived); the project log refuses any other shape.
 - Project memory (M21) is a per-project append-only log under `.synthetics/projects/<project>/`
