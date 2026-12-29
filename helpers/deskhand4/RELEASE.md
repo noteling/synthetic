@@ -1,5 +1,9 @@
 # Deskhand team release (macOS only)
 
+**Block on fills:** from the first release that tolerates frames in a page from a plan, no kit and no GO may
+allow a fill of a page with frames until a read-only look at real frames has been reviewed. The installed
+helper could do such a fill; only kits and GOs prevent it (docs/deskhand4.md, "Frames").
+
 Manager only after independent GO for this exact commit, tree and SHA256SUMS
 digest. This is a local install with an Apple notarization submission, **not**
 authorization to grant permissions, launch a job or use the old diag worker.

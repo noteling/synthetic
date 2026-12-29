@@ -1,6 +1,7 @@
 import hashlib
 import json
 import os
+import unittest
 import uuid
 from unittest.mock import patch
 
@@ -62,6 +63,42 @@ class EnrolledHTTP(DeskBase):
         pin = hashlib.sha256(self.manifest.read_bytes()).hexdigest()
         self.server.RequestHandlerClass = desk.make_handler(self.root, self.key, manifest=pin)
         self.cookie = desk.redeem(self.root, desk.pair(self.root, human="david", manifest=pin), manifest=pin)
+
+    def listed(self):
+        return {row["name"]: row.get("unavailable", False) for row in self.api(self.index)["rows"]}
+
+    def test_a_moved_employee_does_not_hide_the_others(self):
+        self.assertEqual(self.listed(), {"Rowan": False, "fern": False})
+        (self.root / "fern" / "SEALED.json").write_text("{}")
+        self.assertEqual(self.request("GET", self.index, cookie=self.cookie)[0], 200)
+        self.assertEqual(self.listed(), {"Rowan": False})
+        first, moved = (member["employee"] for member in self.members)
+        self.api("/api/v1/chat/%s/timeline" % first)
+        self.api("/api/v1/chat/%s/timeline" % moved, status=404)
+
+    def test_an_unreadable_employee_stays_listed_and_is_reported(self):
+        told = []
+        pin = hashlib.sha256(self.manifest.read_bytes()).hexdigest()
+        more = {"report": lambda *args: told.append(args)} if "report" in desk.make_handler.__kwdefaults__ else {}
+        self.server.RequestHandlerClass = desk.make_handler(self.root, self.key, manifest=pin, **more)
+        self.assertEqual(self.listed(), {"Rowan": False, "fern": False})
+        self.assertEqual(told, [])
+        database = self.root / "fern" / "state.sqlite3"
+        kept = database.read_bytes()
+        database.write_bytes(b"damaged" * 1000)
+        self.assertEqual(self.request("GET", self.index, cookie=self.cookie)[0], 200)
+        fern, = [row for row in self.api(self.index)["rows"] if row["name"] == "fern"]
+        self.assertEqual(fern, dict(id=self.members[1]["employee"], name="fern", route="unavailable",
+                                    latest_reply_id=None, processing=None, unavailable=True))
+        self.assertEqual(self.listed()["Rowan"], False)
+        self.assertEqual(set(told), {("fern", "no_response")})
+        self.api("/api/v1/chat/%s/timeline" % fern["id"], status=503)  # never an empty history
+        database.write_bytes(kept)
+        self.assertEqual(self.listed(), {"Rowan": False, "fern": False})
+        told.clear()
+        sharedstatus.path(self.root / "fern").unlink()
+        self.assertEqual(self.listed(), {"Rowan": False})
+        self.assertEqual(told, [("fern", "no_status")])
 
     def test_pinned_read(self):
         member = self.members[0]
@@ -166,6 +203,36 @@ class EnrolledHTTP(DeskBase):
         with Store(self.root / "fern") as store:
             audit = list(store.db.execute("SELECT record_id FROM audit WHERE action='channel.question_read'"))
             self.assertIn(second, [r[0] for r in audit])
+
+    def test_a_moved_employee_is_not_in_the_inbox(self):
+        for second in (True, False):  # also one whose questions aren't shared
+            with self.subTest(shared=second):
+                self.grant(second)
+                self.assertEqual(len(self.api("/api/v1/inbox")["team"]), 2)
+                seal = self.root / "fern" / "SEALED.json"
+                seal.write_text("{}")
+                data = self.api("/api/v1/inbox")
+                self.assertEqual([(r["employee"], r["questions_state"]) for r in data["team"]], [("Rowan", "ok")])
+                self.assertIs(data["questions_incomplete"], False)
+                self.assertEqual(len(data["needs_you"]), 1)
+                # Someone who wasn't moved still counts as missing: refused, or not found at all.
+                for path in (self.home / "desk-chat.json", sharedstatus.path(self.home)):
+                    path.rename(self.home / "kept")
+                    self.assertIs(self.api("/api/v1/inbox")["questions_incomplete"], True)
+                    (self.home / "kept").rename(path)
+                seal.unlink()
+
+    @unittest.skipIf(os.geteuid() == 0, "root can read any folder")
+    def test_a_folder_that_cannot_be_read_does_not_break_the_inbox(self):
+        self.grant()
+        fern = self.root / "fern"
+        self.addCleanup(fern.chmod, fern.stat().st_mode & 0o777)
+        fern.chmod(0)
+        self.assertEqual(self.request("GET", "/api/v1/inbox", cookie=self.cookie)[0], 200)
+        data = self.api("/api/v1/inbox")
+        self.assertEqual([r["employee"] for r in data["team"]], ["Rowan"])
+        self.assertIs(data["questions_incomplete"], True)
+        self.assertEqual(len(data["needs_you"]), 1)
 
     RID = "de4728a9-7937-4518-8015-be2350338255"
 

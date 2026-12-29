@@ -13,6 +13,11 @@
 - Delegated `adapter install --review`: when the reviewed code or its review changes just before the install, the
   refusal is now recorded in the audit log and comes at once. It used to block the employee's home and the company log
   for up to 30 seconds, and the record was lost.
+- Desk shows the other employees again when one was moved away with `home extract --move` (#429). `desk setup` leaves a
+  moved employee out and says so, and moving one after setup only takes that one off the list. When an employee's chat
+  can't be read for another reason, they stay listed, marked `unavailable`, and the service's log names them. One
+  whose files another program holds no longer delays the list or the Team view past the app's limit, and a moved employee is gone from
+  the Team view too, without running setup again (#434).
 - Desk service: the question before raising today's limit gives the time as 7:00 PM, like the rest of Desk. A settings
   tab whose file doesn't exist and can't be started from Desk says who to ask and which file is missing.
 

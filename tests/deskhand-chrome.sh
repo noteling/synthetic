@@ -35,7 +35,7 @@ policy() {
 }
 
 mkdir "$dir/a" "$dir/b" "$dir/c"
-{ echo 'import Foundation'; policy; cat <<'SWIFT'
+{ echo 'import Foundation; import CoreGraphics'; policy; cat <<'SWIFT'
 let url = "http://127.0.0.1:8123/deskhand/" + String(repeating: "a", count: 32)
 func options(_ mode: String = "fill", _ page: String = "5", _ settle: String = "1", _ launch: String = "5",
              _ ax: String = "attribute", at: String = url) -> ChromeOptions? {
@@ -80,7 +80,7 @@ final class World: ChromeWorld {
         v.ours = fault == "manyPages" ? 2 : fault == "pageGone" && wrote ? 0 : 1
         if fault == "manyMatches" { (v.why, v.at) = ("manyMatches", 2); return v }
         v.found = site.fields.map { ChromeControl(role: $0.role, labels: [$0.label], value: "", usable: true) }
-        if site.planned { return unseen(v) }
+        if site.planned { return unseen(v, record) }
         if !site.echoes { return foreign(v) }
         v.texts = [chromeRest] + chromePlan.map { $0.start }
         for i in writes { v.found[i].value = chromePlan[i].text; v.texts[i + 1] = chromePlan[i].heard; v.found[i].usable = false }
@@ -149,7 +149,7 @@ final class World: ChromeWorld {
         return v
     }
     /// A page from a plan. Its fields 1 and 2 lie below the window's edge, and scrolling to one takes the others out of view.
-    func unseen(_ page: ChromeView) -> ChromeView {
+    func unseen(_ page: ChromeView, _ record: Bool) -> ChromeView {
         var v = page
         for i in writes { v.found[i].value = site.fields[i].text; v.found[i].usable = false }
         for i in v.found.indices { v.found[i].shown = scrolled.isEmpty ? i == 0 : scrolled.contains(i) }
@@ -171,8 +171,36 @@ final class World: ChromeWorld {
         case "prefilled": v.found[2].value = "x"
         default: break
         }
+        guard fault.hasPrefix("frame") else { return v }
+        // Field i is at y = 100 i. The frame lies far below, unless the fault says when it is over which field.
+        v.spots = site.fields.indices.map { CGRect(x: 0, y: 100 * $0, width: 200, height: 20) }
+        func far(_ host: String = "maps.example.net") -> ChromeFrame {
+            let box = CGRect(x: 0, y: 900, width: 300, height: 200)
+            return ChromeFrame(host: host, box: box, around: box)
+        }
+        func over(_ i: Int) -> ChromeFrame { var f = far(); f.around = CGRect(x: 100, y: 100 * i + 10, width: 300, height: 20); return f }
+        let held = now >= written + 0.75   // the look that finds the write is at once, the next one is a second later
+        switch fault {
+        case "frame late": v.frames = writes.isEmpty ? [] : [far()]
+        case "frame gone": v.frames = writes.isEmpty ? [far()] : []
+        case "frame swapped": v.frames = [far(writes.isEmpty ? "maps.example.net" : "chat.example.net")]
+        case "frame grown": v.frames = [far()]; if wrote { v.frames[0].box!.size.height = 400 }
+        case "frame moved": v.frames = [far()]; if wrote { v.frames[0].box!.origin.y = 700 }
+        case "frame over 0": v.frames = [over(0)]
+        case "frame over 1": v.frames = [over(1)]
+        case "frame onto 0" where writes.count == 1: v.frames = [over(0)]
+        case "frame across 0" where writes.count == 1 && !held: v.frames = [over(0)]
+        case "frame onto 0 later" where writes.count == 1 && held: v.frames = [over(0)]
+        case "frame unread": v.frames = [far()]; v.frames[0].box = nil
+        case "frame, field unread": v.frames = [far()]; v.spots[0] = nil
+        case "frame inside": v.frames = [far()]; v.incomplete = true
+        case "frame lost in an unread look": v.frames = writes.count == 1 && !held ? [] : [far()]; v.unread = writes.count == 1 && !held ? 1 : 0
+        case "frame at the end": v.frames = record ? [far()] : []
+        default: v.frames = [far()]
+        }
         return v
     }
+    var written = 0.0
     /// A page that isn't ours: it says nothing about its fields, and has boxes, radio buttons and a time that nobody may change.
     func foreign(_ page: ChromeView) -> ChromeView {
         var v = page
@@ -209,7 +237,7 @@ final class World: ChromeWorld {
     var counted = 0, since = 0.0
     var scrolled = Set<Int>()
     func show(_ i: Int) -> Bool { trace += "s\(i)"; if fault != "scrollIgnored" { scrolled = [i] }; return fault != "scrollRefused" }
-    func write(_ i: Int) -> Bool { trace += "\(i)"; writes.append(i); return !(fault == "writeRefused" && i == 1 || fault == "boxRefused" && i == 4) }
+    func write(_ i: Int) -> Bool { trace += "\(i)"; writes.append(i); written = now; return !(fault == "writeRefused" && i == 1 || fault == "boxRefused" && i == 4) }
     func audit() -> ChromeStop? { trace += "I"; return fault == "listens" ? .end(.listener) : nil }
     func quit() -> [ChromeStop] {
         trace += "Q"
@@ -384,6 +412,25 @@ let unseen: [(String, Bool, String, String, String?, Int?, String?, ChromeEnd?, 
     ("lateFront", true, "complete", "rrr", nil, nil, nil, .foreground, "L0s11s22RIUSQUS"),
     ("othersLater", true, "complete", "rrr", nil, nil, nil, .othersChanged, "L0s11s22RIUSQUS"),
     ("unsigned", true, "launch", "uuu", "chromeSignature", nil, nil, nil, "LQUS"),
+    // A frame that covers nothing stops nothing, also one that comes, goes or changes on the way.
+    ("frame", true, "complete", "rrr", nil, nil, nil, nil, "L0s11s22RIUSK"),
+    ("frame inside", true, "complete", "rrr", nil, nil, nil, nil, "L0s11s22RIUSK"),
+    ("frame late", true, "complete", "rrr", nil, nil, nil, nil, "L0s11s22RIUSK"),
+    ("frame gone", true, "complete", "rrr", nil, nil, nil, nil, "L0s11s22RIUSK"),
+    ("frame swapped", true, "complete", "rrr", nil, nil, nil, nil, "L0s11s22RIUSK"),
+    ("frame grown", true, "complete", "rrr", nil, nil, nil, nil, "L0s11s22RIUSK"),
+    ("frame moved", true, "complete", "rrr", nil, nil, nil, nil, "L0s11s22RIUSK"),
+    ("frame lost in an unread look", true, "complete", "rrr", nil, nil, nil, nil, "L0As11s22RIUSK"),
+    ("frame at the end", true, "complete", "rrr", nil, nil, nil, nil, "L0s11s22RIUSK"),
+    // Over the field that is next: not written. Over another planned field: the ones before it are filled.
+    ("frame over 0", true, "field", "uuu", "frameCovers", 0, nil, nil, "LRIQUS"),
+    ("frame over 1", true, "scroll", "ruu", "frameCovers", 1, nil, nil, "L0s1RIUSK"),
+    ("frame unread", true, "field", "uuu", "frameCovers", 0, nil, nil, "LRIQUS"),
+    ("frame, field unread", true, "field", "uuu", "frameCovers", 0, nil, nil, "LRIQUS"),
+    // Over the field that was just written, at once or a second later.
+    ("frame onto 0", true, "readback", "?uu", "frameCovers", 0, nil, nil, "L0RIUSK"),
+    ("frame across 0", true, "readback", "?uu", "frameCovers", 0, nil, nil, "L0RIUSK"),
+    ("frame onto 0 later", true, "readback", "?uu", "frameCovers", 0, nil, nil, "L0RIUSK"),
 ]
 for (fault, keep, stage, fields, failure, at, other, end, trace) in unseen {
     let o = planned(keep: keep)!
@@ -393,6 +440,45 @@ for (fault, keep, stage, fields, failure, at, other, end, trace) in unseen {
     let kept = trace.hasSuffix("K")
     expect(r.stage == stage && states == fields && r.failure == failure && r.at == at && r.other == other && r.end == end
         && w.trace + (r.kept ? "K" : "") == trace && r.kept == kept && r.quit == !kept && r.done == (stage == "complete" && end == nil), "plan \(fault) \(keep): \(r) \(w.trace)")
+    // The report tells of the last look's frames, and whether any later look had others than the first.
+    let count = !fault.hasPrefix("frame") || fault == "frame gone" ? 0 : 1
+    let changed = ["frame late", "frame gone", "frame swapped", "frame grown", "frame at the end"].contains(fault)
+    expect(r.frames.count == count && r.framesChanged == changed && r.incomplete == (fault == "frame inside"), "plan \(fault), told: \(r.embedded)")
+}
+do {   // which rectangles touch a field at 100, 100, 200 wide and 20 high
+    let field = CGRect(x: 100, y: 100, width: 200, height: 20), away = CGRect(x: 0, y: 900, width: 10, height: 10)
+    for (name, box, hit) in [("inside", CGRect(x: 150, y: 105, width: 5, height: 5), true), ("around", CGRect(x: 0, y: 0, width: 900, height: 900), true), ("at its corner", CGRect(x: 299, y: 119, width: 50, height: 50), true),
+                             ("beside", CGRect(x: 300, y: 100, width: 50, height: 20), false), ("before", CGRect(x: 0, y: 100, width: 100, height: 20), false), ("below", CGRect(x: 100, y: 120, width: 200, height: 50), false), ("above", CGRect(x: 100, y: 0, width: 200, height: 100), false),
+                             ("no width", CGRect(x: 150, y: 100, width: 0, height: 20), false), ("no height", CGRect(x: 100, y: 110, width: 200, height: 0), false), ("unread", nil, true)] as [(String, CGRect?, Bool)] {
+        expect(ChromeFrame(box: box, around: away).covers(field) == hit && ChromeFrame(box: away, around: box).covers(field) == hit, "a frame \(name)")
+        expect(ChromeFrame(box: box, around: away).covers(nil), "a field that can't be read, \(name)")
+        // An empty one says nothing about the other: the frame's page can be empty inside an element that isn't, and the other way round.
+        for empty in [CGRect(x: 150, y: 105, width: 0, height: 0), CGRect(x: 150, y: 100, width: 0, height: 20)] {
+            expect(ChromeFrame(box: empty, around: box).covers(field) == hit && ChromeFrame(box: box, around: empty).covers(field) == hit, "a frame \(name), beside an empty box")
+        }
+    }
+    var v = ChromeView(planned()!.site)
+    expect(!v.covered(0), "no frame, no box")
+    v.frames = [ChromeFrame(box: away, around: away)]
+    expect(v.covered(0), "a frame and no box of the field")
+    v.spots = [field]
+    expect(!v.covered(0) && v.covered(1), "the field's own box")
+}
+for (at, host) in [("https://www.google.com/maps/embed?pb=secret", "www.google.com"), ("HTTP://Chat.Example.NET:8443/x", "chat.example.net"), ("https://me:pw@a.example.com/", "a.example.com"), ("http://127.0.0.1:8123/deskhand/x", "127.0.0.1"),
+                   ("about:srcdoc", "unknown"), ("about:blank", "unknown"), ("", "unknown"), ("chrome-error://chromewebdata/", "unknown"), ("data:text/html,https://a.example.com/", "unknown"), ("file:///etc/hosts", "unknown"),
+                   ("https://", "unknown"), ("https://a b/", "unknown"), ("https://ignore%20this.example/", "unknown"), ("https://[::1]/", "unknown")] {
+    expect(chromeFrameHost(at) == host, "a frame's host in \(at): \(chromeFrameHost(at))")
+}
+for (name, frames, controls, buttons, want) in [("none", [], [[0], [2]], [], false), ("between", [[1]], [[0], [2]], [], true), ("before", [[0]], [[1], [2]], [], false), ("between, found in another order", [[1]], [[2], [0]], [], true), ("after", [[3]], [[1], [2]], [], false),
+        ("deeper, between", [[1, 4, 0]], [[0], [2]], [], true), ("deeper, after", [[2, 0, 0, 1]], [[0, 9], [1]], [], false), ("two-digit places", [[10]], [[2], [9]], [], false), ("between the last field and Send", [[3]], [[1], [2]], [[4]], true), ("after Send", [[5]], [[1], [2]], [[4]], false),
+        ("one field", [[0]], [[1]], [], false), ("no field", [[0]], [], [], true), ("no field, only a button", [[5]], [], [[1]], true), ("nothing", [], [], [], false), ("one of two", [[9], [1]], [[0], [2]], [], true)] as [(String, [[Int]], [[Int]], [[Int]], Bool)] {
+    expect(chromeIncomplete(frames, controls, buttons) == want, "the form's frame: \(name)")
+}
+do {
+    var r = ChromeReceipt(planned()!.site)
+    r.frames = (0..<25).map { ChromeFrame(host: "h\($0)", box: $0 == 0 ? nil : CGRect(x: 1, y: 2, width: 30.6, height: 40)) }
+    let said = r.embedded, rows = said["frames"] as! [[String: Any]]
+    expect(rows.count == 20 && said["frameCount"] as? Int == 25 && rows[0].count == 1 && rows[1]["host"] as? String == "h1" && rows[1]["width"] as? Int == 30 && rows[1]["height"] as? Int == 40 && JSONSerialization.isValidJSONObject(said), "the frames' report \(said)")
 }
 for (fault, data, want) in [("ok", plan([]), nil), ("nothing", plan([]), "noControls"), ("loading", plan(three), nil)] as [(String, Data, String?)] {
     let o = planned("probe", data)!, w = World(fault, o.site), r = chromeTry(o, w)
@@ -482,6 +568,15 @@ for (answers, lives, trace) in [([0, 0, 0], 99, "rwrwrwC"), ([1, 0, 0, 0], 99, "
     chromeKeep(left)
     expect(left.trace == trace, "kept \(answers): \(left.trace)")
 }
+// How many pages Chrome says it has. Only a whole, well-formed list is a number; everything else is "can't tell", never none.
+func pagesIn(_ json: String) -> Int? { chromePages(try! JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any]) }
+for (json, pages) in [(#"{"result":{"targetInfos":[]}}"#, 0), (#"{"result":{"targetInfos":[{"type":"page"}]}}"#, 1), (#"{"result":{"targetInfos":[{"type":"page"},{"type":"iframe"},{"type":"page"}]}}"#, 2),
+                      (#"{"result":{"targetInfos":[{"type":"service_worker"},{"type":"other"}]}}"#, 0), (#"{"result":{}}"#, nil), (#"{}"#, nil), (#"{"error":{"code":-32000}}"#, nil),
+                      (#"{"error":{"code":-32000},"result":{"targetInfos":[]}}"#, nil), (#"{"result":{"targetInfos":[{}]}}"#, nil), (#"{"result":{"targetInfos":[{"type":1}]}}"#, nil),
+                      (#"{"result":{"targetInfos":[{"type":"other"},{"title":"x"}]}}"#, nil), (#"{"result":{"targetInfos":["page"]}}"#, nil), (#"{"result":{"targetInfos":7}}"#, nil), (#"{"result":[]}"#, nil)] as [(String, Int?)] {
+    expect(pagesIn(json) == pages, "pages in \(json)")
+}
+expect(chromePages(nil) == nil, "pages without an answer")
 expect(real.url == "https://httpbin.org/forms/post" && real.site == .httpbin && options()!.site == .ours && options()!.url == url, "addresses")
 expect(ChromeSite.httpbin.proof == "readBack" && ChromeSite.ours.proof == "verified", "words")
 for at in ["https://httpbin.org/forms/post", "http://httpbin.org/forms/post", "httpbin.org", "HTTPBIN", "httpbin ", "ours", "", "httpbin\n"] {
@@ -543,6 +638,7 @@ swiftc -swift-version 5 -o "$dir/a/run" "$dir/a/main.swift"; offline "$dir/a/run
 
 { cat <<'SWIFT'
 import Foundation
+import CoreGraphics
 enum AXError: Int { case success = 0, attributeUnsupported = -25205, noValue = -25212, failure = -25200, invalidUIElement = -25202,
     cannotComplete = -25204, handedOn = -25208 }
 final class AXUIElement: NSObject {
@@ -555,8 +651,11 @@ let kAXWindowsAttribute = "AXWindows", kAXChildrenAttribute = "AXChildren", kAXR
     kAXValueAttribute = "AXValue", kAXEnabledAttribute = "AXEnabled", kAXSubroleAttribute = "AXSubrole",
     kAXTitleAttribute = "AXTitle", kAXDescriptionAttribute = "AXDescription", kAXPlaceholderValueAttribute = "AXPlaceholderValue",
     kAXTitleUIElementAttribute = "AXTitleUIElement", kAXSecureTextFieldSubrole = "AXSecureTextField", kAXStaticTextRole = "AXStaticText"
-let WEB_DEPTH = 40, nativeStart: UInt64 = 0, kAXPressAction = "AXPress"
+let WEB_DEPTH = 40, nativeStart: UInt64 = 0, kAXPressAction = "AXPress", kAXFocusedUIElementAttribute = "AXFocusedUIElement", kAXParentAttribute = "AXParent",
+    kAXPositionAttribute = "AXPosition", kAXSizeAttribute = "AXSize"
 var readsInsideOther = 0
+setvbuf(stdout, nil, _IONBF, 0)   // a crash must not swallow what failed before it
+func elementBox(_ el: AXUIElement) -> CGRect? { (el.a["box"] as? [Double]).map { CGRect(x: $0[0], y: $0[1], width: $0[2], height: $0[3]) } }
 var presses = [String](), pressAnswer = AXError.success, onPress: () -> Void = {}
 /// Like Chrome 159: a press toggles the state it reports at once. The page's own line comes later, if at all.
 func AXUIElementPerformAction(_ el: AXUIElement, _ action: CFString) -> AXError {
@@ -573,6 +672,8 @@ func planned(_ f: ChromeField) -> AXUIElement {
 }
 func fixtureRead(_ el: AXUIElement, _ key: String) -> (AXError, Any?) {
     if el.a["trap"] != nil { readsInsideOther += 1 }
+    // Of a frame itself only the kind and the address may be asked, and the element above it.
+    if el.a["shut"] != nil && !["AXRole", "AXURL", kAXParentAttribute, kAXPositionAttribute, kAXSizeAttribute].contains(key) { readsInsideOther += 1 }
     if let status = el.a["fail " + key] as? AXError { return (status, nil) }
     if key == kAXWindowsAttribute || (key == kAXChildrenAttribute && el.a[key] == nil) { return (.success, el.kids) }
     if key == enhanced, el.a["enable"] as? String == "unreadable" { return (.failure, nil) }
@@ -645,7 +746,8 @@ let form: [String: (String, Int?)?] = ["ok": nil, "omnibox": nil, "settings": ni
     "button": nil, "blank": ("noPage", nil), "dup": ("manyPages", nil)]
 let stops: [String: ChromeStop] = ["foreign": .end(.otherPage), "file": .end(.otherPage), "strange": .end(.otherProcess),
     "strangeOther": .end(.otherProcess), "deep": .fail("treeCut"), "many": .fail("treeCut"), "secure": .fail("passwordField"),
-    "secureHidden": .fail("passwordField"), "secureInstead": .fail("passwordField"), "frame": .fail("unreadFrame")]
+    "secureHidden": .fail("passwordField"), "secureInstead": .fail("passwordField"), "frame": .fail("unreadFrame"),
+    "frameSame": .fail("unreadFrame"), "frameElsewhere": .end(.otherPage)]
 for fault in Array(form.keys) + Array(stops.keys) {
     readsInsideOther = 0; setValues = 0; presses = []
     let inputs = chromePlan.map(planned)
@@ -672,7 +774,7 @@ for fault in Array(form.keys) + Array(stops.keys) {
     body += [row(text(chromeRest))] + lines.map { row($0) }
     let trap = AXUIElement("AXTextField", ["trap": true, "AXValue": "private"])
     // A frame inside our page that we don't read could hold a password field.
-    if fault == "frame" { body.append(AXUIElement("AXWebArea", ["AXURL": "about:srcdoc"], [trap])) }
+    if let at = ["frame": "about:srcdoc", "frameSame": url, "frameElsewhere": "https://example.com/a"][fault] { body.append(AXUIElement("AXWebArea", ["AXURL": at, "AXTitle": "private", "shut": true], [trap])) }
     let page = AXUIElement("AXWebArea", ["AXURL": fault == "blank" ? "about:blank" : url], body)
     // Chrome's own address bar is a text field outside the page and must not count, whatever it is called.
     var kids = [AXUIElement("AXToolbar", [:], [AXUIElement("AXTextField", ["AXTitle": fault == "omnibox" ? "Email" : "Address", "AXValue": "127"])]), row(page)]
@@ -943,6 +1045,10 @@ do {
     g.body.kids.append(field(secret))
     expect(g.r.view(record: false).stop == .fail("passwordField"), "a password on the practice form")
     g.body.kids.removeLast()
+    readsInsideOther = 0
+    g.body.kids.append(AXUIElement("AXWebArea", ["AXURL": "https://httpbin.org/forms/post", "shut": true], [AXUIElement("AXTextField", ["trap": true])]))
+    expect(g.r.view(record: false).stop == .fail("unreadFrame") && readsInsideOther == 0, "the practice form in itself")
+    g.body.kids.removeLast()
     expect(g.r.view(record: false).wrong(5, ready.others) == nil, "practice form as before")
 }
 for at in ["http://httpbin.org/forms/post", "https://httpbin.org/post", "https://httpbin.org/forms/post?x", "https://httpbin.org.example.com/forms/post", url, "chrome-error://chromewebdata/"] {
@@ -1006,10 +1112,76 @@ do {
         expect(reader("fill", kids).view(record: false).wrong(0)?.why == why, name)
         for (kid, a) in zip(kids, old) { kid.a = a }
     }
-    // Frames aren't read, whatever address they have, and refuse the form. Another page still ends the kit.
-    for at in ["https://ads.example.net/", "chrome-error://chromewebdata/", "about:blank", ""] {
-        let trap = AXUIElement("AXTextField", ["trap": true]); readsInsideOther = 0
-        expect(reader("fill", kids + [AXUIElement("AXWebArea", ["AXURL": at], [trap])]).view(record: false).stop == .fail("unreadFrame") && readsInsideOther == 0, "frame at \(at)")
+    // Frames are never read, whatever address they have, and don't refuse the form. Only their host is told.
+    let far = [0.0, 900, 300, 200], spot = [0.0, 100, 200, 20]
+    func frame(_ at: String = "https://maps.example.net/private?private", _ box: [Double]? = [0.0, 900, 300, 200]) -> (el: AXUIElement, trap: AXUIElement, around: AXUIElement) {
+        let trap = AXUIElement("AXTextField", ["trap": true, "AXTitle": "Notes", "AXValue": "private"])
+        let el = AXUIElement("AXWebArea", ["AXURL": at, "AXTitle": "private", "shut": true], [trap])
+        el.a["box"] = box
+        return (el, trap, AXUIElement("AXGroup", ["box": far], [el]))
+    }
+    for kid in [first, notes, agree] { kid.a["box"] = spot }
+    for (at, host) in [("https://maps.example.net/private?private", "maps.example.net"), ("chrome-error://chromewebdata/", "unknown"), ("about:blank", "unknown"), ("", "unknown"),
+                       ("https://example.com/form", "example.com"), ("https://example.com/private", "example.com")] {
+        let f = frame(at); readsInsideOther = 0
+        let r = reader("fill", kids + [f.around]), v = r.view(record: true)
+        expect(v.stop == nil && v.wrong(0) == nil && v.ours == 1 && v.found.count == 3 && v.frames.map { $0.host } == [host] && !v.covered(0), "frame at \(at): \(v)")
+        expect(readsInsideOther == 0 && !"\(r.nodes) \(r.info) \(v)".contains("private") && JSONSerialization.isValidJSONObject(["n": r.nodes, "i": r.info]), "read in the frame at \(at), \(readsInsideOther)")
+        let row = r.nodes.first { $0["frame"] as? Bool == true } ?? [:]
+        expect(row["box"] as? [Int] == [0, 900, 300, 200] && (row["above"] as? [[String: Any]])?.map { $0["role"] as? String } == ["AXGroup", "AXWebArea", "AXWindow"], "the record of a frame \(row)")
+        expect((r.info["controls"] as! [[String: Any]])[0]["box"] as? [Int] == [0, 100, 200, 20], "a control's place beside a frame")
+        let covers = r.info["covers"] as? [[String: Any]] ?? []
+        expect(covers.map { $0["label"] as? String } == ["First name", "Notes", "I agree"] && covers.allSatisfy { $0["stops"] as? Bool == false && $0["frames"] as? [[String: Bool]] == [["box": false, "around": false]] }, "what the rule says \(covers)")
+    }
+    expect({ let r = reader("probe", kids); _ = r.view(record: true); return r.info["focus"] == nil && (r.info["controls"] as! [[String: Any]])[0]["box"] == nil }(), "more is asked although there is no frame")
+    // A label that only a frame has isn't on the page.
+    expect(reader("fill", kids.filter { $0 !== notes } + [frame().around]).view(record: false).wrong(0)?.why == "noMatch", "a field in a frame")
+    // Either box counts, and one that can't be read.
+    for (name, change) in [("the frame's own box", { $0.el.a["box"] = spot }), ("the box around it", { $0.around.a["box"] = spot }), ("an unread box", { $0.el.a["box"] = nil }), ("an unread box around it", { $0.around.a["box"] = nil })] as [(String, ((el: AXUIElement, trap: AXUIElement, around: AXUIElement)) -> Void)] {
+        let f = frame()
+        change(f)
+        let r = reader("fill", kids + [f.around]), v = r.view(record: false)
+        expect(v.stop == nil && v.wrong(0) == nil && v.covered(0) && v.covered(2), name)
+        // The record has the raw facts: both boxes or what the reads answered, and which of the two would stop the fill.
+        f.el.a["fail AXSize"] = AXError.cannotComplete
+        _ = r.view(record: true)
+        let row = r.nodes.first { $0["frame"] as? Bool == true }!, own = name.hasPrefix("the frame's") || name == "an unread box", say = (r.info["covers"] as! [[String: Any]])[0]
+        expect(say["stops"] as? Bool == true && say["frames"] as? [[String: Bool]] == [["box": own, "around": !own]], "\(name), said \(say)")
+        expect(name != "an unread box" || row["box"] as? [String] == ["AXPosition -25205", "AXSize -25204"], "\(name), codes \(row)")
+        expect(name != "an unread box around it" || (row["above"] as! [[String: Any]])[0]["box"] as? [String] == ["AXPosition -25205", "AXSize -25205"], "\(name), codes \(row)")
+    }
+    do {
+        let f = frame(), r = reader("fill", kids + [f.around])
+        first.a["box"] = nil
+        let v = r.view(record: false)
+        expect(v.covered(0) && !v.covered(1), "a field without a box")
+        first.a["box"] = spot
+    }
+    // The focus: in a frame it stops the try, anywhere else or nowhere it doesn't, and unread the look doesn't pass.
+    for (name, how, said, stop, why) in [("in a frame", { $0.a[kAXFocusedUIElementAttribute] = $1.trap }, "frame", .fail("frameFocus"), nil), ("on the frame itself", { $0.a[kAXFocusedUIElementAttribute] = $1.el }, "frame", .fail("frameFocus"), nil),
+                                         ("nowhere", { _, _ in }, "nothing", nil, nil), ("no value", { r, _ in r.a["fail AXFocusedUIElement"] = AXError.noValue }, "nothing", nil, nil),
+                                         ("on a field", { r, _ in first.a[kAXParentAttribute] = r.kids[0].kids[0]; r.a[kAXFocusedUIElementAttribute] = first }, "page", nil, nil), ("on the page", { r, _ in r.a[kAXFocusedUIElementAttribute] = r.kids[0].kids[0] }, "page", nil, nil),
+                                         ("on the window", { r, _ in r.kids[0].a[kAXParentAttribute] = r; r.a[kAXFocusedUIElementAttribute] = r.kids[0] }, "outside", nil, nil), ("on something loose", { r, _ in r.a[kAXFocusedUIElementAttribute] = AXUIElement("AXGroup") }, "outside", nil, nil),
+                                         ("unread", { r, _ in r.a["fail AXFocusedUIElement"] = AXError.cannotComplete }, "unread", nil, "unreadable"),
+                                         ("on something with an unread parent", { r, _ in let el = AXUIElement("AXGroup", ["fail AXParent": AXError.failure]); r.a[kAXFocusedUIElementAttribute] = el }, "unread", nil, "unreadable"),
+                                         ("in a ring", { r, _ in let el = AXUIElement("AXGroup"); el.a[kAXParentAttribute] = el; r.a[kAXFocusedUIElementAttribute] = el }, "unread", nil, "unreadable")]
+            as [(String, (AXUIElement, (el: AXUIElement, trap: AXUIElement, around: AXUIElement)) -> Void, String, ChromeStop?, String?)] {
+        let f = frame(), r = reader("probe", kids + [f.around])
+        f.trap.a[kAXParentAttribute] = AXUIElement("AXGroup", ["trap": true, kAXParentAttribute: f.el])
+        how(r.root!, f)
+        let v = r.view(record: false)
+        let code = ["nowhere": -25205, "no value": -25212, "unread": -25204][name] ?? 0
+        expect(r.info["focusAnswer"] as? Int == code && r.info["focusFrame"] as? Int == (said == "frame" ? 0 : nil), "focus \(name), said: \(r.info)")
+        expect(v.stop == stop && v.wrong(0)?.why == why && r.info["focus"] as? String == said && !"\(r.info)".contains("private"), "focus \(name): \(r.info) \(v)")
+        if case .some(let el as AXUIElement) = r.root!.a[kAXFocusedUIElementAttribute], el !== first { el.a[kAXParentAttribute] = nil }   // no ring is left behind
+    }
+    // Where a frame lies in the form is told by the page's order. The search finds it later than the fields: it is deeper down.
+    let send = AXUIElement("AXButton", ["AXTitle": "Send"])
+    for (name, list, want) in [("between two fields", [first, row(row(frame().around)), notes, agree, send], true), ("after the last field", [first, notes, agree, row(row(frame().around))], false),
+                               ("between the last field and Send", [first, notes, agree, frame().around, row(row(send))], true), ("after Send", [first, notes, agree, send, frame().around], false),
+                               ("before all", [frame().around, first, notes, agree, send], false), ("alone", [frame().around], true), ("alone with a button", [send, frame().around], true)] as [(String, [AXUIElement], Bool)] {
+        let v = reader("fill", list).view(record: false)
+        expect(v.incomplete == want && v.frames.count == 1, "a frame \(name)")
     }
     for at in ["https://example.com/form/", "https://example.com/other", "http://example.com/form", "https://httpbin.org/forms/post"] {
         expect(reader("fill", kids, at).view(record: false).stop == .end(.otherPage), "plan at \(at)")
@@ -1083,7 +1255,7 @@ if CommandLine.arguments.contains("--remote-debugging-pipe") {
     term = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .global())
     term!.setEventHandler { put("signalled", ""); if !has("stubborn") { leave() } }
     term!.resume()
-    var asked = [String]()
+    var asked = [String](), counted = 0
     func say(_ row: [String: Any]) {
         let data = try! JSONSerialization.data(withJSONObject: row) + [0], half = data.count / 2
         // In two parts: a message may arrive split.
@@ -1091,6 +1263,16 @@ if CommandLine.arguments.contains("--remote-debugging-pipe") {
     }
     func answer(_ m: [String: Any]) {
         let id = m["id"] as! Int, name = m["method"] as! String, p = m["params"] as! [String: Any]
+        if name == "Target.getTargets" {
+            // "pages" holds a number, or what goes wrong instead. Every question is counted.
+            let word = (try? String(contentsOfFile: side + "pages", encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "mute"
+            counted += 1; put("counted", "\(counted)")
+            if word == "mute" { return }
+            if word == "late" { usleep(3_000_000) }   // a true "none", but later than the helper waits
+            let none = [["type": "other"], ["type": "service_worker"]]
+            say(["id": id, "result": ["targetInfos": Int(word).map { none + (0..<$0).map { _ in ["type": "page"] } } ?? none]].merging(word == "error" ? ["error": ["code": -32000]] : [:]) { a, _ in a })
+            return
+        }
         asked.append("\(name) \(p["url"] as? String ?? "-") \(p["newWindow"] as? Bool ?? false) \(p["background"] as? Bool ?? false)")
         put("asked", asked.joined(separator: "\n"))
         if name == "Browser.close" { if !has("deaf") { leave() }; return }
@@ -1237,7 +1419,7 @@ func attr(_ el: AXUIElement, _ key: String) -> AnyObject? { nil }
 func valueSettable(_ el: AXUIElement) -> Bool { false }
 SWIFT
 sed -n '/^func layer0Windows(/,/^}/p' "$src"
-echo 'typealias AXRead = (AXUIElement, String) -> AnyObject?; func labelSources(_ el: AXUIElement, _ read: AXRead = attr) -> [String: String] { [:] }; func isSecure(_ el: AXUIElement, _ read: AXRead = attr) -> Bool { true }; func isVisible(_ el: AXUIElement) -> Bool { false }'
+echo 'typealias AXRead = (AXUIElement, String) -> AnyObject?; func labelSources(_ el: AXUIElement, _ read: AXRead = attr) -> [String: String] { [:] }; func isSecure(_ el: AXUIElement, _ read: AXRead = attr) -> Bool { true }; func isVisible(_ el: AXUIElement) -> Bool { false }; func elementBox(_ el: AXUIElement) -> CGRect? { nil }; func str(_ el: AXUIElement, _ key: String) -> String? { nil }'
 # A stand-in for the front app: the real one may change while tests run.
 echo 'final class ExternalFront { func same() -> Bool? { true } }'
 cat <<X
@@ -1257,8 +1439,8 @@ func standAll() -> [[String: Any]]? {
         if on { row["kCGWindowIsOnscreen"] = true }   // as in the real list: left out if it isn't
         return row
     }
-    let first = number("first") ?? 100, on = number("away") == nil
-    return [one(1, 1, 500), one(2, pid, 20), one(3, pid, 500, 25), one(4, pid, 500, on: false)] + (0..<n).map { one(first + $0, pid, 500, on: on) }
+    let on = number("away") == nil
+    return [one(1, 1, 500), one(2, pid, 20), one(3, pid, 500, 25), one(4, pid, 500, on: false)] + (0..<n).map { one(100 + $0, pid, 500, on: on) }
 }
 // Never the real window list: a real question may be open while tests run.
 func standWindows() -> [[String: Any]]? {
@@ -1466,38 +1648,50 @@ grep -A 3 '^case "--chrome-try":' "$src" | grep -n . | grep -q '^3:    watchdog.
 limit=$(sed -n 's/^let CHROME_LIMIT = \([0-9]*\)\.0$/\1/p' "$src") worker=$(sed -n 's/^TIMEOUT = \([0-9]*\)$/\1/p' synthetics/deskhand_chrome.py)
 [ "$limit" -ge 150 ] && [ "$limit" -le $((worker - 10)) ] || say "watchdog limit $limit, worker $worker"
 echo "stuck checked"
+# Each start stays well under 90 s, where the driver and the stand-in end by themselves.
 # A person has the window: nothing ends Chrome while there is one, or while that can't be told, however long it takes.
-keeps() {   # starts one; SEEN DRAWN are what the two lists say, - for no answer
-    rm -rf "$dir/profile-1"; rm -f "$dir/asked" "$dir/signalled" "$dir/pid" "$dir/child"; mkdir -m 700 "$dir/profile-1"
+keeps() {   # starts one; SEEN PAGES are what Accessibility and Chrome itself say, SEEN - for no answer
+    rm -rf "$dir/profile-1"; rm -f "$dir/asked" "$dir/counted" "$dir/signalled" "$dir/pid" "$dir/child" "$dir/profile-1-closed.json"; mkdir -m 700 "$dir/profile-1"
     now "$1" "$2"
     "$dir/c/run" stuck-kept "$dir/profile-1" > "$dir/kept" 2>&1 & helper=$!
     i=0; until grep -q '^kept true' "$dir/kept" || [ $i = 100 ]; do sleep 0.1; i=$((i + 1)); done
     [ $i -lt 100 ] || say "kept: not started: $(cat "$dir/kept")"
 }
-now() { for x in "seen $1" "drawn $2"; do set -- $x; if [ "$2" = - ]; then rm -f "$dir/$1"; else echo "$2" > "$dir/$1.new"; mv "$dir/$1.new" "$dir/$1"; fi; done; }
+now() { for x in "seen $1" "pages $2"; do set -- $x; if [ "$2" = - ]; then rm -f "$dir/$1"; else echo "$2" > "$dir/$1.new"; mv "$dir/$1.new" "$dir/$1"; fi; done; }
 stays_kept() { sleep "$2"; kill -0 $helper 2>/dev/null && kill -0 "$(cat "$dir/pid")" 2>/dev/null && [ ! -e "$dir/asked" ] && [ -d "$dir/profile-1" ] || say "kept: ended although $1"; }
-over() {    # WHAT LINE
+over() {    # WHAT LINE RECORD: what the helper wrote down when it closed Chrome
     i=0; while kill -0 $helper 2>/dev/null && [ $i -lt 400 ]; do sleep 0.1; i=$((i + 1)); done
+    if kill -0 $helper 2>/dev/null; then say "kept, $1: still waiting"; kill $helper; fi
     wait $helper || say "kept, $1: helper failed"
     [ "$(tail -1 "$dir/kept")" = "$2" ] || say "kept, $1: $(cat "$dir/kept")"
     none "kept, $1"; [ ! -e "$dir/signalled" ] || say "kept, $1: signalled"
+    sed 's/"at":1[0-9]*,//' "$dir/profile-1-closed.json" 2>/dev/null | grep -qxF "$3" && [ "$(stat -f %Lp "$dir/profile-1-closed.json")" = 600 ] || say "kept, $1: wrote down $(cat "$dir/profile-1-closed.json" 2>&1)"
 }
-keeps 1 1; stays_kept 'there is a window' 16   # past the watchdog's limit
-echo 1 > "$dir/away"; now 0 1; stays_kept 'a window is on another desktop' 9; rm "$dir/away"
-# A second window that was on the screen at some look counts like the first.
-now 1 2; sleep 5; echo 1 > "$dir/away"; echo 101 > "$dir/first"; now 0 1; stays_kept 'a later window is on another desktop' 9; rm "$dir/away" "$dir/first"
-now 1 0; stays_kept 'only one list is empty' 9
-now 0 -; stays_kept "the window server doesn't answer" 9
+closed='over browserClose - false'
+none3='{"looks":[[0,0],[0,0],[0,0]],"running":true,"schema":"closed1"}'
+# macOS goes on listing the window of a closed page, off the screen, as it does for a minimized one (seen on Dec 29, 2026).
+# The stand-in's list does the same, so a helper that asks that list waits for ever here.
+echo 1 > "$dir/drawn"
+keeps 1 1; stays_kept 'there is a window' 16; [ ! -e "$dir/profile-1-closed.json" ] || say 'kept: a close was written down too early'   # past the watchdog's limit
+echo 1 > "$dir/away"; now 0 1; stays_kept 'its window is minimized or on another desktop' 9
+now 0 2; sleep 5; now 0 1; stays_kept 'a second page is left' 9
+now 0 0; over 'last page closed' "$closed" "$none3"
+# Never on the screen when the person got it: no difference.
+keeps 0 1; stays_kept 'ours was on another desktop from the start' 9
+now 1 0; stays_kept 'Accessibility still sees a window' 9
 now - 0; stays_kept "Accessibility doesn't answer" 9
-now 0 0; over 'last window closed' 'over browserClose - false'
-# Ours wasn't on the screen when the person got it. Then a hidden window can't be told from ours, also not later.
-echo 1 > "$dir/away"; keeps 0 1; stays_kept 'ours was on another desktop from the start' 9; rm "$dir/away"
-now 1 1; sleep 5; now 0 0; stays_kept 'a hidden window could be ours' 9
-kill -KILL "$(cat "$dir/child")"; kill -KILL "$(cat "$dir/pid")"; over 'Chrome quit by the person' 'over - - false'
+now 0 error; stays_kept 'Chrome refuses the question' 9
+now 0 0; over 'closed on another desktop' "$closed" "$none3"; rm "$dir/away"
+# An answer that comes late doesn't count. Without any it asks only once: questions that pile up would fill the pipe and block the helper.
+keeps 0 late; stays_kept "Chrome's answers come too late" 18; [ "$(cat "$dir/counted" 2>/dev/null || echo 0)" -ge 3 ] || say 'kept: a late answer ended the asking'; rm -f "$dir/counted"
+now 0 0; over 'answers in time again' "$closed" "$none3"
+keeps 0 mute; stays_kept "Chrome doesn't answer" 16; [ "$(cat "$dir/counted" 2>/dev/null || echo 0)" = 1 ] || say "kept: asked $(cat "$dir/counted" 2>/dev/null || echo 0) times without an answer"
+kill -KILL "$(cat "$dir/child")"; kill -KILL "$(cat "$dir/pid")"; over 'Chrome quit by the person' 'over - - false' '{"looks":[[0,null],[0,null],[0,null]],"running":false,"schema":"closed1"}'
 # A process of ours that stays may still use the profile.
 touch "$dir/orphan"; keeps 1 1; now 0 0; i=0; while kill -0 $helper 2>/dev/null && [ $i -lt 500 ]; do sleep 0.1; i=$((i + 1)); done; rm "$dir/orphan"
+if kill -0 $helper 2>/dev/null; then kill $helper; fi
 grep -q '^over browserClose .*sleep pid [0-9]* started 1[0-9]*.* true$' "$dir/kept" || say "kept, something stays: $(cat "$dir/kept")"; end_child 'kept orphan'
-rm -f "$dir/seen" "$dir/drawn"
+rm -f "$dir/seen" "$dir/drawn" "$dir/pages"
 grep -A 3 '    let kept = app.kept()' "$src" | tr -d '\n' | grep -q 'watchdog.rest().*tell(r.done ? .ok : .failed, row).*chromeKeep(kept)' || say 'the watchdog can end a kept window'
 echo "kept checked"
 expect promptFirst 'stage launch failure promptOpen end - bound false quit true'; unrun promptFirst
