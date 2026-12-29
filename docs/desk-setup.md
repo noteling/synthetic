@@ -7,10 +7,13 @@ It works for one person, on their own Mac account, with their own employees.
 
 - macOS 14 or later.
 - Synthetics on this Mac, with at least one employee. None yet? See [Your first employee](#your-first-employee).
-- A Synthetics version that has Desk. Check in Terminal: `synthetics desk --help`.
-  If that's an unknown command, [update Synthetics](#update-synthetics) first.
+- A Synthetics version that has Desk. Check in Terminal: `python3 -m synthetics desk --help`.
+  - It says `No module named synthetics`: Synthetics isn't installed for this Python. Run the two commands in step 1 of
+    [Update Synthetics](#update-synthetics). They also work for a first install, and you can skip the other steps there.
+  - It says `desk` is an invalid choice: do all the steps in [Update Synthetics](#update-synthetics).
 
-If Terminal can't find `synthetics`, use `python3 -m synthetics` instead, here and below.
+If Terminal can't find `synthetics`, which is normal after a first install, use `python3 -m synthetics` instead, here
+and below. If you installed with `/usr/bin/python3`, use `/usr/bin/python3 -m synthetics`.
 
 ## Your first employee
 
@@ -73,6 +76,7 @@ Setup is safe to run as often as you like. If nothing changed, it asks nothing a
 
    Keep `--force-reinstall`: without it, pip can keep the old copy when both have the same version number.
    If pip says `externally-managed-environment`, use `/usr/bin/python3` in both commands.
+   If macOS offers to install its command line developer tools, accept, then run the commands again.
 2. Restart each employee, once per folder. It keeps its memory and its work:
 
    ```
