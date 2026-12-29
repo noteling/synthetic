@@ -19,6 +19,10 @@
 - Settings tabs in Desk (#391): a deployment can register JSON files, one per employee home, that the owner edits in a
   form, with its own submit hook to accept, correct or reject a change (docs/answer-desk.md, "Settings tabs"). Nothing
   registered, nothing changes.
+- Desk shows an employee without a company profile, as a plain `setup` makes, as up once the other checks pass. It
+  used to say that it can't tell (docs/answer-desk.md).
+- Project logs: two employees exporting the same project at once no longer write rows twice to `log.jsonl`, and
+  importing an older export that has such repeated rows loads each once.
 
 ## 0.2.1
 
