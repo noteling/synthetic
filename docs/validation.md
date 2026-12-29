@@ -26,7 +26,8 @@ It ends with `PASSED` only if every test that was found also ran. A file that fa
 alone, is listed as "passed only alone", and the run doesn't count as passed: fix the test if you can. Only a
 test that failed beside other work and can't be fixed goes in `tests/alone.txt`, with the failure you saw; those
 files run one at a time after the others. Each file's log and a `summary.json` are in the folder named in the
-first line.
+first line. Stopping the run (Ctrl-C, for example) also stops the tests, but not a process that a test started
+in a session of its own.
 
 An employee session can run it as written. Importing the `tests` package clears
 `SYNTHETICS_SESSION_RUN`, `SYNTHETICS_HOME` and `XPC_SERVICE_NAME` for the test process

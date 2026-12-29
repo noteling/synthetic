@@ -76,7 +76,14 @@ class ParallelTests(unittest.TestCase):
         for name in ("tests/test_a.py", "test_a", "tests.test_a"):
             self.go(name)
             self.assertEqual(list(self.summary["files"]), ["test_a"])
-        self.assertIn("no such test file", self.go("test_c", code=2))
+        for name in ("test_c", "other/test_a.py"):
+            self.assertIn("no such test file", self.go(name, code=2))
+
+    def test_a_named_file_without_tests_fails_the_run(self):
+        self.file("test_a")
+        (self.tests / "test_b.py").write_text("")
+        self.assertIn("FAILED: no tests in test_b", self.go("test_a", "test_b", code=1))
+        self.assertIn("PASSED: found 1 tests", self.go())
 
     def test_a_failure_fails_the_run(self):
         self.file("test_a")
@@ -225,6 +232,21 @@ class ParallelTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 run.start("test_a")
         self.assertEqual(run.active, ["the part"])
+
+    def test_a_stop_does_not_signal_a_part_that_already_finished(self):
+        self.file("test_a")
+        with mock.patch.object(parallel, "ROOT", self.tests.parent), mock.patch.dict(os.environ, self.env):
+            run = parallel.Run(self.root, self.root, 60)
+            run.start("test_a", ["tests.test_a.T.test_good"], run)
+        part = run.active[0]
+        self.addCleanup(part.process.wait)
+        self.addCleanup(part.process.kill)
+        while not part.finished():
+            time.sleep(0.02)
+        self.assertEqual(part.status, "ok", part.why)
+        with mock.patch.object(parallel.os, "killpg") as killpg:
+            run.stop()  # the part is still in `active`, as when a stop arrives while its result is printed
+        killpg.assert_not_called()
 
     def assert_gone(self, mark=None):
         pid = int(Path(mark or self.env["MARK"]).read_text())
