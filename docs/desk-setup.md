@@ -6,11 +6,11 @@ It works for one person, on their own Mac account, with their own employees.
 ## What you need
 
 - macOS 14 or later.
-- Synthetics on this Mac, with at least one employee. None yet? See [Your first employee](#your-first-employee).
 - A Synthetics version that has Desk. Check in Terminal: `python3 -m synthetics desk --help`.
   - It says `No module named synthetics`: Synthetics isn't installed for this Python. Run the two commands in step 1 of
     [Update Synthetics](#update-synthetics). They also work for a first install, and you can skip the other steps there.
   - It says `desk` is an invalid choice: do all the steps in [Update Synthetics](#update-synthetics).
+- Synthetics on this Mac, with at least one employee. None yet? See [Your first employee](#your-first-employee).
 
 If Terminal can't find `synthetics`, which is normal after a first install, use `python3 -m synthetics` instead, here
 and below. If you installed with `/usr/bin/python3`, use `/usr/bin/python3 -m synthetics`.

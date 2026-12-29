@@ -16,6 +16,9 @@
   `owner_answers` in the home's desk-chat.json, on top of `owner_questions` and `compose`; without it nothing changes.
 - The owner can fix two health states from Desk, each after a confirmation: Restart when an employee is down, and Raise
   today's limit when the daily limit is reached (docs/answer-desk.md, "Fix buttons"). No setting is needed.
+- Needs from a human: an employee asks a person with `need_open`, which records a recommendation, what the answer
+  changes and when the need is met, and stays open until the employee closes it. A plain `question_ask` to a human is
+  now refused, except an idea that blocks no work and starts with "[suggest] " (docs/design.md).
 - Settings tabs in Desk (#391): a deployment can register JSON files, one per employee home, that the owner edits in a
   form, with its own submit hook to accept, correct or reject a change (docs/answer-desk.md, "Settings tabs"). Nothing
   registered, nothing changes.
