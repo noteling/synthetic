@@ -31,7 +31,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import answer_desk as desk, capture, desk_enrollment, desk_policy, lookout, service
+from . import answer_desk as desk, capture, desk_enrollment, desk_policy, lookout, service, sharedstatus
 from .store import SESSION_ENV, Store, read_credential_file
 
 RECORD = "setup.json"      # ours: the generation, the port and the homes that got a desk-chat.json
@@ -543,6 +543,10 @@ def setup(root, *, human=None, port=None, agent=None, connection=None, ask=_ask,
             print("\nDesk is ready for %s\nOpen the Desk app and choose Connect." % names, file=out)
         else:
             print("Desk is up to date for %s\nIf the Desk app isn't connected, choose Connect in it." % names, file=out)
+        # The service lists an employee only once its worker has written this file.
+        new = [p.name for p in now.people if (sharedstatus.read(p.home) or {}).get("employee") != p.employee]
+        if new:
+            print("Not in Desk until they have started once: %s" % ", ".join(new), file=out)
     return True
 
 

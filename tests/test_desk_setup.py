@@ -16,7 +16,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from synthetics import answer_desk as desk, capture, desk_enrollment, desk_setup, service
+from synthetics import answer_desk as desk, capture, desk_enrollment, desk_setup, service, sharedstatus
 from synthetics.store import SESSION_ENV, Store
 
 REPO = str(Path(__file__).resolve().parents[1])
@@ -160,6 +160,14 @@ class Setup(Case):
                          dict(v=1, python=str(Path(sys.executable).absolute()), package=REPO, root=str(self.root),
                               port=self.port))
         self.assertEqual(self.app.stat().st_mode & 0o777, 0o700)
+
+    def test_says_who_is_missing_until_a_first_start(self):
+        with Store(self.ada) as store:
+            self.assertTrue(sharedstatus.write(store))
+        self.assertIn("Not in Desk until they have started once: Bo\n", self.setup_desk())
+        with Store(self.bo) as store:
+            self.assertTrue(sharedstatus.write(store))
+        self.assertNotIn("started once", self.setup_desk())
 
     def test_no_changes_without_a_yes(self):
         before = self.files()
