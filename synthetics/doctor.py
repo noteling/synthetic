@@ -697,6 +697,7 @@ def diagnose(home, label=None, compare=None, key_files=(), launchd=_launchd_pid,
         preset_checks(home, add, report)
         act_policy_checks(home, add, report)
         launch_op_checks(db, add, report)
+        wait_checks(db, add, report)
         runs_size_check(home, add)
     finally:
         db.close()
@@ -921,6 +922,20 @@ def launch_op_checks(db, add, report):
         add("warning", "launch_op_pending", "%d delegated launchd op(s) without a recorded outcome (oldest %s %s %s); "
             "reconcile with `authority ops` / `authority settle OP`"
             % (len(pending), pending[0]["id"], pending[0]["op"], pending[0]["label"]))
+
+
+def wait_checks(db, add, report):
+    """Waits nobody will end, waits only a clock ends, and answered needs nobody settled (needs.py)."""
+    found = needs.waits(*(_all(db, table) for table in ("works", "questions", "jobs", "reminders", "needs")))
+    report["waits"] = {name: len(ids) for name, ids in found.items()}
+    for name, level, text in (
+            ("no_reason", "warning", "%d waiting work(s) with no open question, running job or wake-up, so nothing "
+                                     "will end the wait"),
+            ("needs_to_check", "warning", "%d need(s) from a human answered but neither closed nor asked again"),
+            ("clock_only", "info", "%d waiting work(s) that only a wake-up time ends; check that none is really "
+                                   "waiting for a person")):
+        if found[name]:
+            add(level, "waits_" + name, (text % len(found[name])) + ": " + ", ".join(found[name][:5]))
 
 
 def clamped_checks(home, add, report):

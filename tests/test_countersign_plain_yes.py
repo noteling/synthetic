@@ -141,7 +141,7 @@ class BindTests(PlainYesBase):
 
     def test_9b_correlated_reply_to_another_question_answers_that_one_only(self):
         asked = self.ask()
-        lunch = self.server.call("question_ask", {"to": "david", "body": "Lunch?", "key": "lunch"})
+        lunch = self.store.question_ask("david", "Lunch?", key="lunch")
         event = self.answer(lunch["id"])                 # a Reply to the lunch question that says "yes Add to cart"
         self.assertEqual(event["reply_to"], lunch["id"])
         self.assertNotIn("reply_bound", event)

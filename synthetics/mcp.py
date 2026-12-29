@@ -86,7 +86,7 @@ TOOLS = [
         "since": text_property("ISO timestamp with timezone. Only items created at or after it, oldest first, every query word required; the result is {memories, since, capped, unread_from, next_cursor, truncated_from}. capped=true means the limit or max_bytes cut the page: unread_from is the created_at of the first item not returned (an omission's from); pass next_cursor as cursor to read the next page."),
         "cursor": text_property("next_cursor of the previous since= page: continues strictly after its last item, so items with the same created_at are neither repeated nor skipped."),
     }),
-    tool("work_put", "Create or update ongoing work, including commitments and progress. Pass id to update; omitted fields retain their values. Waiting needs a blocker or future wake-up. A final summary alone does not update work. id, question IDs in waiting_for and evidence refs accept a unique prefix of 8+ hex characters; the full ID is stored. The result is a short echo (under 4 KB): the work's state, set (the fields this call gave), evidence_count and evidence_added (the items this call appended); it does not repeat earlier evidence. work_get reads the whole work.", {
+    tool("work_put", "Create or update ongoing work, including commitments and progress. Pass id to update; omitted fields retain their values. Waiting needs something that will end it: an open question or need (link it, or name its ID in waiting_for), a running job, or a future wake_at; waiting_for text alone is refused. A final summary alone does not update work. id, question IDs in waiting_for and evidence refs accept a unique prefix of 8+ hex characters; the full ID is stored. The result is a short echo (under 4 KB): the work's state, set (the fields this call gave), evidence_count and evidence_added (the items this call appended); it does not repeat earlier evidence. work_get reads the whole work.", {
         "title": text_property(), "description": text_property(), "id": text_property(),
         "status": {"type": "string", "enum": ["ready", "waiting", "done", "cancelled"]},
         "waiting_for": text_property(), "wake_at": text_property("ISO 8601 timestamp with an explicit timezone."),
@@ -134,7 +134,7 @@ TOOLS = [
         "title": text_property("Short title for the work."),
         "priority": {"type": "integer", "description": "Optional priority (default 0)."},
     }, ["meeting", "cid", "title"]),
-    tool("question_ask", "Queue a question addressed to a colleague and remember that you await their answer. Configured adapters may deliver it; queuing is not proof of receipt. Linked work waits until the answer arrives.", {
+    tool("question_ask", "Queue a question addressed to a colleague and remember that you await their answer. To a human use need_open instead; only an idea that blocks no work may go to them here, starting with \"[suggest] \". Configured adapters may deliver it; queuing is not proof of receipt. Linked work waits until the answer arrives.", {
         "to": text_property(), "body": text_property(), "work_id": text_property(), "key": KEY,
         "recipient_work_id": text_property("Optional: the recipient's own work ID this concerns, if they gave you one. work_id is always your own work; recipient_work_id is theirs and only a hint to them unless the delivery is authenticated."),
         "thread": text_property("Preserve the incoming conversation ID when asking in that conversation."),
@@ -463,7 +463,11 @@ class Server:
             else:
                 method = getattr(self.store, name)
                 arguments = self._compact_defaults(name, arguments)
-                value = method(**arguments)
+                self.store.employee_tools = True  # needs.py: the rules for a session's waits and questions
+                try:
+                    value = method(**arguments)
+                finally:
+                    self.store.employee_tools = False
                 if name == "work_put":
                     value = workecho.echo(value, arguments)  # #64: the MCP result, not the whole stored work
         except Exception as exc:

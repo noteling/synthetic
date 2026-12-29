@@ -345,7 +345,7 @@ class RefusalTests(ClickBase):
 
     def test_t13_question_ask_yes_grants_nothing(self):
         asked = self.ask()
-        mine = self.server.call("question_ask", {"to": "david", "body": "May I press Add to cart?", "key": "k1"})
+        mine = self.store.question_ask("david", "May I press Add to cart?", key="k1")
         self.answer(mine["id"])                       # David says yes to the employee's own question
         out = self.fire(asked["request"])
         self.assertEqual((out["state"], out["reason"]), ("asked", "waiting"))
@@ -401,7 +401,7 @@ class RefusalTests(ClickBase):
         self.assertEqual(self.fake.fires(), [])
 
     def test_t16_ordinary_questions_still_resolve(self):
-        mine = self.server.call("question_ask", {"to": "david", "body": "Lunch?", "key": "k2"})
+        mine = self.store.question_ask("david", "Lunch?", key="k2")
         loose = self.answer(mine["id"], body="sure", reply=False)
         self.assertEqual(self.server.call("question_resolve", {"question_id": mine["id"],
                                                                "event_id": loose["id"]})["status"], "answered")

@@ -124,7 +124,8 @@ fairness guarantee yet.
   question and wakes the work, never the need: the employee closes it with evidence (`need_close`) or sends it again
   (`need_ask_again`). Colleagues' questions a need carries (`relays`) hear `with-manager` after an answer, move to the
   next question when it is asked again, and hear `answered-pending-relay` only when the need is met. Closing it after a
-  reply, met or withdrawn, makes the relay owed from that moment. `with_human` and `to_check` are read from the newest question, never stored. Withdrawing a need
+  reply, met or withdrawn, makes the relay owed from that moment. `with_human` and `to_check` are read from the
+  newest question, never stored. Withdrawing a need
   withdraws its open question; a work left with nothing to wait for becomes ready. `docket` items carry `need`, and
   `needs_to_check` lists the answered ones apart from what waits on the person; the shared status gets only a need's
   ID, kind, title, opening time and number of asks. The snapshot has `needs` while one is open. The table is created
@@ -133,6 +134,13 @@ fairness guarantee yet.
   accept an archive with needs, and that engine then can't extract the restored home; its `question_close` can
   withdraw a need's question; it tells a carried question's asker "answered" on any reply; and its plain question to
   the same person takes the need's link off the work. CLI: `synthetics need open|again|close|list`.
+- What a session may wait on: through the tools, a `work_put` that makes a work wait, or changes its `waiting_for` or
+  `wake_at`, needs something that ends the wait: an open linked question or need, a running job, a pending reminder or
+  a future `wake_at`. Text alone and an answered need are refused. A note, evidence or priority on an older wait
+  without one is saved with a `warning`. `question_ask` to a human is refused and names `need_open`'s fields; an idea
+  that blocks no work (`[suggest] `) and the repeat of a question already sent stay allowed. The engine's own approval
+  questions, routines and the owner's command line are not held to this. `synthetics doctor` counts, under `waits`,
+  works nothing will end, works only a clock ends, and answered needs nobody settled.
 - Docket P1b (relays and hops): `question_ask(relays=[...])` and `question_relays(question_id, add)` link
   questions this home received (the `question-id:` header of an authenticated message, or of a Fieldpost
   event with auth null, stored as `link_auth` null) to the question that carries them onward. In the same

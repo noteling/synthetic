@@ -235,6 +235,9 @@ class Store(_MeetingStore):
         self.home = Path(employee_home).expanduser().resolve()
         self.run_id = run_id
         self.resolved = {}  # backlog 24: short ID prefixes expanded during the current tool call
+        # True during a tool call (mcp.Server), the only way a session writes: its waits need something that ends them
+        # and its questions to a human are needs (needs.py). The owner's command line and the engine aren't held to it.
+        self.employee_tools = False
         self.home.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.workspace = self.home / "workspace"
         self.workspace.mkdir(exist_ok=True, mode=0o700)
@@ -375,7 +378,8 @@ class Store(_MeetingStore):
         """K1: rewrite question-<prefix> tokens in free text (waiting_for) to full IDs."""
         if not isinstance(text, str):
             return text
-        return re.sub(r"\bquestion-[A-Za-z0-9_-]+", lambda m: self._resolve(m.group(0), "questions"), text)
+        text = re.sub(r"\bquestion-[A-Za-z0-9_-]+", lambda m: self._resolve(m.group(0), "questions"), text)
+        return needs.NEED_ID.sub(lambda m: self._resolve(m.group(0), "needs"), text)
 
     EVIDENCE_PREFIXES = ("event-", "run-", "question-", "message-", "memory-", "work-", "receipt:", "https://", "/")
 
@@ -1426,6 +1430,7 @@ class Store(_MeetingStore):
                         waiting_for="", waiting_question_id=None, waiting_question_ids=[], wake_at=None, priority=0, note="", created_at=now)
             record.update(supplied)
             before = old["status"] if old else None
+            problem = None
             history = list(record.get("evidence") or [])
             if evidence is not UNSET:
                 history += [self._evidence_item(item, record["id"]) for item in evidence]
@@ -1470,12 +1475,15 @@ class Store(_MeetingStore):
                     # Docket P1a (§2a): one open question this home asked may block several works (a shared
                     # blocker). It keeps its origin work_id; an answer wakes every linked work.
                     referenced.append(question)
+                if "waiting_for" in supplied:  # older text may name a need that was settled since
+                    referenced += needs.mentioned(self, record["waiting_for"])
                 # M27 (iii): a work may wait on several open questions (parallel asks); any answer wakes it.
                 ids = [qid for qid in (self._linked_ids(old) if old else [])
                        if (self._find("questions", qid) or {}).get("status") == "open"]
                 for question in sorted(referenced, key=lambda item: item["created_at"]):
                     if question["id"] not in ids:
                         ids.append(question["id"])
+                    needs.join(self, question, record["id"], now)
                 linked = ids[-1] if ids else None
                 if self.run_id and supplied.get("status") == "waiting" and linked is None:
                     # A reply can arrive after the worker's input snapshot, wake this
@@ -1501,6 +1509,12 @@ class Store(_MeetingStore):
                 record["waiting_question_ids"] = ids
                 if record["wake_at"] and record["wake_at"] <= now:
                     raise ValueError("A waiting work wake_at must be in the future.")
+                if self.employee_tools:
+                    # A note, evidence or priority on an older wait is still saved, with a warning.
+                    problem = needs.wait_problem(self, record)
+                    if problem and any(name in supplied and supplied[name] != (old or {}).get(name)
+                                       for name in ("status", "waiting_for", "wake_at")):
+                        raise ValueError(problem)
             elif old is None or supplied.get("status") in ("ready", "done", "cancelled"):
                 record["waiting_for"] = ""
                 record["waiting_question_id"] = None
@@ -1513,7 +1527,7 @@ class Store(_MeetingStore):
                                 "ON CONFLICT(k) DO UPDATE SET v='1'")
             self._save("works", record, "work.put")
             self._key("work", key, payload, record["id"])
-            return record
+            return dict(record, warning="Saved, but this work can't stay as it is. " + problem) if problem else record
 
     def work_get(self, id):
         work = self._work_view(self._get("works", self._resolve(id, "works")))
@@ -1783,6 +1797,8 @@ class Store(_MeetingStore):
 
     def question_ask(self, to, body, work_id=None, key=None, thread=None, in_reply_to=None, recipient_work_id=None,
                      project=None, work_ids=None, relays=None):
+        if self.employee_tools:
+            needs.refuse_plain(self, to, body, key, work_id or work_ids)
         return self._with_route(self._send(to, body, work_id, key, True, thread, in_reply_to, recipient_work_id,
                                            project, work_ids, relays))
 
