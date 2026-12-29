@@ -7,12 +7,14 @@ import unittest
 from unittest.mock import patch
 
 from synthetics import answer_desk as desk
-from tests.test_enrolled_http import EnrolledHTTP
+from tests import test_enrolled_http as fixture  # the module: an imported test class runs again here
 
 
-class Together(EnrolledHTTP):
+class Together(fixture.EnrolledHTTP):
     # Only the shared fixture is wanted here, not its tests again.
-    test_pinned_read = test_missing_owner_row = test_partial_grant = None
+    for _name in [n for n in dir(fixture.EnrolledHTTP) if n.startswith("test_")]:
+        locals()[_name] = None
+    del _name
 
     def meeting(self, action):
         """Each read waits until all of them have started: in turn, the first would wait alone."""

@@ -19,6 +19,7 @@ import hashlib
 import io
 import json
 import os
+import sqlite3
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -325,6 +326,12 @@ def listing(head):
         "company": {"head_seq": head, "redact_gen": 0, "last_at": None}}})}
 
 
+def impatient():
+    """Connections opened meanwhile give up on a busy database at once instead of after SQLite's usual 5 s."""
+    connect = sqlite3.connect
+    return mock.patch.object(sqlite3, "connect", lambda *args, **kwargs: connect(*args, **dict(kwargs, timeout=0.1)))
+
+
 class ConfirmRefusals(Host):
     """Step 3's guards, with a scripted server: nothing is renamed unless every check holds."""
 
@@ -397,7 +404,6 @@ class ConfirmRefusals(Host):
         tcp.make_company(self.home)
         answers = dict(listing(self.head))
         answers[("GET", "/v1/company/entries")] = (200, {"entries": self.entries, "head_seq": self.head})
-        import sqlite3
         holder = sqlite3.connect(str(self.local))
         self.addCleanup(holder.close)
         holder.execute("PRAGMA journal_mode=WAL")
@@ -409,7 +415,7 @@ class ConfirmRefusals(Host):
         wal = self.local.with_name(self.local.name + "-wal")
         if not (wal.exists() and wal.stat().st_size):
             self.skipTest("this SQLite build left no WAL to pin")
-        with self.assertRaises(ProjectError) as cm:
+        with impatient(), self.assertRaises(ProjectError) as cm:
             self.confirm(tcp.Scripted(answers))
         self.assertEqual(cm.exception.code, "local_busy")
         self.kept()

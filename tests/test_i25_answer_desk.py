@@ -1,6 +1,8 @@
 """#25 P1: the answer desk (docs/answer-desk.md). End to end on a temporary home: pairing, refusals, an answer
 that wakes the linked work through `channel inbound`, record-derived status (C2) and a leak grep (C3)."""
+import contextlib
 import http.client
+import io
 import json
 import os
 import re
@@ -16,6 +18,7 @@ from urllib.parse import urlencode
 
 from synthetics import answer_desk, capture, lookout, sharedstatus
 from synthetics.capture import write_humans
+from synthetics.cli import main
 from synthetics.store import Store
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -40,10 +43,10 @@ class DeskBase(unittest.TestCase):
         with Store(self.home) as store:
             store.initialize("Rowan", "maintainer")
         write_humans(self.home, {"default_human": "david", "senders": ["david"], "channel_prefixes": ["lookout:"]})
-        out = subprocess.run([sys.executable, "-m", "synthetics", "--home", str(self.home), "channel", "register",
-                              "lookout-desk", "--source-prefix", "lookout:", "--key-file", str(self.key)],
-                             capture_output=True, text=True, timeout=60)
-        self.assertEqual(out.returncode, 0, out.stderr)
+        with contextlib.redirect_stdout(io.StringIO()):  # in this process: starting one per test costs more than most tests
+            code = main(["--home", str(self.home), "channel", "register", "lookout-desk", "--source-prefix", "lookout:",
+                         "--key-file", str(self.key)])
+        self.assertEqual(code, 0)
         with Store(self.home) as store:
             self.work = store.work_put(title="needs David", key="w1")
             self.question = store.question_ask("david", BODY, work_id=self.work["id"], key="q1")

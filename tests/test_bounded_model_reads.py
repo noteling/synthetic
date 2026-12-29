@@ -41,7 +41,7 @@ class BoundedModelReadsTests(unittest.TestCase):
             args = {'cursor': page['next_cursor'], 'max_bytes': 1024}
 
     def test_unicode_reconstruction_and_insert_stability(self):
-        self.store.message_send('reviewer', '雪🦊' * 3000, key='reconstruct')
+        self.store.message_send('reviewer', '雪🦊' * 600, key='reconstruct')
         original = self.store.outbox_list()[0]
         first = json.loads(self.call('outbox_list', {'max_bytes': 1024}))
         self.store.message_send('reviewer', 'later', key='later')
@@ -55,7 +55,7 @@ class BoundedModelReadsTests(unittest.TestCase):
         self.assertEqual(json.loads(chunk), original)
 
     def test_section_reconstruction(self):
-        self.store.feed('reviewer', '雪🦊' * 2000)
+        self.store.feed('reviewer', '雪🦊' * 400)
         expected = self.store.context()['events']
         result = self.pages('employee_context', {'section': 'events', 'max_bytes': 1024})
         self.assertEqual(result['events'], expected)

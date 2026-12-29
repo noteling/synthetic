@@ -2,6 +2,7 @@
 
 import os
 from pathlib import Path
+import plistlib
 import subprocess
 import sys
 import tempfile
@@ -9,7 +10,7 @@ import time
 import unittest
 import uuid
 
-from synthetics.service import bootstrap_launch_agent, write_launch_agent
+from synthetics.service import MANAGED_MARKER, bootstrap_launch_agent, write_launch_agent
 from synthetics.telegram_cli import _start_if_needed
 
 
@@ -97,6 +98,14 @@ def _ensure_gone(label):
     raise AssertionError("test label %s is still loaded after bootout" % label)
 
 
+def _short_throttle(plist):
+    """launchd starts a job at most once per ThrottleInterval (10 s unless set; write_launch_agent sets 30 with
+    KeepAlive). These tests are about whether a job starts again, not about that wait."""
+    data = plistlib.loads(plist.read_bytes())
+    data["ThrottleInterval"] = 1
+    plist.write_bytes(plistlib.dumps(data).replace(b"<plist version", MANAGED_MARKER + b"\n<plist version", 1))
+
+
 def setUpModule():
     _boot_out_orphaned_test_labels()
 
@@ -131,6 +140,7 @@ class LoadedJobRecoveryTests(unittest.TestCase):
                        "p=Path(sys.argv[1]); p.open('a').write('started\\n')", str(marker)]
             plist = write_launch_agent(label, command, root, root / "logs", root / "agents", keep_alive=False)
             target = "gui/%s/%s" % (os.getuid(), label)
+            _short_throttle(plist)
             loaded = False
             try:
                 bootstrap_launch_agent(plist)
@@ -173,6 +183,7 @@ class LoadedJobRecoveryTests(unittest.TestCase):
             plist = write_launch_agent(label, [sys.executable, str(script), str(marker), label], root,
                                         root / "logs", root / "agents", keep_alive=False,
                                         environment={"PYTHONPATH": package})
+            _short_throttle(plist)
             loaded = False
             try:
                 bootstrap_launch_agent(plist)
@@ -185,7 +196,6 @@ class LoadedJobRecoveryTests(unittest.TestCase):
                 self.assertEqual(marker.read_text().splitlines() if marker.exists() else [],
                                  ["started", "started"], "launchd must restart the job even when its requesting client is killed")
                 # No KeepAlive or automatic model retry policy was enabled.
-                import plistlib
                 self.assertFalse(plistlib.loads(plist.read_bytes())["KeepAlive"])
             finally:
                 _ensure_gone(label)
@@ -215,11 +225,12 @@ class LoadedJobRecoveryTests(unittest.TestCase):
             plist = write_launch_agent(label, [sys.executable, str(script), str(marker)], root,
                                         root / "logs", root / "agents", keep_alive="on-failure",
                                         environment={"PYTHONPATH": package})
+            _short_throttle(plist)
             loaded = False
             try:
                 bootstrap_launch_agent(plist)
                 loaded = True
-                deadline = time.monotonic() + 45  # ThrottleInterval 30 may delay the relaunch
+                deadline = time.monotonic() + 45
                 while time.monotonic() < deadline:
                     if marker.exists() and len(marker.read_text().splitlines()) >= 3:
                         break
@@ -229,7 +240,6 @@ class LoadedJobRecoveryTests(unittest.TestCase):
                 print("M19 R5 start times:", times.read_text().split() if times.exists() else None)
                 self.assertEqual(lines, ["started " + label, "sigterm-exit-0", "started " + label],
                                  "kickstart -k must relaunch a job that exits 0 under SuccessfulExit:false")
-                import plistlib
                 self.assertEqual(plistlib.loads(plist.read_bytes())["KeepAlive"], {"SuccessfulExit": False})
             finally:
                 _ensure_gone(label)
