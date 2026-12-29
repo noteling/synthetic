@@ -8,11 +8,15 @@ label a runtime restart kickstarts (cli.py serve). Clear them once, when the pac
 so no test acts as a real session or names a real launchd job. Tests that need one set it themselves.
 """
 import os
+import socketserver
 
 SESSION_VARIABLES = ("SYNTHETICS_SESSION_RUN", "SYNTHETICS_HOME", "XPC_SERVICE_NAME")
 
 for _name in SESSION_VARIABLES:
     os.environ.pop(_name, None)
+
+# shutdown() waits until serve_forever() looks again, by default every 0.5 s. Hundreds of tests stop a server.
+socketserver.BaseServer.serve_forever.__defaults__ = (0.02,)
 
 
 def load_tests(loader, standard_tests, pattern):

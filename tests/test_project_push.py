@@ -32,7 +32,7 @@ from synthetics.cli import main
 from synthetics.projects import ProjectError, ProjectStore, _canon
 from synthetics.store import Store
 
-from tests import test_company_project as tcp
+from tests import test_company_project as tcp, test_company_push as tcpush
 from tests.pgcluster import PgDatabase
 
 TOKEN = tcp.TOKEN
@@ -462,7 +462,8 @@ class Confirm(Host):
         wal = self.local.with_name(self.local.name + "-wal")
         if not (wal.exists() and wal.stat().st_size):
             self.skipTest("this SQLite build left no WAL to pin")
-        self.refused("local_busy")
+        with tcpush.impatient():
+            self.refused("local_busy")
 
     def test_the_happy_path(self):
         tcp.make_company(self.home)

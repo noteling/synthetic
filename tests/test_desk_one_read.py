@@ -5,14 +5,14 @@ from unittest.mock import patch
 
 from synthetics import answer_desk as desk
 from synthetics.store import Store
-from tests.test_enrolled_http import EnrolledHTTP
+from tests import test_enrolled_http as fixture  # the module: an imported test class runs again here
 
 RID = "de4728a9-7937-4518-8015-be2350338255"
 
 
-class OneRead(EnrolledHTTP):
+class OneRead(fixture.EnrolledHTTP):
     # Only the shared fixture is wanted here, not its tests again.
-    for _name in [n for n in dir(EnrolledHTTP) if n.startswith("test_")]:
+    for _name in [n for n in dir(fixture.EnrolledHTTP) if n.startswith("test_")]:
         locals()[_name] = None
     del _name
 
