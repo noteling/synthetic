@@ -1810,6 +1810,12 @@ class WarrantTest(unittest.TestCase):
         self.assertFalse(self.agents.exists() and any(self.agents.iterdir()))
         with Store(self.homes["codex"]) as s:
             self.assertEqual([o["outcome"] for o in s.launch_ops(pending_only=False)], ["failed", "failed"])
+        self.assertEqual(self.install_refusals(), ["review_mismatch", "review_not_accepted"])
+
+    def install_refusals(self):
+        """Codes of the audited adapter.install refusals. Written under the fence's lock, the row would be lost."""
+        rows = [r["data"] for r in self.audit("codex", "authority.refused")]
+        return sorted(r["code"] for r in rows if r["action"] == "adapter.install")
 
     def test_d17d_file_added_to_package_between_plan_and_effect(self):
         from synthetics import install
@@ -1827,6 +1833,7 @@ class WarrantTest(unittest.TestCase):
         self.assertIn("review_mismatch", err)
         self.assertIn("sneak.py", err)
         self.assertFalse(self.agents.exists() and any(self.agents.iterdir()))
+        self.assertEqual(self.install_refusals(), ["review_mismatch"])
         extra.unlink()
         c, out, err = self.ainstall()
         self.assertEqual(c, 0, err)
