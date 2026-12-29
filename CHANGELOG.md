@@ -1,7 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.3.0
 
+- `synthetics desk setup` and `synthetics desk remove`: the owner connects the Desk app on this Mac with one command
+  and one click, no code to type ([docs/desk-setup.md](docs/desk-setup.md)).
 - `synthetics machine`: employees book this computer for work that must run alone, as a waiting line without clock
   times ([docs/machine.md](docs/machine.md)). Off until the manager runs `machine setup`.
 - Owners can use [managed credentials](docs/secrets.md) for model gateways and
@@ -14,9 +16,16 @@
   `owner_answers` in the home's desk-chat.json, on top of `owner_questions` and `compose`; without it nothing changes.
 - The owner can fix two health states from Desk, each after a confirmation: Restart when an employee is down, and Raise
   today's limit when the daily limit is reached (docs/answer-desk.md, "Fix buttons"). No setting is needed.
+- Needs from a human: an employee asks a person with `need_open`, which records a recommendation, what the answer
+  changes and when the need is met, and stays open until the employee closes it. A plain `question_ask` to a human is
+  now refused, except an idea that blocks no work and starts with "[suggest] " (docs/design.md).
 - Settings tabs in Desk (#391): a deployment can register JSON files, one per employee home, that the owner edits in a
   form, with its own submit hook to accept, correct or reject a change (docs/answer-desk.md, "Settings tabs"). Nothing
   registered, nothing changes.
+- Desk shows an employee without a company profile, as a plain `setup` makes, as up once the other checks pass. It
+  used to say that it can't tell (docs/answer-desk.md).
+- Project logs: two employees exporting the same project at once no longer write rows twice to `log.jsonl`, and
+  importing an older export that has such repeated rows loads each once.
 
 ## 0.2.1
 
