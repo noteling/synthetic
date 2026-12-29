@@ -327,6 +327,67 @@ class AnswerTests(DeskBase):
         self.assertNotIn("✓", text)
 
 
+class SessionEndsMidAnswerTests(DeskBase):
+    """The session is checked again right before the store: an answer whose session ended on the way isn't kept."""
+
+    def after_claim(self, action):
+        """Run action once, between the desk's last own step (the journal claim) and the contract call."""
+        real, ran = answer_desk.journal_claim, []
+
+        def claim(*args, **kwargs):
+            entry = real(*args, **kwargs)
+            if not ran:
+                ran.append(True)
+                action()
+            return entry
+        patch = mock.patch.object(answer_desk, "journal_claim", claim)
+        patch.start()
+        self.addCleanup(patch.stop)
+        return ran
+
+    def native(self, cookie):
+        path = "/api/v1/q/rowan/%s" % self.question["id"]
+        detail = json.loads(self.request("GET", path, cookie=cookie)[2])
+        body = json.dumps(dict(answer=ANSWER, token=detail["token"], nonce=detail["nonce"])).encode()
+        return lambda: self.request("POST", path, raw=body, cookie=cookie,
+                                    headers={"Content-Type": "application/json"})
+
+    def test_logout_all_before_the_store_refuses_a_form_answer(self):
+        _, cookie = self.paired()
+        _, nonce, token = self.form(cookie)
+        ran = self.after_claim(lambda: answer_desk.logout_all(self.root))
+        status = self.request("POST", "/a/rowan/%s" % self.question["id"],
+                              {"nonce": nonce, "csrf": token, "answer": ANSWER}, cookie=cookie)[0]
+        self.assertTrue(ran)
+        self.assertEqual((status, self.stored()), (401, ("open", "waiting", 0)))
+        # The claimed form is no answer: it settles as lost, like any send that never arrived.
+        entry, = answer_desk.journal(self.root)
+        self.assertEqual((entry["state"], entry["event_id"]), ("pending", None))
+        answer_desk.reconcile_pending(self.root, self.key, now=entry["at"] + answer_desk.LOST_AFTER + 1)
+        self.assertEqual(answer_desk.journal(self.root)[0]["state"], "lost")
+
+    def test_logout_all_before_the_store_refuses_an_app_answer(self):
+        _, cookie = self.paired()
+        submit = self.native(cookie)
+        ran = self.after_claim(lambda: answer_desk.logout_all(self.root))
+        status, _, raw = submit()
+        self.assertTrue(ran)
+        self.assertEqual((status, self.stored()), (401, ("open", "waiting", 0)))
+        self.assertEqual(json.loads(raw)["error"], "not_paired")
+
+    def test_an_unreadable_session_file_stores_nothing_and_the_same_form_works_later(self):
+        _, cookie = self.paired()
+        submit = self.native(cookie)
+        sessions = answer_desk.state_dir(self.root) / "sessions.json"
+        good = sessions.read_bytes()
+        ran = self.after_claim(lambda: sessions.write_bytes(b"{"))
+        status = submit()[0]
+        self.assertTrue(ran)
+        self.assertEqual((status, self.stored()), (503, ("open", "waiting", 0)))
+        sessions.write_bytes(good)
+        self.assertEqual((submit()[0], self.stored()), (200, ("answered", "ready", 1)))
+
+
 class RefusalTests(DeskBase):
     def post(self, cookie, form_nonce, form_token, **overrides):
         fields = {"nonce": form_nonce, "csrf": form_token, "answer": ANSWER}

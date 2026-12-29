@@ -65,6 +65,9 @@ is set, so an employee session can't pair or serve. The desk binds to `127.0.0.1
   enrollment can't be read (for example during maintenance) the answer is 503 instead: the session
   may still be good, so a client keeps it and retries. A missing `sessions.json` is 401, because
   that is what `logout-all` leaves.
+- An answer, context or approval checks the session twice: when the request arrives and right before the desk
+  hands it to the channel contract. If the session ended in between, the answer is 401 and nothing is stored.
+  A `logout-all` that lands after the second check doesn't take back an answer already handed over.
 
 ## Every request
 

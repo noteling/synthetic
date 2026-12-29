@@ -1522,6 +1522,7 @@ def make_handler(root, key_file, *, manifest=None, sources=(desk_feed.local,)):
                 line["question_id"] = qid
             else:  # D1/D3: context never answers; it names the question only as generic reply metadata
                 line["in_reply_to"] = qid
+            self._recheck_chat(cookie)  # after the claim, which waits for a logout-all in progress
             row = contract(home, key_file, "inbound", lines=[line])
             if row.get("result") in ("accepted", "duplicate") and EID.match(str(row.get("event_id") or "")):
                 journal_settle(root, slug, qid, nonce, "accepted", event_id=row["event_id"])
@@ -1591,6 +1592,7 @@ def make_handler(root, key_file, *, manifest=None, sources=(desk_feed.local,)):
                 raise Refused(409, "Not open.")
             line = dict(v=1, kind="message", external_id=external_id(qid, nonce), sender=entry["sender"],
                         body=body, source=SOURCE, thread=entry.get("thread"), question_id=qid)
+            self._recheck_chat(cookie)  # after the claim, which waits for a logout-all in progress
             row = contract(home, key_file, "inbound", lines=[line])
             if row.get("result") in ("accepted", "duplicate") and EID.match(str(row.get("event_id") or "")):
                 journal_settle(root, slug, qid, nonce, "accepted", event_id=row["event_id"])
