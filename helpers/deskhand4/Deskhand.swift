@@ -503,9 +503,12 @@ func webElements(_ web: AXUIElement) -> [AXUIElement] {
     return Array(out.prefix(WEB_NODES))
 }
 
-func isSecure(_ el: AXUIElement) -> Bool {
+/// How an attribute is read. `attr` can't tell a failed read from a missing value; ChromeLook counts the failed ones.
+typealias AXRead = (AXUIElement, String) -> AnyObject?
+
+func isSecure(_ el: AXUIElement, _ read: AXRead = attr) -> Bool {
     let secure = kAXSecureTextFieldSubrole as String
-    return str(el, kAXRoleAttribute) == secure || str(el, kAXSubroleAttribute) == secure
+    return read(el, kAXRoleAttribute) as? String == secure || read(el, kAXSubroleAttribute) as? String == secure
 }
 
 func isVisible(_ el: AXUIElement) -> Bool {
@@ -517,25 +520,26 @@ func isVisible(_ el: AXUIElement) -> Bool {
 
 /// A label element's text: its own value, title or description, else its static-text children's values joined
 /// (WebKit exposes a <label> as a group of static texts).
-func elementText(_ el: AXUIElement) -> String? {
+func elementText(_ el: AXUIElement, _ read: AXRead = attr) -> String? {
     for name in [kAXValueAttribute, kAXTitleAttribute, kAXDescriptionAttribute] {
-        if let t = str(el, name), !normalizeLabel(t).isEmpty { return t }
+        if let t = read(el, name) as? String, !normalizeLabel(t).isEmpty { return t }
     }
-    let parts = children(el).prefix(20).compactMap { kid -> String? in
-        str(kid, kAXRoleAttribute) == (kAXStaticTextRole as String) ? str(kid, kAXValueAttribute) : nil
+    let kids = (read(el, kAXChildrenAttribute) as? [AXUIElement]) ?? []
+    let parts = kids.prefix(20).compactMap { kid -> String? in
+        read(kid, kAXRoleAttribute) as? String == (kAXStaticTextRole as String) ? read(kid, kAXValueAttribute) as? String : nil
     }
     return parts.isEmpty ? nil : parts.joined(separator: " ")
 }
 
 /// The label sources of one editable element, each normalized; empty ones dropped.
-func labelSources(_ el: AXUIElement) -> [String: String] {
+func labelSources(_ el: AXUIElement, _ read: AXRead = attr) -> [String: String] {
     var out: [String: String] = [:]
-    if let t = str(el, kAXTitleAttribute) { out["title"] = t }
-    if let d = str(el, kAXDescriptionAttribute) { out["description"] = d }
-    if let p = str(el, kAXPlaceholderValueAttribute) { out["placeholder"] = p }
-    if let raw = attr(el, kAXTitleUIElementAttribute) {
+    if let t = read(el, kAXTitleAttribute) as? String { out["title"] = t }
+    if let d = read(el, kAXDescriptionAttribute) as? String { out["description"] = d }
+    if let p = read(el, kAXPlaceholderValueAttribute) as? String { out["placeholder"] = p }
+    if let raw = read(el, kAXTitleUIElementAttribute) {
         let te = raw as! AXUIElement
-        if let v = elementText(te) { out["title_element"] = v }
+        if let v = elementText(te, read) { out["title_element"] = v }
     }
     return out.mapValues { normalizeLabel(String($0.prefix(FORM_LABEL_MAX * 2))) }.filter { !$0.value.isEmpty }
 }
@@ -2191,6 +2195,8 @@ struct ChromeOptions: Equatable {
 
     // No Keychain, first-run or default-browser question, no sync, updates or
     // device discovery, and no name lookup: only the loopback page is reachable.
+    // Our window lies under the front one. Chrome then calls the page hidden and stops drawing it, the likely reason
+    // why our reads of it stayed old, so it is told to treat a covered window like one in view.
     // No window by itself (PageOpener opens ours) and no DevTools port, only the pipe on descriptors 3 and 4.
     var arguments: [String] {
         ["--user-data-dir=" + profile, "--use-mock-keychain", "--no-first-run", "--no-default-browser-check",
@@ -2198,13 +2204,14 @@ struct ChromeOptions: Equatable {
          "--disable-background-networking", "--disable-component-update", "--disable-breakpad",
          "--disable-notifications", "--disable-features=MediaRouter,DialMediaRouteProvider",
          "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1",
-         "--window-position=60,60", "--window-size=900,600"]
+         "--disable-backgrounding-occluded-windows", "--window-position=60,60", "--window-size=900,600"]
             + (axSwitch ? ["--force-renderer-accessibility"] : []) + ["--no-startup-window", "--remote-debugging-pipe"]
     }
 }
 
 struct ChromeView {
     var stop: ChromeStop?
+    var unread = 0                      // reads that failed; what they would have shown is unknown, not absent
     var windows = 0, ours = 0
     var found = [ChromeControl]()       // in the plan's order; empty if `why` says what is wrong
     var why: String?, at: Int?
@@ -2213,6 +2220,7 @@ struct ChromeView {
 
     /// The first thing that isn't as it must be once the first `filled` fields are filled, and the planned field it is about.
     func wrong(_ filled: Int) -> (why: String, at: Int?)? {
+        if unread > 0 { return ("unreadable", nil) }
         if windows == 0 { return ("noWindow", nil) }
         if ours != 1 { return (ours == 0 ? "noPage" : "manyPages", nil) }
         if let why = why { return (why, at) }
@@ -2229,7 +2237,7 @@ struct ChromeView {
     /// Whether this look shows planned field i filled: the element we chose, its exact value, and the page heard it.
     func holds(_ i: Int) -> Bool {
         let field = chromePlan[i]
-        return ours == 1 && same && found.count == chromePlan.count && found[i].value == field.text
+        return unread == 0 && ours == 1 && same && found.count == chromePlan.count && found[i].value == field.text
             && texts.filter { $0.hasPrefix(field.line) } == [field.heard]
     }
 }
@@ -2367,6 +2375,12 @@ private struct ProcessMark: Equatable {
     }
 
     var alive: Bool { ProcessMark(pid) == self }
+
+    /// The program's file name only: no path, no arguments.
+    var program: String {
+        var name = [CChar](repeating: 0, count: 4096)
+        return proc_pidpath(pid, &name, 4096) > 0 ? (String(cString: name) as NSString).lastPathComponent : "?"
+    }
 }
 
 func chromeProfile(_ path: String) -> Bool {
@@ -2624,6 +2638,48 @@ private final class FrontLog {
                     "first": $0.pid > 0 && $0.pid == first] }
     }
 }
+
+/// The reads of one look. An attribute an element doesn't have is an answer; every other error, and an answer of the wrong
+/// kind, is a failed read and is counted.
+final class ChromeLook {
+    private(set) var failed = 0, first = [String]()   // the first five, for the report
+    var place = ""
+    private let texts: Set<String> = [kAXRoleAttribute, kAXSubroleAttribute, kAXTitleAttribute, kAXDescriptionAttribute,
+                                      kAXPlaceholderValueAttribute]
+
+    func fail(_ key: String, _ why: String) {
+        failed += 1
+        if first.count < 5 { first.append("\(key) \(why)\(place)") }
+    }
+
+    func read(_ el: AXUIElement, _ key: String) -> AnyObject? {
+        let (status, raw) = fixtureRead(el, key)
+        switch status {
+        case .success:
+            if texts.contains(key) && !(raw is String) { fail(key, "wrong kind"); return nil }
+            return raw as AnyObject?
+        case .attributeUnsupported, .noValue:
+            if key == kAXRoleAttribute { fail(key, "missing") }   // every element has one
+        default: fail(key, "error \(status.rawValue)")
+        }
+        return nil
+    }
+
+    func elements(_ el: AXUIElement, _ key: String) -> [AXUIElement] {
+        guard let raw = read(el, key) else { return [] }
+        guard let list = raw as? [AXUIElement] else { fail(key, "wrong kind"); return [] }
+        return list
+    }
+
+    /// A text, or nil if there is none. For attributes that can also hold something else.
+    func text(_ el: AXUIElement, _ key: String) -> String? {
+        guard let raw = read(el, key) else { return nil }
+        if let text = raw as? String ?? (raw as? URL)?.absoluteString { return text }
+        fail(key, "wrong kind")
+        return nil
+    }
+}
+
 private final class ChromeApp: ChromeWorld {
     private static let prompters: Set<String> = ["SecurityAgent", "UserNotificationCenter", "CoreServicesUIAgent",
                                                  "universalAccessAuthWarn", "Installer Progress"]
@@ -2765,11 +2821,6 @@ private final class ChromeApp: ChromeWorld {
         return AXUIElementGetPid(el, &pid) == .success && pid == app?.processIdentifier
     }
 
-    private func address(_ el: AXUIElement) -> String? {
-        let raw = attr(el, "AXURL")
-        return (raw as? URL)?.absoluteString ?? raw as? String
-    }
-
     private func describe(_ el: AXUIElement, _ depth: Int, _ page: Bool) -> [String: Any] {
         var row: [String: Any] = ["depth": depth, "page": page]
         for key in ["AXRole", "AXSubrole", "AXTitle", "AXDescription", "AXValue", "AXIdentifier", "AXPlaceholderValue",
@@ -2789,15 +2840,20 @@ private final class ChromeApp: ChromeWorld {
     func view(record: Bool) -> ChromeView {
         var out = ChromeView()
         guard let root = root else { return out }
-        let (status, raw) = fixtureRead(root, kAXWindowsAttribute)
-        if record { info["windows"] = Int(status.rawValue) }
-        guard status == .success, let windows = raw as? [AXUIElement] else { return out }
+        let look = ChromeLook()
+        defer {
+            // The record's own look is newer than the try's last one, so its failed reads stand apart.
+            info[record ? "unreadAtEnd" : "unread"] = look.first
+            if !record && look.failed > 0 { info["unreadLooks"] = (info["unreadLooks"] as? Int ?? 0) + 1 }
+        }
+        let windows = look.elements(root, kAXWindowsAttribute)
         out.windows = windows.count
+        out.unread = look.failed
         if record {
             nodes = []
             info["shown"] = layer0Windows(pid: app!.processIdentifier).count
         }
-        var hits = [AXUIElement](), secure = false, frame = false
+        var hits = [(el: AXUIElement, role: String)](), secure = false, frame = false
         var level = windows.map { ($0, false) }
         var depth = 0, seen = 0, cut = false
         while !level.isEmpty && depth < WEB_DEPTH {
@@ -2811,11 +2867,12 @@ private final class ChromeApp: ChromeWorld {
                 }
                 seen += 1
                 guard mine(el) else { out.stop = .end(.otherProcess); return out }
-                let role = str(el, kAXRoleAttribute)
+                look.place = ", depth \(depth)" + (page ? ", page" : "")
+                let role = look.read(el, kAXRoleAttribute) as? String
                 var inside = page
                 if record { nodes.append(describe(el, depth, page)) }
                 if role == "AXWebArea" {
-                    let at = address(el) ?? ""
+                    let at = look.text(el, "AXURL") ?? ""
                     if record { nodes[nodes.count - 1]["url"] = at == options.url ? "ours" : String(at.prefix(24)) }
                     if at == options.url {
                         if !page { out.ours += 1 }
@@ -2829,11 +2886,11 @@ private final class ChromeApp: ChromeWorld {
                     }
                 }
                 if page {
-                    if isSecure(el) { secure = true }
-                    if chromeRoles.contains(role ?? "") { hits.append(el) }
-                    if role == "AXStaticText", let text = str(el, kAXValueAttribute) { out.texts.append(text) }
+                    if isSecure(el, look.read) { secure = true }
+                    if let role = role, chromeRoles.contains(role) { hits.append((el, role)) }
+                    if role == "AXStaticText", let text = look.text(el, kAXValueAttribute) { out.texts.append(text) }
                 }
-                next += children(el).map { ($0, inside) }
+                next += look.elements(el, kAXChildrenAttribute).map { ($0, inside) }
             }
             level = next
             depth += 1
@@ -2842,23 +2899,27 @@ private final class ChromeApp: ChromeWorld {
         if cut || !level.isEmpty { out.stop = .fail("treeCut") }
         else if secure { out.stop = .fail("passwordField") }
         else if frame { out.stop = .fail("unreadFrame") }
-        let controls = hits.map { el in
-            ChromeControl(role: str(el, kAXRoleAttribute) ?? "", labels: labelSources(el).values.sorted(),
-                          value: fieldValue(el).map(normalizeReadBack),
-                          usable: valueSettable(el) && !isSecure(el) && isVisible(el) && (attr(el, kAXEnabledAttribute) as? Bool) == true)
+        look.place = ", control"
+        // `usable` is about yes or no: a failed read there is a no and refuses the field.
+        let controls = hits.map { el, role in
+            ChromeControl(role: role, labels: labelSources(el, look.read).values.sorted(),
+                          value: (look.read(el, kAXValueAttribute) as? String).map(normalizeReadBack),
+                          usable: valueSettable(el) && !isSecure(el, look.read) && isVisible(el)
+                              && (attr(el, kAXEnabledAttribute) as? Bool) == true)
         }
+        out.unread = look.failed
         let match = chromeFind(controls)
         (out.why, out.at) = (match.why, match.at)
         out.found = match.found.map { controls[$0] }
-        fields = match.found.map { hits[$0] }
+        fields = match.found.map { hits[$0].el }
         out.same = chosen.map { $0.count == fields.count && zip($0, fields).allSatisfy { CFEqual($0, $1) } } ?? true
         if record {
             info["texts"] = out.texts.map { String($0.prefix(200)) }
             // Read only: what a drop-down and a checkbox would let us do.
-            info["controls"] = hits.map { el -> [String: Any] in
+            info["controls"] = hits.map { el, role -> [String: Any] in
                 var names: CFArray?
                 let status = AXUIElementCopyActionNames(el, &names)
-                return ["role": str(el, kAXRoleAttribute) ?? "", "labels": labelSources(el), "settable": valueSettable(el),
+                return ["role": role, "labels": labelSources(el), "settable": valueSettable(el),
                         "visible": isVisible(el), "actions": names as? [String] ?? ["(error \(status.rawValue))"]]
             }
         }
@@ -2914,24 +2975,43 @@ private final class ChromeApp: ChromeWorld {
             while !done() && seconds() < until { pump(0.1) }
             return done()
         }
-        let helpers = family().filter { $0 != mark }
+        var helpers = family().filter { $0 != mark }
         info["children"] = helpers.count
+        // Listed until it ends: its updater runs outside Chrome's bundle without naming our profile, so nobody finds it later.
+        func ended() -> Bool {
+            helpers += descendants(mark.pid).filter { !helpers.contains($0) }
+            return !mark.alive
+        }
         // Once it is dead its children can't be listed, so they may still run.
         if !mark.alive { left.append(.end(.exitedEarly)) } else {
             opener.close()
-            if opener.closing == "asked", within(10, { !mark.alive }) { info["quitBy"] = "browserClose" } else {
+            if opener.closing == "asked", within(10, ended) { info["quitBy"] = "browserClose" } else {
                 left.append(.end(.quitForced))
                 opener.drop()
-                if within(10, { !mark.alive }) { info["quitBy"] = "pipeClosed" }
+                if within(10, ended) { info["quitBy"] = "pipeClosed" }
                 // Same pid and start time as at launch, still with our own profile folder in its arguments.
-                else if ours(mark.pid), mark.alive, kill(mark.pid, SIGTERM) == 0, within(5, { !mark.alive }) { info["quitBy"] = "signal" }
+                else if ours(mark.pid), mark.alive, kill(mark.pid, SIGTERM) == 0, within(5, ended) { info["quitBy"] = "signal" }
             }
             if mark.alive { left.insert(.end(.notQuit), at: 0) }
         }
         var status: Int32 = 0
         if waitpid(mark.pid, &status, WNOHANG) == mark.pid { info["status"] = Int(status) }
-        // Listed again as well: one may have started after the first list.
-        if !within(5, { !helpers.contains { $0.alive } && !family().contains { $0 != mark && $0.alive } }) { left.append(.end(.childrenLeft)) }
+        // Listed again as well: one may have started after the first list. After about 20 s Chrome starts its updater, which was
+        // seen to outlive it by 6 s. One that stays longer than this is still a failure, and the report names it.
+        let since = seconds()
+        var names = [String]()
+        func gone() -> Bool {
+            let late = family().filter { $0 != mark && !helpers.contains($0) }
+            let staying = (helpers + late).filter { $0.alive }
+            names = staying.prefix(10).map { "\($0.program) pid \($0.pid) started \($0.seconds)" }   // seconds since 1970
+            return staying.isEmpty
+        }
+        // The names come from the look that decides: a second one could find the process gone and name nothing.
+        if !within(20, gone) {
+            left.append(.end(.childrenLeft))
+            info["left"] = names
+        }
+        info["childrenMs"] = Int((seconds() - since) * 1000)
         return left
     }
 
