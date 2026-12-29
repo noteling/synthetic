@@ -246,6 +246,9 @@ TOOLS.extend(requestclaims.TOOLS)
 from . import needs  # noqa: E402  (needs from a human)
 
 TOOLS.extend(needs.TOOLS)
+from . import inboxtake  # noqa: E402  (colleague messages that arrive during a session)
+
+TOOLS.extend(inboxtake.TOOLS)
 from . import floortools  # noqa: E402  (MTG F2: meeting runs only)
 
 from . import browser_tools  # noqa: E402
@@ -256,7 +259,7 @@ TOOLS.extend(browser_tools.schemas(tool, text_property))
 METHODS = {entry["name"]: entry for entry in TOOLS + floortools.TOOLS}
 MUTATIONS = {"entity_put", "memory_put", "work_put", "floor_accept", "question_ask", "question_resolve", "question_close", "question_relays", "message_send", "reminder_set", "reminder_cancel", "routine_rearm",
              "runtime_restart"} | projecttools.MUTATIONS | rostertools.MUTATIONS | glance.MUTATIONS \
-    | click.MUTATIONS | deskhand.MUTATIONS | formhand.MUTATIONS | floortools.MUTATIONS | requestclaims.MUTATIONS | needs.MUTATIONS | {"page_read"} | BROWSER_TOOLS
+    | click.MUTATIONS | deskhand.MUTATIONS | formhand.MUTATIONS | floortools.MUTATIONS | requestclaims.MUTATIONS | needs.MUTATIONS | inboxtake.MUTATIONS | {"page_read"} | BROWSER_TOOLS
 
 
 def validate_arguments(specification, arguments):
@@ -450,6 +453,8 @@ class Server:
                 value = rostertools.call(self.store, name, arguments)
             elif name in needs.NAMES:
                 value = needs.call(self.store, name, arguments)
+            elif name in inboxtake.NAMES:
+                value = inboxtake.call(self.store, name, arguments)
             elif name in requestclaims.NAMES:
                 value = requestclaims.call(self.store, name, arguments)
             elif name in glance.NAMES:
