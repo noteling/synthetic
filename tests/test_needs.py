@@ -361,13 +361,24 @@ class SurfaceTests(_Base):
         with self.assertRaisesRegex(ValueError, "No need need-0000000000"):
             needs.get(self.store, "need-0000000000")
 
-    def test_the_list_for_one_person_leaves_out_what_another_person_answered(self):
-        need = self.open()
-        self.answer(need)
-        self.assertEqual([n["id"] for n in self.store.docket("david")["needs_to_check"]], [need["id"]])
-        view = self.store.docket("mia")
-        self.assertEqual((view["needs_to_check"], view["items"]), ([], []))
-        self.assertNotIn(FULL["title"], view["text"])
+    def test_each_person_sees_only_their_own_needs(self):
+        capture.write_humans(self.home, {"default_human": "david", "senders": ["david", "mia"]})
+        mine = dict(david=self.open(), mia=self.open("n2", to="mia", title="Which room do we book?"))
+
+        def check(who, items, to_check):
+            view = self.store.docket(who)
+            self.assertEqual([item["need"]["id"] for item in view["items"]], items)
+            self.assertEqual([need["id"] for need in view["needs_to_check"]], to_check)
+            for other in set(mine) - {who}:
+                self.assertNotIn(mine[other]["title"], view["text"])
+        for who in mine:
+            with self.subTest(who, state="with_human"):
+                check(who, [mine[who]["id"]], [])
+        for who, need in mine.items():
+            self.store.feed(who, "The first one.", reply_to=need["question_ids"][-1], external_id="by-" + who)
+        for who in mine:
+            with self.subTest(who, state="to_check"):
+                check(who, [], [mine[who]["id"]])
 
     def test_the_snapshot_lists_what_i_have_to_check_first(self):
         waiting, answered = self.open(), self.open("n2", title="Who signs the order?")
