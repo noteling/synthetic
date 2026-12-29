@@ -686,8 +686,8 @@ class InAJob(Base):
         _, first = self.start("ben", "true", minutes="200")  # needs the manager's OK, so others pass it
         self.assertNotIn("WARNING", self.warned("ann", 1500)[1])
         self.start("cat", "true", minutes="30")
-        self.assertLess(self.line.expected_start(first), time.time() + 60)  # cat is behind it
         self.assertIn("WARNING", self.warned("dan", 5000, minutes="61")[1])  # its own missing OK hides nothing
+        self.assertLess(self.line.expected_start(first), time.time() + 60)  # cat is behind it
 
     def test_a_place_wakes_its_owner_at_its_turn_and_a_later_session_runs_in_it(self):
         self.marker.write_text("hold\n")
