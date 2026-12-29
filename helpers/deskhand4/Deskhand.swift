@@ -2161,7 +2161,7 @@ struct ChromeSite: Equatable {
 
     static let ours = ChromeSite(name: "ours", url: nil, host: "127.0.0.1", height: 600, fields: chromePlan, rest: chromeRest, still: [])
     /// A public page for practising. What is filled in is made up, and nothing is sent: its button is none of our fields.
-    static let httpbin = ChromeSite(name: "httpbin", url: "https://httpbin.org/forms/post", host: "httpbin.org", height: 900, fields: [
+    static let httpbin = ChromeSite(name: "httpbin", url: "https://httpbin.org/forms/post", host: "httpbin.org", height: 700, fields: [
         ChromeField(label: "Customer name", role: "AXTextField", text: "Cedar Test"),
         ChromeField(label: "Telephone", role: "AXTextField", text: "555-0100"),
         ChromeField(label: "E-mail address", role: "AXTextField", text: "cedar@example.invalid"),

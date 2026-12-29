@@ -331,7 +331,7 @@ for (o, host) in [(options()!, "127.0.0.1"), (real, "httpbin.org")] {
     expect(!o.arguments.contains { $0.contains("forms/post") }, "page, " + host)
 }
 expect(real.arguments.count == options()!.arguments.count, "other switches")
-for (o, size) in [(options()!, "900,600"), (real, "900,900")] {
+for (o, size) in [(options()!, "900,600"), (real, "900,700")] {
     expect(o.arguments.filter { $0.hasPrefix("--window-size") } == ["--window-size=" + size], "window " + size)
 }
 for site in [ChromeSite.ours, .httpbin] {

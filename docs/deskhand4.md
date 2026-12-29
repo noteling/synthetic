@@ -79,7 +79,7 @@ other name. Everything above holds here too, with these differences:
 - **Everything else must stay as it was.** The three sizes and the other three toppings must be there, in the page's order, all off. They and the
   delivery time are compared with the first look that found the form ready, in every later look. A change, a control more or less, or a value of an unknown kind stops
   the try (`restChanged`). Texts and links on the page aren't compared.
-- The window is 900 points high instead of 600, so that Delivery instructions doesn't lie below its edge. A field that isn't visible still refuses the
+- The window is 700 points high instead of 600, so that Delivery instructions doesn't lie below its edge (measured on the saved page: it needs 665). A field that isn't visible still refuses the
   whole form. macOS may give the window less than that; `info.frames` has the size it got.
 - A redirect, also to the same page without https, ends the kit (`otherPage`).
 - The worker takes the site from the GO: `"site": "httpbin"` in `go.json`. Without it the GO is for our own page. A probe of one site doesn't allow a fill of the other.
