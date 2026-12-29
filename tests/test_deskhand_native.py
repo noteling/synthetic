@@ -141,19 +141,20 @@ class Native(unittest.TestCase):
         self.exercise(samples=[(600,0,0)]*3+[(600,0,1)])
 
     def test_idle_flags(self):
-        # Only non-coalesced (0x100) is ignored; every other bit refuses, alone or with it.
+        # Only non-coalesced (0x100) and the mark of a synthetic event (0x20000000) are ignored; every other bit refuses, alone or with them.
         def idle(hid, combined, age=60, hardware=60):
             with patch.object(t.d, "_idle", return_value=hardware), \
                     patch.object(t, "sample", return_value=(age, hid, combined)):
                 return t.agenda_idle()
-        for hid, combined in ((0, 0), (0x100, 0), (0, 0x100), (0x100, 0x100)):
+        free = (0, 0x100, 0x20000000, 0x20000100)
+        for hid, combined in ((a, b) for a in free for b in free):
             self.assertIs(idle(hid, combined), True, (hid, combined))
             self.assertIs(idle(hid, combined, age=59), False)
             self.assertIs(idle(hid, combined, hardware=59), False)
         for bit in range(64):
-            if bit != 8:
-                for word in (1 << bit, 1 << bit | 0x100):
-                    for pair in ((word, 0), (0, word), (word, 0x100), (0x100, word)):
+            if bit not in (8, 29):
+                for word in (1 << bit | more for more in free):
+                    for pair in [(word, other) for other in free] + [(other, word) for other in free]:
                         self.assertIs(idle(*pair), False, pair)
 
     def test_partial(self):

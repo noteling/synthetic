@@ -112,13 +112,16 @@ and its text (`on` for a tick). So an employee can fill a page that the helper h
 **A window that stays (`keep`).** Only for a fill from a plan. Once a field may be filled and nothing has ended the kit, Chrome isn't closed: a person checks the form, sends it and closes the
 window. That also holds when the fill stopped halfway, for example because someone used the Mac. With nothing filled, or after any `end`, Chrome is closed as always.
 
-- The report says `kept` true and `quit` false. After it the helper only waits. It asks two things: whether Chrome still runs, and **how many windows it has**. It reads nothing from the page, and
-  the code it runs then (`chromeKeep`) has no way to read, write, press or scroll.
-- It closes Chrome when both macOS lists, Accessibility's and the window server's, say three times in a row that no window is left. One list alone isn't enough: a window on another desktop can be missing
-  from the first, and the second also lists windows that Chrome never showed. So there only a window that was on the screen at some look counts. If ours wasn't on the screen when the
-  person got it, all of them count, and a hidden one can make the helper wait until Chrome is quit. If it can't tell, it keeps waiting. There is no time limit, and the watchdog is off.
+- The report says `kept` true and `quit` false. After it the helper only waits. It asks two things: whether Chrome still runs, and **how many windows and pages it has**. It reads nothing from the page, and
+  the code it runs then (`chromeKeep`) has no way to read, write, press or scroll. Chrome's answer about its pages also holds their titles and addresses. The helper
+  looks only at each entry's type; nothing else of it is kept or reported.
+- It closes Chrome when Accessibility sees no window and Chrome itself lists no page (`Target.getTargets` over its pipe), three times in a row. Accessibility alone isn't enough: a window on another
+  desktop can be missing there. Chrome counts every tab, also in a minimized window. No answer within 2 s, an error or an unusable list means "can't tell", and it keeps waiting. There is no time limit,
+  and the watchdog is off.
+- macOS's own window list isn't asked: it goes on listing a closed window, off the screen, exactly like a minimized one. Up to release27 the helper counted that window and waited for ever (seen
+  live on 2026-12-29, when our own page closed itself).
 - Then it deletes the profile folder, unless a process that might use it is still there.
-- The worker starts the helper through macOS and goes as soon as the report is there. So the screen lock and a booking are free again, and the window should outlive the employee's session. That is from reading the code, not yet seen live.
+- The worker starts the helper through macOS and goes as soon as the report is there. So the screen lock and a booking are free again, and the window outlives the employee's session (seen live on 2026-12-29).
 - The entries are lost if the helper stops, Chrome crashes or the Mac restarts.
 
 The worker takes all this from two files in the run folder. `go.json` says `"site": "form"` and `"url"`: the exact address, or `ours` for our own page. So the manager's GO names the page. `fields.json` (0600) is the
@@ -126,7 +129,8 @@ employee's list: `[{"label": "First name", "kind": "line", "text": "Cedar"}]`. `
 `readBack`, `uncertain` or `untouched`), `by_hand` (the controls the plan leaves alone, without list boxes and file uploads; `null` if no look recorded them), `changed`, `window` (`open`, `closed` or `unknown`) and a `note` for the person. After a kept window the kit is over.
 The worker checks the address and `fields.json` by the helper's rules before a try is used: `no_go` or `bad_fields` costs nothing. `tests/deskhand_plans.json` holds both to the same cases.
 
-Nothing in these two parts has run in real Chrome yet, scrolling included.
+Seen in real Chrome so far, on 2026-12-29 with release27 and our own page: a fill from a plan with scrolling, and a kept window that a later session still found. **Not seen yet:** the helper
+closing a kept window by itself, after the page has closed itself or after a person has used the red button. The last of these is untested in every version.
 
 The worker's `form=password`, `form=twice` and `form=missing` serve the same page with a password field, with two Phone fields and
 without Phone. Each must be refused with all five fields `untouched`.
@@ -318,9 +322,12 @@ but is inconclusive. The job stops nonzero.
 Both IOHIDSystem HIDIdleTime and CG HID any-input age must reach
 60 seconds. In this Safari worker any nonzero HID or combined flags stop,
 even non-modifier bits. The agenda worker and the helper's value gate ignore
-only 0x100 (kCGEventFlagMaskNonCoalesced: movement events not coalesced, not
-a held key; seen in both sources after 7.9 h idle, 2026-12-27). Every other
-bit still refuses. No attribution or exception for synthetic events.
+only two bits that are no held key: 0x100 (kCGEventFlagMaskNonCoalesced:
+movement events not coalesced; seen in both sources after 7.9 h idle,
+2026-12-27) and 0x20000000 (undocumented; it is on events that a program made,
+and stayed in both sources after a test's synthetic input, 2026-12-29). Every
+other bit still refuses, also together with these. Synthetic input gets no
+other exception: it resets both ages like a real key.
 Fill records both raw flag words and HID seconds before its launcher
 call and immediately on return (null for unknown). On failure field=0
 and done=[] are the only valid single-field stop values; null means

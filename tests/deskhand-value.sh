@@ -108,12 +108,13 @@ check("success",trace,None,0)
 check("ran",trace,None,0)
 for name in ("io","age","unknown","ranIO","ranHID"):
     check(name,trace[:8],"not_idle")
-# Only non-coalesced (0x100) is ignored; every other bit refuses, alone or with it.
+# Only non-coalesced (0x100) and the mark of a synthetic event (0x20000000) are ignored; every other bit refuses, alone or with them.
 for source in ("hid","combined","both"):
-    check("%s:%d"%(source,0x100),trace,None,0)
+    for word in (0x100, 0x20000000, 0x20000100):
+        check("%s:%d"%(source,word),trace,None,0)
     for bit in range(64):
-        if bit != 8:
-            for word in (1<<bit, 1<<bit|0x100):
+        if bit not in (8, 29):
+            for word in (1<<bit, 1<<bit|0x100, 1<<bit|0x20000000, 1<<bit|0x20000100):
                 check("%s:%d"%(source,word),trace[:8],"not_idle")
 check("readonly",trace[:4],"not_settable")
 check("occupied",trace[:5],"not_empty")

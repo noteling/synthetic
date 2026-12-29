@@ -482,6 +482,15 @@ for (answers, lives, trace) in [([0, 0, 0], 99, "rwrwrwC"), ([1, 0, 0, 0], 99, "
     chromeKeep(left)
     expect(left.trace == trace, "kept \(answers): \(left.trace)")
 }
+// How many pages Chrome says it has. Only a whole, well-formed list is a number; everything else is "can't tell", never none.
+func pagesIn(_ json: String) -> Int? { chromePages(try! JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any]) }
+for (json, pages) in [(#"{"result":{"targetInfos":[]}}"#, 0), (#"{"result":{"targetInfos":[{"type":"page"}]}}"#, 1), (#"{"result":{"targetInfos":[{"type":"page"},{"type":"iframe"},{"type":"page"}]}}"#, 2),
+                      (#"{"result":{"targetInfos":[{"type":"service_worker"},{"type":"other"}]}}"#, 0), (#"{"result":{}}"#, nil), (#"{}"#, nil), (#"{"error":{"code":-32000}}"#, nil),
+                      (#"{"error":{"code":-32000},"result":{"targetInfos":[]}}"#, nil), (#"{"result":{"targetInfos":[{}]}}"#, nil), (#"{"result":{"targetInfos":[{"type":1}]}}"#, nil),
+                      (#"{"result":{"targetInfos":[{"type":"other"},{"title":"x"}]}}"#, nil), (#"{"result":{"targetInfos":["page"]}}"#, nil), (#"{"result":{"targetInfos":7}}"#, nil), (#"{"result":[]}"#, nil)] as [(String, Int?)] {
+    expect(pagesIn(json) == pages, "pages in \(json)")
+}
+expect(chromePages(nil) == nil, "pages without an answer")
 expect(real.url == "https://httpbin.org/forms/post" && real.site == .httpbin && options()!.site == .ours && options()!.url == url, "addresses")
 expect(ChromeSite.httpbin.proof == "readBack" && ChromeSite.ours.proof == "verified", "words")
 for at in ["https://httpbin.org/forms/post", "http://httpbin.org/forms/post", "httpbin.org", "HTTPBIN", "httpbin ", "ours", "", "httpbin\n"] {
@@ -1083,7 +1092,7 @@ if CommandLine.arguments.contains("--remote-debugging-pipe") {
     term = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .global())
     term!.setEventHandler { put("signalled", ""); if !has("stubborn") { leave() } }
     term!.resume()
-    var asked = [String]()
+    var asked = [String](), counted = 0
     func say(_ row: [String: Any]) {
         let data = try! JSONSerialization.data(withJSONObject: row) + [0], half = data.count / 2
         // In two parts: a message may arrive split.
@@ -1091,6 +1100,16 @@ if CommandLine.arguments.contains("--remote-debugging-pipe") {
     }
     func answer(_ m: [String: Any]) {
         let id = m["id"] as! Int, name = m["method"] as! String, p = m["params"] as! [String: Any]
+        if name == "Target.getTargets" {
+            // "pages" holds a number, or what goes wrong instead. Every question is counted.
+            let word = (try? String(contentsOfFile: side + "pages", encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "mute"
+            counted += 1; put("counted", "\(counted)")
+            if word == "mute" { return }
+            if word == "late" { usleep(3_000_000) }   // a true "none", but later than the helper waits
+            let none = [["type": "other"], ["type": "service_worker"]]
+            say(["id": id, "result": ["targetInfos": Int(word).map { none + (0..<$0).map { _ in ["type": "page"] } } ?? none]].merging(word == "error" ? ["error": ["code": -32000]] : [:]) { a, _ in a })
+            return
+        }
         asked.append("\(name) \(p["url"] as? String ?? "-") \(p["newWindow"] as? Bool ?? false) \(p["background"] as? Bool ?? false)")
         put("asked", asked.joined(separator: "\n"))
         if name == "Browser.close" { if !has("deaf") { leave() }; return }
@@ -1257,8 +1276,8 @@ func standAll() -> [[String: Any]]? {
         if on { row["kCGWindowIsOnscreen"] = true }   // as in the real list: left out if it isn't
         return row
     }
-    let first = number("first") ?? 100, on = number("away") == nil
-    return [one(1, 1, 500), one(2, pid, 20), one(3, pid, 500, 25), one(4, pid, 500, on: false)] + (0..<n).map { one(first + $0, pid, 500, on: on) }
+    let on = number("away") == nil
+    return [one(1, 1, 500), one(2, pid, 20), one(3, pid, 500, 25), one(4, pid, 500, on: false)] + (0..<n).map { one(100 + $0, pid, 500, on: on) }
 }
 // Never the real window list: a real question may be open while tests run.
 func standWindows() -> [[String: Any]]? {
@@ -1466,38 +1485,48 @@ grep -A 3 '^case "--chrome-try":' "$src" | grep -n . | grep -q '^3:    watchdog.
 limit=$(sed -n 's/^let CHROME_LIMIT = \([0-9]*\)\.0$/\1/p' "$src") worker=$(sed -n 's/^TIMEOUT = \([0-9]*\)$/\1/p' synthetics/deskhand_chrome.py)
 [ "$limit" -ge 150 ] && [ "$limit" -le $((worker - 10)) ] || say "watchdog limit $limit, worker $worker"
 echo "stuck checked"
+# Each start stays well under 90 s, where the driver and the stand-in end by themselves.
 # A person has the window: nothing ends Chrome while there is one, or while that can't be told, however long it takes.
-keeps() {   # starts one; SEEN DRAWN are what the two lists say, - for no answer
-    rm -rf "$dir/profile-1"; rm -f "$dir/asked" "$dir/signalled" "$dir/pid" "$dir/child"; mkdir -m 700 "$dir/profile-1"
+keeps() {   # starts one; SEEN PAGES are what Accessibility and Chrome itself say, SEEN - for no answer
+    rm -rf "$dir/profile-1"; rm -f "$dir/asked" "$dir/counted" "$dir/signalled" "$dir/pid" "$dir/child"; mkdir -m 700 "$dir/profile-1"
     now "$1" "$2"
     "$dir/c/run" stuck-kept "$dir/profile-1" > "$dir/kept" 2>&1 & helper=$!
     i=0; until grep -q '^kept true' "$dir/kept" || [ $i = 100 ]; do sleep 0.1; i=$((i + 1)); done
     [ $i -lt 100 ] || say "kept: not started: $(cat "$dir/kept")"
 }
-now() { for x in "seen $1" "drawn $2"; do set -- $x; if [ "$2" = - ]; then rm -f "$dir/$1"; else echo "$2" > "$dir/$1.new"; mv "$dir/$1.new" "$dir/$1"; fi; done; }
+now() { for x in "seen $1" "pages $2"; do set -- $x; if [ "$2" = - ]; then rm -f "$dir/$1"; else echo "$2" > "$dir/$1.new"; mv "$dir/$1.new" "$dir/$1"; fi; done; }
 stays_kept() { sleep "$2"; kill -0 $helper 2>/dev/null && kill -0 "$(cat "$dir/pid")" 2>/dev/null && [ ! -e "$dir/asked" ] && [ -d "$dir/profile-1" ] || say "kept: ended although $1"; }
 over() {    # WHAT LINE
     i=0; while kill -0 $helper 2>/dev/null && [ $i -lt 400 ]; do sleep 0.1; i=$((i + 1)); done
+    if kill -0 $helper 2>/dev/null; then say "kept, $1: still waiting"; kill $helper; fi
     wait $helper || say "kept, $1: helper failed"
     [ "$(tail -1 "$dir/kept")" = "$2" ] || say "kept, $1: $(cat "$dir/kept")"
     none "kept, $1"; [ ! -e "$dir/signalled" ] || say "kept, $1: signalled"
 }
+closed='over browserClose - false'
+# macOS goes on listing the window of a closed page, off the screen, as it does for a minimized one (seen on Dec 29, 2026).
+# The stand-in's list does the same, so a helper that asks that list waits for ever here.
+echo 1 > "$dir/drawn"
 keeps 1 1; stays_kept 'there is a window' 16   # past the watchdog's limit
-echo 1 > "$dir/away"; now 0 1; stays_kept 'a window is on another desktop' 9; rm "$dir/away"
-# A second window that was on the screen at some look counts like the first.
-now 1 2; sleep 5; echo 1 > "$dir/away"; echo 101 > "$dir/first"; now 0 1; stays_kept 'a later window is on another desktop' 9; rm "$dir/away" "$dir/first"
-now 1 0; stays_kept 'only one list is empty' 9
-now 0 -; stays_kept "the window server doesn't answer" 9
+echo 1 > "$dir/away"; now 0 1; stays_kept 'its window is minimized or on another desktop' 9
+now 0 2; sleep 5; now 0 1; stays_kept 'a second page is left' 9
+now 0 0; over 'last page closed' "$closed"
+# Never on the screen when the person got it: no difference.
+keeps 0 1; stays_kept 'ours was on another desktop from the start' 9
+now 1 0; stays_kept 'Accessibility still sees a window' 9
 now - 0; stays_kept "Accessibility doesn't answer" 9
-now 0 0; over 'last window closed' 'over browserClose - false'
-# Ours wasn't on the screen when the person got it. Then a hidden window can't be told from ours, also not later.
-echo 1 > "$dir/away"; keeps 0 1; stays_kept 'ours was on another desktop from the start' 9; rm "$dir/away"
-now 1 1; sleep 5; now 0 0; stays_kept 'a hidden window could be ours' 9
+now 0 error; stays_kept 'Chrome refuses the question' 9
+now 0 0; over 'closed on another desktop' "$closed"; rm "$dir/away"
+# An answer that comes late doesn't count. Without any it asks only once: questions that pile up would fill the pipe and block the helper.
+keeps 0 late; stays_kept "Chrome's answers come too late" 18; [ "$(cat "$dir/counted" 2>/dev/null || echo 0)" -ge 3 ] || say 'kept: a late answer ended the asking'; rm -f "$dir/counted"
+now 0 0; over 'answers in time again' "$closed"
+keeps 0 mute; stays_kept "Chrome doesn't answer" 16; [ "$(cat "$dir/counted" 2>/dev/null || echo 0)" = 1 ] || say "kept: asked $(cat "$dir/counted" 2>/dev/null || echo 0) times without an answer"
 kill -KILL "$(cat "$dir/child")"; kill -KILL "$(cat "$dir/pid")"; over 'Chrome quit by the person' 'over - - false'
 # A process of ours that stays may still use the profile.
 touch "$dir/orphan"; keeps 1 1; now 0 0; i=0; while kill -0 $helper 2>/dev/null && [ $i -lt 500 ]; do sleep 0.1; i=$((i + 1)); done; rm "$dir/orphan"
+if kill -0 $helper 2>/dev/null; then kill $helper; fi
 grep -q '^over browserClose .*sleep pid [0-9]* started 1[0-9]*.* true$' "$dir/kept" || say "kept, something stays: $(cat "$dir/kept")"; end_child 'kept orphan'
-rm -f "$dir/seen" "$dir/drawn"
+rm -f "$dir/seen" "$dir/drawn" "$dir/pages"
 grep -A 3 '    let kept = app.kept()' "$src" | tr -d '\n' | grep -q 'watchdog.rest().*tell(r.done ? .ok : .failed, row).*chromeKeep(kept)' || say 'the watchdog can end a kept window'
 echo "kept checked"
 expect promptFirst 'stage launch failure promptOpen end - bound false quit true'; unrun promptFirst
