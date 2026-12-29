@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from . import capture, countersign, roster
+from . import capture, countersign, needs, roster
 
 VERSION = 1
 SUMMARY_CHARS = 60  # Q5: first line of my own question, at most 60 characters
@@ -52,7 +52,8 @@ def addresses(store, person=None):
     """(person ID, sorted addresses that count as that person). Person defaults to humans.json default_human.
 
     Addresses: the person's ID, the name and aliases from the company roster, and for the default human the
-    humans.json sender IDs. Matching folds case and whitespace like roster aliases."""
+    humans.json sender IDs, except one the company roster knows as somebody else. Matching folds case and
+    whitespace like roster aliases."""
     cfg = capture.humans(store)
     try:
         state = roster.company_state_for_home(store.home)
@@ -69,7 +70,7 @@ def addresses(store, person=None):
         found.add(profile["name"])
     found.update(profile.get("aliases") or [])
     if pid == cfg.get("default_human"):
-        found.update(cfg.get("senders") or [])
+        found.update(s for s in cfg.get("senders") or [] if roster.resolve(state, s)["id"] in (None, pid))
     return pid, sorted(found)
 
 
@@ -99,6 +100,7 @@ def build(store, person=None, now=None):
                                                             now)["items_all"]}
     waiting = store._waiting_links()
     works = {w["id"]: w for w in store._all("works")}
+    wanted = {need["id"]: need for need in needs.listing(store)}
     items = []
     for question in store.question_list("open"):
         targets = {question.get("to"), question.get("to_id")} - {None}
@@ -134,11 +136,16 @@ def build(store, person=None, now=None):
             # Docket links (additive): the onward question the hop went via, so Lookout can link it.
             hop_via=question.get("hop_via"),
             # #181 s2 (additive): an approval ask still waiting, so Lookout can show it as one.
-            approval=countersign.docket_view(store, question)))
+            approval=countersign.docket_view(store, question),
+            # Needs (additive): the need this question asks for, or None for a plain question.
+            need=needs.brief(wanted[question["need_id"]]) if question.get("need_id") in wanted else None))
     items.sort(key=lambda item: (item["asked_at"] or "", item["question_id"]))
     return dict(v=VERSION, person=pid, addresses=names, home=store.identity()["id"],
                 generated_at=now.strftime("%Y-%m-%dT%H:%M:%SZ"), count=len(items), items=items,
-                relay_owed=store.relay_owed(now))
+                relay_owed=store.relay_owed(now),
+                # Needs (additive): answered, but this employee hasn't settled them yet. Not waiting on the person.
+                needs_to_check=[needs.brief(need) for need in wanted.values()
+                                if need["state"] == "to_check" and roster.fold_alias(need["to"]) in folded])
 
 
 def render(view):
@@ -165,6 +172,9 @@ def render(view):
                                                       "" if link["link_auth"] else " (link auth null)"))
     if not view["items"]:
         lines.append("(nothing open)")
+    if view.get("needs_to_check"):
+        lines.append("Answered, being checked:")
+        lines += ["- %s  %s" % (need["id"], need["title"]) for need in view["needs_to_check"]]
     owed = view.get("relay_owed") or []
     if owed:
         lines.append("Relay owed (answered, not yet passed on):")

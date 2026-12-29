@@ -243,6 +243,9 @@ TOOLS.extend(hire.TOOLS)
 from . import requestclaims  # noqa: E402  (claim C1: who's on a shared human request)
 
 TOOLS.extend(requestclaims.TOOLS)
+from . import needs  # noqa: E402  (needs from a human)
+
+TOOLS.extend(needs.TOOLS)
 from . import floortools  # noqa: E402  (MTG F2: meeting runs only)
 
 from . import browser_tools  # noqa: E402
@@ -253,7 +256,7 @@ TOOLS.extend(browser_tools.schemas(tool, text_property))
 METHODS = {entry["name"]: entry for entry in TOOLS + floortools.TOOLS}
 MUTATIONS = {"entity_put", "memory_put", "work_put", "floor_accept", "question_ask", "question_resolve", "question_close", "question_relays", "message_send", "reminder_set", "reminder_cancel", "routine_rearm",
              "runtime_restart"} | projecttools.MUTATIONS | rostertools.MUTATIONS | glance.MUTATIONS \
-    | click.MUTATIONS | deskhand.MUTATIONS | formhand.MUTATIONS | floortools.MUTATIONS | requestclaims.MUTATIONS | {"page_read"} | BROWSER_TOOLS
+    | click.MUTATIONS | deskhand.MUTATIONS | formhand.MUTATIONS | floortools.MUTATIONS | requestclaims.MUTATIONS | needs.MUTATIONS | {"page_read"} | BROWSER_TOOLS
 
 
 def validate_arguments(specification, arguments):
@@ -322,6 +325,7 @@ def offered(home):
 
 # VIS C1: tools whose success rewrites <home>/shared/status.json.
 STATUS_TOOLS = frozenset({"work_put", "floor_accept", "routine_rearm", "question_ask", "question_close", "question_resolve", "question_relays",
+                          "need_open", "need_ask_again", "need_close",
                           "screen_glance",  # RW-1: Lookout's Recent glances
                           "screen_click_request", "screen_click"})  # stage 2: Lookout's Recent clicks
 
@@ -444,6 +448,8 @@ class Server:
                                           notice=early if name == "board_read" else None)
             elif name in rostertools.NAMES:
                 value = rostertools.call(self.store, name, arguments)
+            elif name in needs.NAMES:
+                value = needs.call(self.store, name, arguments)
             elif name in requestclaims.NAMES:
                 value = requestclaims.call(self.store, name, arguments)
             elif name in glance.NAMES:

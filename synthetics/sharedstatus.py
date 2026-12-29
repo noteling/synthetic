@@ -37,8 +37,8 @@ Fields (v1; add, never rename):
            command. Visibility, not a boundary)
   relays [{question_id, asker, via, answered_at, age_minutes, state, settled_at}]   (relay-answer G5,
            Store.relay_view: every relay this employee owes (state "owed", age_minutes since the onward question was
-           answered), then the newest few settled links (state "settled", settled_at). IDs and times only, never a
-           body or a settle reason)
+           answered, or since its need was closed), then the newest few settled links (state "settled", settled_at).
+           IDs and times only, never a body or a settle reason)
   jobs [{job_id, work_id, label, status, started_at, ended_at, outcome, rc}]   (#180 slice 3 F3, Store.jobs_view:
            running jobs, then the newest settled ones, at most 10. Never the command line, its cwd or the log path
            and its text: those stay in the home's workspace)
