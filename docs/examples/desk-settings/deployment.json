@@ -1,0 +1,12 @@
+{
+  "v": 1,
+  "tabs": [
+    {
+      "id": "sites",
+      "name": "Site access",
+      "file": "{home}/sites.json",
+      "schema": "sites.schema.json",
+      "submit": ["/usr/bin/python3", "/ABSOLUTE/PATH/TO/sites_hook.py"]
+    }
+  ]
+}

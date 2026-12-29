@@ -44,6 +44,11 @@ def _questions(store, key, human, *, binding, session):
     return dict(employee=employee, human=human, rows=rows)
 
 
+def _fix(store, key, human, request, *, binding):
+    from . import desk_fix  # not needed by a chat call
+    return desk_fix.contract(store, key, human, request, binding=binding)
+
+
 def _media(store, key, human, binding, session, action, request, payload):
     if action == "download":
         if payload or set(request) != {"handle"}:
@@ -96,6 +101,7 @@ def execute(data, payload=None):
             "remove": chat_history.chat_remove,
             "display": chat_history.chat_display,
             "typing": chat_history.chat_typing,
+            "fix": _fix,
         }[action]
         if action in ("history", "questions"):
             if request is not None:
