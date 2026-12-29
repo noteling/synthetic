@@ -23,8 +23,10 @@ A booking gives time, not permission. Reviews, GOs and idle checks stay as they 
 - Use `--max-seconds 21600`: the job's time includes the waiting. If the line is so long that your turn may come too
   late for this job, `run` books anyway and writes a WARNING with both times in the job's log. Then either cancel and
   book later, or stay and use the `--rejoin` command when the job has left the line.
-- `clear` is for heavy work that isn't booked. It exits 0 when no booking runs and the screen lock and the quiet
-  marker are both absent, else 1. With `--wait` it waits for that. Call it before each step. Inside the booking that
+- `clear` is for heavy work that isn't booked. It exits 0 when no booking runs, none is waiting that could
+  start, and the screen lock and the quiet marker are both absent, else 1. A kept place counts as waiting until its
+  time is over; a booking that still needs the manager's OK doesn't count. With `--wait` it waits for all of that, so
+  behind a long line it can take hours: book a short run instead. Call it before each step. Inside the booking that
   runs now it always exits 0; a job that outlives its booking is treated like any other work.
 
 Rules in the code: at most 60 minutes unless the manager allows more, and two open bookings per employee.

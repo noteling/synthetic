@@ -404,6 +404,30 @@ class Rules(Base):
         self.marker.write_text("up\n")
         self.assertEqual(self.tool(None, "clear").returncode, 1)
 
+    def waiting(self, name, minutes=5):
+        """A booking of this process that nobody starts: the moment between two bookings, held still."""
+        return self.line.book({"id": "employee-" + name, "name": name, "owner": False}, minutes, "timing", "x")["id"]
+
+    def test_clear_says_busy_while_a_booking_that_may_start_is_waiting(self):
+        a = self.waiting("ann")
+        done = self.tool(None, "clear")
+        self.assertEqual((done.returncode, a in done.stdout), (1, True), done.stdout)
+        self.assertEqual(self.tool(None, "cancel", a).returncode, 0)
+        self.assertEqual(self.tool(None, "clear").returncode, 0)
+        b = self.waiting("ben", 61)  # can't start before the manager's OK, which may take hours
+        self.assertEqual(self.tool(None, "clear").returncode, 0)
+        self.assertEqual(self.tool(None, "allow", b).returncode, 0)
+        self.assertEqual(self.tool(None, "clear").returncode, 1)
+
+    def test_clear_counts_a_kept_place_only_until_its_time_is_over(self):
+        a = self.waiting("ann")
+        until = time.time() + 3
+        with self.line.open() as db:
+            db.execute("UPDATE bookings SET runner_pid=NULL, hold_until=? WHERE id=?", (until, a))
+        self.assertEqual(self.tool(None, "clear", "--wait").returncode, 0)
+        self.assertGreaterEqual(time.time(), until)
+        self.assertEqual(self.row(a)["state"], "waiting")  # nobody skipped it; its time alone decided
+
     def test_setup_never_replaces_an_existing_line(self):
         with self.assertRaisesRegex(machine.MachineError, "already set up"):
             machine.Line.create(self.dir / "mt", self.dir / "lock.sh", self.marker, "employee-other")

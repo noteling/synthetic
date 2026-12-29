@@ -398,6 +398,12 @@ class Line:
             return "processes left in its group, not proved ours: %s" % ", ".join(map(str, members))
         return ""
 
+    def next_waiting(self, db):
+        """The first waiting booking that could start by itself, or None: the manager allowed its length, and its job
+        is there or its place is still kept. try_start passes over the others in the same way."""
+        return db.execute("SELECT * FROM bookings WHERE state='waiting' AND allowed AND (hold_until IS NULL OR "
+                          "hold_until > ?) ORDER BY place", (time.time(),)).fetchone()
+
     def try_start(self, db, booking):
         """Start `booking` if it is its turn. Returns (started, what it waits for)."""
         if not self.sweep(db):
@@ -813,7 +819,7 @@ def add_arguments(parser):
     m.add_argument("--before", metavar="ID")
     a = sub.add_parser("allow", help="manager: let a booking be longer than the limit")
     a.add_argument("id")
-    f = sub.add_parser("clear", help="for work that isn't booked: exit 0 when no booking runs, 1 when one does")
+    f = sub.add_parser("clear", help="for work that isn't booked: exit 0 when no booking runs or is about to, else 1")
     f.add_argument("--wait", action="store_true", help="wait until it is clear")
     s = sub.add_parser("setup", help="manager: create the empty line")
     s.add_argument("--lock-script", required=True)
@@ -873,7 +879,8 @@ def dispatch(args, home):
             with line.open() as db:
                 line.sweep(db)  # nothing after it can fail, so its record stays
                 running = db.execute("SELECT id FROM bookings WHERE state='running'").fetchone()
-            busy = running["id"] if running else line.busy()
+                coming = line.next_waiting(db)  # it may start any second, also between two bookings
+            busy = running["id"] if running else "%s waits for its turn" % coming["id"] if coming else line.busy()
             if not busy or not args.wait:
                 print("busy: %s" % busy if busy else "clear")
                 return 1 if busy else 0
