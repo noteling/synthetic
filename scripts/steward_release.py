@@ -107,6 +107,7 @@ synthetics/lookout.py
 synthetics/machine.py
 synthetics/mcp.py
 synthetics/meetingread.py
+synthetics/needs.py
 synthetics/noteling_audio.py
 synthetics/noteling_session.py
 synthetics/pennant.py

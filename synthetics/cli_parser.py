@@ -153,6 +153,8 @@ def parser():
             cmd.add_argument("--port", type=int, default=8766)
     from . import floor as floor_cli
     floor_cli.add_parsers(sub)  # MTG F1
+    from . import needs
+    needs.add_parsers(sub)
     docket_parser = sub.add_parser("docket", help="read-only: this home's open questions to a person, oldest first")
     docket_parser.add_argument("--person", help="person ID, name or alias (default: humans.json default_human)")
     docket_parser.add_argument("--format", choices=["text", "json"], default="text")
