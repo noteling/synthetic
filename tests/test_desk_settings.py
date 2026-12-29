@@ -375,7 +375,13 @@ class SettingsHTTP(DeskBase):
         self.file.unlink()
         del self.tab["schema"]
         self.register(self.tab)
-        self.assertEqual(self.api(status=422)["error"], "no_file")
+        answer = self.api(status=422)
+        self.assertEqual(answer["error"], "no_file")
+        # Who, what to do about it, and which file. No word about schemas.
+        self.assertIn("Rowan doesn’t have this file yet", answer["message"])
+        self.assertIn("Ask whoever set up this tab", answer["message"])
+        self.assertTrue(answer["message"].endswith(str(self.file)))
+        self.assertNotIn("schema", answer["message"])
 
     def test_files_desk_wont_edit(self):
         outside = self.root / "outside.json"
