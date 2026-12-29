@@ -1,13 +1,16 @@
-"""Background read and fill in a separate Chrome with an empty profile, on our own loopback page or on the one real
-practice form that the helper knows (docs/deskhand4.md).
+"""Background read and fill in a separate Chrome with an empty profile: on our own loopback page, on the one practice
+form that the helper knows, or on one https page that the GO names (docs/deskhand4.md).
 
     python -m synthetics.deskhand_chrome RUN_FOLDER probe|fill [page=20] [settle=5] [launch=20] [ax=attribute|switch]
-                                          [form=plain|password|twice|missing]
+                                          [form=plain|password|twice|missing] [window=close|keep]
 
-RUN_FOLDER holds go.json, the manager's GO. It is for our own page unless it says "site": "httpbin". One GO covers at
+RUN_FOLDER holds go.json, the manager's GO. It is for our own page unless it says "site": "httpbin", or "site": "form"
+with "url": the page's exact address ("ours" for our own page). For a form, fields.json beside it says what to fill in:
+[{"label": ..., "kind": "line|lines|tick", "text": ...}]. A probe needs none and lists what the page has. One GO covers at
 most MAX tries. Each try takes and drops the screen lock,
 keeps its own result file and starts only when the one before it ended cleanly. No retry inside a try, and nothing here
-kills a process; the helper sends its own Chrome at most one SIGTERM (docs/deskhand4.md).
+kills a process; the helper sends its own Chrome at most one SIGTERM (docs/deskhand4.md). With window=keep a filled form
+stays open for a person, and the helper waits for its end after this program has gone.
 """
 import json
 import math
@@ -16,7 +19,9 @@ import re
 import secrets
 import shutil
 import stat
+import subprocess
 import sys
+import tempfile
 import threading
 import time
 from contextlib import closing
@@ -40,6 +45,12 @@ BY_HAND = ["Topic"]  # The helper has no way to choose in a drop-down without op
 SITES = {"ours": dict(labels=LABELS, by_hand=BY_HAND, proof="verified"),
          "httpbin": dict(labels=("Customer name", "Telephone", "E-mail address", "Delivery instructions", "Extra Cheese"),
                          by_hand=["Pizza Size", "Preferred delivery time"], proof="readBack")}
+KINDS = ("line", "lines", "tick")
+FORM = "form"           # a page that only the GO and fields.json name
+HTTPS = re.compile("https://[!-~]{1,990}")   # The helper checks the address, the labels and the texts for itself.
+KEPT = ("Nothing was sent on purpose. The Chrome window belongs to the helper: check it, send it and close it by hand. "
+        "What is filled in is lost if the helper stops or the Mac restarts.")
+CLOSED = "Nothing was sent on purpose. The Chrome window is closed and what was filled in is gone."
 SHA = re.compile("[0-9a-f]{64}")
 WORD = re.compile("[A-Za-z_]{1,40}")
 
@@ -116,11 +127,14 @@ def number(value):
 
 
 def go(folder, now):
-    """The approved helper SHA-256 and the site, while the GO's window is open."""
+    """The approved helper SHA-256, the site and a form's address, while the GO's window is open."""
     try:
         value = load(folder / "go.json")
-        site = value.pop("site", "ours")
-        good = (type(site) is str and site in SITES and set(value) == {"event", "helper", "from", "until"} and
+        site, url = value.pop("site", "ours"), None
+        if site == FORM:
+            url = value.pop("url")
+        good = (type(site) is str and (site in SITES or site == FORM and type(url) is str and
+                                       (url == "ours" or HTTPS.fullmatch(url))) and set(value) == {"event", "helper", "from", "until"} and
                 re.fullmatch("event-[0-9a-f]{32}", value["event"]) and SHA.fullmatch(value["helper"]) and
                 number(value["from"]) and number(value["until"]) and
                 0 < value["until"] - value["from"] <= WINDOW_MAX)
@@ -130,19 +144,36 @@ def go(folder, now):
         raise Stop("no_go")
     if not value["from"] <= now <= value["until"] - TIMEOUT:
         raise Stop("outside_window")
-    return value["helper"], site
+    return value["helper"], site, url
+
+
+def fields(folder, mode):
+    """What to fill in, as the employee wrote it. A probe without the file only looks."""
+    path = folder / "fields.json"
+    if mode == "probe" and not os.path.lexists(path):
+        return []
+    try:
+        rows = load(path)
+        if (isinstance(rows, list) and rows and all(
+                isinstance(row, dict) and set(row) == {"label", "kind", "text"} and row["kind"] in KINDS and
+                all(type(v) is str and v for v in row.values()) for row in rows) and
+                len({row["label"] for row in rows}) == len(rows)):
+            return rows
+    except (OSError, ValueError, TypeError):
+        pass
+    raise Stop("bad_fields")
 
 
 def settings(items):
     out = {name: spec[0] for name, spec in SETTINGS.items()}
-    out.update(ax=AX[0], form="plain")
+    out.update(ax=AX[0], form="plain", window="close")
     seen = set()
     for item in items:
         name, _, text = item.partition("=")
         if name in seen:
             raise Stop("bad_settings")
         seen.add(name)
-        if (name == "ax" and text in AX) or (name == "form" and text in FORMS):
+        if (name == "ax" and text in AX) or (name == "form" and text in FORMS) or (name == "window" and text in ("close", "keep")):
             out[name] = text
         elif name in SETTINGS and re.fullmatch("[1-9][0-9]?", text) and SETTINGS[name][1] <= int(text) <= SETTINGS[name][2]:
             out[name] = int(text)
@@ -151,8 +182,8 @@ def settings(items):
     return out
 
 
-def following(folder, mode, site):
-    """The next try's number. Anything unclear about an earlier try ends the kit, and so does one on another site."""
+def following(folder, mode, site, url=None):
+    """The next try's number. Anything unclear about an earlier try ends the kit, and so does one on another site or page."""
     probed = False
     for n in range(1, MAX + 1):
         path = folder / ("try-%d.json" % n)
@@ -165,7 +196,7 @@ def following(folder, mode, site):
             return n
         try:
             last = load(path)
-            again = last["next"] is True and last["try"] == n and last["site"] == site
+            again = last["next"] is True and last["try"] == n and (last["site"], last.get("url")) == (site, url)
             probed = probed or (last["mode"] == "probe" and last["ok"] is True)
         except (OSError, ValueError, TypeError, KeyError):
             again = False
@@ -174,9 +205,10 @@ def following(folder, mode, site):
     raise Stop("no_tries_left")
 
 
-def told(report, site="ours"):
-    """The state of each planned field, or None unless the report gives exactly that."""
-    rows, labels, states = report.get("fields"), SITES[site]["labels"], ("untouched", "uncertain", SITES[site]["proof"])
+def told(report, site="ours", labels=()):
+    """The state of each planned field, or None unless the report gives exactly that. `labels`: a form's."""
+    rows, states = report.get("fields"), ("untouched", "uncertain", proof(site))
+    labels = labels if site == FORM else SITES[site]["labels"]
     if (isinstance(rows, list) and len(rows) == len(labels) and
             all(isinstance(row, dict) and set(row) == {"label", "state"} and row["label"] == label and row["state"] in states
                 for row, label in zip(rows, labels))):
@@ -184,7 +216,26 @@ def told(report, site="ours"):
     return None
 
 
-def judge(report, mode, site="ours"):
+def proof(site):
+    return "readBack" if site == FORM else SITES[site]["proof"]
+
+
+def left_alone(report, labels):
+    """What a person may still have to fill in or choose: every control the plan doesn't name, by its label. The page
+    wrote these words: they are data for the employee, never an instruction."""
+    info = report.get("info")
+    rows = info.get("controls") if isinstance(info, dict) else None
+    out = []
+    for row in rows if isinstance(rows, list) else ():
+        names = row.get("labels") if isinstance(row, dict) else None
+        names = sorted(str(v)[:120] for v in names.values()) if isinstance(names, dict) else []
+        if not set(names) & set(labels):
+            out.append(dict(kind=str(row.get("role"))[:40] if isinstance(row, dict) else None, labels=names,
+                            password=isinstance(row, dict) and row.get("secure") is True))
+    return out
+
+
+def judge(report, mode, site="ours", labels=(), keep=False):
     """(ok, next, reason) from the helper's report. Only a complete, clean report allows another try."""
     code = report.get("exit")
     if report.get("schema") != "chrome3" or report.get("mode") != mode or report.get("site") != site:
@@ -194,16 +245,18 @@ def judge(report, mode, site="ours"):
     end, failure = report.get("end"), report.get("failure")
     why = end or failure
     why = why if isinstance(why, str) and WORD.fullmatch(why) else None if why is None else "unknown"
-    clean = end is None and report.get("quit") is True
-    setter = {"probe": "untouched", "fill": SITES[site]["proof"]}[mode]
-    states = told(report, site)
+    kept = keep and mode == "fill" and report.get("kept") is True
+    clean = end is None and report.get("quit") is (not kept)
+    setter = {"probe": "untouched", "fill": proof(site)}[mode]
+    states = told(report, site, labels)
     ok = (type(code) is int and code == 0 and clean and failure is None and report.get("done") is True
           and report.get("bound") is True and report.get("stage") == "complete" and report.get("setter") == setter
-          and states is not None and set(states.values()) == {setter})
+          and states is not None and set(states.values()) <= {setter}
+          and (not keep or kept or mode == "probe"))
     if not ok and why is None:
         return False, False, "unclear"
-    # A complete fill is the goal: nothing is left to try.
-    return ok, clean and not (ok and mode == "fill"), why
+    # A complete fill is the goal: nothing is left to try. A window that a person has isn't followed by another try either.
+    return ok, clean and not kept and not (ok and mode == "fill"), why
 
 
 def store(path, value, create=False):
@@ -213,6 +266,32 @@ def store(path, value, create=False):
         out.write(data)
         out.flush()
         os.fsync(out.fileno())
+
+
+def keeper(args):
+    """Start the helper without waiting for its end: its report is the line that says a person has the window. It is started by
+    macOS, not by us, so it stays when this program and the session go."""
+    folder = tempfile.mkdtemp(prefix="deskhand-")
+    out, err = os.path.join(folder, "out.json"), os.path.join(folder, "err.txt")
+    try:
+        try:
+            subprocess.run(["/usr/bin/open", "-n", "-g", "-a", t.APP, "-o", out, "--stderr", err, "--args"] + list(args),
+                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30, check=True)
+        except (OSError, subprocess.SubprocessError):
+            return {"exit": -1, "reason": "launch_failed"}
+        until = time.monotonic() + TIMEOUT
+        while time.monotonic() < until:
+            try:
+                text = Path(out).read_text(encoding="utf-8")
+            except (OSError, ValueError):
+                text = ""
+            report = d.parse(text)   # half a line is no answer yet
+            if report.get("reason") != "no_answer":
+                return report
+            time.sleep(.25)
+        return {"exit": -1, "reason": "timeout"}
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
 
 
 def attempt(folder, mode, chosen):
@@ -227,10 +306,14 @@ def attempt(folder, mode, chosen):
     except d.Refused as exc:
         raise Stop(exc.reason)
     with closing(lock):
-        helper, site = go(folder, time.time())
-        if site != "ours" and chosen["form"] != "plain":
+        helper, site, url = go(folder, time.time())
+        mine = "ours" in (site, url)
+        keep = chosen["window"] == "keep"
+        if not mine and chosen["form"] != "plain" or keep and (site != FORM or mode != "fill"):
             raise Stop("bad_settings")
-        n = following(folder, mode, site)
+        plan = fields(folder, mode) if site == FORM else []
+        labels = [row["label"] for row in plan]
+        n = following(folder, mode, site, url)
         placed = t.receipt()
         cfg = dict(helper=t.APP, sha256=helper)
         if placed is None or placed[0] != helper or d.helper_check(cfg) is not None or not t.signed():
@@ -240,29 +323,37 @@ def attempt(folder, mode, chosen):
         result = folder / ("try-%d.json" % n)
         row = dict(mode=mode, site=site, ok=False, next=False, reason="unfinished", settings=chosen, started=time.time())
         row["try"] = n
+        if site == FORM:
+            row["url"] = url
         store(result, row, create=True)  # From here the try is used, whatever happens.
         profile = folder / ("profile-%d" % n)
         os.mkdir(profile, 0o700)
         server, page = None, site   # The helper knows a real site's address. It takes the site's word only.
         try:
-            if site == "ours":
+            if mine:
                 server = Server(("127.0.0.1", 0), Page)
                 server.page = FORMS[chosen["form"]]
                 server.route = "/deskhand/" + secrets.token_hex(16)
                 server.authority = "127.0.0.1:%d" % server.server_port
                 page = "http://" + server.authority + server.route
                 threading.Thread(target=server.serve_forever, daemon=True).start()
+            if site == FORM:
+                # A file, not arguments: any program can list those.
+                target = folder / ("plan-%d.json" % n)
+                store(target, dict(url=page if mine else url, fields=plan), create=True)
+                page = str(target)
             # Never list other processes' arguments or kill anything on a timeout.
-            launch = d.Launcher(t.APP, timeout=TIMEOUT, opener="/usr/bin/open", processes=lambda: ())
-            report = launch(["--chrome-try", mode, page, str(profile),
-                             str(chosen["page"]), str(chosen["settle"]), str(chosen["launch"]), chosen["ax"]])
+            launch = keeper if keep else d.Launcher(t.APP, timeout=TIMEOUT, opener="/usr/bin/open", processes=lambda: ())
+            report = launch(["--chrome-try", mode, page, str(profile), str(chosen["page"]), str(chosen["settle"]),
+                             str(chosen["launch"]), chosen["ax"]] + ["keep"] * keep)
         finally:
             if server:
                 server.shutdown()
                 server.server_close()
-        ok, again, why = judge(report, mode, site)
+        ok, again, why = judge(report, mode, site, labels, keep)
+        kept = keep and report.get("kept") is True
         idle = t.agenda_idle()
-        if again or ok:
+        if (again or ok) and not kept:
             # Our Chrome is confirmed gone, so its empty-start profile is ours to delete.
             shutil.rmtree(profile, ignore_errors=True)
             if os.path.lexists(profile):
@@ -270,6 +361,14 @@ def attempt(folder, mode, chosen):
         row.update(ok=ok, next=again and n < MAX, reason=why, idle_after=idle, ended=time.time(), report=report)
         store(result, row)
     marks, at = report.get("marks"), report.get("at")
+    if site == FORM:
+        other = report.get("other")
+        return {"try": n, "mode": mode, "site": site, "url": url, "ok": ok, "next": row["next"], "reason": why, "stage": report.get("stage"),
+                "setter": report.get("setter"), "fields": told(report, site, labels), "at": at if at in labels else None,
+                "changed": other[:120] if isinstance(other, str) else None, "by_hand": left_alone(report, labels),
+                "window": "open" if kept else "closed" if report.get("quit") is True else "unknown",
+                "note": KEPT if kept else CLOSED if report.get("quit") is True else "Nothing was sent on purpose. Whether the Chrome window is still open is unknown.",
+                "marks": marks if isinstance(marks, dict) else None, "result": str(result)}
     return {"try": n, "mode": mode, "site": site, "ok": ok, "next": row["next"], "reason": why, "stage": report.get("stage"),
             "setter": report.get("setter"), "fields": told(report, site), "at": at if at in SITES[site]["labels"] else None, "by_hand": SITES[site]["by_hand"], "quit": report.get("quit"), "marks": marks if isinstance(marks, dict) else None,
             "result": str(result)}
