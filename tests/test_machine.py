@@ -609,6 +609,7 @@ class Crashes(Base):
     def test_after_a_restart_nothing_is_signalled_and_the_line_is_kept(self):
         first, a = self.start("ann", "sleep 60")
         pid = self.until_command(a)["child_pid"]
+        self.marker.write_text("hold\n")  # ben's job is really still there, and could start once ann's run is settled
         second, b = self.start("ben", "echo b >> log")
         with mock.patch.object(machine, "boot_id", return_value="another-boot"):
             self.line.settle()
@@ -677,7 +678,8 @@ class InAJob(Base):
             folder = self.job(name, 200, "run", "--minutes", "1", "--why", why, "--", "true")
             self.assertTrue(wait_for(lambda: (folder / "exit.json").exists()))
             log = (folder / "log.txt").read_text()
-            self.assertEqual((json.loads((folder / "exit.json").read_text())["rc"], len(self.rows())), (code, count), log)
+            rc = json.loads((folder / "exit.json").read_text())["rc"]
+            self.assertEqual((rc, len(self.rows())), (code, count), log)
 
     def test_a_job_leaves_the_line_before_its_own_end(self):
         self.marker.write_text("hold\n")
