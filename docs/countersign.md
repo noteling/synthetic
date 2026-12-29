@@ -111,6 +111,9 @@ status page, and pressing the other button on it is refused, so an answer can't 
 a phone one-tap. From a phone, the human taps Reply on the ask and sends `yes <name>` (v1 keeps the named form for clicks,
 ruling c) or `no`; a plain `yes <name>` without Reply also counts when it is the only open ask (above).
 
+The Desk app can also carry the owner's decision, after Touch ID or the Mac password, when the home's
+`owner_approvals` is on (docs/answer-desk.md, "Approving on a card"). It sends the same `approve_text` or `no`.
+
 Lookout shows an approval ask as one: the Docket item carries `approval` (`kind`, `action`, `answer_by`; no
 arguments or digests, F4), Needs-you reads "asks you to approve: <action> … answer by …" with an "Approve or
 decline here" desk link, and the employee page's Docket table marks it **approval**.

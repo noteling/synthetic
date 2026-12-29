@@ -1178,6 +1178,38 @@ def make_handler(root, key_file, *, manifest=None, sources=(desk_feed.local,)):
             return self._json(200, dict({k: result[k] for k in ("title", "text", "confirm", "seen")}, nonce=nonce,
                                         token=csrf(cookie, path + "\n" + result["seen"], nonce)), head_only)
 
+        def _approval(self, parts, cookie, post, head_only):
+            """GET says what an approval would allow now, POST stores the owner's decision. The token covers the
+            request GET described; the nonce makes a repeated POST the same decision."""
+            path = "/api/v1/" + "/".join(parts)
+            if (manifest is None or len(parts) != 3 or self.path != path
+                    or not re.fullmatch("employee-[0-9a-f]{32}", parts[1]) or not re.fullmatch(QID, parts[2])):
+                raise Refused(404, "Unknown request.")
+            employee, qid = parts[1:]
+            request = dict(employee=employee, question=qid, step="prepare")
+            if post:
+                fields = self._small_json(("nonce", "token", "request", "decision"))
+                nonce, shown = fields["nonce"], fields["request"]
+                if (not NONCE.fullmatch(nonce) or not fields["token"].isascii()
+                        or not re.fullmatch("[0-9a-f]{64}", shown)
+                        or not hmac.compare_digest(csrf(cookie, path + "\n" + shown, nonce), fields["token"])):
+                    raise Refused(403, "Bad token.")
+                request.update(step="run", nonce=nonce, request=shown, decision=fields["decision"])
+            binding = self.scope.write_binding(employee)
+            self._recheck_chat(cookie)
+            result = binding.call(key_file, "approval", request)
+            error = result.get("error")
+            if error:
+                if not error.get("text"):
+                    raise Refused({"bad_line": 400, "not_routed": 403, "unknown_message": 404,
+                                   "conflict": 409}.get(error.get("code"), 503), "Not confirmed.")
+                return self._json(409, dict(error="changed", message=error["text"]), head_only)
+            if post:
+                return self._json(200, {k: result[k] for k in ("receipt", "text")})
+            nonce = secrets.token_hex(16)
+            return self._json(200, dict(request=result["request"], prompt=result["prompt"], nonce=nonce,
+                                        token=csrf(cookie, path + "\n" + result["request"], nonce)), head_only)
+
         def _upload_info(self, path, cookie):
             self._origin()
             if ("Transfer-Encoding" in self.headers or "Content-Encoding" in self.headers
@@ -1306,6 +1338,8 @@ def make_handler(root, key_file, *, manifest=None, sources=(desk_feed.local,)):
                 return self._json(200, {"receipt": "disconnected"})
             if parts[:1] == ["fix"]:
                 return self._fix(parts, cookie, post, head_only)
+            if parts[:1] == ["approval"]:
+                return self._approval(parts, cookie, post, head_only)
             if parts[:1] == ["settings"]:
                 return desk_settings.handle(self, settings, cookie, parts, post, head_only, csrf,
                                             lambda: self._recheck_chat(cookie))

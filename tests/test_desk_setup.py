@@ -165,6 +165,44 @@ class Setup(Case):
                               port=self.port))
         self.assertEqual(self.app.stat().st_mode & 0o777, 0o700)
 
+    def approvals(self):
+        return [self.policy(home).get("owner_approvals") for home in (self.ada, self.bo)]
+
+    def test_approvals_are_on_until_the_owner_says_off(self):
+        said = self.setup_desk()
+        self.assertIn("Every approval needs Touch ID or your Mac password", said)
+        self.assertRegex(said, r"To leave approvals out: .* setup --approvals off")
+        self.assertEqual(self.approvals(), [True, True])
+        self.login()
+        said = self.setup_desk(approvals=False)
+        self.assertIn("Approving in Desk is off", said)
+        self.assertIn("choose Connect", said)
+        self.assertEqual(self.approvals(), [False, False])
+        self.assertIn("up to date", self.setup_desk("no"))  # a plain run keeps his choice
+        self.hire("cy", "Cy")
+        self.setup_desk()
+        self.assertEqual(self.approvals() + [self.policy(self.root / "cy").get("owner_approvals")], [False] * 3)
+        self.setup_desk("no", approvals=True)  # he read it and said no
+        self.assertEqual(self.approvals(), [False, False])
+        self.setup_desk(approvals=True)
+        self.assertEqual(self.approvals(), [True, True])
+
+    def test_an_older_setup_asks_before_it_turns_approvals_on(self):
+        self.setup_desk()
+        for home in (self.ada, self.bo):
+            old = self.policy(home)
+            old.pop("owner_approvals", None)
+            desk._write_private(home / "desk-chat.json", old)
+        record = desk._read_private(self.state / desk_setup.RECORD)
+        record.pop("approvals", None)
+        desk._write_private(self.state / desk_setup.RECORD, record)
+        asked = len(self.asked)
+        said = self.setup_desk("no")
+        self.assertIn("approve or decline what an employee asks to do", said)
+        self.assertEqual((len(self.asked), self.approvals()), (asked + 1, [None, None]))
+        self.setup_desk()
+        self.assertEqual(self.approvals(), [True, True])
+
     def test_says_who_is_missing_until_a_first_start(self):
         with Store(self.ada) as store:
             self.assertTrue(sharedstatus.write(store))

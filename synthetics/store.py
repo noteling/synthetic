@@ -2285,8 +2285,9 @@ class Store(_MeetingStore):
              in_reply_to=None, credential=None, recipient_work_id=None, project=None, project_by="feeder",
              route=None, provider=None, level=None, late_answer=None, team_leg=None, direct_chat=False, desk_send=None,
              desk_attachment=None, desk_answer=None):
-        """desk_answer: (employee, request ID, binding) of the owner's answer to one open question from an enrolled
-        Desk (chat_history.chat_answer). Its permission and the question's state are checked in this transaction.
+        """desk_answer: (employee, request ID, binding, None) of the owner's answer to one open question from an
+        enrolled Desk (chat_history.chat_answer), or with the request his card showed instead of None: his decision
+        on an approval (desk_approve). Its permission and the question's state are checked in this transaction.
         team_leg (team ask T2, channel feature team_ask): {project, ask, asker} of a leg a remote asker's relay
         client sent this home; stored on the event (inside the idempotency payload, present only when given).
         route: the routed_by label of a relayed answer (channel C1). The question_routed stamp is then
@@ -2369,15 +2370,18 @@ class Store(_MeetingStore):
                     if desk_thread:
                         payload["thread"] = desk_thread
             elif desk_answer is not None:
+                from . import desk_approve
                 from .chat_history import _answer_grant, _answer_id
-                employee, rid, binding = desk_answer
+                employee, rid, binding, request = desk_answer
+                key_id, grant = ((_answer_id, _answer_grant) if request is None else
+                                 (desk_approve.event_id, desk_approve.grant))
                 if (direct_chat or credential is None or source != "lookout:desk" or kind != "message" or not reply_to
                         or any(v is not None for v in (recipient_work_id, project, provider, in_reply_to, occurred_at,
                                                         thread, route, team_leg, late_answer, desk_attachment))
                         or level != "normal" or self.run_id is not None
-                        or external_id != _answer_id(employee, sender, rid)):
+                        or external_id != key_id(employee, sender, rid)):
                     raise ChannelError("bad_line", "Expected only an answer.")
-                channel = _answer_grant(self, credential, sender, employee, binding)
+                channel = grant(self, credential, sender, employee, binding)
             else:
                 channel = self._channel_for(credential, source) if credential is not None else None
             # Keep the attachment comparison private, never stamp it on the event.
@@ -2403,8 +2407,10 @@ class Store(_MeetingStore):
                 asked = self._find("questions", reply_to)
                 if asked is None or asked["to"] != sender or (asked.get("to_id") or sender) != sender:
                     raise ChannelError("unknown_message", "No such question.")
-                if asked.get("approval_id") is not None or asked.get("click_id") is not None:
-                    raise ChannelError("not_routed", "Desk can't answer an approval.")
+                if request is not None:
+                    desk_approve.check(self, asked, sender, request, body)
+                elif asked.get("approval_id") is not None or asked.get("click_id") is not None:
+                    raise ChannelError("not_routed", "Only Approve and Decline settle an approval.")
                 if asked["status"] != "open":
                     raise ChannelError("invalid_state", "The question is closed.")
             if route is not None:

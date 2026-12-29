@@ -134,6 +134,8 @@ def owner_inbox(scope):
                     card[flag] = item.get(flag) is True
                 if item.get("need"):
                     card["need"] = item["need"]
+                if item.get("request"):  # an approval he can decide here: {id, action, answer_by}
+                    card["request"] = item["request"]
                 yield item["group"], card
 
     data = inbox(scope, (cards,))

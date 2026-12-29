@@ -48,6 +48,23 @@ Desk stays connected after you quit it or restart the Mac.
 app where Synthetics is, and a background service that starts when you log in. Only this Mac can reach
 the service. Slack and your other channels stay as they are.
 
+## Approvals
+
+Some actions need your yes, such as pressing a button on a website. The employee's request then shows **Approve** and
+**Decline** in its chat. Approve asks for Touch ID or your Mac password, and that prompt names the employee and the
+action. Read it before you confirm: it is what you allow, once.
+
+If the request changed or expired in the meantime, nothing is approved and Desk says so.
+
+To turn approvals in Desk off, or on again:
+
+```
+synthetics desk setup --approvals off
+synthetics desk setup --approvals on
+```
+
+Then choose **Connect** in the app. Desk keeps your choice when you run a plain `synthetics desk setup` later.
+
 ## What Desk can change
 
 - **Restart:** if an employee isn't running, its chat shows **Restart**.
@@ -108,7 +125,7 @@ your employees.
 | "Waiting for your desk on this Mac" | Wait a minute after logging in. If it stays, run setup again. |
 | "Your Desk session ended" | Choose **Connect**. This happens after 30 days without Desk, or when employees were added or removed. |
 | Setup says an employee isn't in Desk until it has started once | Run the command you created it with again (`synthetics --home FOLDER setup ...`). It then shows up in Desk by itself. |
-| "This needs your approval, which Desk can't give yet" | If this employee also messages you in another app, such as Telegram, reply there. Otherwise it won't be done: the request expires and the employee doesn't take that action. |
+| "This needs your approval, which Desk can't give yet" | Update Synthetics and the app, then run `synthetics desk setup`. Or, if you turned approvals off, turn them on (see [Approvals](#approvals)). If this employee also messages you in another app, such as Telegram, reply there. Otherwise it won't be done: the request expires and the employee doesn't take that action. |
 | You changed the port with `--port` | Choose **Disconnect** in Desk, then **Connect**. |
 | Setup or remove says Desk's own record can't be read or is missing | Nothing was changed. Ask whoever gave you Desk. |
 | Setup says a port is in use | Close the program that uses it, or restart the Mac. Then run setup again. |
@@ -120,7 +137,8 @@ your employees.
 ## What Desk doesn't protect you from
 
 - Desk can't tell who clicks. An employee that controls your screen could click Connect or answer as you,
-  and Disconnect doesn't prevent that.
+  and Disconnect doesn't prevent that. It can't approve that way: that takes your finger or your password.
+- A program that runs under your own Mac account can approve without the app and without Touch ID.
 - Desk doesn't protect you from an employee that sets out to act as you on your own Mac account.
 
 Don't use Desk on a Mac account you share with others.

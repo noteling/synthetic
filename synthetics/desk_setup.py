@@ -285,15 +285,16 @@ class Plan:
     changed: bool
     added: list = field(default_factory=list)
     dropped: list = field(default_factory=list)
+    approvals: bool = True
 
     @property
     def manifest(self):
         return dict(v=2, human=self.human, generation=self.generation, homes=self.rows)
 
 
-def _policy(row, human, generation):
+def _policy(row, human, generation, approvals):
     return dict(employee=row["employee"], human=human, reader=READER, compose=True, connectors={READER: "Desk"},
-                owner_questions=True, owner_answers=True,
+                owner_questions=True, owner_answers=True, owner_approvals=approvals,
                 enrollment=dict(slot=row["slot"], generation=generation, digest=row["digest"]))
 
 
@@ -340,7 +341,8 @@ def _in_use(state):
                          % command().replace("synthetics desk", "synthetics answer-desk"))
 
 
-def make_plan(root, human=None):
+def make_plan(root, human=None, approvals=None):
+    """approvals: True or False to switch approving in Desk, None to keep what the owner chose before (on at first)."""
     root = Path(root)
     state = root / "answer-desk"
     if state.is_symlink():
@@ -371,6 +373,8 @@ def make_plan(root, human=None):
         raise SetupError("These employees already have Desk settings that this command didn't make: %s. Nothing was "
                          "changed." % ", ".join(foreign))
     generation = record.get("generation") or secrets.token_hex(16)
+    if approvals is None:
+        approvals = record.get("approvals") is not False
     before = {row["home"]: row for row in old.get("homes") or []}
     rows, keys, same = [], {}, True
     for person in chosen:
@@ -381,9 +385,10 @@ def make_plan(root, human=None):
                        digest=Store.credential_hash(key), owner_questions=True)
             keys[row["slot"]] = key
         rows.append(row)
-        if desk._read_private(person.home / POLICY) != _policy(row, human, generation):
+        if desk._read_private(person.home / POLICY) != _policy(row, human, generation, approvals):
             same = False
-    plan = Plan(root, human, chosen, skipped, rows, keys, generation, record, old, True)
+    plan = Plan(root, human, chosen, skipped, rows, keys, generation, record, old, True,
+                approvals=approvals)
     plan.added = [p.name for p in chosen if p.home.name not in before]
     plan.dropped = sorted(set(before) - {p.home.name for p in chosen})
     plan.changed = not same or old != plan.manifest or (state / MARKER).exists()
@@ -423,7 +428,8 @@ def apply(plan, port):
     with desk._locked(root):
         wanted = {row["home"] for row in plan.rows}
         # Named before anything is written, so a remove after a cut run finds every file.
-        record.update(generation=plan.generation, port=port, homes=sorted(set(record["homes"]) | wanted))
+        record.update(generation=plan.generation, port=port, approvals=plan.approvals,
+                      homes=sorted(set(record["homes"]) | wanted))
         _save(state, record)
         _write_text(state / MARKER, "setup")
         _end_logins(state)
@@ -431,7 +437,8 @@ def apply(plan, port):
         for slot, key in plan.keys.items():
             _write_text(state / slot, key)
         for row in plan.rows:
-            desk._write_private(root / row["home"] / POLICY, _policy(row, plan.human, plan.generation))
+            desk._write_private(root / row["home"] / POLICY, _policy(row, plan.human, plan.generation,
+                                                                             plan.approvals))
         for name in sorted(set(record["homes"]) - wanted):
             _take_back(root, record, name)
         desk._write_private(state / MANIFEST, plan.manifest)
@@ -493,8 +500,15 @@ def notice(plan, port):
               "  - send your answers to those questions",
               "  - start an employee that has stopped, and raise an employee's daily limit until midnight UTC,",
               "    when you choose it and confirm",
-              "Desk can't give approvals yet. If an employee also messages you in another app, such as",
-              "Telegram, reply there. Otherwise the action that needs approval won't be done.", ""]
+]
+    if plan.approvals:
+        lines += ["  - approve or decline what an employee asks to do, such as pressing a button on a website.",
+                  "    Every approval needs Touch ID or your Mac password",
+                  "To leave approvals out: %s setup --approvals off" % command(), ""]
+    else:
+        lines += ["Approving in Desk is off. If an employee also messages you in another app, such as",
+                  "Telegram, reply there. Otherwise the action that needs approval won't be done.",
+                  "To turn it on: %s setup --approvals on" % command(), ""]
     if first:
         lines += ["Setup adds one settings file per employee (desk-chat.json) and starts a",
                   "background service when you log in. Only this Mac can reach it (%s:%d)." % (desk.BIND, port),
@@ -522,7 +536,7 @@ def _start(agent, port):
         time.sleep(.2)
 
 
-def setup(root, *, human=None, port=None, agent=None, connection=None, ask=_ask, out=None):
+def setup(root, *, human=None, approvals=None, port=None, agent=None, connection=None, ask=_ask, out=None):
     refuse_in_session("setup")
     desk_policy.require_legacy()
     root = Path(root).expanduser().resolve()
@@ -533,7 +547,7 @@ def setup(root, *, human=None, port=None, agent=None, connection=None, ask=_ask,
     if other not in (None, root):
         raise SetupError("The Desk app is already set up for the employees in %s. Nothing was changed. To switch, first "
                          "run: %s remove --root %s" % (other, command(), shlex.quote(str(other))))
-    plan = make_plan(root, human)
+    plan = make_plan(root, human, approvals)
     port = port or plan.record.get("port") or desk.DEFAULT_PORT
     if not agent.loaded() and not port_free(port):
         raise SetupError("Port %d is in use by another program. Nothing was changed. Close that program, then run "
@@ -544,7 +558,7 @@ def setup(root, *, human=None, port=None, agent=None, connection=None, ask=_ask,
             print("Nothing was changed.", file=out)
             return False
     with _one_at_a_time(root):
-        now = make_plan(root, human)
+        now = make_plan(root, human, approvals)
         if ([p for p in now.people], now.changed) != (plan.people, plan.changed):
             raise SetupError("The employees changed while you were reading. Nothing was changed. Run it again.")
         agent.stop()
@@ -705,5 +719,6 @@ def cli(args, home):
     root = find_root(args.root, home, args.launch_agents, connection)
     agent = Agent(root.expanduser().resolve(), args.launch_agents)
     if args.desk_setup_command == "setup":
-        return 0 if setup(root, human=args.human, port=args.port, agent=agent, connection=connection) else 1
+        return 0 if setup(root, human=args.human, port=args.port, agent=agent, connection=connection,
+                          approvals=None if args.approvals is None else args.approvals == "on") else 1
     return 0 if remove(root, agent=agent, connection=connection) else 1
