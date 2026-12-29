@@ -65,9 +65,12 @@ The rules guide colleagues; they are not a security boundary.
 ## Starting
 
 A booking starts when it is first, the screen lock is free and the quiet marker is absent. It takes the same lock as
-the screen kits, through their own lock script. Then it waits up to 5 minutes until all other processes together use
-at most one processor core. If they don't calm down, it runs anyway: the result says "not alone" and names the busiest
-programs, and the owner decides whether it counts. Only the start is checked, not the whole run.
+the screen kits, through their own lock script. A `screen` booking then starts at once. It needs the screen, not a
+quiet processor, so nobody checks what else runs, and the result doesn't say.
+
+A `timing` booking first waits up to 5 minutes until all other processes together use at most one processor core. If
+they don't calm down, it runs anyway: the result says "not alone" and names the busiest programs, and the owner decides
+whether it counts. Only the start is checked, not the whole run.
 
 ## Leaving, crashes and restarts
 
