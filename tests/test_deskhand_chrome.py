@@ -236,6 +236,40 @@ class Worker(unittest.TestCase):
         self.write(self.PLAN)
         self.refused("read_first", "fill")
 
+    def test_the_worker_refuses_what_the_helper_would(self):
+        cases = json.loads((Path(__file__).parent / "deskhand_plans.json").read_text())
+        for url, ok in cases["addresses"]:
+            with self.subTest(url=url):
+                self.go(site="form", url=url)
+                self.write(self.PLAN)
+                self.refused("read_first" if ok else "no_go", "fill")
+        self.go(site="form", url=self.AT)
+        for what, plan, ok in cases["plans"]:
+            with self.subTest(plan=what):
+                self.write(plan)
+                self.refused("read_first" if ok else "bad_fields", "fill")
+        for text, card in cases["cards"]:
+            with self.subTest(card=text):
+                self.write([dict(label="Name", kind="lines", text=text or "x")])
+                self.refused("bad_fields" if card else "read_first", "fill")
+        self.assertEqual(list(self.folder.glob("try-*")), [])   # no refusal used a try
+
+    def test_how_much_the_worker_takes(self):
+        def lines(count, text="x"):
+            return [dict(label="Field %d" % n, kind="line", text=text) for n in range(count)]
+        self.go(site="form", url=self.AT)
+        for plan, ok in ((lines(12), True), (lines(13), False), (lines(1, "a" * 2000), True), (lines(1, "a" * 2001), False),
+                         ([dict(self.PLAN[0], label="a" * 120)], True), ([dict(self.PLAN[0], label="a" * 121)], False),
+                         (lines(5, "\u00e4" * 2000), True), (lines(12, "\u00e4" * 2000), False), (lines(1, "\ud800"), False)):
+            self.write(plan)
+            self.refused("read_first" if ok else "bad_fields", "fill")
+        at = "https://example.com/"
+        for more, ok in ((980, True), (981, False)):
+            self.go(site="form", url=at + "a" * more)
+            self.refused("bad_fields" if ok else "no_go", "fill")
+        # The biggest list with the longest address still fits into the file that the helper takes.
+        self.assertLess(c.PLAN_MAX + 1000 + 12 * 5 + 100, 65536)
+
     def test_the_window_can_stay(self):
         for site, mode in (("ours", "fill"), ("httpbin", "fill"), ("form", "probe")):
             self.go(**dict(site=site, url=self.AT) if site == "form" else dict(site=site))

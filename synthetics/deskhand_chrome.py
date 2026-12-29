@@ -24,6 +24,7 @@ import sys
 import tempfile
 import threading
 import time
+import unicodedata
 from contextlib import closing
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -47,7 +48,12 @@ SITES = {"ours": dict(labels=LABELS, by_hand=BY_HAND, proof="verified"),
                          by_hand=["Pizza Size", "Preferred delivery time"], proof="readBack")}
 KINDS = ("line", "lines", "tick")
 FORM = "form"           # a page that only the GO and fields.json name
-HTTPS = re.compile("https://[!-~]{1,990}")   # The helper checks the address, the labels and the texts for itself.
+# The helper checks the address, the labels and the texts for itself, and what it refuses ends the kit. So the same rules stand
+# here, where a refusal costs nothing. tests/deskhand_plans.json holds both to them.
+HTTPS = re.compile(r"https://((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9])/[A-Za-z0-9._~!$&'()*+,;=:@%/?-]*")
+OWN_NET = (".local", ".internal", ".localhost", ".lan", ".arpa")
+FIELDS_MAX, LABEL_MAX, TEXT_MAX = 12, 120, 2000
+PLAN_MAX = 64000        # bytes of the fields as we store them. The helper takes 65536 with the address
 KEPT = ("Nothing was sent on purpose. The Chrome window belongs to the helper: check it, send it and close it by hand. "
         "What is filled in is lost if the helper stops or the Mac restarts. Lists and file uploads aren't in by_hand: look for "
         "them on the page.")
@@ -135,7 +141,7 @@ def go(folder, now):
         if site == FORM:
             url = value.pop("url")
         good = (type(site) is str and (site in SITES or site == FORM and type(url) is str and
-                                       (url == "ours" or HTTPS.fullmatch(url))) and set(value) == {"event", "helper", "from", "until"} and
+                                       (url == "ours" or address(url))) and set(value) == {"event", "helper", "from", "until"} and
                 re.fullmatch("event-[0-9a-f]{32}", value["event"]) and SHA.fullmatch(value["helper"]) and
                 number(value["from"]) and number(value["until"]) and
                 0 < value["until"] - value["from"] <= WINDOW_MAX)
@@ -148,6 +154,68 @@ def go(folder, now):
     return value["helper"], site, url
 
 
+def address(url):
+    found = HTTPS.fullmatch(url)
+    return found is not None and len(url) <= 1000 and not found[1].endswith(OWN_NET)
+
+
+def plain(text, lines=False):
+    """No control character, nor one that makes a text read differently from what it is. A new line only where it belongs."""
+    return all(unicodedata.category(c) not in ("Cc", "Cf", "Cs", "Zl", "Zp") or lines and c == "\n" for c in text)
+
+
+def label_of(raw):
+    """A label as the helper compares it: single blanks, no colon or star at its end."""
+    text = " ".join(raw.split())
+    for _ in range(2):
+        if text.endswith(("*", ":")):
+            text = text[:-1].strip()
+    return text
+
+
+def card(text):
+    """Whether a text holds what could be a card's number (chromeCard in Deskhand.swift)."""
+    def sums(digits):
+        return sum(sum(divmod(n * 2, 10)) if i % 2 else n for i, n in enumerate(reversed(digits))) % 10 == 0
+
+    def found(groups):
+        for first in range(len(groups)):
+            digits = []
+            for group in groups[first:]:
+                digits = digits + group
+                if len(digits) > 19:
+                    break
+                if len(digits) >= 13 and sums(digits):
+                    return True
+        return False
+    groups, gap = [], 1
+    for c in text:
+        digit = unicodedata.numeric(c, -1)
+        if digit in range(10):
+            if gap:
+                groups.append([])
+            groups[-1].append(int(digit))
+            gap = 0
+            continue
+        gap += 1
+        if gap == 1 and (c.isspace() or c in "-.\u2013/"):
+            continue
+        if found(groups):
+            return True
+        groups = []
+    return found(groups)
+
+
+def fits(row):
+    """Whether the helper takes this field."""
+    if not isinstance(row, dict) or set(row) != {"label", "kind", "text"} or not all(type(v) is str and v for v in row.values()):
+        return False
+    label, kind, text = row["label"], row["kind"], row["text"]
+    if kind not in KINDS or len(label) > LABEL_MAX or label_of(label) != label or not plain(label):
+        return False
+    return text == "on" if kind == "tick" else len(text) <= TEXT_MAX and plain(text, kind == "lines") and not card(text)
+
+
 def fields(folder, mode):
     """What to fill in, as the employee wrote it. A probe without the file only looks."""
     path = folder / "fields.json"
@@ -155,10 +223,9 @@ def fields(folder, mode):
         return []
     try:
         rows = load(path)
-        if (isinstance(rows, list) and rows and all(
-                isinstance(row, dict) and set(row) == {"label", "kind", "text"} and row["kind"] in KINDS and
-                all(type(v) is str and v for v in row.values()) for row in rows) and
-                len({row["label"] for row in rows}) == len(rows)):
+        if (isinstance(rows, list) and 0 < len(rows) <= FIELDS_MAX and all(map(fits, rows)) and
+                len({unicodedata.normalize("NFC", row["label"]) for row in rows}) == len(rows) and
+                len(encoded(rows)) <= PLAN_MAX):
             return rows
     except (OSError, ValueError, TypeError):
         pass
@@ -262,8 +329,12 @@ def judge(report, mode, site="ours", labels=(), keep=False):
     return ok, clean and not kept and not (ok and mode == "fill"), why
 
 
+def encoded(value):
+    return json.dumps(value, indent=1, sort_keys=True).encode() + b"\n"
+
+
 def store(path, value, create=False):
-    data = json.dumps(value, indent=1, sort_keys=True).encode() + b"\n"
+    data = encoded(value)
     flags = os.O_WRONLY | os.O_NOFOLLOW | (os.O_CREAT | os.O_EXCL if create else os.O_TRUNC)
     with os.fdopen(os.open(path, flags, 0o600), "wb") as out:
         out.write(data)

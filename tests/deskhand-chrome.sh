@@ -438,6 +438,17 @@ for (text, card) in [("4111111111111111", true), ("4111 1111 1111 1111", true), 
                      ("2 4111 1111 1111 1111", true), ("4111 1111 1111 1111, 12/27", true), ("4111 1111 1111 1112 12/27", false), ("4111111111111112 123", false)] {
     expect(chromeCard(text) == card, "card \(text)")
 }
+// The cases that the worker's test reads too: what it lets through, the helper must take, and the other way round.
+do {
+    let cases = try! JSONSerialization.jsonObject(with: FileManager.default.contents(atPath: "tests/deskhand_plans.json")!) as! [String: [[Any]]]
+    for one in cases["addresses"]! { expect((planned("fill", plan(three, one[0] as! String)) != nil) == (one[1] as! Bool), "shared address \(one)") }
+    for one in cases["cards"]! { expect(chromeCard(one[0] as! String) == (one[1] as! Bool), "shared card \(one)") }
+    for one in cases["plans"]! {
+        let data = try! JSONSerialization.data(withJSONObject: ["url": "https://example.com/form", "fields": one[1]])
+        expect((planned("fill", data) != nil) == (one[2] as! Bool), "shared plan \(one)")
+    }
+    expect(cases["addresses"]!.count > 20 && cases["cards"]!.count > 20 && cases["plans"]!.count > 20, "shared cases")
+}
 // The file itself: ours alone, small, no link, and only under the name the worker gives it.
 do {
     let folder = NSTemporaryDirectory() + "deskhand-plan-" + UUID().uuidString
@@ -977,6 +988,16 @@ do {
     expect(!look.show(1) && !look.write(1) && presses.isEmpty, "a look scrolled")
     let own = good().r; _ = own.view(record: false)
     expect(!own.show(1) && presses.isEmpty, "a fixed form scrolled")
+    // Whether a field is a password field can't be read: what it holds isn't either, and the look doesn't pass.
+    for key in ["AXSubrole", "AXRole"] {
+        for status in [AXError.failure, .cannotComplete] {
+            hush.a["fail " + key] = status
+            let u = reader("fill", kids), v = u.view(record: true)
+            expect(v.wrong(0)?.why == "unreadable" && !"\(u.nodes) \(u.info) \(v)".contains("hunter2"), "\(key) \(status): a password was read")
+            if key == "AXSubrole" { expect((u.info["controls"] as! [[String: Any]])[2]["secure"] as? Bool == true, "an unread kind is no password") }
+        }
+        hush.a["fail " + key] = nil
+    }
     // What is planned must still be there once, of the right kind and no password field, whatever it is called.
     for (name, change, why) in [("a second First name", { kids[4].a["AXTitle"] = "First name" }, "manyMatches"), ("a password field called Notes", { notes.a["AXRole"] = "AXTextArea"; notes.a["AXSubrole"] = "AXSecureTextField" }, "notEligible"),
                                 ("locked", { first.a["AXEnabled"] = false }, "notEligible")] as [(String, () -> Void, String)] {

@@ -124,6 +124,7 @@ window. That also holds when the fill stopped halfway, for example because someo
 The worker takes all this from two files in the run folder. `go.json` says `"site": "form"` and `"url"`: the exact address, or `ours` for our own page. So the manager's GO names the page. `fields.json` (0600) is the
 employee's list: `[{"label": "First name", "kind": "line", "text": "Cedar"}]`. `window=keep` leaves the window open; without it Chrome is closed at the end. The answer has `fields` (each
 `readBack`, `uncertain` or `untouched`), `by_hand` (the controls the plan leaves alone, without list boxes and file uploads; `null` if no look recorded them), `changed`, `window` (`open`, `closed` or `unknown`) and a `note` for the person. After a kept window the kit is over.
+The worker checks the address and `fields.json` by the helper's rules before a try is used: `no_go` or `bad_fields` costs nothing. `tests/deskhand_plans.json` holds both to the same cases.
 
 Nothing in these two parts has run in real Chrome yet, scrolling included.
 

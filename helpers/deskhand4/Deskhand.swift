@@ -3023,6 +3023,12 @@ final class ChromeLook {
         return nil
     }
 
+    /// Whether what an element holds must not be read: it is a password field, or it couldn't be read whether it is one.
+    func secret(_ el: AXUIElement) -> Bool {
+        let before = failed
+        return isSecure(el, read) || failed > before
+    }
+
     func elements(_ el: AXUIElement, _ key: String) -> [AXUIElement] {
         guard let raw = read(el, key) else { return [] }
         guard let list = raw as? [AXUIElement] else { fail(key, "wrong kind"); return [] }
@@ -3194,7 +3200,7 @@ private final class ChromeApp: ChromeWorld {
     private func describe(_ el: AXUIElement, _ depth: Int, _ page: Bool) -> [String: Any] {
         var row: [String: Any] = ["depth": depth, "page": page]
         for key in ["AXRole", "AXSubrole", "AXTitle", "AXDescription", "AXValue", "AXIdentifier", "AXPlaceholderValue",
-                    "AXDOMIdentifier", "AXEnabled", "AXFocused", "AXMinimized"] where key != "AXValue" || !isSecure(el) {
+                    "AXDOMIdentifier", "AXEnabled", "AXFocused", "AXMinimized"] where key != "AXValue" || !ChromeLook().secret(el) {
             let (status, raw) = fixtureRead(el, key)
             if status == .success {
                 if let text = raw as? String { row[key] = String(text.prefix(120)) }
@@ -3281,7 +3287,7 @@ private final class ChromeApp: ChromeWorld {
         var holds = [String?]()
         let controls = hits.map { el, role -> ChromeControl in
             // Chrome calls a checkbox's value settable but ignores the setting, so only its press counts.
-            let box = role == "AXCheckBox", hidden = isSecure(el, look.read), raw = hidden ? nil : look.read(el, kAXValueAttribute)
+            let box = role == "AXCheckBox", hidden = look.secret(el), raw = hidden ? nil : look.read(el, kAXValueAttribute)
             holds.append(hidden ? "password" : chromeSeen(role, raw))
             return ChromeControl(role: role, labels: labelSources(el, look.read).values.sorted(),
                           value: box ? chromeState(raw) : (raw as? String).map(normalizeReadBack),
@@ -3303,7 +3309,7 @@ private final class ChromeApp: ChromeWorld {
             info["controls"] = hits.map { el, role -> [String: Any] in
                 var names: CFArray?
                 let status = AXUIElementCopyActionNames(el, &names)
-                return ["role": role, "labels": labelSources(el), "settable": valueSettable(el), "secure": isSecure(el),
+                return ["role": role, "labels": labelSources(el), "settable": valueSettable(el), "secure": ChromeLook().secret(el),
                         "visible": isVisible(el), "actions": names as? [String] ?? ["(error \(status.rawValue))"]]
             }
         }
