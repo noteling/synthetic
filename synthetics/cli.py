@@ -822,6 +822,9 @@ def main(argv=None):
             _refuse_in_session("setup")
             from . import setup as setup_command
             return setup_command.cli(args, home)
+        if args.command == "desk":
+            from . import desk_setup
+            return desk_setup.cli(args, home)
         if args.command == "postern":
             # An adapter process: it never opens a Store, only the channel contract CLI.
             _refuse_in_session("postern run")

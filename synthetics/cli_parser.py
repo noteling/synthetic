@@ -149,6 +149,20 @@ def parser():
         if name == "serve":
             cmd.add_argument("--key-file", required=True, help="the lookout-desk channel key (0600)")
             cmd.add_argument("--port", type=int, default=8766)
+    # Built here: importing desk_setup would slow every channel call down.
+    app_parser = sub.add_parser("desk", help="set up the Desk app for your employees on this Mac "
+                                "(docs/desk-setup.md); the owner's own command, refused in sessions")
+    app_sub = app_parser.add_subparsers(dest="desk_setup_command", required=True, metavar="{setup,code,remove}")
+    for name, text in (("setup", "set up Desk, update it, or add new employees; safe to run again"),
+                       ("code", "print a new one-time code for the Desk app"),
+                       ("remove", "stop the Desk service and put back what setup changed"),
+                       ("serve", None)):  # run by the launch agent
+        cmd = app_sub.add_parser(name, **({"help": text} if text else {}))
+        cmd.add_argument("--root", required=name == "serve",
+                         help="the folder that holds your employees' folders (default: found for you)")
+        if name == "setup":
+            cmd.add_argument("--human", metavar="ID", help="which owner you are, when the employees have several")
+            cmd.add_argument("--port", type=int, help="default: 8766")
     from . import floor as floor_cli
     floor_cli.add_parsers(sub)  # MTG F1
     docket_parser = sub.add_parser("docket", help="read-only: this home's open questions to a person, oldest first")
