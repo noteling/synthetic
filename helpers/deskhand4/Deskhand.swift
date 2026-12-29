@@ -2130,12 +2130,14 @@ func runViewer(_ digest: String, _ job: String) -> Never {
 // BEGIN chrome policy
 
 // The page is ours: a contact form. Below it stands one line per field, written by the page's input event, and one that
-// says whether anything else in the form was used. A checkbox that is off counts as empty, one that is on holds "on".
+// says whether anything else in the form was used. A checkbox that is off counts as empty, one that is on holds "on",
+// and its line also counts its input events: a second press would switch it off again.
 struct ChromeField {
     let label, role, text: String
     var box: Bool { role == "AXCheckBox" }
     var line: String { label + " heard: " }
-    var heard: String { line + text.replacingOccurrences(of: "\n", with: " / ") }
+    var start: String { line + (box ? "off, input events 0" : "empty") }
+    var heard: String { line + (box ? "on, input events 1" : text.replacingOccurrences(of: "\n", with: " / ")) }
 }
 let chromePlan = [ChromeField(label: "Name", role: "AXTextField", text: "Cedar Test"),
                   ChromeField(label: "Email", role: "AXTextField", text: "cedar@example.invalid"),
@@ -2152,10 +2154,10 @@ struct ChromeControl: Equatable {
     var role = "", labels = [String](), value: String?, usable = false
 }
 
-/// A checkbox's state in the plan's words. Only a plain 0 or 1 is a state we know.
+/// A checkbox's state in the plan's words. nil: not a state we know. A failed read is counted by whoever read it.
 func chromeState(_ raw: AnyObject?) -> String? {
     guard let number = raw as? NSNumber else { return nil }
-    return number == 0 ? "" : number == 1 ? "on" : nil
+    return number == 0 ? "" : number == 1 ? "on" : number == 2 ? "mixed" : nil
 }
 
 /// Where each planned field is among the page's controls, or why the form can't be filled and at which planned field.
@@ -2237,7 +2239,7 @@ struct ChromeView {
             let done = i < filled
             if !done && !found[i].usable { return ("notEligible", i) }
             if found[i].value != (done ? field.text : "") { return (done ? "valueMismatch" : "notEmpty", i) }
-            if texts.filter({ $0.hasPrefix(field.line) }) != [done ? field.heard : field.line + "empty"] { return ("mirrorMismatch", i) }
+            if texts.filter({ $0.hasPrefix(field.line) }) != [done ? field.heard : field.start] { return ("mirrorMismatch", i) }
         }
         return texts.contains(chromeRest) ? nil : ("restChanged", nil)
     }
@@ -2933,7 +2935,7 @@ private final class ChromeApp: ChromeWorld {
             let box = role == "AXCheckBox", raw = look.read(el, kAXValueAttribute)
             return ChromeControl(role: role, labels: labelSources(el, look.read).values.sorted(),
                           value: box ? chromeState(raw) : (raw as? String).map(normalizeReadBack),
-                          usable: (box ? pressable(el) : valueSettable(el)) && !isSecure(el, look.read) && isVisible(el)
+                          usable: (box ? plainBox(el) && pressable(el) : valueSettable(el)) && !isSecure(el, look.read) && isVisible(el)
                               && (attr(el, kAXEnabledAttribute) as? Bool) == true)
         }
         out.unread = look.failed
@@ -2955,18 +2957,27 @@ private final class ChromeApp: ChromeWorld {
         return out
     }
 
+    /// Switches and toggle buttons call themselves checkboxes too, and pressing a button can send a form. Only their subrole
+    /// tells them apart, so it must have been read, and there must be none.
+    private func plainBox(_ el: AXUIElement) -> Bool {
+        let subrole = fixtureRead(el, kAXSubroleAttribute).0
+        return subrole == .attributeUnsupported || subrole == .noValue
+    }
+
     private func pressable(_ el: AXUIElement) -> Bool {
         var names: CFArray?
         return AXUIElementCopyActionNames(el, &names) == .success && (names as? [String])?.contains(kAXPressAction) == true
     }
 
-    /// The only press in the Chrome part: a planned checkbox that is still the one we chose and still reads as off. A press
-    /// toggles, so `write` never lets it happen twice. nil means nothing was pressed.
+    /// The only press in the Chrome part: a planned checkbox that is still the one we chose. All it must be is read again here,
+    /// because the last look is a little older. A press toggles, so `write` never lets it happen twice. nil: nothing was pressed.
     private func press(_ i: Int) -> AXError? {
         let el = fields[i]
-        guard chromePlan[i].box, let chosen = chosen, chosen.indices.contains(i), CFEqual(chosen[i], el),
-              attr(el, kAXRoleAttribute) as? String == "AXCheckBox",
-              chromeState(attr(el, kAXValueAttribute)) == "", pressable(el) else { return nil }
+        guard options.fill, chromePlan[i].box, mine(el), let chosen = chosen, chosen.indices.contains(i), CFEqual(chosen[i], el),
+              attr(el, kAXRoleAttribute) as? String == "AXCheckBox", plainBox(el),
+              attr(el, kAXEnabledAttribute) as? Bool == true, pressable(el),
+              chromeState(attr(el, kAXValueAttribute)) == "" else { return nil }
+        info["press"] = "pressed"   // before the call: Chrome can answer no although it sent the click
         return AXUIElementPerformAction(el, kAXPressAction as CFString)
     }
 
@@ -2975,9 +2986,10 @@ private final class ChromeApp: ChromeWorld {
         if chosen == nil { chosen = fields }
         written.insert(i)
         if chromePlan[i].box {
-            // Chrome changes the state it reports before the page has answered. Only the page's own line, in the looks after this, counts.
+            // Chrome changes the state it reports before the page has answered. The looks after this need the page's own line as well.
+            info["press"] = "notPressed"
             let status = press(i)
-            info["press"] = status.map { Int($0.rawValue) as Any } ?? "notPressed"
+            if let status = status { info["pressAnswer"] = Int(status.rawValue) }
             return status == .success
         }
         let status = AXUIElementSetAttributeValue(fields[i], kAXValueAttribute as CFString, chromePlan[i].text as CFString)

@@ -50,12 +50,12 @@ PAGE = b"""<!doctype html><html lang="en"><meta charset="utf-8"><title>Deskhand 
 <p id="email-heard">Email heard: empty</p>
 <p id="phone-heard">Phone heard: empty</p>
 <p id="message-heard">Message heard: empty</p>
-<p id="copy-heard">Send me a copy heard: empty</p>
+<p id="copy-heard">Send me a copy heard: off, input events 0</p>
 <p id="rest">Sent: no; changed otherwise: none</p>
 <p id="events">Events: none</p>
 <script>
 const form = document.getElementById("form"), seen = [], others = [];
-let sent = "no";
+let sent = "no", copies = 0;
 const rest = () => { document.getElementById("rest").textContent = "Sent: " + sent + "; changed otherwise: " + (others.join(" ") || "none"); };
 for (const kind of ["focusin", "input", "change"]) form.addEventListener(kind, event => {
   const at = event.target, line = document.getElementById(at.id + "-heard");
@@ -63,7 +63,7 @@ for (const kind of ["focusin", "input", "change"]) form.addEventListener(kind, e
   document.getElementById("events").textContent = "Events, page " + document.visibilityState + ": " + seen.slice(0, 12).join(" ");
   if (kind === "focusin") return;
   if (!line) { others.push(at.id); rest(); }
-  else if (kind === "input") line.textContent = line.textContent.split(":")[0] + ": " + ((at.type === "checkbox" ? (at.checked ? "on" : "") : at.value.replace(/\\n/g, " / ")) || "empty");
+  else if (kind === "input") line.textContent = line.textContent.split(":")[0] + ": " + (at.type === "checkbox" ? (at.checked ? "on" : "off") + ", input events " + ++copies : at.value.replace(/\\n/g, " / ") || "empty");
 });
 document.getElementById("send").addEventListener("click", () => { sent = "yes"; rest(); });
 form.addEventListener("submit", event => { event.preventDefault(); sent = "yes"; rest(); });

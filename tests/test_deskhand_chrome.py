@@ -274,10 +274,13 @@ class Worker(unittest.TestCase):
             box = '<input id="%s" type="checkbox">' % name.group(1) in page
             self.assertEqual(role, "AXCheckBox" if box else "AXTextArea" if name.group(2) == "textarea" else "AXTextField")
             self.assertEqual(text == "on", box)
-            self.assertIn('<p id="%s-heard">%s heard: empty</p>' % (name.group(1), label), page)
+            start = "off, input events 0" if box else "empty"
+            self.assertIn('<p id="%s-heard">%s heard: %s</p>' % (name.group(1), label, start), page)
+            if box:
+                self.assertIn('"%s"' % start, source)
             kinds[label] = name.group(2)
         self.assertEqual(kinds, {"Name": "input", "Email": "input", "Phone": "input", "Message": "textarea", "Send me a copy": "input"})
-        self.assertIn('at.type === "checkbox" ? (at.checked ? "on" : "")', page)
+        self.assertIn('at.type === "checkbox" ? (at.checked ? "on" : "off") + ", input events " + ++copies :', page)
         # Every labelled control is either filled by the helper or left to a person by name.
         self.assertEqual(set(re.findall(r"<label for=[^>]*>(.*?)</label>", page)), set(c.LABELS) | set(c.BY_HAND))
         self.assertIn('replace(/\\n/g, " / ")', page)

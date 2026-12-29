@@ -55,16 +55,18 @@ Send button. The helper fills the four text fields with fixed words and then swi
 - The nodes and `info.texts` in the report come from one more look, newer than `fields`, and the helper doesn't compare the
   two. A change after the try's last look shows only there. Compare them by eye before calling a live fill good.
 - **The checkbox is pressed, once.** Chrome says its value can be set, but by its source code it ignores that. The press is the only one in the
-  Chrome part. It needs a control that is a checkbox, is the element chosen before the first write, still reads as off and offers
-  `AXPress`. One that is on already, or in any state but off, refuses the whole form (`notEmpty`). A second press would switch it off
-  again, so there is none, and nothing is undone. `info.press` is macOS's answer, or `notPressed`.
-- Chrome changes the checkbox state it reports before the page has answered. So `verified` needs both that state and the page's own
-  line. The checkbox comes last: if its press stays unclear, `fields` still says which text fields were verified.
+  Chrome part. Right before it, the helper reads again that the control is the element chosen before the first write, belongs to our
+  Chrome, is an enabled checkbox without a subrole (switches and toggle buttons have one), offers `AXPress` and reads as off. One that is on already, or in any state but off, refuses the whole form (`notEmpty`). A second press would switch it off
+  again, so there is none, and nothing is undone. `info.press` is `pressed`, noted before the call, or `notPressed`. `info.pressAnswer` is
+  macOS's answer; an error there doesn't mean that nothing was pressed, so the checkbox is then `uncertain` and the try ends.
+- Chrome changes the checkbox state it reports before the page has answered. So `verified` needs that state and the page's own
+  line, which must say `on` after exactly one input event, in the same look. The checkbox comes last: if its press stays unclear, `fields` still says which text fields were verified.
 - **The drop-down is not filled; a person must choose in it.** The worker's answer names it (`by_hand`). Pressing it should open a macOS menu
   on the screen. `info.controls` records what macOS would allow on it, without using it.
 - Send can't be pressed: a button is none of the kinds the helper looks for. The page also reports a press of Send or a change of the
   drop-down, and the fill doesn't pass then (`restChanged`).
-- Pressing a checkbox is for our own page only. On a real site it can mean agreeing to something.
+- Pressing a checkbox is for our own page only. On a real site it can mean agreeing to something. Chrome also
+  treats the press as a real user action, which lets a page do more than usual, such as open a window.
 
 The worker's `form=password`, `form=twice` and `form=missing` serve the same page with a password field, with two Phone fields and
 without Phone. Each must be refused with all five fields `untouched`.

@@ -19,11 +19,14 @@ offline() {
 }
 # Values are set. The one press there is belongs to the planned checkbox: no menu, no key, no send button.
 chrome=$(sed -n '/^\/\/ BEGIN chrome policy/,/^\/\/ MARK: main/p' "$src")
-if printf '%s\n' "$chrome" | grep -n 'CGEvent\|ShowMenu\|dispatchKeyEvent\|Runtime\.'; then echo 'FAIL the Chrome part uses keys, menus or scripts'; exit 1; fi
+if printf '%s\n' "$chrome" | grep -n 'fixtureStep(\|[^a-zA-Z]finish(\|CGEvent\|ShowMenu\|dispatchKeyEvent\|Runtime\.'; then echo 'FAIL the Chrome part uses keys, menus or scripts'; exit 1; fi
 [ "$(printf '%s\n' "$chrome" | grep -c 'PerformAction')" = 1 ] &&
     [ "$(printf '%s\n' "$chrome" | sed -n '/^    private func press(/,/^    }$/p' | grep -c 'return AXUIElementPerformAction(el, kAXPressAction as CFString)$')" = 1 ] &&
-    [ "$(printf '%s\n' "$chrome" | grep -v 'func press(' | grep -c '[^a-zA-Z]press(')" = 1 ] ||
+    [ "$(printf '%s\n' "$chrome" | grep -v 'func press(' | grep -c '[^a-zA-Z]press(')" = 1 ] &&
+    printf '%s\n' "$chrome" | grep -q 'let status = press(i)$' ||
     { echo 'FAIL the Chrome part presses more than its one checkbox'; exit 1; }
+# The three outside it are in press(), fixtureStep() and finish(). A new one must be ruled out above first.
+[ "$(grep -c 'PerformAction(' "$src")" = 4 ] || { echo 'FAIL another function presses'; exit 1; }
 policy() {
     sed -n '/^func normalizeReadBack(/,/^}/p' "$src"
     sed -n '/^func fixtureURL(/,/^}/p' "$src"
@@ -76,7 +79,7 @@ final class World: ChromeWorld {
         v.ours = fault == "manyPages" ? 2 : fault == "pageGone" && wrote ? 0 : 1
         if fault == "manyMatches" { (v.why, v.at) = ("manyMatches", 2); return v }
         v.found = chromePlan.map { ChromeControl(role: $0.role, labels: [$0.label], value: "", usable: true) }
-        v.texts = [chromeRest] + chromePlan.map { $0.line + "empty" }
+        v.texts = [chromeRest] + chromePlan.map { $0.start }
         for i in writes { v.found[i].value = chromePlan[i].text; v.texts[i + 1] = chromePlan[i].heard; v.found[i].usable = false }
         switch fault {
         case "notEligible": v.found[3].usable = false
@@ -85,7 +88,8 @@ final class World: ChromeWorld {
         case "noMirror": v.texts.removeLast()
         case "twoMirrors": v.texts.append("Name heard: empty")
         case "boxOn": v.found[4].value = "on"
-        case "boxMixed": v.found[4].value = nil
+        case "boxMixed": v.found[4].value = "mixed"
+        case "boxNoState": v.found[4].value = nil
         case "boxLocked": v.found[4].usable = false
         case "otherPage": v.stop = .end(.otherPage)
         case "password": v.stop = .fail("passwordField")
@@ -95,7 +99,7 @@ final class World: ChromeWorld {
         case "swappedBefore2" where views >= 4: v.same = false
         // After the third write, with two fields done: both are gone, or the first lost its value and the second its line.
         case "cleared" where writes.count == 3:
-            for i in writes { v.found[i].value = ""; v.texts[i + 1] = chromePlan[i].line + "empty" }
+            for i in writes { v.found[i].value = ""; v.texts[i + 1] = chromePlan[i].start }
         case "twoChanged" where writes.count == 3: v.found[0].value = "Cedar"; v.texts.remove(at: 2)
         case "passwordBefore2" where views >= 4: v.stop = .fail("passwordField")
         case "otherAtEnd" where record: v.stop = .end(.otherProcess)
@@ -110,9 +114,10 @@ final class World: ChromeWorld {
         }
         if writes.count == 5 {
             switch fault {
-            case "boxEarly": v.texts[5] = chromePlan[4].line + "empty"
-            case "boxLate" where pressed == nil || now < pressed! + 0.5: pressed = pressed ?? now; v.texts[5] = chromePlan[4].line + "empty"
+            case "boxEarly": v.texts[5] = chromePlan[4].start
+            case "boxLate" where pressed == nil || now < pressed! + 0.5: pressed = pressed ?? now; v.texts[5] = chromePlan[4].start
             case "boxLineOnly": v.found[4].value = ""
+            case "boxTwice": v.texts[5] = "Send me a copy heard: on, input events 2"
             case "boxOther": v.texts[0] = "Sent: no; changed otherwise: topic"
             case "boxClears": v.found[0].value = ""
             case "boxUnread": v.unread = 1
@@ -221,11 +226,13 @@ let rows: [(String, String, String, String, String?, Int?, ChromeEnd?, String)] 
     // The checkbox, last. One that is on already, or in a state we don't know, refuses the whole form.
     ("boxOn", "fill", "page", "uuuuu", "notEmpty", 4, nil, "LARIQUS"),
     ("boxMixed", "fill", "page", "uuuuu", "notEmpty", 4, nil, "LARIQUS"),
+    ("boxNoState", "fill", "page", "uuuuu", "notEmpty", 4, nil, "LARIQUS"),
     ("boxLocked", "fill", "page", "uuuuu", "notEligible", 4, nil, "LARIQUS"),
     // Chrome says on at once. Without the page's line that proves nothing, and the line alone doesn't either.
     ("boxEarly", "fill", "readback", "vvvv?", "mirrorMismatch", 4, nil, "L01234ARIQUS"),
     ("boxLate", "fill", "complete", "vvvvv", nil, nil, nil, "L01234ARIQUS"),
     ("boxLineOnly", "fill", "readback", "vvvv?", "valueMismatch", 4, nil, "L01234ARIQUS"),
+    ("boxTwice", "fill", "readback", "vvvv?", "mirrorMismatch", 4, nil, "L01234ARIQUS"),
     ("boxRefused", "fill", "write", "vvvv?", "writeRefused", 4, nil, "L01234RIQUS"),
     ("boxOther", "fill", "readback", "vvvv?", "restChanged", nil, nil, "L01234ARIQUS"),
     ("boxClears", "fill", "readback", "?vvv?", "valueMismatch", 0, nil, "L01234ARIQUS"),
@@ -248,7 +255,7 @@ for (states, word) in [("uuuu", "untouched"), ("vvvv", "verified"), ("vvuu", "pa
 expect(Set(chromePlan.map { $0.label }).count == chromePlan.count && chromePlan.allSatisfy { !$0.text.isEmpty && ($0.role == "AXTextArea" || !$0.text.contains("\n")) }, "plan")
 // The press comes last, so an unclear one can't leave a text field undone.
 expect(chromePlan.map { $0.box } == [false, false, false, false, true] && chromePlan[4].text == "on", "one checkbox, last")
-for (raw, state) in [(0, ""), (1, "on"), (false, ""), (true, "on"), (2, nil), (-1, nil), (0.5, nil), ("1", nil), ("", nil), (nil, nil)] as [(Any?, String?)] {
+for (raw, state) in [(0, ""), (1, "on"), (false, ""), (true, "on"), (2, "mixed"), (3, nil), (-1, nil), (0.5, nil), ("1", nil), ("", nil), (nil, nil)] as [(Any?, String?)] {
     expect(chromeState(raw as AnyObject?) == state, "checkbox state \(String(describing: raw))")
 }
 expect(options("fill")?.fill == true && options("probe")?.fill == false, "mode")
@@ -292,10 +299,11 @@ let kAXWindowsAttribute = "AXWindows", kAXChildrenAttribute = "AXChildren", kAXR
     kAXTitleUIElementAttribute = "AXTitleUIElement", kAXSecureTextFieldSubrole = "AXSecureTextField", kAXStaticTextRole = "AXStaticText"
 let WEB_DEPTH = 40, nativeStart: UInt64 = 0, kAXPressAction = "AXPress"
 var readsInsideOther = 0
-var presses = [String](), pressAnswer = AXError.success
+var presses = [String](), pressAnswer = AXError.success, onPress: () -> Void = {}
 /// Like Chrome 159: a press toggles the state it reports at once. The page's own line comes later, if at all.
 func AXUIElementPerformAction(_ el: AXUIElement, _ action: CFString) -> AXError {
     presses.append("\(el.a["AXTitle"] ?? "?") \(action)")
+    onPress()
     guard pressAnswer == .success else { return pressAnswer }
     if let n = el.a["AXValue"] as? Int { el.a["AXValue"] = 1 - n }
     return .success
@@ -392,7 +400,7 @@ for fault in Array(form.keys) + Array(stops.keys) {
         body.append(AXUIElement("AXTextField", ["AXTitle": "Password", "AXSubrole": "AXSecureTextField"]))
         if fault == "secureHidden" { body.last!.a["hidden"] = true }
     }
-    let lines = chromePlan.map { text($0.line + "empty") }
+    let lines = chromePlan.map { text($0.start) }
     body += [row(text(chromeRest))] + lines.map { row($0) }
     let trap = AXUIElement("AXTextField", ["trap": true, "AXValue": "private"])
     // A frame inside our page that we don't read could hold a password field.
@@ -434,7 +442,7 @@ for fault in Array(form.keys) + Array(stops.keys) {
         expect(r.view(record: false).wrong(i + 1) == nil, "filled \(i)")
     }
     expect(presses.isEmpty, "a text field was pressed")
-    expect(r.write(4) && presses == ["Send me a copy AXPress"] && r.info["press"] as? Int == 0, "press \(presses)")
+    expect(r.write(4) && presses == ["Send me a copy AXPress"] && r.info["press"] as? String == "pressed" && r.info["pressAnswer"] as? Int == 0, "press \(presses)")
     expect(!r.write(4) && presses.count == 1 && inputs[4].a["AXValue"] as? Int == 1 && setValues == 4, "second press")
     expect(r.view(record: false).wrong(5)?.why == "mirrorMismatch", "a state the page didn't confirm")
     lines[4].a["AXValue"] = chromePlan[4].heard
@@ -454,6 +462,9 @@ let boxes: [(String, String?, (AXUIElement) -> Void)] = [
     ("no state", "notEmpty", { $0.a["AXValue"] = nil }), ("a text for a state", "notEmpty", { $0.a["AXValue"] = "0" }),
     ("only a menu", "notEligible", { $0.a["actions"] = ["AXShowMenu"] }), ("no actions", "notEligible", { $0.a["actions"] = nil }),
     ("a button", nil, { $0.a["AXRole"] = "AXButton" }), ("a radio button", "wrongKind", { $0.a["AXRole"] = "AXRadioButton" }),
+    // Both say they are checkboxes. A toggle button inside a form can send it.
+    ("a toggle button", "notEligible", { $0.a["AXSubrole"] = "AXToggleButton" }), ("a switch", "notEligible", { $0.a["AXSubrole"] = "AXSwitch" }),
+    ("unread subrole", "unreadable", { $0.a["fail AXSubrole"] = AXError.failure }), ("disabled", "notEligible", { $0.a["AXEnabled"] = false }),
     ("a drop-down", "wrongKind", { $0.a["AXRole"] = "AXPopUpButton" }), ("unread state", "unreadable", { $0.a["fail AXValue"] = AXError.failure }),
 ]
 for (name, why, change) in boxes {
@@ -479,19 +490,34 @@ do {
     presses = []
     expect(!g.r.write(4) && presses.isEmpty, "a replaced checkbox was pressed")
 }
-// Whatever macOS answers, there is one press and no second one.
+// Another process's element, and a try that only looks.
+do {
+    let g = good()
+    _ = g.r.view(record: false)
+    g.box.pid = 8; presses = []
+    expect(!g.r.write(4) && presses.isEmpty, "another process's checkbox was pressed")
+    let probe = Reader(ChromeOptions(["probe", url, "/p", "5", "1", "5", "attribute"], profileOK: { _ in true })!, [])
+    probe.root = good().r.root
+    _ = probe.view(record: false)
+    expect(probe.fields.count == 5 && !probe.write(4) && presses.isEmpty, "a probe pressed")
+}
+// Whatever macOS answers, there is one press and no second one. It is on record before the call, because an error doesn't
+// mean that nothing was pressed.
 for answer in [AXError.failure, .cannotComplete, .invalidUIElement] {
     let g = good()
     _ = g.r.view(record: false)
     presses = []; pressAnswer = answer
-    expect(!g.r.write(4) && !g.r.write(4) && presses.count == 1 && g.r.info["press"] as? Int == answer.rawValue, "press answered \(answer): \(presses)")
-    pressAnswer = .success
+    var before: String?
+    onPress = { before = g.r.info["press"] as? String }
+    expect(!g.r.write(4) && !g.r.write(4) && presses.count == 1 && g.r.info["press"] as? String == "pressed" && g.r.info["pressAnswer"] as? Int == answer.rawValue, "press answered \(answer): \(presses)")
+    expect(before == "pressed", "recorded only after the press")
+    pressAnswer = .success; onPress = {}
 }
 // One read fails, on an otherwise good page. What it hides would refuse the form, or is a line that contradicts it.
 // Each must stop the look from passing, and the same page passes when the read works or the thing isn't there.
 func good() -> (page: AXUIElement, bar: AXUIElement, body: AXUIElement, email: AXUIElement, box: AXUIElement, line: AXUIElement, r: Reader) {
     let inputs = chromePlan.map(planned)
-    let lines = [text(chromeRest)] + chromePlan.map { text($0.line + "empty") }
+    let lines = [text(chromeRest)] + chromePlan.map { text($0.start) }
     let body = AXUIElement("AXGroup", [:], inputs + lines)
     let page = AXUIElement("AXWebArea", ["AXURL": url], [body]), bar = AXUIElement("AXToolbar")
     return (page, bar, body, inputs[1], inputs[4], lines[2], Reader(options, [AXUIElement("AXWindow", [:], [bar, page])]))
