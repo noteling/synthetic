@@ -179,6 +179,19 @@ class LifeTests(_Base):
         self.assertEqual(needs.close(self.store, need["id"], "withdrawn", "Not needed")["work_ready"], [])
         self.assertEqual((self.w()["status"], self.w()["waiting_for"]), ("waiting", "Wren's delivery"))
 
+    def test_closing_leaves_a_work_that_has_a_wake_up_time(self):
+        need = self.open()
+        self.store.work_put(id=self.work["id"], wake_at="2099-01-01T00:00:00Z")
+        self.assertEqual(needs.close(self.store, need["id"], "withdrawn", "Not needed")["work_ready"], [])
+        self.assertEqual((self.w()["status"], self.w()["wake_at"][:4]), ("waiting", "2099"))
+
+    def test_evidence_with_withdrawn_is_refused_and_changes_nothing(self):
+        need = self.open()
+        event = self.store.feed("david", "I bought the small one.", external_id="m1")
+        with self.assertRaisesRegex(ValueError, "met only"):
+            needs.close(self.store, need["id"], "withdrawn", "He bought it", event["id"])
+        self.assertEqual((self.state(need), self.w()["status"]), ("with_human", "waiting"))
+
     def test_asking_again_keeps_the_choice_of_no_project(self):
         note = dict(work_id=self.work["id"], project="synthetics", applied=True)
         with mock.patch.object(Store, "_work_project_default", return_value=note), \
@@ -342,6 +355,25 @@ class SurfaceTests(_Base):
         with self.assertRaisesRegex(ValueError, "No need"):
             needs.get(self.store, "need-" + "0" * 32)
         self.assertFalse(needs.has_table(self.store))
+
+    def test_a_short_id_in_a_home_without_needs_is_simply_not_found(self):
+        self.assertFalse(needs.has_table(self.store))
+        with self.assertRaisesRegex(ValueError, "No need need-0000000000"):
+            needs.get(self.store, "need-0000000000")
+
+    def test_the_list_for_one_person_leaves_out_what_another_person_answered(self):
+        need = self.open()
+        self.answer(need)
+        self.assertEqual([n["id"] for n in self.store.docket("david")["needs_to_check"]], [need["id"]])
+        view = self.store.docket("mia")
+        self.assertEqual((view["needs_to_check"], view["items"]), ([], []))
+        self.assertNotIn(FULL["title"], view["text"])
+
+    def test_the_snapshot_lists_what_i_have_to_check_first(self):
+        waiting, answered = self.open(), self.open("n2", title="Who signs the order?")
+        self.answer(answered)
+        self.assertEqual([(n["id"], n["state"]) for n in self.store.context()["needs"]],
+                         [(answered["id"], "to_check"), (waiting["id"], "with_human")])
 
     def test_shared_view_carries_no_more_than_the_title(self):
         need = self.open(detail="PRIVATE DETAIL")
