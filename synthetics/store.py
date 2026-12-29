@@ -1590,8 +1590,8 @@ class Store(_MeetingStore):
         the reason, in_reply_to = the leg event) so the relay client sends a structured pass, never text.
         marks: engine-only fields stored on the question record (never a model tool argument), e.g. the
         click_id and approval_id of an engine-created approval question (synthetics/click.py, countersign.py).
-        on_question(question, now): called in this transaction once a new question is saved (needs.py records the
-        need it asks for); what it raises rolls everything back. Never called on a keyed replay.
+        on_question(question, now): called in this transaction just before a new question is saved (needs.py records
+        the need it asks for and may add relay links); what it raises rolls everything back. Never called on a keyed replay.
         level (#170): messages only; stored on the outbox row and in the idempotency payload when not normal.
         image (image-send S1): messages only; a PNG/JPEG in this home's workspace, to its default human only. The
         checked bytes are snapshotted (synthetics/imagefile.py) and the row becomes kind "image" with an `image`
@@ -1731,9 +1731,9 @@ class Store(_MeetingStore):
                               created_at=now, status="open", answer_event_id=None)
                 if links:
                     result["relays"] = links
-                self._save("questions", result, "question.asked")
                 if on_question is not None:
                     on_question(result, now)
+                self._save("questions", result, "question.asked")
                 self._queue_hops(result, "with-person", now)
                 for work in works:
                     # M27 (iii): re-asking the same canonical recipient supersedes that link; questions to other
@@ -2023,7 +2023,8 @@ class Store(_MeetingStore):
                 return question
             question["relays"] = links + new
             self._save("questions", question, "question.relays")
-            hop = "with-person" if question["status"] == "open" else "answered-pending-relay"
+            hop = ("with-person" if question["status"] == "open" else
+                   "with-manager" if question.get("relay_held") else "answered-pending-relay")
             self._queue_hops(question, hop, timestamp(), new)
             return question
 
@@ -2119,9 +2120,11 @@ class Store(_MeetingStore):
                 replies.setdefault(message["in_reply_to"], []).append(message["created_at"])
         items = []
         for question in questions:
-            if question["status"] not in ("answered", "answered_by_proxy") or not question.get("relays"):
+            # Needs: held until the need is met; one met without an answer owes the relay from relay_due_at.
+            if not question.get("relays") or question.get("relay_held") or not (
+                    question["status"] in ("answered", "answered_by_proxy") or question.get("relay_due_at")):
                 continue
-            answered = question.get("answered_at") or ""
+            answered = question.get("answered_at") or question.get("relay_due_at") or ""
             for link in question["relays"]:
                 if link.get("settled"):
                     continue  # relay-answer G1: the carrier settled it with a reason
@@ -3422,8 +3425,13 @@ class Store(_MeetingStore):
         why = "question %s %s" % (question["id"], "answered" if status == "answered" else
                                   "answered by proxy: %s" % extra.get("close_reason"))
         question["outbox"] = self._cancel_question_message(question, why, answered_at)  # #182 flag (a)
+        # A reply to an open need may settle nothing, so its askers hear "answered" only when the need is met.
+        held = needs.is_open(self, question.get("need_id"))
+        if held:
+            question["relay_held"] = True
         self._save("questions", question, action)
-        self._queue_hops(question, "answered-pending-relay", answered_at)  # Docket P1b: tell each original asker
+        self._queue_hops(question, "with-manager" if held else "answered-pending-relay",
+                         answered_at)  # Docket P1b: tell each original asker
         for work, linked in waiting:
             if question["id"] in linked and self._is_routine(work):
                 # P2-fix (5): a routine that somehow holds a link loses only the link; status and wake_at stay.
@@ -3540,7 +3548,7 @@ class Store(_MeetingStore):
     def _now():
         return timestamp()
 
-    def _question_withdraw(self, question, reason, now):
+    def _question_withdraw(self, question, reason, now, hop="with-manager"):
         """Withdraw an open question inside the caller's transaction (question_close without event_id, and the
         click engine when a request expires: #73 L1). Unlinks it from waiting works; never wakes them."""
         question_id = question["id"]
@@ -3548,7 +3556,7 @@ class Store(_MeetingStore):
         question["outbox"] = self._cancel_question_message(question, "question %s withdrawn: %s" % (
             question_id, reason), now)  # #182
         self._save("questions", question, "question.withdrawn")
-        self._queue_hops(question, "with-manager", now)  # Docket P1b: back with me, never "answered"
+        self._queue_hops(question, hop, now)  # Docket P1b: back with me, never "answered" (unless a need was met)
         unlinked, unlinked_from = [], []
         for work, linked in self._waiting_links():
             if question_id not in linked:

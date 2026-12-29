@@ -95,6 +95,10 @@ def get(store, need_id):
     return need
 
 
+def is_open(store, need_id):
+    return bool(need_id) and has_table(store) and (store._find(TABLE, need_id) or {}).get("status") == "open"
+
+
 def turn(store, need):
     """with_human | to_check for an open need, else its final status."""
     if need["status"] != "open":
@@ -162,6 +166,13 @@ def ask_again(store, need_id, note, key):
         if state != "to_check":
             raise ValueError("Need %s is %s; ask again only after an answer that didn't settle it." % (
                 fresh["id"], "still with the person" if state == "with_human" else "already " + state))
+        # Colleagues' questions this need carries move to the new question, so none is ever reported as answered.
+        old = store._get("questions", fresh["question_ids"][-1])
+        moved = [link for link in old.get("relays") or [] if not link.get("settled")]
+        if moved:
+            question["relays"] = moved
+            old["relays"] = [link for link in old["relays"] if link.get("settled")]
+            store._save("questions", old, "question.relays_moved")
         fresh.update(question_ids=fresh["question_ids"] + [question["id"]], updated_at=now)
         store._save(TABLE, fresh, "need.asked_again")
 
@@ -202,7 +213,10 @@ def close(store, need_id, outcome, reason, evidence=None):
             raise ValueError("evidence applies to outcome met only.")
         need.update(status=outcome, close_reason=reason, closed_at=now, updated_at=now, closed_by_run=store.run_id)
         if question.get("status") == "open":
-            result = store._question_withdraw(question, "need %s: %s" % (outcome, reason), now)
+            if outcome == "met":
+                question["relay_due_at"] = now
+            result = store._question_withdraw(question, "need %s: %s" % (outcome, reason), now,
+                                              "answered-pending-relay" if outcome == "met" else "with-manager")
             need["outbox"] = result["outbox"]
             for work_id in result["work_unlinked"]:
                 work = store._get("works", work_id)
@@ -212,6 +226,12 @@ def close(store, need_id, outcome, reason, evidence=None):
                 work.update(status="ready", waiting_for="", updated_at=now)
                 store._save("works", work, "work.need_closed")
                 freed.append(work_id)
+        elif outcome == "met" and question.get("relays"):
+            # Now the carried questions are answered. A withdrawn need leaves them held: "with-manager" stays true.
+            question.pop("relay_held", None)
+            question["relay_due_at"] = now
+            store._save("questions", question, "question.relays_due")
+            store._queue_hops(question, "answered-pending-relay", now)
         store._save(TABLE, need, "need." + outcome)
     return dict(view(store, need), work_ready=freed)
 

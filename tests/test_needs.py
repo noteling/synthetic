@@ -172,6 +172,66 @@ class LifeTests(_Base):
         self.assertEqual(self.w()["woken_by_answer"]["remaining_open"], [second["question_id"]])
 
 
+class CarriedQuestionTests(_Base):
+    """A colleague's question carried by a need: told "answered" only when the need is met."""
+
+    def setUp(self):
+        super().setUp()
+        self.asked = "question-" + "a" * 32
+        self.store.feed("rowan", "from: rowan\nquestion-id: %s\n\n---\n\nWhich plan?" % self.asked,
+                        source="fieldpost", external_id="r1")
+        self.need = self.open(relays=[self.asked])
+
+    def hops(self):
+        return [m["hop"]["hop"] for m in self.store.outbox_list() if m["kind"] == "hop"]
+
+    def test_an_unclear_reply_and_a_second_ask(self):
+        self.answer(self.need)
+        self.assertEqual((self.hops(), self.store.relay_owed()), (["with-person", "with-manager"], []))
+        again = needs.ask_again(self.store, self.need["id"], "The plan for the office phones.", "n2")
+        new = self.store._get("questions", again["question_id"])
+        self.assertEqual([link["question_id"] for link in new["relays"]], [self.asked])
+        self.assertEqual(self.store.docket()["items"][0]["carries"][0]["question_id"], self.asked)
+        self.answer(again, "The small one.", "a2")
+        self.assertNotIn("answered-pending-relay", self.hops())
+        needs.close(self.store, self.need["id"], "met", "Small plan chosen")
+        self.assertEqual(self.hops(), ["with-person", "with-manager"] * 2 + ["answered-pending-relay"])
+        self.assertEqual([(o["question_id"], o["via"]) for o in self.store.relay_owed()], [(self.asked, new["id"])])
+        self.store.message_send("rowan", "The small one.", key="tell", in_reply_to=self.asked)
+        self.assertEqual(self.store.relay_owed(), [])
+
+    def test_met_without_a_reply_still_owes_the_colleague(self):
+        event = self.store.feed("david", "I bought the small one.", external_id="m1")
+        needs.close(self.store, self.need["id"], "met", "He bought it", event["id"])
+        self.assertEqual(self.hops(), ["with-person", "answered-pending-relay"])
+        self.assertEqual([o["question_id"] for o in self.store.relay_owed()], [self.asked])
+
+    def test_a_withdrawn_need_never_says_answered(self):
+        self.answer(self.need)
+        needs.close(self.store, self.need["id"], "withdrawn", "We keep the old plan")
+        self.assertEqual((self.hops(), self.store.relay_owed()), (["with-person", "with-manager"], []))
+
+    def test_an_answer_taken_by_an_older_engine(self):
+        # What an older engine leaves: the question answered, no relay_held, the need untouched.
+        self.answer(self.need)
+        question = self.store._get("questions", self.need["question_id"])
+        question.pop("relay_held")
+        self.store._save("questions", question, "test.older")
+        self.assertEqual(self.state(self.need), "to_check")
+        again = needs.ask_again(self.store, self.need["id"], "The plan for the office phones.", "n2")
+        self.assertEqual((self.store.relay_owed(), self.hops()[-1]), ([], "with-person"))
+        self.assertEqual(self.state(again), "with_human")
+
+    def test_a_plain_question_still_reports_its_answer(self):
+        other = "question-" + "b" * 32
+        self.store.feed("rowan", "from: rowan\nquestion-id: %s\n\n---\n\nOther?" % other,
+                        source="fieldpost", external_id="r2")
+        plain = self.store.question_ask("david", "Other?", key="p", relays=[other])
+        self.store.feed("david", "Yes.", reply_to=plain["id"], external_id="p1")
+        self.assertEqual(self.hops()[-1], "answered-pending-relay")
+        self.assertEqual([o["question_id"] for o in self.store.relay_owed()], [other])
+
+
 class SurfaceTests(_Base):
     def test_plain_questions_and_a_home_without_needs_are_unchanged(self):
         self.store.question_ask("david", "Plain?", key="p")

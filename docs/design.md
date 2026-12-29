@@ -121,7 +121,8 @@ fairness guarantee yet.
   `approve`, `do`, `access`, `information`), a title, a recommendation, what the answer changes and when it is done,
   and asks it as an ordinary question in the same transaction (`need_id` on the question). An answer closes the
   question and wakes the work, never the need: the employee closes it with evidence (`need_close`) or sends it again
-  (`need_ask_again`). `with_human` and `to_check` are read from the newest question, never stored. Withdrawing a need
+  (`need_ask_again`). Colleagues' questions a need carries (`relays`) hear `with-manager` after an answer, move to the
+  next question when it is asked again, and hear `answered-pending-relay` only when the need is met. `with_human` and `to_check` are read from the newest question, never stored. Withdrawing a need
   withdraws its open question; a work left with nothing to wait for becomes ready. `docket` items carry `need`, and
   `needs_to_check` lists the answered ones apart from what waits on the person; the shared status gets only a need's
   ID, kind, title, opening time and number of asks. The snapshot has `needs` while one is open. The table is created
