@@ -4852,6 +4852,8 @@ class Store(_MeetingStore):
                           finished_at=None, summary="", error=None, cost=None)
             if hard_cap_s is not None:
                 record["hard_cap_s"] = hard_cap_s
+            if event_ids is not None:
+                record["inputs_restricted"] = True  # inbox_take adds nothing to a run started for named inputs
             # #170 A4: what this session carried and what started it, for the 24 h count by level.
             levels = {level: sum(1 for e in events if event_level(e) == level) for level in LEVELS}
             record["levels"] = levels

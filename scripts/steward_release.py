@@ -98,6 +98,7 @@ synthetics/hire_worker.py
 synthetics/homeread.py
 synthetics/ids.py
 synthetics/imagefile.py
+synthetics/inboxtake.py
 synthetics/inside.py
 synthetics/install.py
 synthetics/jobrun.py

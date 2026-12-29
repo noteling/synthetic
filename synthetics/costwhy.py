@@ -58,10 +58,16 @@ def _event_waker(event, cfg, works):
     return "other", None
 
 
+def _inputs(run):
+    """The events the run started with: what inbox_take added later didn't wake it."""
+    taken = {t.get("event") for t in run.get("taken") or [] if isinstance(t, dict)}
+    return [e for e in run.get("events") or [] if isinstance(e, dict) and (not taken or e.get("id") not in taken)]
+
+
 def run_waker(run, cfg, works):
     """The one waker a run's cost is credited to, so the shares add up to the whole."""
-    found = [_event_waker(e, cfg, works) for e in (run.get("events") or []) if isinstance(e, dict)
-             and (event_level(e) != "background" or run.get("woke_by") == "background")]
+    found = [_event_waker(e, cfg, works) for e in _inputs(run)
+             if event_level(e) != "background" or run.get("woke_by") == "background"]
     if not found:
         return ("work" if run.get("woke_by") == "work" else "other"), None
     return min(found, key=lambda pair: WAKERS.index(pair[0]))
@@ -75,9 +81,7 @@ def run_work(run):
             if "woke" in (how.get(work_id) or ()):
                 return work_id
         return None
-    for event in run.get("events") or []:
-        if not isinstance(event, dict):
-            continue
+    for event in _inputs(run):
         if event.get("kind") in ("job_exit", "work_due", "reminder") and event.get("work_id"):
             return event["work_id"]
         ref = event.get("work_ref")
@@ -87,11 +91,10 @@ def run_work(run):
 
 
 def _sender(run):
-    for event in run.get("events") or []:
+    for event in _inputs(run):
         # Even when the background deadline started the session, the sender
         # already followed the advice we would give them.
-        if (isinstance(event, dict) and event.get("kind") in ("message", "answer")
-                and event_level(event) != "background"):
+        if event.get("kind") in ("message", "answer") and event_level(event) != "background":
             return event.get("sender")
     return None
 
