@@ -564,7 +564,9 @@ the lines on how to reply in a message. Without `request`, Desk can't settle it.
    Declining asks for neither.
 3. POST `{"nonce","token","request","decision"}` to the same path, `decision`
    being `approve` or `decline`. 200 `{"receipt","text"}`: `approved` or
-   `declined`, stored once. The same POST again returns that again.
+   `declined`, stored once. Show `text`: after an approval it says what the
+   owner has to do for the action to start (go back to the page, then leave the
+   mouse and keyboard alone for a minute). The same POST again returns that again.
 
 `request` is a hash over everything the owner was shown and the exact arguments
 the action runs with. It is compared again, with the permission, the addressee,

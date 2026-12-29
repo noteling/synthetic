@@ -109,7 +109,7 @@ applies the answer checks only for approvals requiring a question; grants and au
   reason `args_changed` and nothing is launched.
 - Compare-and-set `asked → firing` inside one write transaction. Exactly one caller gets past it. Then Noteling
   `--click NAME --fire --json --token T --expect PAGE,HIT --named-approval NAME --require-front` presses at most
-  once: it refuses when the page or control changed (`page_changed`) or the browser isn't frontmost (`not_front`).
+  once: it refuses when the page or control changed (`page_changed`) or the browser isn't frontmost (`browser_behind`, which can be tried again).
   The stored role is mapped to its AX role at fire time; a stored role that is no longer accepted (e.g. a word
   asked before the mapping) is never sent raw: the request ends `failed` with reason `bad_role` before the
   compare-and-set, and nothing is launched.
@@ -124,7 +124,10 @@ the token. Input during the later element lookup can still race the press.
 
 Only a clear pre-spend yield (exit 10, `ok=false`, `user_active`, `pressed=false`)
 can release a fire claim. If still `asked`, retry **the same request** after idle.
-The token, approval and deadline do not change. Do not retry a guard refusal
+The token, approval and deadline do not change. The same holds in a browser when
+Noteling finds it isn't the frontmost app (exit 9, `not_front`, nothing pressed):
+the request stays `asked` with reason `browser_behind`, because approving in Desk
+puts Desk in front. In Zoom exit 9 stays final. Do not retry a guard refusal
 (exit 7), spent token, timeout or ambiguous result. If Noteling reports input
 after token spend (exit 6, `user_active_after_spend`, `pressed=false`), nothing
 was pressed but the request is final. Read again and prepare a fresh request.
@@ -139,7 +142,7 @@ was pressed but the request is final. Read again and prepare a fresh request.
 | `expired` | outside the 4-hour/10-minute windows. The clock tick settles it (Countersign `expired` or `lapsed`): an open question is withdrawn in the same transaction, so it leaves the human's Docket and its undelivered message is cancelled (#182), and a `countersign` event wakes the linked work at once, even while it waits on other questions (`woken_by_countersign` keeps the prior wait). An abandoned request is also settled before the next request and at the start of every session. A request whose approval is already decided (its question is gone or withdrawn) is settled at once. Requests asked before #181 (no `approval_id`) keep the older rules. A clicks row that can't be read is skipped and counted (audit `click.expire_skipped`); if settling fails at session start, the session still runs and the engine writes `click.expire_failed` {error class} |
 | `firing` | the one fire is in progress |
 | `done` | pressed (`result.pressed`, `result.changed` as Noteling saw it) |
-| `failed` | Noteling refused or couldn't start, or the stored role is no longer accepted (`bad_role`); nothing was pressed (`page_changed`, `not_front`, `busy`, ...) |
+| `failed` | Noteling refused or couldn't start, or the stored role is no longer accepted (`bad_role`); nothing was pressed (`page_changed`, `busy`, ...) |
 | `unknown` | a fire started but never finished (timeout, crash, any unexpected reader error, `firing` older than 2 minutes). **Never retried**: the employee tells the human and may glance |
 
 Every later `screen_click` on a used request answers `already_used`.

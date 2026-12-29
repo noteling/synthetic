@@ -19,6 +19,11 @@ DECISIONS = ("approve", "decline")
 DECLINE_TEXT = "no"
 PROMPT_MAX = 300   # characters of the action in the Touch ID prompt
 NAME_MAX = 100     # of a control's name, when the whole action is longer than that
+SAFE = "Nothing is pressed or submitted."   # the end of a form request's last line, worth keeping on the card
+# Unicode's quotation marks, and signs that look like them. A page can put any of them in a button's name.
+QUOTES = re.compile("[\"'`\u00ab\u00bb\u00b4\u02b9-\u02bd\u02ca\u02cb\u02dd\u02ee\u02f5\u02f6\u05f3\u05f4\u2018-\u201f\u2032-\u2037"
+                    "\u2039\u203a\u2057\u275b-\u2760\u276e\u276f\u2e42\u3003\u300c-\u300f\u301d-\u301f\ufe41-\ufe44\uff02\uff07"
+                    "\uff40\uff62\uff63\U0001f676-\U0001f678]+")
 HOW_TO_REPLY = ("To allow it, tap Reply on this message and send: ", "Anything else declines. ")
 
 
@@ -86,7 +91,8 @@ def card(store, question, human):
 
 def card_body(body):
     """The question without the two lines on how to answer it in a message."""
-    return "\n".join(line for line in body.split("\n") if not line.startswith(HOW_TO_REPLY))
+    lines = [SAFE if line.startswith(HOW_TO_REPLY[1]) and line.endswith(SAFE) else line for line in body.split("\n")]
+    return "\n".join(line for line in lines if not line.startswith(HOW_TO_REPLY))
 
 
 def _plain(text):
@@ -103,7 +109,7 @@ def prompt(store, record):
         # The page chose this name. It must not end its own quotes and name another site.
         from . import click
         subject = store._find("clicks", record["subject_id"])
-        name = _plain(subject["name"]).replace('"', "'")
+        name = QUOTES.sub("'", _plain(subject["name"]))
         if len(action) > PROMPT_MAX and len(name) > NAME_MAX:
             name = name[:NAME_MAX] + "…"
         action = _plain(click.action_line(dict(subject, name=name)))
@@ -113,6 +119,15 @@ def prompt(store, record):
         steps = len(store._find(deskhand.TABLE, record["subject_id"])["plan"])
         action = "%s: %d steps, all listed on the card" % (action.split(": ")[0], steps)
     return "let %s %s" % (_plain(_name(store)), action)
+
+
+def approved_text(name, subject, minutes):
+    """Pressing Approve put Desk in front, and a hand on the mouse: both keep the action from starting."""
+    host, app = subject.get("host"), subject.get("browser") or subject.get("app")
+    place = "Zoom" if app == "us.zoom.xos" else "the page on " + _plain(host) if host else None
+    hands = "leave the mouse and keyboard alone for a minute."
+    return "Approved. %s %s can do this once, within %d minutes." % (
+        "Go back to %s, then %s" % (place, hands) if place else hands.capitalize(), name, minutes)
 
 
 def check(store, question, human, request, body):
@@ -154,7 +169,9 @@ def _run(store, credential, human, request, binding):
     record, name = countersign.get(store, question["approval_id"]), _name(store)
     if approve and record["state"] in ("approved", "used", "lapsed"):
         minutes = int(countersign.windows(record["kind"])[1].total_seconds()) // 60
-        return dict(receipt="approved", text="Approved. %s can do this once, within %d minutes." % (name, minutes))
+        from . import deskhand
+        subject = store._find("clicks" if record["kind"] == "click" else deskhand.TABLE, record["subject_id"])
+        return dict(receipt="approved", text=approved_text(name, subject or {}, minutes))
     if not approve and record["state"] == "declined":
         return dict(receipt="declined", text="Declined. %s won’t do this." % name)
     raise Refusal("Your decision was saved, but it didn’t count as an approval. %s won’t do this." % name)

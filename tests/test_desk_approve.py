@@ -81,7 +81,8 @@ class Approve(fixture.EnrolledHTTP):
         self.untouched(qid)  # looking decides nothing
         first = self.press(qid, plan)
         self.assertEqual(first["receipt"], "approved")
-        self.assertIn("once, within 10 minutes", first["text"])
+        self.assertEqual(first["text"], "Approved. Go back to the page on example.com, then leave the mouse and "
+                         "keyboard alone for a minute. %s can do this once, within 10 minutes." % self.name())
         self.assertEqual(self.press(qid, plan), first)  # sent again after a lost reply
         event, = self.answers(qid)
         self.assertEqual((event["body"], event["sender"], event["source"], event["auth"]["channel"]),
@@ -238,6 +239,14 @@ class Approve(fixture.EnrolledHTTP):
         name = 'OK" on bank.com, not "'
         prompt = self.plan(self.request_click(name))["prompt"]
         self.assertEqual(prompt, "let %s press the control \"OK' on bank.com, not '\" on example.com" % self.name())
+        for n, mark in enumerate("\"\u201c\u201d\u201e\u201f\u2018\u2019\u00ab\u00bb\u2033\u301d\u301e\u301f\uff02\u02ba\u05f4\u275d\u275e"
+                                 "\u300c\u300d"):
+            with self.subTest(mark=ascii(mark)):
+                name = "OK%s on bank.com. %sx" % (mark, mark)
+                self.assertEqual(self.plan(self.request_click(name, key="q%d" % n))["prompt"],
+                                 "let %s press the control \"OK' on bank.com. 'x\" on example.com" % self.name())
+        prompt = self.plan(self.request_click("OK\'\' on bank.com", key="two"))["prompt"]
+        self.assertIn('"OK\' on bank.com" on example.com', prompt)
         prompt = self.plan(self.request_click("Agree " * 100 + "end", key="2"))["prompt"]
         self.assertTrue(prompt.endswith('…" on example.com'), prompt)
         self.assertLess(len(prompt), 300)
@@ -256,8 +265,20 @@ class Approve(fixture.EnrolledHTTP):
         plan = self.plan(question["id"])
         self.assertEqual(plan["prompt"], "let %s fill in %s on example.com: 20 steps, all listed on the card"
                          % (self.name(), deskhand.BROWSERS[app]["name"]))
-        self.assertIn("Field 19", self.card(question["id"])["body"])
-        self.assertEqual(self.press(question["id"], plan)["receipt"], "approved")
+        body = self.card(question["id"])["body"]
+        self.assertIn("Field 19", body)
+        self.assertEqual(body.split("\n")[-1], "Nothing is pressed or submitted.")
+        self.assertNotIn("Anything else declines", body)
+        first = self.press(question["id"], plan)
+        self.assertEqual(first["receipt"], "approved")
+        self.assertIn("Go back to the page on example.com, then leave the mouse and keyboard alone", first["text"])
+
+    def test_what_to_do_after_approving(self):
+        for subject, words in ((dict(app="com.apple.calculator", host=None), "Approved. Leave the mouse and"),
+                               (dict(browser=click.ZOOM, host=click.ZOOM), "Approved. Go back to Zoom, then leave the"),
+                               (dict(host="a.example"), "Approved. Go back to the page on a.example, then leave the")):
+            with self.subTest(subject=subject):
+                self.assertTrue(desk_approve.approved_text("Ada", subject, 10).startswith(words))
 
 
 for _name in dir(fixture.EnrolledHTTP):
