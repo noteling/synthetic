@@ -8,6 +8,8 @@
 - Project logs: `project redact` and `project export --rebuild` now fail with an error when they can't rewrite
   `log.jsonl`; `redact` used to report success. The next write to the project finishes an interrupted redaction.
   A new or rewritten `log.jsonl` is readable by its owner only.
+- Desk service: the question before raising today's limit gives the time as 7:00 PM, like the rest of Desk. A settings
+  tab whose file doesn't exist and can't be started from Desk says who to ask and which file is missing.
 
 ## 0.3.0
 
