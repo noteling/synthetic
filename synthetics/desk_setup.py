@@ -487,8 +487,9 @@ def notice(plan, port):
     lines += ["", "Once you connect the Desk app, it can:",
               "  - read your direct chats with these employees and send messages as you",
               "  - show the questions they have open for you, with their full text",
-              "  - send your answers to those questions (approvals can't be given in Desk: reply",
-              "    where the employee sent them to you, for example in Telegram)", ""]
+              "  - send your answers to those questions",
+              "Desk can't give approvals yet. If an employee also messages you in another app, such as",
+              "Telegram, reply there. Otherwise the action that needs approval won't be done.", ""]
     if first:
         lines += ["Setup adds one settings file per employee (desk-chat.json) and starts a",
                   "background service when you log in. Only this Mac can reach it (%s:%d)." % (desk.BIND, port),

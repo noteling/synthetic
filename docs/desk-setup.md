@@ -59,7 +59,7 @@ your employees.
 | "Waiting for your desk on this Mac" | Wait a minute after logging in. If it stays, run setup again. |
 | "Your Desk session ended" | Choose **Connect**. This happens after 30 days without Desk, or when employees were added or removed. |
 | Setup says an employee isn't in Desk until it has started once | Run the command you created it with again (`synthetics --home FOLDER setup ...`). It then shows up in Desk by itself. |
-| "This needs your approval, which Desk can't give" | Reply where the employee sent it to you, for example in Telegram. |
+| "This needs your approval, which Desk can't give yet" | If this employee also messages you in another app, such as Telegram, reply there. Otherwise it won't be done: the request expires and the employee doesn't take that action. |
 | You changed the port with `--port` | Choose **Disconnect** in Desk, then **Connect**. |
 | Setup or remove says Desk's own record can't be read or is missing | Nothing was changed. Ask whoever gave you Desk. |
 | Setup says a port is in use | Close the program that uses it, or restart the Mac. Then run setup again. |
