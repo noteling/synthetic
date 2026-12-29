@@ -176,6 +176,15 @@ class ParallelTests(unittest.TestCase):
                           % (str(self.labels), label))
                 self.assertEqual("FAILED launchd guard" in self.go(code=code), bool(code))
 
+    def test_a_launchd_file_left_behind_fails_the_run(self):
+        agents = self.root / "Library" / "LaunchAgents"
+        agents.mkdir(parents=True)
+        (agents / "com.synthetics.worker.old.plist").write_text("")  # there before the run: not counted
+        self.file("test_a", "    def test_install(self):\n        open(%r, 'w').close()\n"
+                  % str(agents / "com.synthetics.worker.new.plist"))
+        out = self.go(code=1)
+        self.assertIn("real launchd jobs: com.synthetics.worker.new.plist.", out)
+
     def test_processes_left_running_are_killed_and_named(self):
         self.file("test_a", "    def test_leave(self):\n        p = subprocess.Popen(['sleep', '60'])\n"
                             "        open(MARK, 'w').write(str(p.pid))\n")
@@ -189,7 +198,7 @@ class ParallelTests(unittest.TestCase):
         self.file("test_a", body)
         self.file("test_b", body)
         marks = [Path(self.env["MARK"] + n) for n in "ab"]
-        for number in parallel.STOPS:
+        for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP, signal.SIGALRM):
             with self.subTest(number):
                 for mark in marks:
                     if mark.exists():
