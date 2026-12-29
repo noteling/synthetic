@@ -94,7 +94,7 @@ def kill_group(pid):
 
 class Part:
     def __init__(self, name, found, run, tag=""):
-        self.name, self.found, self.run = name, found, run
+        self.name, self.found, self.run, self.done = name, found, run, False
         self.log = run.logs / (name + tag + ".log")
         self.out = run.logs / (name + tag + ".json")
         self.tmp = run.tmp / ("%d" % len(run.pids))  # short: a unix socket path is limited to about 100 bytes
@@ -113,6 +113,7 @@ class Part:
         if self.process.poll() is None and not late:
             return False
         self.left = kill_group(self.process.pid) and not late
+        self.done = True
         self.process.wait()
         shutil.rmtree(str(self.tmp), ignore_errors=True)
         self.judge(late)
@@ -186,7 +187,8 @@ class Run:
 
     def stop(self):
         for part in self.active:
-            kill_group(part.process.pid)
+            if not part.done:  # the process number of a finished part may already belong to someone else
+                kill_group(part.process.pid)
             part.process.wait()
 
 
@@ -212,7 +214,7 @@ def wanted(files, parser):
     for given in files:
         name = given[:-3] if given.endswith(".py") else given
         name = name.replace("/", ".").rsplit(".", 1)[-1]
-        if name not in every:
+        if name not in every or ("/" in given and Path(given).resolve().parent != HERE):
             parser.error("no such test file: %s" % given)
         if name not in names:
             names.append(name)
@@ -285,6 +287,10 @@ def whole_run(run, names, jobs, whole):
     if whole and listed["discover"] != count + 1:  # + 1: the launchd guard
         print("FAILED: the test files hold %d tests, but unittest discover finds %d (expected %d with the launchd "
               "guard)" % (count, listed["discover"], count + 1))
+        return 1
+    empty = [] if whole else [n for n in names if not found[n]]
+    if empty:
+        print("FAILED: no tests in %s" % ", ".join(empty))
         return 1
     alone = [n for n in names if n in alone_files()]
     together = [n for n in names if n not in alone]
