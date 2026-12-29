@@ -112,7 +112,8 @@ fairness guarantee yet.
 - `synthetics docket [--person P] [--format text|json]` and the read-only MCP tool
   `docket(person?)` list this home's own open questions to one person (default
   `default_human`; matched by ID, roster name and aliases, and for the default human the
-  humans.json senders), oldest first. Each item has the first line of the question (60
+  humans.json senders, except one the company roster knows as somebody else; so a second
+  human must be in the roster), oldest first. Each item has the first line of the question (60
   chars), asked time and age, the delivery ack time and age when one exists, otherwise
   `ack: "not acked (route ...)"` with the age taken from the ask (never dropped), outbox
   `stuck`, and the waiting works it blocks; `text` is a paste-ready block. Home-local: it
