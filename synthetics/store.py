@@ -4651,7 +4651,7 @@ class Store(_MeetingStore):
     # The model only records a request; the engine carries it out at an idle point.
 
     def _runtime_request(self, origin, settings, reason, requested_by, key, delegation=None, warrant=None):
-        from . import runtime  # Lazy: store.py stays importable on its own (experiment fixtures copy it alone).
+        from . import runtime  # Lazy: store.py stays importable on its own.
         settings = runtime.parse_settings(settings)
         reason = _text(reason, "reason")
         state = runtime.read_state(self.home)

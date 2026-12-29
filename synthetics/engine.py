@@ -78,7 +78,7 @@ class YieldStep(dict):
 
 def _provider_refused(error):
     """#98: is this the provider refusing the session? brain is imported lazily, as in apply_runtime: minimal copies of
-    the engine (the experiment fixture) ship without brain.py."""
+    the engine may ship without brain.py."""
     try:
         from .brain import ProviderUnavailable
     except ImportError:
@@ -229,7 +229,7 @@ def worker_status(home):
 
 def _result_tokens(result):
     """A2 X3: token counts from a brain result's raw (brain.run_tokens), or None. A result without a raw dict
-    needs no brain import (the experiment fixture copies the engine without brain.py)."""
+    needs no brain import (a minimal copy of the engine may lack brain.py)."""
     raw = getattr(result, "raw", None)
     if not isinstance(raw, dict):
         return None
