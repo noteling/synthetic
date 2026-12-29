@@ -44,7 +44,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
-from . import capture, chat_history, chat_pages, desk_blob, desk_content, desk_enrollment, desk_feed, desk_policy, lookout, sharedstatus
+from . import (capture, chat_history, chat_pages, desk_blob, desk_content, desk_enrollment, desk_feed, desk_fix,
+               desk_policy, desk_settings, lookout, sharedstatus)
 from .store import SESSION_ENV
 
 BIND = "127.0.0.1"
@@ -80,7 +81,7 @@ CSP = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-
 E = html.escape
 
 
-UPLOAD_TYPE = "Desk couldn’t read this file; choose a valid PNG, JPEG, PDF, or UTF-8 TXT, Markdown or CSV file."
+UPLOAD_TYPE = "Desk couldn’t read this file; check the format (e.g. PNG) or send as a generic file."
 UPLOAD_SIZE = "This file is too large; choose a file of 10 MiB or less."
 UPLOAD_CAP = "There isn’t enough attachment space in this chat; remove an older file or try a smaller one."
 
@@ -928,6 +929,7 @@ def status_page(root, slug, event_id, event_status, replies=None):
 
 def make_handler(root, key_file, *, manifest=None, sources=(desk_feed.local,)):
     root = str(root)
+    settings = desk_settings.Settings(root, Path(root) / "answer-desk", lambda: _locked(root))
 
     if manifest is not None:
         sources = (desk_feed.questions,)
@@ -999,6 +1001,11 @@ def make_handler(root, key_file, *, manifest=None, sources=(desk_feed.local,)):
             raw = self.rfile.read(length)
             if native:
                 try:
+                    if chat == "groups":
+                        fields = json.loads(raw.decode("utf-8"), object_pairs_hook=desk_enrollment._unique)
+                        if not isinstance(fields, dict):
+                            raise ValueError
+                        return fields
                     if chat == "typing":
                         fields = json.loads(raw.decode("utf-8"), object_pairs_hook=desk_enrollment._unique)
                         if (not isinstance(fields, dict) or set(fields) != {"typing"}
@@ -1121,6 +1128,56 @@ def make_handler(root, key_file, *, manifest=None, sources=(desk_feed.local,)):
                 raise Refused(503, "Not confirmed.")
             return self._json(200, {k: result[k] for k in ("thread", "id", "receipt")})
 
+        def _small_json(self, names):
+            """A native POST body: one small JSON object with exactly these string fields."""
+            self._origin()
+            if (self.headers.get("Content-Type") or "").split(";")[0].strip().lower() != "application/json":
+                raise Refused(400, "Wrong content type.")
+            length = self.headers.get("Content-Length") or ""
+            if not re.fullmatch("[0-9]{1,4}", length):
+                raise Refused(400, "Missing or oversized body.")
+            try:
+                fields = json.loads(self.rfile.read(int(length)).decode("utf-8"),
+                                    object_pairs_hook=desk_enrollment._unique)
+            except (ValueError, RecursionError):
+                raise Refused(400, "Invalid body.") from None
+            if (not isinstance(fields, dict) or set(fields) != set(names)
+                    or not all(isinstance(v, str) for v in fields.values())):
+                raise Refused(400, "Invalid body.")
+            return fields
+
+        def _fix(self, parts, cookie, post, head_only):
+            """#392: GET says what one fix would do now, POST does it. The token covers what GET said."""
+            path = "/api/v1/" + "/".join(parts)
+            if (manifest is None or len(parts) != 3 or self.path != path
+                    or not re.fullmatch("employee-[0-9a-f]{32}", parts[1]) or parts[2] not in desk_fix.LABELS):
+                raise Refused(404, "Unknown fix.")
+            employee, action = parts[1:]
+            request = dict(employee=employee, action=action, step="prepare")
+            if post:
+                fields = self._small_json(("nonce", "token", "seen"))
+                nonce, seen = fields["nonce"], fields["seen"]
+                if (not NONCE.fullmatch(nonce) or not fields["token"].isascii() or not seen.isascii()
+                        or not hmac.compare_digest(csrf(cookie, path + "\n" + seen, nonce), fields["token"])):
+                    raise Refused(403, "Bad token.")
+                request.update(step="run", nonce=nonce, seen=seen)
+            home = next((h for h in self.scope.homes() if self.scope.members[h.name].employee == employee), None)
+            if home is None:
+                raise Refused(404, "Unknown employee.")
+            self._recheck_chat(cookie)
+            result = ChatBinding(home, employee, self.scope.human, manifest).call(key_file, "fix", request)
+            error = result.get("error")
+            if error:
+                if not error.get("text"):
+                    raise Refused(403 if error.get("code") == "not_routed" else 503, "Not confirmed.")
+                return self._json(503 if error["code"] == "failed" else 409,
+                                  dict(error=error["code"], message=error["text"]), head_only)
+            if post:
+                return self._json(200, {k: result[k] for k in ("receipt", "text")})
+            nonce = secrets.token_hex(16)
+            return self._json(200, dict({k: result[k] for k in ("title", "text", "confirm", "seen")}, nonce=nonce,
+                                        token=csrf(cookie, path + "\n" + result["seen"], nonce)), head_only)
+
         def _upload_info(self, path, cookie):
             self._origin()
             if ("Transfer-Encoding" in self.headers or "Content-Encoding" in self.headers
@@ -1208,6 +1265,35 @@ def make_handler(root, key_file, *, manifest=None, sources=(desk_feed.local,)):
             finally:
                 transfers.release()
 
+        def _groups(self, path, query, cookie, post, head_only):
+            write = path.endswith(("/create", "/send"))
+            if (write and query) or (post and not write):
+                raise Refused(404, "Unknown route.")
+            fields = self._check_post(native=True, chat="groups") if post else None
+            self._recheck_chat(cookie)
+            request = dict(root=root, pin=manifest, path=path, cookie=cookie, fields=fields)
+            env = dict(os.environ)
+            env["PYTHONPATH"] = PACKAGE_ROOT + os.pathsep + env.get("PYTHONPATH", "")
+            try:
+                out = subprocess.run([sys.executable, "-m", "synthetics.group_contract"],
+                                     input=json.dumps(request), capture_output=True, text=True,
+                                     env=env, timeout=CONTRACT_TIMEOUT, check=True)
+                status, data = json.loads(out.stdout)
+            except (OSError, ValueError, subprocess.SubprocessError):
+                raise Refused(503, "Not confirmed.")
+            if status != 200:
+                raise Refused(status, "Not confirmed.")
+            self._recheck_chat(cookie)
+            if not write:
+                scope = [self.scope.session, self.scope.human, manifest, data["epoch"]]
+                try:
+                    data = pages.page(scope, path, data["rows"], query[6:] or None)
+                except chat_pages.NotFound:
+                    raise Refused(404, "Unknown cursor.")
+                except chat_pages.Restart:
+                    raise Refused(409, "Refresh history.")
+            return self._json(200, data, head_only)
+
         def _native(self, parts, head_only=False):
             self._check_host()
             cookie = self._authed()
@@ -1218,12 +1304,19 @@ def make_handler(root, key_file, *, manifest=None, sources=(desk_feed.local,)):
                     raise Refused(400, "No body expected.")
                 revoke(root, cookie)
                 return self._json(200, {"receipt": "disconnected"})
+            if parts[:1] == ["fix"]:
+                return self._fix(parts, cookie, post, head_only)
+            if parts[:1] == ["settings"]:
+                return desk_settings.handle(self, settings, cookie, parts, post, head_only, csrf,
+                                            lambda: self._recheck_chat(cookie))
             if parts[:1] == ["chat"]:
                 split = urlsplit(self.path)
                 path = "/api/v1/" + "/".join(parts)
                 if (split.path != path or not all(re.fullmatch(r"[a-zA-Z0-9_-]{1,256}", p) for p in parts)
                         or split.query and not re.fullmatch(r"older=[a-zA-Z0-9_-]{1,256}", split.query)):
                     raise Refused(404, "Unknown collection.")
+                if manifest and parts[1:2] == ["groups"]:
+                    return self._groups(path, split.query, cookie, post, head_only)
                 if manifest and not split.query and parts[2:3] == ["attachments"]:
                     if len(parts) == 3 and not post:
                         return self._compose(path, parts[1], cookie, False, head_only)
@@ -1555,6 +1648,24 @@ def make_handler(root, key_file, *, manifest=None, sources=(desk_feed.local,)):
     return Handler
 
 
+def _drain_groups(root, manifest, stop):
+    """One bounded contract at a time. Restart from durable progress, even
+    without an open client. The marker is a hint, never authorization.
+    """
+    env = dict(os.environ)
+    env["PYTHONPATH"] = PACKAGE_ROOT + os.pathsep + env.get("PYTHONPATH", "")
+    while not stop.is_set():
+        try:
+            if not (root / "answer-desk" / "groups.json").is_file():
+                return
+            subprocess.run([sys.executable, "-m", "synthetics.group_contract", "dispatch"],
+                           input=json.dumps(dict(root=str(root), pin=manifest)),
+                           capture_output=True, text=True, env=env, timeout=CONTRACT_TIMEOUT)
+        except (OSError, subprocess.SubprocessError):
+            pass  # queued rows remain visible; lost acks are safe to replay
+        stop.wait(2)
+
+
 def serve(root, key_file, port=DEFAULT_PORT, ready=None, *, manifest=None, sources=(desk_feed.local,)):
     desk_policy.require_legacy()
     key_file = Path(key_file).expanduser().resolve()
@@ -1568,9 +1679,18 @@ def serve(root, key_file, port=DEFAULT_PORT, ready=None, *, manifest=None, sourc
     # shutdown() stops admission. The launcher must wait for serve() to
     # return: server_close() joins non-daemon workers, including keyed calls.
     server.daemon_threads = False
+    stop = threading.Event()
+    drain = None
     try:
+        if manifest and (root / "answer-desk" / "groups.json").is_file():
+            thread = threading.Thread(target=_drain_groups, args=(root, manifest, stop))
+            thread.start()
+            drain = thread
         if ready is not None:
             ready(server)
         server.serve_forever()
     finally:
+        stop.set()
+        if drain is not None:
+            drain.join()
         server.server_close()

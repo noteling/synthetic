@@ -491,6 +491,8 @@ def notice(plan, port):
               "  - read your direct chats with these employees and send messages as you",
               "  - show the questions they have open for you, with their full text",
               "  - send your answers to those questions",
+              "  - start an employee that has stopped, and raise an employee's daily limit until midnight UTC,",
+              "    when you choose it and confirm",
               "Desk can't give approvals yet. If an employee also messages you in another app, such as",
               "Telegram, reply there. Otherwise the action that needs approval won't be done.", ""]
     if first:

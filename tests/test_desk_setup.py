@@ -148,6 +148,9 @@ class Setup(Case):
         self.assertIn("Owner: sam", said)
         self.assertIn("Ada, Bo", said)
         self.assertIn("choose Connect", said)
+        before_yes = said.split("Desk is ready")[0]
+        self.assertIn("start an employee that has stopped", before_yes)
+        self.assertIn("raise an employee's daily limit", before_yes)
         self.assertNotRegex(said, CODE)
         self.assertFalse((self.state / "pairing.json").exists())
         scope = desk_enrollment.load(self.root, desk_setup.pin(self.root))

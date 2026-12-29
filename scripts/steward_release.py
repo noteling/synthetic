@@ -57,10 +57,13 @@ synthetics/countersign.py
 synthetics/desk_blob.py
 synthetics/desk_content.py
 synthetics/desk_contract.py
+synthetics/desk_deployment.py
 synthetics/desk_enrollment.py
 synthetics/desk_feed.py
+synthetics/desk_fix.py
 synthetics/desk_policy.py
 synthetics/desk_setup.py
+synthetics/desk_settings.py
 synthetics/desk_stage.py
 synthetics/deskhand.py
 synthetics/deskhand_chrome.py
@@ -81,6 +84,11 @@ synthetics/floortools.py
 synthetics/floorzoom.py
 synthetics/formhand.py
 synthetics/glance.py
+synthetics/group_contract.py
+synthetics/group_gate.py
+synthetics/group_ledger.py
+synthetics/group_paging.py
+synthetics/group_turns.py
 synthetics/hire.py
 synthetics/hire_control.py
 synthetics/hire_profiles.py

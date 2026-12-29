@@ -30,6 +30,15 @@ Desk stays connected after you quit it or restart the Mac.
 app where Synthetics is, and a background service that starts when you log in. Only this Mac can reach
 the service. Slack and your other channels stay as they are.
 
+## What Desk can change
+
+- **Restart:** if an employee isn't running, its chat shows **Restart**.
+- **Raise today's limit:** if an employee has reached its daily limit, its chat shows a button that raises it.
+  The usual limit is back at midnight UTC.
+- **Settings:** if whoever gave you Desk added settings tabs, you can edit those files in **Settings**.
+
+Restart and the limit ask you to confirm first. Nothing in Settings changes until you choose **Save**.
+
 ## Update
 
 - **The app:** quit Desk, replace it in Applications with the new one, and open it.

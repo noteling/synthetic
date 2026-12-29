@@ -1,0 +1,321 @@
+"""#392: Restart and Raise today's limit from Desk. Disposable homes; launchd is always fake."""
+import json
+import os
+import sqlite3
+import subprocess
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from synthetics import answer_desk as desk, desk_contract, desk_fix, engine, install, service, sharedstatus
+from synthetics.store import Store
+from tests import test_desk_upload_http as fixture
+
+DEAD = 2 ** 22 + 12345  # above macOS and Linux default PID ranges
+
+
+class Fix(unittest.TestCase):
+    request = fixture.Upload.request
+
+    def setUp(self):
+        fixture.Upload.setUp(self)
+        user = self.root / "user"
+        env = patch.dict(os.environ, {"HOME": str(user)})
+        env.start()
+        self.addCleanup(env.stop)
+        self.launchctl = []
+        self.job = 0  # launchctl print: 0 loaded, 113 not loaded
+        self.sessions = ""
+        self.starts = True
+        for mock in (patch.object(subprocess, "run", self.run_command),
+                     patch.object(service, "_launchctl", self.control),
+                     patch.object(desk_fix, "START_WAIT", 0.3),
+                     # In this process, so the fakes above hold. test_child covers the real one.
+                     patch.object(desk.ChatBinding, "call", self.call)):
+            mock.start()
+            self.addCleanup(mock.stop)
+        self.label = install.worker_label({"id": self.employee})
+        self.plist = service.write_launch_agent(self.label, ["/bin/false", "--home", str(self.home)], self.root,
+                                                self.home / "services")
+        self.assertTrue(str(self.plist).startswith(str(user)))
+        self.down()
+
+    def call(self, _key, action, request=None, *, session=None, payload=None):
+        return self.execute(action, request)
+
+    def execute(self, action, request):
+        try:
+            return desk_contract.execute(dict(self.args, action=action, request=request))
+        except desk_contract.ChannelError as exc:
+            return dict(error=dict(code=exc.code))
+
+    def run_command(self, args, **kwargs):
+        if args[0] == "/bin/ps":
+            return subprocess.CompletedProcess(args, 0, self.sessions, "")
+        self.assertEqual(args[:2], ["/bin/launchctl", "print"])
+        return subprocess.CompletedProcess(args, self.job, "state = not running", "")
+
+    def control(self, args):
+        self.launchctl.append(args)
+        if self.starts is True:
+            self.live()
+        elif self.starts:
+            raise self.starts
+
+    def down(self):
+        (self.home / "worker.lock").write_text(str(DEAD))
+        self.runtime(DEAD)
+
+    def live(self):
+        (self.home / "worker.lock").write_text(str(os.getpid()))
+        self.runtime(os.getpid())
+
+    def runtime(self, pid, limit=10.0):
+        (self.home / "runtime.state.json").write_text(json.dumps(dict(
+            pid=pid, label=self.label, started_at="2020-01-01T00:00:00Z", policy={},
+            effective=dict(daily_limit=limit))))
+
+    def limit(self, spent=10.4, limit=10.0):
+        """A live worker that has reached its limit."""
+        self.live()
+        self.runtime(os.getpid(), limit)
+        with Store(self.home) as store:
+            if spent:
+                store.run_finish(store.run_begin()["id"], "test", cost=spent)
+            total = store.usage()["today"]["cost_usd"]
+            sharedstatus.write(store, paused=dict(reason="daily_limit", day=engine.utc_day(), limit_usd=limit,
+                                                  cost_usd=total))
+
+    def api(self, method, action, expected=200, data=None, **kwargs):
+        if data is not None:
+            kwargs.update(raw=json.dumps(data),
+                          headers=dict(kwargs.get("headers", {}), **{"Content-Type": "application/json"}))
+        kwargs.setdefault("cookie", self.cookie)
+        status, _, body = self.request(method, "/api/v1/fix/%s/%s" % (self.employee, action), **kwargs)
+        self.assertEqual(status, expected, body)
+        return json.loads(body)
+
+    def press(self, action, expected=200, shown=None):
+        shown = shown or self.api("GET", action)
+        return self.api("POST", action, expected, {k: shown[k] for k in ("nonce", "token", "seen")})
+
+    def fixes(self):
+        _, _, body = self.request("GET", "/api/v1/inbox", cookie=self.cookie)
+        row, = json.loads(body)["team"]
+        return row["health"], [f["action"] for f in row.get("fixes", [])]
+
+    def log(self, action="desk.fix"):
+        with Store(self.home) as store:
+            return [json.loads(r["data"]) for r in store.db.execute(
+                "SELECT data FROM audit WHERE action=? ORDER BY seq", (action,))]
+
+    def test_offered(self):
+        self.assertEqual(self.fixes(), ("down", ["restart"]))
+        _, _, body = self.request("GET", "/api/v1/inbox", cookie=self.cookie)
+        self.assertEqual(json.loads(body)["team"][0]["fixes"],
+                         [dict(action="restart", label="Restart", text="Fern isn’t running")])
+        self.limit()
+        self.assertEqual(self.fixes(), ("limit", ["raise_limit"]))
+        engine.write_limit_override(self.home, date=engine.utc_day(), limit_usd=50.0)
+        self.assertEqual(self.fixes(), ("limit", []))  # raised already; the light lags
+        self.down()
+        self.plist.unlink()
+        self.assertEqual(self.fixes(), ("down", []))  # nothing here could start it
+
+    def test_other_home(self):
+        self.plist.unlink()
+        service.write_launch_agent(self.label, ["/bin/false", "--home", str(self.root)], self.root,
+                                   self.home / "services")
+        self.assertEqual(self.fixes(), ("down", []))
+
+    def test_restart(self):
+        for job, command in ((0, "kickstart"), (113, "bootstrap")):
+            with self.subTest(command=command):
+                self.job = job
+                self.launchctl.clear()
+                self.down()
+                shown = self.api("GET", "restart")
+                self.assertEqual((shown["title"], shown["confirm"]), ("Restart Fern?", "Restart"))
+                self.assertEqual(self.launchctl, [])
+                self.assertEqual(self.press("restart", shown=shown), dict(receipt="done", text="Fern is running again."))
+                self.assertEqual([c[0] for c in self.launchctl], [command])
+                self.assertNotIn("-k", self.launchctl[0])
+                # A lost reply: the same click again finds it running.
+                self.assertEqual(self.press("restart", shown=shown)["receipt"], "done")
+                self.assertEqual(len(self.launchctl), 1)
+        self.assertEqual([(r["stage"], r.get("outcome"), r["by"]) for r in self.log()],
+                         [("requested", None, "human"), ("outcome", "confirmed", "human")] * 2)
+        self.assertEqual([r["action"] for r in self.log("authority.owner")], ["worker.manage"] * 2)
+
+    def test_restart_waits_for_a_session(self):
+        with Store(self.home) as store:
+            run = store.run_begin()["id"]
+        shown = self.api("GET", "restart")  # the worker died and its session with it
+        self.sessions = "claude --mcp-config {--run-id %s}" % run
+        self.assertEqual(self.press("restart", 409, shown)["error"], "busy")
+        self.assertEqual(self.api("GET", "restart", 409)["error"], "busy")
+        self.assertEqual((self.launchctl, self.log()), ([], []))
+        self.sessions = ""
+        with Store(self.home) as store:
+            store.run_fail(run, "gone")
+            hold = store.worker_hold_acquire(dict(op="install", actor="owner"))
+        self.assertEqual(self.press("restart", 409, shown)["error"], "busy")
+        with Store(self.home) as store:
+            store.worker_hold_release(hold["token"])
+        self.assertEqual(self.press("restart", shown=shown)["receipt"], "done")
+
+    def test_restart_not_confirmed(self):
+        self.starts = False
+        self.assertEqual(self.press("restart")["receipt"], "unconfirmed")
+        self.starts = subprocess.CalledProcessError(5, "launchctl")
+        self.assertEqual(self.press("restart", 503)["error"], "failed")
+        self.assertEqual([r["outcome"] for r in self.log() if r["stage"] == "outcome"], ["uncertain", "failed"])
+
+    def test_restart_repeated_while_it_starts(self):
+        shown = self.api("GET", "restart")
+        self.starts = False
+        self.press("restart", shown=shown)  # it acted, and its reply was lost
+        # A starting worker takes its lock before it publishes its state.
+        (self.home / "worker.lock").write_text(str(os.getpid()))
+        self.assertEqual(self.press("restart", shown=shown)["receipt"], "unconfirmed")
+        self.assertEqual(self.press("restart", 409, dict(shown, nonce="e" * 32, token=desk.csrf(
+            self.cookie, "/api/v1/fix/%s/restart\n" % self.employee, "e" * 32)))["error"], "changed")
+        self.live()
+        self.assertEqual(self.press("restart", shown=shown)["receipt"], "done")
+        self.assertEqual((len(self.launchctl), len(self.log())), (1, 2))
+
+    def test_back_by_itself(self):
+        shown = self.api("GET", "restart")
+        self.live()
+        self.assertEqual(self.press("restart", shown=shown), dict(receipt="done", text="Fern is running."))
+        self.assertEqual((self.launchctl, self.log()), ([], []))
+
+    def test_failed_start_repeated(self):
+        shown = self.api("GET", "restart")
+        self.starts = subprocess.CalledProcessError(5, "launchctl")
+        for _ in range(2):
+            self.assertEqual(self.press("restart", 503, shown)["error"], "failed")
+        self.assertEqual(len(self.launchctl), 1)
+
+    def test_raise_repeated_after_another_raise(self):
+        self.limit()
+        shown = self.api("GET", "raise_limit")
+        self.press("raise_limit", shown=shown)
+        engine.write_limit_override(self.home, date=engine.utc_day(), limit_usd=40.0)
+        self.assertEqual(self.press("raise_limit", shown=shown), dict(
+            receipt="done", text="This raised Fern’s limit to $16. The limit has changed again since then."))
+        self.assertEqual(engine.read_limit_override(self.home)["limit_usd"], 40.0)
+
+    def test_raise_repeated_while_the_first_finishes(self):
+        self.limit()
+        shown = self.api("GET", "raise_limit")
+        plan = desk_fix._plan_raise
+
+        def first_finishes(store, name):
+            with patch.object(desk_fix, "_plan_raise", plan):
+                desk_fix._raise(store, "human", shown["nonce"], shown["seen"])
+            return plan(store, name)
+        with patch.object(desk_fix, "_plan_raise", first_finishes):
+            self.assertEqual(self.press("raise_limit", shown=shown)["receipt"], "done")
+        self.assertEqual(len(self.log()), 2)
+
+    def test_raise(self):
+        self.limit()
+        shown = self.api("GET", "raise_limit")
+        self.assertEqual(shown["confirm"], "Raise to $16")  # 10.40 spent, plus half of 10, rounded up
+        self.assertIn("Today’s limit is $10, and about $10.40 is used.", shown["text"])
+        self.assertIn("for today only. It goes back to $10 at ", shown["text"])
+        self.assertEqual(engine.read_limit_override(self.home), {})
+        for _ in range(2):  # and the same click after a lost reply
+            self.assertEqual(self.press("raise_limit", shown=shown), dict(receipt="done", text="Fern’s limit is $16 for today."))
+        saved = engine.read_limit_override(self.home)
+        self.assertEqual((saved["date"], saved["limit_usd"], saved["set_by"]), (engine.utc_day(), 16.0, "human"))
+        row = dict(action="raise_limit", by="human", day=engine.utc_day(), from_usd=10.0, to_usd=16.0)
+        self.assertEqual(self.log(), [dict(row, stage="requested"), dict(row, stage="outcome", outcome="confirmed")])
+        self.assertEqual([r["action"] for r in self.log("authority.owner")], ["limit.raise"])
+        self.api("GET", "raise_limit", 409)  # no longer at the limit
+        self.limit(6)
+        self.assertEqual(self.api("GET", "raise_limit")["confirm"], "Raise to $22")  # 16.40 + 5
+
+    def test_raise_only_what_was_shown(self):
+        self.limit()
+        shown = self.api("GET", "raise_limit")
+        engine.write_limit_override(self.home, date=engine.utc_day(), limit_usd=10.2)
+        self.assertEqual(self.press("raise_limit", 409, shown)["error"], "changed")
+        (self.home / "usage_limit.json").unlink()
+        with patch.object(desk_fix, "utc_day", return_value="2099-01-01"):
+            self.press("raise_limit", 409, shown)
+        self.api("POST", "raise_limit", 403, dict(nonce=shown["nonce"], token=shown["token"],
+                                                 seen=shown["seen"].replace("16.0", "99.0")))
+        # Shown yesterday, clicked today, and today's limit is used up as well.
+        path, seen = "/api/v1/fix/%s/raise_limit" % self.employee, "2020-01-01 10.0 16.0"
+        self.press("raise_limit", 409, dict(nonce=shown["nonce"], seen=seen,
+                                            token=desk.csrf(self.cookie, path + "\n" + seen, shown["nonce"])))
+        self.assertEqual((engine.read_limit_override(self.home), self.log()), ({}, []))
+        # Two windows show the same raise. Only one of them counts.
+        self.press("raise_limit", shown=shown)
+        other = "e" * 32
+        self.press("raise_limit", 409, dict(shown, nonce=other, token=desk.csrf(
+            self.cookie, path + "\n" + shown["seen"], other)))
+        self.assertEqual([r["stage"] for r in self.log()], ["requested", "outcome"])
+
+    def test_yesterdays_raise_has_ended(self):
+        self.limit()
+        engine.write_limit_override(self.home, date="2020-01-01", limit_usd=50.0)
+        self.assertEqual(self.fixes(), ("limit", ["raise_limit"]))
+
+    def test_no_change_without_its_log(self):
+        self.limit()
+        shown = self.api("GET", "raise_limit")
+        with patch.object(Store, "_audit", side_effect=OSError):
+            self.press("raise_limit", 500, shown)
+        self.assertEqual(engine.read_limit_override(self.home), {})
+        saved = []
+
+        def other_connection(*_args, **_kwargs):
+            db = sqlite3.connect(str(self.home / "state.sqlite3"))
+            saved.extend(json.loads(r[0]) for r in db.execute("SELECT data FROM audit WHERE action='desk.fix'"))
+            db.close()
+        with patch.object(desk_fix, "write_limit_override", other_connection):
+            self.api("POST", "raise_limit", 200, {k: shown[k] for k in ("nonce", "token", "seen")})
+        self.assertEqual([r["stage"] for r in saved], ["requested"])  # already safe before the limit changes
+        self.down()
+        shown = self.api("GET", "restart")
+        with patch.object(Store, "audit_note", side_effect=OSError):
+            self.press("restart", 500, shown)
+        self.assertEqual(self.launchctl, [])
+
+    def test_owner_only(self):
+        shown = self.api("GET", "restart")
+        good = {k: shown[k] for k in ("nonce", "token", "seen")}
+        self.api("GET", "restart", 401, cookie=None)
+        self.api("POST", "restart", 401, good, cookie="f" * 64)
+        self.api("POST", "restart", 403, good, headers={"Origin": "http://evil.example"})
+        self.api("POST", "restart", 403, dict(good, token="0" * 64))
+        self.api("POST", "restart", 403, dict(good, seen="é"))
+        self.api("POST", "raise_limit", 403, good)  # a token is for one button
+        self.api("POST", "restart", 400, dict(good, extra="x"))
+        self.api("GET", "remove", 404)
+        path = "/api/v1/fix/employee-%s/restart" % ("0" * 32)
+        self.assertEqual(self.request("GET", path, cookie=self.cookie)[0], 404)
+        policy = self.home / "desk-chat.json"
+        desk._write_private(policy, dict(json.loads(policy.read_bytes()), human="other"))
+        self.api("POST", "restart", 403, good)
+        self.assertEqual((self.launchctl, self.log()), ([], []))
+
+
+class Child(unittest.TestCase):
+    """The real pinned child, for the fix that never reaches launchd."""
+    setUp = fixture.Upload.setUp
+    request = fixture.Upload.request
+    api, press, limit, live, runtime = Fix.api, Fix.press, Fix.limit, Fix.live, Fix.runtime
+    label = "com.synthetics.worker.none"
+
+    def test_child(self):
+        self.limit()
+        self.assertEqual(self.press("raise_limit")["receipt"], "done")
+        self.assertEqual(engine.read_limit_override(self.home)["limit_usd"], 16.0)
+
+
+if __name__ == "__main__":
+    unittest.main()
