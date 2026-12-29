@@ -12,6 +12,7 @@ from tests.test_noteling_audio import BASE, NUMBER, READ, joined, receipt
 class ZoomEnd(IsolatedAsyncioTestCase):
     asyncSetUp = calendar.CalendarAudio.asyncSetUp
     start = calendar.CalendarAudio.start
+    acknowledged = calendar.CalendarAudio.acknowledged
     caller = calendar.CalendarAudio.caller
     feed = calendar.CalendarAudio.feed
     setup_audio = calendar.CalendarAudio.setup_audio
