@@ -367,6 +367,7 @@ class LaunchReaderTest(unittest.TestCase):
                 read(["--read-page", "--json"])
             self.assertEqual(caught.exception.reason, "busy")
             self.assertFalse(self.log.exists())   # never launched while another glance held the lock
+        read.timeout = 30   # 0.3 s was only for the wait above; starting a real process can take longer beside other work
         self.assertEqual(read(["--read-page", "--json"])["exit"], 0)   # released: the next glance runs
         self.assertEqual(read(["--read-page", "--json"])["exit"], 0)   # and its own lock was released too
 

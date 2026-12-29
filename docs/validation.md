@@ -15,6 +15,19 @@ ls tests/test_*.py | wc -l
 Run it from the checkout root, on both supported interpreters. For orientation only: main `858fb04`
 (2026-11-19) ran 926 tests in 94 `test_*.py` modules on Python 3.9 and 3.14.
 
+To run the tests in parallel, each file in its own process:
+
+```sh
+python3 -m tests.parallel                      # everything, 4 files at once
+python3 -m tests.parallel tests/test_store.py  # only the files you name
+```
+
+It ends with `PASSED` only if every test that was found also ran. A file that fails, then passes when rerun
+alone, is listed as "passed only alone", and the run doesn't count as passed: fix the test if you can. Only a
+test that failed beside other work and can't be fixed goes in `tests/alone.txt`, with the failure you saw; those
+files run one at a time after the others. Each file's log and a `summary.json` are in the folder named in the
+first line.
+
 An employee session can run it as written. Importing the `tests` package clears
 `SYNTHETICS_SESSION_RUN`, `SYNTHETICS_HOME` and `XPC_SERVICE_NAME` for the test process
 (`tests/__init__.py`), so leave them set in the shell. Use plain `discover` from the root, or
