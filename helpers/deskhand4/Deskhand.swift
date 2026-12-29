@@ -2129,10 +2129,10 @@ func runViewer(_ digest: String, _ job: String) -> Never {
 // MARK: background read and fill in a separate Chrome (docs/deskhand4.md)
 // BEGIN chrome policy
 
-// The page is ours: a contact form. Below it stands one line per field, written by the page's input event, and one that
+// Our own page is a contact form. Below it stands one line per field, written by the page's input event, and one that
 // says whether anything else in the form was used. A checkbox that is off counts as empty, one that is on holds "on",
 // and its line also counts its input events: a second press would switch it off again.
-struct ChromeField {
+struct ChromeField: Equatable {
     let label, role, text: String
     var box: Bool { role == "AXCheckBox" }
     var line: String { label + " heard: " }
@@ -2145,6 +2145,33 @@ let chromePlan = [ChromeField(label: "Name", role: "AXTextField", text: "Cedar T
                   ChromeField(label: "Message", role: "AXTextArea", text: "First line\nSecond line"),
                   ChromeField(label: "Send me a copy", role: "AXCheckBox", text: "on")]
 let chromeRest = "Sent: no; changed otherwise: none"
+
+/// A form the helper knows. All of it is part of the signed code: no address, label or text comes from outside.
+struct ChromeSite: Equatable {
+    let name: String
+    let url: String?            // nil: our own page, on this Mac at an address the worker picks
+    let host: String            // the only one this Chrome can look up
+    let height: Int             // of our window. A field below its edge counts as not visible, and then nothing is filled
+    let fields: [ChromeField]
+    let rest: String?           // the line that our page writes about everything else. nil: the page confirms nothing
+    let still: [[String]]       // role and label of every other checkbox and radio button, in the page's order. All must stay off
+    var echoes: Bool { rest != nil }
+    /// What a filled field may be called. "readBack" is less: Chrome showed the value in two looks, the page itself never said so.
+    var proof: String { echoes ? "verified" : "readBack" }
+
+    static let ours = ChromeSite(name: "ours", url: nil, host: "127.0.0.1", height: 600, fields: chromePlan, rest: chromeRest, still: [])
+    /// A public page for practising. What is filled in is made up, and nothing is sent: its button is none of our fields.
+    static let httpbin = ChromeSite(name: "httpbin", url: "https://httpbin.org/forms/post", host: "httpbin.org", height: 700, fields: [
+        ChromeField(label: "Customer name", role: "AXTextField", text: "Cedar Test"),
+        ChromeField(label: "Telephone", role: "AXTextField", text: "555-0100"),
+        ChromeField(label: "E-mail address", role: "AXTextField", text: "cedar@example.invalid"),
+        ChromeField(label: "Delivery instructions", role: "AXTextArea", text: "First line\nSecond line"),
+        ChromeField(label: "Extra Cheese", role: "AXCheckBox", text: "on")], rest: nil, still: [
+        ["AXRadioButton", "Small"], ["AXRadioButton", "Medium"], ["AXRadioButton", "Large"],
+        ["AXCheckBox", "Bacon"], ["AXCheckBox", "Onion"], ["AXCheckBox", "Mushroom"]])
+    /// The word that stands where our page's address would.
+    static func asked(_ word: String?) -> ChromeSite { word == httpbin.name ? httpbin : ours }
+}
 
 // Everything a label can belong to counts when labels are matched, also what we can't fill. Buttons are no fields.
 let chromeRoles: Set<String> = ["AXTextField", "AXTextArea", "AXComboBox", "AXPopUpButton", "AXCheckBox", "AXRadioButton",
@@ -2160,11 +2187,20 @@ func chromeState(_ raw: AnyObject?) -> String? {
     return number == 0 ? "" : number == 1 ? "on" : number == 2 ? "mixed" : nil
 }
 
+/// What a control that we leave alone holds, only to compare two looks. An unknown kind of value is nil, and nil never passes.
+func chromeSeen(_ role: String, _ raw: AnyObject?) -> String? {
+    if ["AXCheckBox", "AXRadioButton"].contains(role) { return chromeState(raw) }
+    if raw == nil { return "nothing" }
+    if let text = raw as? String { return "text " + text }
+    if let number = raw as? NSNumber { return "number \(number)" }
+    return (raw as? Date).map { "date \($0.timeIntervalSince1970)" }
+}
+
 /// Where each planned field is among the page's controls, or why the form can't be filled and at which planned field.
 /// Hidden and disabled controls count too, so a label they share is ambiguous.
-func chromeFind(_ controls: [ChromeControl]) -> (found: [Int], why: String?, at: Int?) {
+func chromeFind(_ controls: [ChromeControl], _ plan: [ChromeField]) -> (found: [Int], why: String?, at: Int?) {
     var found = [Int]()
-    for (i, field) in chromePlan.enumerated() {
+    for (i, field) in plan.enumerated() {
         let hits = controls.indices.filter { controls[$0].labels.contains(field.label) }
         guard hits.count == 1 else { return ([], hits.isEmpty ? "noMatch" : "manyMatches", i) }
         guard controls[hits[0]].role == field.role else { return ([], "wrongKind", i) }
@@ -2187,24 +2223,25 @@ enum ChromeStop: Equatable {
 }
 
 struct ChromeOptions: Equatable {
-    let fill: Bool, url: String, profile: String
+    let fill: Bool, site: ChromeSite, url: String, profile: String
     let page, settle, launch: Int   // seconds
     let axSwitch: Bool
 
-    // probe|fill URL PROFILE PAGE SETTLE LAUNCH attribute|switch
+    // probe|fill URL|httpbin PROFILE PAGE SETTLE LAUNCH attribute|switch
     init?(_ a: [String], profileOK: (String) -> Bool) {
-        guard a.count == 7, ["probe", "fill"].contains(a[0]), fixtureURL(a[1]), profileOK(a[2]),
+        guard a.count == 7, ["probe", "fill"].contains(a[0]), a[1] == ChromeSite.httpbin.name || fixtureURL(a[1]), profileOK(a[2]),
               let page = Int(a[3]), (5...40).contains(page), let settle = Int(a[4]), (1...15).contains(settle),
               let launch = Int(a[5]), (5...30).contains(launch), ["attribute", "switch"].contains(a[6]) else { return nil }
         fill = a[0] == "fill"
-        url = a[1]
+        site = ChromeSite.asked(a[1])
+        url = site.url ?? a[1]
         profile = a[2]
         (self.page, self.settle, self.launch) = (page, settle, launch)
         axSwitch = a[6] == "switch"
     }
 
     // No Keychain, first-run or default-browser question, no sync, updates or
-    // device discovery, and no name lookup: only the loopback page is reachable.
+    // device discovery. Every host name but the site's own fails to resolve; our own page needs none.
     // Our window lies under the front one. Chrome then calls the page hidden and stops drawing it, the likely reason
     // why our reads of it stayed old, so it is told to treat a covered window like one in view.
     // No window by itself (PageOpener opens ours) and no DevTools port, only the pipe on descriptors 3 and 4.
@@ -2213,13 +2250,15 @@ struct ChromeOptions: Equatable {
          "--disable-search-engine-choice-screen", "--disable-sync", "--disable-extensions", "--disable-default-apps",
          "--disable-background-networking", "--disable-component-update", "--disable-breakpad",
          "--disable-notifications", "--disable-features=MediaRouter,DialMediaRouteProvider",
-         "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1",
-         "--disable-backgrounding-occluded-windows", "--window-position=60,60", "--window-size=900,600"]
+         "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE " + site.host,
+         "--disable-backgrounding-occluded-windows", "--window-position=60,60", "--window-size=900,\(site.height)"]
             + (axSwitch ? ["--force-renderer-accessibility"] : []) + ["--no-startup-window", "--remote-debugging-pipe"]
     }
 }
 
 struct ChromeView {
+    let site: ChromeSite
+    init(_ site: ChromeSite) { self.site = site }
     var stop: ChromeStop?
     var unread = 0                      // reads that failed; what they would have shown is unknown, not absent
     var windows = 0, ours = 0
@@ -2227,34 +2266,45 @@ struct ChromeView {
     var why: String?, at: Int?
     var same = true
     var texts = [String]()
+    var others = [ChromeControl]()      // every control that isn't planned, in the page's order, with what chromeSeen says of it
+
+    /// Whether all we leave alone is as it must be: the boxes and radio buttons we know, all off, and everything as in `start`.
+    func untouched(_ start: [ChromeControl]?) -> Bool {
+        if let rest = site.rest { return texts.contains(rest) }
+        let boxes = others.filter { ["AXCheckBox", "AXRadioButton"].contains($0.role) }
+        return boxes.map { [$0.role] + $0.labels } == site.still && boxes.allSatisfy { $0.value == "" }
+            && others.allSatisfy { $0.value != nil } && (start == nil || others == start!)
+    }
 
     /// The first thing that isn't as it must be once the first `filled` fields are filled, and the planned field it is about.
-    func wrong(_ filled: Int) -> (why: String, at: Int?)? {
+    /// `start`: the other controls when the form was first found ready, nil until then.
+    func wrong(_ filled: Int, _ start: [ChromeControl]? = nil) -> (why: String, at: Int?)? {
         if unread > 0 { return ("unreadable", nil) }
         if windows == 0 { return ("noWindow", nil) }
         if ours != 1 { return (ours == 0 ? "noPage" : "manyPages", nil) }
         if let why = why { return (why, at) }
-        guard same, found.count == chromePlan.count else { return ("fieldChanged", nil) }
-        for (i, field) in chromePlan.enumerated() {
+        guard same, found.count == site.fields.count else { return ("fieldChanged", nil) }
+        for (i, field) in site.fields.enumerated() {
             let done = i < filled
             if !done && !found[i].usable { return ("notEligible", i) }
             if found[i].value != (done ? field.text : "") { return (done ? "valueMismatch" : "notEmpty", i) }
-            if texts.filter({ $0.hasPrefix(field.line) }) != [done ? field.heard : field.start] { return ("mirrorMismatch", i) }
+            if site.echoes && texts.filter({ $0.hasPrefix(field.line) }) != [done ? field.heard : field.start] { return ("mirrorMismatch", i) }
         }
-        return texts.contains(chromeRest) ? nil : ("restChanged", nil)
+        return untouched(start) ? nil : ("restChanged", nil)
     }
 
-    /// Whether this look shows planned field i filled: the element we chose, its exact value, and the page heard it.
+    /// Whether this look shows planned field i filled: the element we chose, its exact value, and our own page heard it.
     func holds(_ i: Int) -> Bool {
-        let field = chromePlan[i]
-        return unread == 0 && ours == 1 && same && found.count == chromePlan.count && found[i].value == field.text
-            && texts.filter { $0.hasPrefix(field.line) } == [field.heard]
+        let field = site.fields[i]
+        return unread == 0 && ours == 1 && same && found.count == site.fields.count && found[i].value == field.text
+            && (!site.echoes || texts.filter { $0.hasPrefix(field.line) } == [field.heard])
     }
 }
 
 struct ChromeReceipt {
     var stage = "launch"
-    var fields = chromePlan.map { _ in "untouched" }   // or uncertain (a write was tried), verified (the last look before the stop shows it)
+    var fields: [String]   // untouched, uncertain (a write was tried), or the site's `proof` (the last look before the stop shows it)
+    init(_ site: ChromeSite) { fields = site.fields.map { _ in "untouched" } }
     var failure: String?, at: Int?, end: ChromeEnd?
     var bound = false, quit = false, done = false
     var marks = [String: Int]()
@@ -2289,8 +2339,10 @@ protocol ChromeWorld: AnyObject {
 
 /// One try. Whatever stops it, our own Chrome is asked to quit and that is confirmed.
 func chromeTry(_ options: ChromeOptions, _ world: ChromeWorld) -> ChromeReceipt {
-    var r = ChromeReceipt()
-    var last = ChromeView()   // the latest look of the try itself, not the one recorded afterwards
+    let site = options.site
+    var r = ChromeReceipt(site)
+    var last = ChromeView(site)   // the latest look of the try itself, not the one recorded afterwards
+    var start: [ChromeControl]?   // what we leave alone, as it was when the form was first found ready
     func mark(_ name: String) { if r.marks[name] == nil { r.marks[name] = Int(world.seconds() * 1000) } }
 
     func failed(_ wrong: (why: String, at: Int?)) -> ChromeStop {
@@ -2300,7 +2352,7 @@ func chromeTry(_ options: ChromeOptions, _ world: ChromeWorld) -> ChromeReceipt 
 
     // Poll until the first `filled` fields are filled and all else is as it was, checking the guards around every look.
     func wait(_ limit: Int, _ filled: Int) -> ChromeStop? {
-        let start = world.seconds()
+        let since = world.seconds()
         while true {
             if let stop = world.check() { return stop }
             let view = world.view(record: false)
@@ -2309,8 +2361,8 @@ func chromeTry(_ options: ChromeOptions, _ world: ChromeWorld) -> ChromeReceipt 
             if view.ours > 0 { mark("page") }
             if !view.found.isEmpty { mark("fields") }
             if let stop = view.stop ?? world.check() { return stop }
-            guard let wrong = view.wrong(filled) else { return nil }
-            if world.seconds() - start >= Double(limit) { return failed(wrong) }
+            guard let wrong = view.wrong(filled, start) else { return nil }
+            if world.seconds() - since >= Double(limit) { return failed(wrong) }
             world.prepare()
             world.pause()
         }
@@ -2322,15 +2374,16 @@ func chromeTry(_ options: ChromeOptions, _ world: ChromeWorld) -> ChromeReceipt 
         mark("launched")
         r.stage = "page"
         if let stop = wait(options.page, 0) { return stop }
+        start = last.others
         mark("ready")
         guard options.fill else { return nil }
-        for i in chromePlan.indices {
+        for i in site.fields.indices {
             r.stage = "field"
             // All of them again before each write: the whole form must be fillable before the first one.
             let view = world.view(record: false)
             last = view
             if let stop = view.stop { return stop }
-            if let wrong = view.wrong(i) { return failed(wrong) }
+            if let wrong = view.wrong(i, start) { return failed(wrong) }
             if let stop = world.check() { return stop }
             r.stage = "write"
             r.fields[i] = "uncertain"
@@ -2338,16 +2391,24 @@ func chromeTry(_ options: ChromeOptions, _ world: ChromeWorld) -> ChromeReceipt 
             guard world.write(i) else { return failed(("writeRefused", i)) }
             r.stage = "readback"
             if let stop = wait(options.settle, i + 1) { return stop }
-            r.fields[i] = "verified"
+            if !site.echoes {
+                // Chrome reports a new state before the page has answered, and the page can still undo it. So it must hold a second later.
+                for _ in 0..<4 { world.pause() }
+                let again = world.view(record: false)
+                last = again
+                if let stop = again.stop ?? world.check() { return stop }
+                if let wrong = again.wrong(i + 1, start) { return failed(wrong) }
+            }
+            r.fields[i] = site.proof
         }
-        mark("verified")
+        mark(site.proof)
         return nil
     }
 
     if let stop = body() {
         r.note(stop)
-        // Whatever stopped it: one that had passed stays verified only if the last look still shows it.
-        for i in chromePlan.indices where r.fields[i] == "verified" && !last.holds(i) { r.fields[i] = "uncertain" }
+        // Whatever stopped it: one that had passed keeps its word only if the last look still shows it.
+        for i in site.fields.indices where r.fields[i] == site.proof && !last.holds(i) { r.fields[i] = "uncertain" }
     } else {
         r.stage = "complete"
     }
@@ -2423,20 +2484,21 @@ final class Watchdog: @unchecked Sendable {
     func killed(_ pid: pid_t) { if child.pointee != Watchdog.none { change(pid, Watchdog.none) } }
 
     /// The whole report of a try that got stuck. A field whose write had begun may be filled.
-    static func line(_ mode: String, _ step: Step, _ begun: Int) -> String {
-        let row: [String: Any] = ["schema": "chrome3", "mode": mode, "stage": "\(step)", "end": "stuck", "reason": "stuck", "exit": 6,
+    static func line(_ mode: String, _ site: ChromeSite, _ step: Step, _ begun: Int) -> String {
+        let row: [String: Any] = ["schema": "chrome3", "mode": mode, "site": site.name, "stage": "\(step)", "end": "stuck", "reason": "stuck", "exit": 6,
             "quit": false, "done": false, "setter": begun == 0 ? "untouched" : "uncertain",
-            "fields": chromePlan.enumerated().map { ["label": $1.label, "state": $0 < begun ? "uncertain" : "untouched"] }]
+            "fields": site.fields.enumerated().map { ["label": $1.label, "state": $0 < begun ? "uncertain" : "untouched"] }]
         // A new line first: the main thread may have written half a line.
         return "\n" + String(decoding: try! JSONSerialization.data(withJSONObject: row, options: [.sortedKeys]), as: UTF8.self) + "\n"
     }
 
     /// `limit` counts from the start of this program.
-    func start(_ mode: String, limit: Double = CHROME_LIMIT) {
-        let wide = chromePlan.count + 1
+    /// It starts before the arguments are checked, so it looks for the site's word by itself: PROGRAM --chrome-try MODE URL|httpbin ...
+    func start(_ mode: String, site: ChromeSite = .asked(CommandLine.arguments.dropFirst(3).first), limit: Double = CHROME_LIMIT) {
+        let wide = site.fields.count + 1
         let lines = UnsafeMutablePointer<UnsafeMutablePointer<CChar>>.allocate(capacity: Step.allCases.count * wide)
         for step in Step.allCases {
-            for n in 0..<wide { (lines + Int(step.rawValue) * wide + n).initialize(to: strdup(Watchdog.line(mode, step, n))) }
+            for n in 0..<wide { (lines + Int(step.rawValue) * wide + n).initialize(to: strdup(Watchdog.line(mode, site, step, n))) }
         }
         let until = nativeStart + UInt64(limit * 1e9), last = Step.report.rawValue
         let step = self.step, begun = self.begun, child = self.child
@@ -2975,7 +3037,7 @@ private final class ChromeApp: ChromeWorld {
 
     func view(record: Bool) -> ChromeView {
         watchdog.at(.look)
-        var out = ChromeView()
+        var out = ChromeView(options.site)
         guard let root = root else { return out }
         let look = ChromeLook()
         defer {
@@ -2988,7 +3050,10 @@ private final class ChromeApp: ChromeWorld {
         out.unread = look.failed
         if record {
             nodes = []
-            info["shown"] = layer0Windows(pid: app!.processIdentifier).count
+            let shown = layer0Windows(pid: app!.processIdentifier)
+            info["shown"] = shown.count
+            // The size it really got: macOS may give a window less than we asked for.
+            info["frames"] = shown.map { $0[kCGWindowBounds as String] as? [String: Double] ?? [:] }
         }
         var hits = [(el: AXUIElement, role: String)](), secure = false, frame = false
         var level = windows.map { ($0, false) }
@@ -3038,18 +3103,23 @@ private final class ChromeApp: ChromeWorld {
         else if frame { out.stop = .fail("unreadFrame") }
         look.place = ", control"
         // `usable` is about yes or no: a failed read there is a no and refuses the field.
+        var holds = [String?]()
         let controls = hits.map { el, role -> ChromeControl in
             // Chrome calls a checkbox's value settable but ignores the setting, so only its press counts.
             let box = role == "AXCheckBox", raw = look.read(el, kAXValueAttribute)
+            holds.append(chromeSeen(role, raw))
             return ChromeControl(role: role, labels: labelSources(el, look.read).values.sorted(),
                           value: box ? chromeState(raw) : (raw as? String).map(normalizeReadBack),
                           usable: (box ? plainBox(el) && pressable(el) : valueSettable(el)) && !isSecure(el, look.read) && isVisible(el)
                               && (attr(el, kAXEnabledAttribute) as? Bool) == true)
         }
         out.unread = look.failed
-        let match = chromeFind(controls)
+        let match = chromeFind(controls, options.site.fields)
         (out.why, out.at) = (match.why, match.at)
         out.found = match.found.map { controls[$0] }
+        out.others = controls.indices.filter { !match.found.contains($0) }.map {
+            ChromeControl(role: controls[$0].role, labels: controls[$0].labels, value: holds[$0])
+        }
         fields = match.found.map { hits[$0].el }
         out.same = chosen.map { $0.count == fields.count && zip($0, fields).allSatisfy { CFEqual($0, $1) } } ?? true
         if record {
@@ -3081,7 +3151,7 @@ private final class ChromeApp: ChromeWorld {
     /// because the last look is a little older. A press toggles, so `write` never lets it happen twice. nil: nothing was pressed.
     private func press(_ i: Int) -> AXError? {
         let el = fields[i]
-        guard options.fill, chromePlan[i].box, mine(el), let chosen = chosen, chosen.indices.contains(i), CFEqual(chosen[i], el),
+        guard options.fill, options.site.fields[i].box, mine(el), let chosen = chosen, chosen.indices.contains(i), CFEqual(chosen[i], el),
               attr(el, kAXRoleAttribute) as? String == "AXCheckBox", plainBox(el),
               attr(el, kAXEnabledAttribute) as? Bool == true, pressable(el),
               chromeState(attr(el, kAXValueAttribute)) == "" else { return nil }
@@ -3095,14 +3165,15 @@ private final class ChromeApp: ChromeWorld {
         written.insert(i)
         watchdog.at(.write)
         watchdog.writing(i)
-        if chromePlan[i].box {
-            // Chrome changes the state it reports before the page has answered. The looks after this need the page's own line as well.
+        if options.site.fields[i].box {
+            // Chrome changes the state it reports before the page has answered. The looks after this need our page's own line as well,
+            // or, on a site that has none, the same state a second later.
             info["press"] = "notPressed"
             let status = press(i)
             if let status = status { info["pressAnswer"] = Int(status.rawValue) }
             return status == .success
         }
-        let status = AXUIElementSetAttributeValue(fields[i], kAXValueAttribute as CFString, chromePlan[i].text as CFString)
+        let status = AXUIElementSetAttributeValue(fields[i], kAXValueAttribute as CFString, options.site.fields[i].text as CFString)
         info["writes"] = (info["writes"] as? [Int] ?? []) + [Int(status.rawValue)]
         return status == .success
     }
@@ -3202,11 +3273,11 @@ func runChrome(_ arguments: [String]) -> Never {
     requireTrust()
     let app = ChromeApp(options)
     let r = chromeTry(options, app)
-    var row: [String: Any] = ["schema": "chrome3", "mode": options.fill ? "fill" : "probe", "stage": r.stage,
+    var row: [String: Any] = ["schema": "chrome3", "mode": options.fill ? "fill" : "probe", "site": options.site.name, "stage": r.stage,
         "setter": r.setter, "bound": r.bound, "quit": r.quit, "done": r.done, "marks": r.marks].merging(app.state) { a, _ in a }
-    row["fields"] = zip(chromePlan, r.fields).map { ["label": $0.label, "state": $1] }
+    row["fields"] = zip(options.site.fields, r.fields).map { ["label": $0.label, "state": $1] }
     if let why = r.failure { row["failure"] = why }
-    if let at = r.at { row["at"] = chromePlan[at].label }
+    if let at = r.at { row["at"] = options.site.fields[at].label }
     if let why = r.end { row["end"] = why.rawValue }
     watchdog.at(.report)
     emit(r.done ? .ok : .failed, row)

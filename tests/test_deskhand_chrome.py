@@ -19,14 +19,17 @@ EVENT = "event-" + "1" * 32
 NAMES = ("Name", "Email", "Phone", "Message", "Send me a copy")
 
 
-def rows(*states):
-    return [dict(label=label, state=state) for label, state in zip(NAMES, states)]
+PRACTICE = ("Customer name", "Telephone", "E-mail address", "Delivery instructions", "Extra Cheese")
 
 
-def good(mode, **change):
-    r = dict(exit=0, schema="chrome3", mode=mode, stage="complete", quit=True, bound=True, done=True, marks={"end": 9},
-             setter="verified" if mode == "fill" else "untouched")
-    r["fields"] = rows(*[r["setter"]] * 5)
+def rows(*states, names=NAMES):
+    return [dict(label=label, state=state) for label, state in zip(names, states)]
+
+
+def good(mode, site="ours", **change):
+    r = dict(exit=0, schema="chrome3", mode=mode, site=site, stage="complete", quit=True, bound=True, done=True, marks={"end": 9},
+             setter="untouched" if mode == "probe" else "verified" if site == "ours" else "readBack")
+    r["fields"] = rows(*[r["setter"]] * 5, names=NAMES if site == "ours" else PRACTICE)
     r.update(change)
     return r
 
@@ -111,6 +114,42 @@ class Worker(unittest.TestCase):
         self.assertEqual((self.folder / "try-1.json").stat().st_mode & 0o777, 0o600)
         self.refused("kit_ended", "fill")
 
+    def test_the_practice_form(self):
+        self.go(site="httpbin")
+        self.report = lambda a: good(a[1], "httpbin")
+        with mock.patch.object(c, "Server", side_effect=AssertionError("our own page was served")):
+            row = self.run_try("probe", "ax=switch")
+            self.assertEqual((row["ok"], row["next"], row["site"]), (True, True, "httpbin"))
+            self.assertEqual(self.calls[0][0:3], ["--chrome-try", "probe", "httpbin"])   # the word, no address
+            row = self.run_try("fill", "ax=switch")
+        self.assertEqual((row["ok"], row["next"], row["setter"], row["reason"]), (True, False, "readBack", None))
+        self.assertEqual((row["fields"], row["by_hand"]), (dict.fromkeys(PRACTICE, "readBack"), ["Pizza Size", "Preferred delivery time"]))
+        self.assertNotIn("verified", json.dumps(row) + (self.folder / "try-2.json").read_text())
+
+    def test_the_practice_form_needs_its_own_go_and_probe(self):
+        # The GO names the site. Nothing on the command line does.
+        self.refused("bad_settings", "probe", "site=httpbin")
+        self.assertTrue(self.run_try()["ok"])
+        self.go(site="httpbin")
+        self.refused("kit_ended", "fill")   # that probe was of our own page
+        for bad in ("ours ", "https://httpbin.org/forms/post", "", None, ["httpbin"], 1):
+            self.go(site=bad)
+            self.refused("no_go")
+        os.unlink(self.folder / "try-1.json")
+        self.go(site="httpbin")
+        for form in ("password", "twice", "missing"):
+            self.refused("bad_settings", "probe", "form=" + form)
+        self.refused("read_first", "fill")
+
+    def test_a_report_is_for_its_own_site(self):
+        for site, other in (("ours", "httpbin"), ("httpbin", "ours")):
+            self.assertEqual(c.judge(good("fill", site), "fill", site), (True, False, None))
+            self.assertEqual(c.judge(good("fill", other), "fill", site), (False, False, "no_answer"))
+            word = c.SITES[other]["proof"]
+            wrong = good("fill", site, setter=word, fields=rows(*[word] * 5, names=c.SITES[site]["labels"]))
+            self.assertEqual(c.judge(wrong, "fill", site), (False, False, "unclear"))
+        self.assertEqual(c.judge({k: v for k, v in good("fill").items() if k != "site"}, "fill"), (False, False, "no_answer"))
+
     def test_five_tries_at_most(self):
         self.report = lambda a: good(a[1], exit=6, stage="page", done=False, failure="noPage")
         for n in range(1, 6):
@@ -175,7 +214,7 @@ class Worker(unittest.TestCase):
         self.assertEqual((row["ok"], row["reason"], row["at"]), (False, "mirrorMismatch", "Send me a copy"))
         self.assertEqual(row["fields"], dict(zip(NAMES, ["verified"] * 4 + ["uncertain"])))
         # The helper's watchdog ended it during the second write. Nobody saw Chrome end, so the kit ends as well.
-        report = dict(schema="chrome3", mode="fill", stage="write", end="stuck", reason="stuck", exit=6, quit=False, done=False,
+        report = dict(schema="chrome3", mode="fill", site="ours", stage="write", end="stuck", reason="stuck", exit=6, quit=False, done=False,
                       setter="uncertain", fields=rows("uncertain", "uncertain", *["untouched"] * 3))
         self.assertEqual(c.judge(report, "fill"), (False, False, "stuck"))
         self.assertEqual(c.told(report), dict(zip(NAMES, ["uncertain"] * 2 + ["untouched"] * 3)))
@@ -269,7 +308,13 @@ class Worker(unittest.TestCase):
 
     def test_page_matches_the_helper(self):
         source = (Path(c.__file__).resolve().parents[1] / "helpers/deskhand4/Deskhand.swift").read_text()
-        plan = re.findall(r'ChromeField\(label: "(.*?)", role: "(.*?)", text: "(.*?)"\)', source)
+        field = r'ChromeField\(label: "(.*?)", role: "(.*?)", text: "(.*?)"\)'
+        own, practice = (re.findall(field, source[source.index(a):source.index(b)]) for a, b in (
+            ("let chromePlan = [", "let chromeRest = "), ("static let httpbin = ", "static func asked(")))
+        self.assertEqual((len(re.findall(field, source)), len(own + practice)), (10, 10))
+        self.assertEqual(tuple(label for label, _, _ in practice), c.SITES["httpbin"]["labels"])
+        self.assertIn('var proof: String { echoes ? "%s" : "%s" }' % (c.SITES["ours"]["proof"], c.SITES["httpbin"]["proof"]), source)
+        plan = own
         self.assertEqual(tuple(label for label, _, _ in plan), c.LABELS)
         page = c.PAGE.decode()
         self.assertIn('>%s</p>' % re.search(r'let chromeRest = "(.*)"', source).group(1), page)
