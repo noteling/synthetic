@@ -108,8 +108,11 @@ boundary against malicious processes running as that user. Lookout remains keyle
   Health (absent on older engines) is independent of activity. Local Lookout
   roster retirement wins, then a dead lock PID (down), then limit or paused,
   routine quarantine, and route (unrouted, uncertain or stalled delivery).
-  Up requires a local employee profile, matching live runtime and lock PIDs,
-  current session and complete fault evidence. Idle workers do not heartbeat:
+  Up requires matching live runtime and lock PIDs, current session and
+  complete fault evidence. A local profile must be an employee's; nobody needs
+  one, because a plain `setup` makes none. Without one, a company log that
+  can't be read in full yields unknown: it may hide a retirement. So does a
+  home on a company server. Idle workers do not heartbeat:
   current means written since this worker started and no later than as_of.
   PID checks are observations, not proof against PID reuse. Missing or stale
   evidence yields unknown, not up. Wire values are lowercase:
