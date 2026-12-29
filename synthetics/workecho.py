@@ -12,7 +12,7 @@ ECHO_MAX = 4096  # bytes of a work_put echo (before resolved and yield, which Se
 ADDED_MAX = 3000  # bytes of evidence_added
 CUT = 300  # characters of title, waiting_for and a cancellation reason kept in the echo
 KEEP = ("status", "priority", "wake_at", "waiting_question_ids", "updated_at")
-OPTIONAL = ("evidence_floor", "reopened_at", "publish")
+OPTIONAL = ("evidence_floor", "reopened_at", "publish", "warning")
 NOT_SET = ("id", "key")
 GET_CURSOR = {"v", "id", "end"}
 

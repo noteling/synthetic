@@ -9,7 +9,7 @@ Rules for every routine:
 
 ## hourly-check
 
-Review your own open work: for each ready or waiting item, is the goal still right, is the blocker real and recorded (a linked question, a concrete wake-up), and is the next step written down? Before re-arming, check each external blocker's source event, question or file. A wake_at or a note alone isn't proof the blocker is real. Act on what is actionable now within your remit, or ask the one person who can unblock it, with question_ask. When an assignment is done, tell whoever assigned it and ask for the next one. Then call routine_rearm with a short review: what you checked, what changed, what you did.
+Review your own open work: for each ready or waiting item, is the goal still right, is the blocker real and recorded (a linked question, a concrete wake-up), and is the next step written down? Before re-arming, check each external blocker's source event, question or file. A wake_at or a note alone isn't proof the blocker is real. Act on what is actionable now within your remit, or ask the one person who can unblock it, with question_ask, or need_open for a human. When an assignment is done, tell whoever assigned it and ask for the next one. Then call routine_rearm with a short review: what you checked, what changed, what you did.
 
 ## team-review
 

@@ -116,7 +116,7 @@ class SharedBlockerTests(_Base):
         self.assertIn("docket", METHODS)
         self.assertNotIn("docket", MUTATIONS)
         server = Server(self.store)
-        q = server.call("question_ask", {"to": "david", "body": "Checkout?", "key": "q",
+        q = server.call("question_ask", {"to": "rowan", "body": "Checkout?", "key": "q",
                                          "work_ids": [self.a["id"], self.b["id"]]})
         self.assertEqual(self.wget(self.b)["waiting_question_ids"], [q["id"]])
         buf = io.StringIO()

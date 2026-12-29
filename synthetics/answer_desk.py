@@ -191,7 +191,7 @@ def _resolve_owner(root, human, manifest):
     return human
 
 
-def pair(root, now=None, *, human=None, manifest=None):
+def pair(root, now=None, *, human=None, manifest=None, seconds=None):
     """Issue a one-time code under the launcher's exact scope, or legacy owner discovery."""
     desk_policy.require_legacy()
     with _locked(root):
@@ -201,7 +201,7 @@ def pair(root, now=None, *, human=None, manifest=None):
         salt = secrets.token_hex(16)
         _write_private(state_dir(root) / "pairing.json",
                        dict(human=human, manifest=manifest, salt=salt, hash=_sha(salt + code),
-                            expires=now + PAIR_SECONDS, tries=0))
+                            expires=now + (PAIR_SECONDS if seconds is None else seconds), tries=0))
     return code
 
 

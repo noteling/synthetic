@@ -11,6 +11,7 @@ sed -n '/^func ticks()/,/^var typingStart/p
 /^enum Exit:/,/^\/\/ MARK: argument/p' "$src"
 cat <<'SWIFT'
 func parentVerified() -> Bool { fatalError("unexpected parent check") }
+enum watchdog { static func start(_ mode:String) { fatalError("unexpected watchdog") } }
 func runViewer(_ digest:String,_ job:String) -> Never { fatalError("unexpected viewer") }
 func runChrome(_ a:[String]) -> Never { fatalError("unexpected Chrome try") }
 func policyFor(_ s:String) -> Int? { 1 }

@@ -135,7 +135,7 @@ class StatusExportTests(_Root):
         self.assertIsNone(sharedstatus.read(self.home))
         server.call("work_put", {"title": "Visible work"})
         self.assertEqual([w["title"] for w in sharedstatus.read(self.home)["works"]], ["Visible work"])
-        server.call("question_ask", {"to": "david", "body": "One?", "key": "k1"})
+        server.call("question_ask", {"to": "rowan", "body": "One?", "key": "k1"})
         self.assertEqual(len(sharedstatus.read(self.home)["questions_open"]), 1)
         qid = sharedstatus.read(self.home)["questions_open"][0]["id"]
         server.call("question_close", {"question_id": qid, "reason": "obsolete"})

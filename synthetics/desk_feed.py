@@ -3,7 +3,7 @@ import math
 import re
 from datetime import datetime, timezone
 
-from . import capture, desk_fix, docket, lookout, projectlog, remoteproject, sharedstatus
+from . import capture, desk_fix, docket, lookout, needs, projectlog, remoteproject, sharedstatus
 
 GROUPS = ("needs_you", "worth_noticing", "blockers", "you_could")
 RECENT_LIMIT = 50
@@ -61,7 +61,10 @@ def _opening(body):
     return rest[0].strip() if rest else lines[0]
 
 
-def question_title(body, approval):
+def question_title(body, approval, need=None):
+    """(group, title). A need says its own title; for a plain question it is read from the text."""
+    if need and not approval:
+        return "needs_you", need["title"]
     first = (body.splitlines() or [""])[0]
     label = None if approval else _mark(first, "[suggest] ")
     if label:
@@ -70,8 +73,10 @@ def question_title(body, approval):
     return "needs_you", docket.summary((None if approval else _mark(opening, "[do] ")) or opening)
 
 
-def asks_to_do(body, approval):
+def asks_to_do(body, approval, need=None):
     """The owner has to do something himself, so the card offers Done. Never for an approval."""
+    if need and not approval:
+        return need["kind"] in needs.TO_DO
     return not approval and _mark(_opening(body), "[do] ") is not None
 
 
@@ -126,6 +131,8 @@ def owner_inbox(scope):
                 card["body"] = item["body"]
                 for flag in ("approval", "answer", "do"):  # what the card may offer; the write checks again
                     card[flag] = item.get(flag) is True
+                if item.get("need"):
+                    card["need"] = item["need"]
                 yield item["group"], card
 
     data = inbox(scope, (cards,))

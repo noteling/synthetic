@@ -13,8 +13,9 @@ let args = "$arg" == "--passive18" ? ["--passive18", "digest", "fake-job"] : "$a
 let command = args[0]
 enum Code { case usage, refused }
 func refuse(_ code: Code, _ reason: String) -> Never {print("stop"); exit(0)}
+enum watchdog { static var mode = ""; static func start(_ m: String) {mode = m} }
 func runViewer(_ x: String, _ job: String = "") {print(job == "fake-job" ? "go" : "stop")}
-func runChrome(_ x: [String]) {print(x == ["probe"] ? "go" : "stop")}
+func runChrome(_ x: [String]) {print(x == ["probe"] && watchdog.mode == "probe" ? "go" : "stop")}
 func preflight() {print("go")}
 func verifiedHash(_ path: String, _ id: String, _ pid: Int32) -> Data? {
     guard id == "local.synthetics.deskhand4", fault != "path" else {return nil}

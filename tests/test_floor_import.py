@@ -615,6 +615,8 @@ class T10R1WaitingTracker(ImportedMeeting):
     went to the confirmer, asked at or after the journal begin, is attributed; setting it ready later still needs the
     answered-question citation."""
     TITLE = "Confirm m1 proposals with David"
+    NEED = dict(kind="decide", title="Which m1 proposals should I record?", recommendation="Both.",
+                impact="Only what you confirm becomes work.", done_when="You name the ones to record.")
 
     def ask(self, to, status="open", created_at=None, work_id=None):
         import uuid
@@ -628,11 +630,14 @@ class T10R1WaitingTracker(ImportedMeeting):
         """The real run 3 shape: create a waiting tracker citing m1, ask its question linked to it, re-wait on its ID."""
         run = self.wrap_run()
         server = self.server(run)
-        work = server.call("work_put", {"title": self.TITLE, "status": "waiting", "waiting_for": "David's answer",
+        work = server.call("work_put", {"title": self.TITLE, "status": "waiting", "wake_at": "2999-01-01T00:00:00Z",
                                         "note": "Proposals from meetings/m1 lines 3-4."})
         if real_ask and not asked_before_begin:
-            server.call("question_ask", {"to": to, "body": "Which m1 proposals should I record?", "work_id": work["id"],
-                                          "key": "m1-confirm"})
+            if to == "david":
+                server.call("need_open", dict(self.NEED, work_ids=[work["id"]], key="m1-confirm"))
+            else:
+                server.call("question_ask", {"to": to, "body": "Which m1 proposals should I record?",
+                                             "work_id": work["id"], "key": "m1-confirm"})
             with Store(self.home) as store:
                 qid = [q for q in store._all("questions") if q.get("work_id") == work["id"]][-1]["id"]
         else:
@@ -680,8 +685,9 @@ class T10R1WaitingTracker(ImportedMeeting):
     def test_1d_later_note_keeps_the_status_set_earlier_in_the_run(self):
         run = self.wrap_run()
         server = self.server(run)
-        work = server.call("work_put", {"title": "Confirm proposals", "status": "waiting", "waiting_for": "David"})
-        server.call("question_ask", {"to": "david", "body": "Which?", "work_id": work["id"], "key": "m1-q"})
+        work = server.call("work_put", {"title": "Confirm proposals", "status": "waiting",
+                                        "wake_at": "2999-01-01T00:00:00Z"})
+        server.call("need_open", dict(self.NEED, work_ids=[work["id"]], key="m1-q"))
         server.call("work_put", {"id": work["id"], "note": "Proposals are in meetings/m1 lines 3-4."})  # no status
         server.call(*self.summary())
         with Store(self.home) as store:
@@ -715,7 +721,8 @@ class T10R1WaitingTracker(ImportedMeeting):
     def linked_status(self, status):
         run = self.wrap_run()
         server = self.server(run)
-        work = server.call("work_put", {"title": self.TITLE, "status": "waiting", "waiting_for": "David"})
+        work = server.call("work_put", {"title": self.TITLE, "status": "waiting", "waiting_for": "David",
+                                        "wake_at": "2999-01-01T00:00:00Z"})
         self.ask("david", status=status, work_id=work["id"])      # linked, but no longer a live wait
         server.call(*self.summary())
         with Store(self.home) as store:

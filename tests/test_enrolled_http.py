@@ -4,7 +4,7 @@ import os
 import uuid
 from unittest.mock import patch
 
-from synthetics import answer_desk as desk, capture, sharedstatus
+from synthetics import answer_desk as desk, capture, needs, sharedstatus
 from synthetics.store import SESSION_ENV, Store
 from tests.test_i25_answer_desk import BODY, DeskBase
 
@@ -256,6 +256,40 @@ class EnrolledHTTP(DeskBase):
         with Store(self.home) as store:
             self.assertEqual({store._get("questions", q)["status"] for q in (peer, approval["id"])}, {"open"})
 
+    def test_a_need_names_its_own_card(self):
+        self.grant()
+        self.allow_answers()
+        plain, = self.api("/api/v1/inbox")["needs_you"]
+        self.assertNotIn("need", plain)
+        for kind in needs.KINDS:
+            with self.subTest(kind=kind):
+                title = "NEED FROM YOU: the %s form" % kind  # read as text, the first words would be dropped
+                with Store(self.home) as store:
+                    need = needs.open_need(store, kind, title, "Use the short one.", "We can send it.",
+                                           "The form is in.", key=kind, detail="[do] Not the title")
+                card = next(r for r in self.api("/api/v1/inbox")["needs_you"]
+                            if r["ref"]["id"] == need["question_id"])
+                self.assertEqual((card["title"], card.get("need")), (title, dict(id=need["id"], kind=kind)))
+                self.assertIs(card["do"], kind in ("do", "access"))
+                self.answer(200 if card["do"] else 400, question=need["question_id"], text="", done=True,
+                            request_id=self.RID[:-1] + str(needs.KINDS.index(kind)))
+
+    def test_done_follows_the_need_not_its_text(self):
+        self.grant()
+        self.allow_answers()
+        with Store(self.home) as store:
+            for kind, body, status in (("decide", "[do] Sign it", 400), ("do", "Sign it", 200)):
+                need = needs.open_need(store, kind, "Sign the form", "Today.", "We can send it.", "It is signed.",
+                                       key=kind)
+                store._save("questions", dict(store._get("questions", need["question_id"]), body=body),
+                            "question.asked")
+                with self.subTest(kind=kind):
+                    card = next(r for r in self.api("/api/v1/inbox")["needs_you"]
+                                if r["ref"]["id"] == need["question_id"])
+                    self.assertEqual((card["title"], card["do"]), ("Sign the form", status == 200))
+                    self.answer(status, question=need["question_id"], text="", done=True,
+                                request_id=self.RID[:-1] + str(status)[0])
+
     def test_done_only_where_something_is_to_be_done(self):
         self.grant()
         self.allow_answers()
@@ -272,6 +306,148 @@ class EnrolledHTTP(DeskBase):
                 with Store(self.home) as store:
                     event, = [e for e in store.event_pending() if e.get("reply_to") == qid]
                 self.assertEqual(event["body"], expected)
+
+    def timeline(self, member=0):
+        return self.api("/api/v1/chat/%s/timeline" % self.members[member]["employee"])["rows"]
+
+    def answered(self, member=0):
+        return [(row["text"], row.get("answered")) for row in self.timeline(member) if "answered" in row]
+
+    def test_answers_stay_in_the_timeline(self):
+        self.grant()
+        self.allow_answers()
+        chat = lambda text, n: self.api(self.send, dict(self.api(self.send), text=text, thread=None,
+                                                        request_id=self.RID[:-1] + n))
+        chat("before", "1")
+        self.answer()
+        self.answer()  # sent again after a lost reply: still one row
+        chat("after", "2")
+        rows = self.timeline()
+        self.assertEqual([row["text"] for row in rows], ["after", "Friday", "before"])
+        row = rows[1]
+        self.assertEqual({k: row.get(k) for k in ("direction", "kind", "channel", "receipt", "parent", "request_id")},
+                         dict(direction="human", kind="message", channel="Desk", receipt="accepted", parent=None,
+                              request_id=self.RID))
+        self.assertEqual(row["answered"], dict(title=desk.desk_feed.question_title(BODY, False)[1], done=False))
+        # Other rows look as they did, so an app that doesn't know answers reads the page as before.
+        self.assertFalse([r for r in rows if r is not row and "answered" in r])
+        self.assertEqual(self.answered(1), [])
+        # Turning answers off stops new ones only.
+        self.allow_answers(False)
+        self.assertEqual(self.timeline(), rows)
+
+    def test_done_in_the_timeline(self):
+        self.grant()
+        self.allow_answers()
+        self.answer(text="David pressed Done, no text")  # his own words, on a card without Done
+        for body, text, done in (("[do] Renew it", "", True), ("[do] Sign it", "Blue pen.\n\nNot red", True),
+                                 ("[do] Call them", "Tomorrow", False)):
+            self.answer(question=self.ask(body), text=text, done=done, request_id=str(uuid.uuid4()))
+        title = desk.desk_feed.question_title(BODY, False)[1]
+        self.assertEqual(self.answered(), [
+            ("Tomorrow", dict(title="Call them", done=False)),
+            ("Blue pen.\n\nNot red", dict(title="Sign it", done=True)),
+            ("Done", dict(title="Renew it", done=True)),
+            ("David pressed Done, no text", dict(title=title, done=False))])
+
+    def test_an_answered_need_keeps_its_cards_title_and_done(self):
+        """The chat takes both from the need, as its card did, not from the question's text."""
+        self.grant()
+        self.allow_answers()
+        said = []
+        for kind, body, text, done in (("do", None, "", True), ("do", "Reworded", "Blue pen", True),
+                                       ("decide", "[do] Reworded", "Friday", False)):
+            title = "NEED FROM YOU: form %d" % len(said)  # read as text, the first words would be dropped
+            with Store(self.home) as store:
+                need = needs.open_need(store, kind, title, "Today.", "We can send it.", "It is in.", key=title)
+                if body:
+                    store._save("questions", dict(store._get("questions", need["question_id"]), body=body),
+                                "question.asked")
+            card = next(r for r in self.api("/api/v1/inbox")["needs_you"] if r["ref"]["id"] == need["question_id"])
+            self.assertEqual((card["title"], card["do"]), (title, kind == "do"))
+            self.answer(question=need["question_id"], text=text, done=done, request_id=str(uuid.uuid4()))
+            said.insert(0, (text or "Done", dict(title=title, done=done)))
+        self.assertEqual(self.answered(), said)
+
+    def test_answers_show_only_where_questions_are_shared(self):
+        self.grant()
+        self.allow_answers()
+        self.answer()
+        path = self.home / "desk-chat.json"
+        policy = json.loads(path.read_bytes())
+        self.assertEqual(len(self.answered()), 1)
+        for value in (False, 1, None):
+            desk._write_private(path, dict(policy, owner_questions=value))
+            self.assertEqual(self.timeline(), [], value)
+        desk._write_private(path, policy)
+        self.assertEqual(len(self.answered()), 1)
+        # The manifest has the last word, whatever the home's own file says.
+        self.members[0]["owner_questions"] = False
+        desk._write_private(self.manifest, dict(v=2, generation="b"*32, human="david", homes=self.members))
+        pin = hashlib.sha256(self.manifest.read_bytes()).hexdigest()
+        self.server.RequestHandlerClass = desk.make_handler(self.root, self.key, manifest=pin)
+        self.cookie = desk.redeem(self.root, desk.pair(self.root, human="david", manifest=pin), manifest=pin)
+        self.assertEqual(self.timeline(), [])
+
+    def test_only_a_desk_card_answer_is_shown(self):
+        self.grant()
+        self.allow_answers()
+        self.answer()
+        with Store(self.home) as store:
+            real, = [e for e in store.event_pending() if e.get("reply_to") == self.question["id"]]
+            other = store.question_ask("david", "PRIVATE other way?", key="other")
+            store.feed("david", "PRIVATE by another way", source="telegram:1", reply_to=other["id"])
+            peer = store.question_ask("peer", "PRIVATE to a peer?", key="peer")
+            store.feed("peer", "PRIVATE from a peer", source="chat:1", reply_to=peer["id"])
+
+            def stored(table, row):
+                store.db.execute("UPDATE %s SET data=? WHERE id=?" % table, (json.dumps(row), row["id"]))
+
+            asked = store._get("questions", self.question["id"])
+            # Trusted for chat too, with its own label, so only its name tells it from Desk.
+            store.channel_register("other", Store.credential_hash(b"other-key-long-enough-to-use"), ["other:"], "test")
+        path = self.home / "desk-chat.json"
+        policy = json.loads(path.read_bytes())
+        desk._write_private(path, dict(policy, connectors=dict(policy["connectors"], other="Other")))
+        rows = self.timeline()
+        self.assertEqual([row["text"] for row in rows], ["Friday"])
+        # Each check alone keeps the row out, even when everything else about it is right.
+        event = lambda **changes: ("events", dict(real, **changes), real)
+        question = lambda **changes: ("questions", dict(asked, **changes), asked)
+        for name, (table, changed, back) in dict(
+                sender=event(sender="peer"), channel=event(auth=dict(channel="other", at=real["auth"]["at"])),
+                unlabelled=event(auth=dict(channel="telegram", at=real["auth"]["at"])),
+                unkeyed=event(auth=None), source=event(source="telegram:1"), kind=event(kind="image"),
+                request=event(external_id="desk:web-form"),
+                employee=event(external_id=real["external_id"].replace(":", ":0", 1)),
+                gone=event(reply_to="question-" + "0"*32), addressee=question(to="peer"),
+                routed=question(to_id="peer"), approval=question(approval_id="approval-1"), click=question(click_id="click-1"),
+                another=question(answer_event_id="event-" + "0"*32)).items():
+            with self.subTest(name), Store(self.home) as store:
+                stored(table, changed)
+                try:
+                    self.assertEqual(self.timeline(), [])
+                finally:
+                    stored(table, back)
+        self.assertEqual(self.timeline(), rows)
+
+    def test_an_answer_changes_no_thread_receipt_or_status(self):
+        self.grant()
+        self.allow_answers()
+        self.api(self.send, dict(self.api(self.send), text="Hello", thread=None, request_id=self.RID[:-1] + "1"))
+        member = self.members[0]["employee"]
+        people = self.api(self.index)["rows"]
+        threads = self.api("/api/v1/chat/%s/threads" % member)["rows"]
+        self.answer()
+        self.assertEqual(self.api(self.index)["rows"], people)  # processing still names his message
+        self.assertEqual(self.api("/api/v1/chat/%s/threads" % member)["rows"], threads)
+        with Store(self.home) as store:
+            hello, answer = [e for e in store.event_pending() if e["sender"] == "david"]
+            store.message_send("david", "Thanks", key="thanks", thread=hello["thread"], in_reply_to=answer["id"])
+        reply = self.timeline()[0]
+        self.assertEqual((reply["text"], reply["parent"], reply.get("display_ack")), ("Thanks", None, True))
+        path = "/api/v1/chat/%s/display" % member
+        self.assertEqual(self.api(path, dict(self.api(path), id=reply["id"]))["receipt"], "delivered")
 
     def test_answer_over_the_byte_limit_is_refused(self):
         self.grant()

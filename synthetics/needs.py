@@ -15,16 +15,21 @@ from __future__ import annotations
 
 import re
 import uuid
+from datetime import datetime, timedelta, timezone
 
 from . import roster
 
 TABLE = "needs"
 KINDS = ("decide", "approve", "do", "access", "information")
+TO_DO = ("do", "access")  # the person has to act, so the Desk card offers Done
 OUTCOMES = ("met", "withdrawn")
 TITLE_CHARS = 55  # with "[do] " in front it still fits docket.SUMMARY_CHARS, so no list cuts it
 FIELD_CHARS = 600
 LINE_ROWS = 20
+TO_CHECK_MINUTES = 60  # doctor says nothing earlier: the answer wakes a session, which settles the need
 DETAIL_CHARS = 6000
+NEED_ID = re.compile(r"\bneed-[0-9a-f]{8,32}\b")
+_CHECK = "it was answered, so it is yours to settle: need_close it, or need_ask_again."
 NOT_AN_ANSWER = {"", "none", "n/a", "na", "tbd", "todo", "unknown", "no recommendation", "nothing"}
 
 
@@ -44,6 +49,13 @@ def _title(value):
     if value.startswith("["):
         raise ValueError("title can't start with a [mark]; the kind says what the person has to do.")
     return value
+
+
+def is_human(store, to):
+    try:
+        return bool(human(store, to))
+    except ValueError:
+        return False
 
 
 def human(store, to=None):
@@ -68,7 +80,7 @@ def human(store, to=None):
 
 def body(need, note=None):
     """What the person reads. ``[do]`` gives the Desk card its Done button."""
-    first = ("[do] " if need["kind"] in ("do", "access") else "") + need["title"]
+    first = ("[do] " if need["kind"] in TO_DO else "") + need["title"]
     guess = "My best guess, or what I'll do meanwhile" if need["kind"] == "information" else "My recommendation"
     parts = [first]
     if note:
@@ -104,11 +116,16 @@ def open_ids(needs):
     return {need["id"] for need in needs if need["status"] == "open"}
 
 
+def of(store, need_id):
+    """The need a question asks for; None for a plain question."""
+    return store._find(TABLE, need_id) if need_id and has_table(store) else None
+
+
 def relay_hop(store, question):
     """What the asker of a question this one carries is told: an answer counts only once the need is met."""
     if question["status"] == "open":
         return "with-person"
-    need = store._find(TABLE, question["need_id"]) if question.get("need_id") and has_table(store) else None
+    need = of(store, question.get("need_id"))
     return "answered-pending-relay" if need is None or need["status"] == "met" else "with-manager"
 
 
@@ -262,6 +279,92 @@ def close(store, need_id, outcome, reason, evidence=None):
                 store._save("works", work, "work.need_closed")
                 freed.append(work_id)
     return dict(view(store, need), work_ready=freed)
+
+
+def refuse_plain(store, to, body, key, linked):
+    """A session's question_ask to a human must be a need. Two exceptions: a ``[suggest]`` that blocks no work, and a
+    keyed repeat of a question that was already sent (an interrupted session reconciling)."""
+    if not isinstance(to, str) or not isinstance(body, str) or not is_human(store, to):
+        return
+    if isinstance(key, str) and _replayed(store, key) is not None:
+        return
+    if body.startswith("[suggest] "):
+        if not linked:
+            return
+        raise ValueError("A [suggest] can't block a work. Leave out work_id and work_ids, or ask with need_open.")
+    raise ValueError("%s is a human, so ask with need_open. Your text can be its detail; add kind (%s), title (one line, "
+                     "at most %d characters), recommendation, impact (what the answer changes) and done_when. An idea "
+                     "that blocks nothing can stay a question_ask starting with \"[suggest] \"." % (
+                         to.strip(), ", ".join(KINDS), TITLE_CHARS))
+
+
+def join(store, question, work_id, now):
+    """A work that starts waiting on a need's question belongs to the need, so asking again links it again."""
+    need = of(store, question.get("need_id"))
+    if need and need["status"] == "open" and work_id not in need["work_ids"]:
+        need.update(work_ids=need["work_ids"] + [work_id], updated_at=now)
+        store._save(TABLE, need, "need.work_joined")
+
+
+def mentioned(store, text):
+    """The open question of each need a waiting_for names; one that isn't with the person is no reason to wait."""
+    out = []
+    for need_id in dict.fromkeys(NEED_ID.findall(text)):
+        need = get(store, need_id)
+        state = turn(store, need)
+        if state != "with_human":
+            raise ValueError("Cannot wait for need %s: %s" % (need["id"], _CHECK if state == "to_check" else
+                                                              "it is already %s." % state))
+        out.append(store._get("questions", need["question_ids"][-1]))
+    return out
+
+
+def ends_wait(work, questions, jobs, reminders):
+    """What will end this waiting work: "question", "job", "clock" (a wake_at or a reminder), or None. Plain records
+    in, so doctor can ask it of a home it only reads."""
+    if "waiting_question_ids" in work:
+        linked = work["waiting_question_ids"] or []
+    elif "waiting_question_id" in work:
+        linked = [work["waiting_question_id"]]
+    else:  # before links were stored
+        linked = [q["id"] for q in questions if q.get("work_id") == work["id"]]
+    if any(q["id"] in linked and q.get("status") == "open" for q in questions):
+        return "question"
+    if any(j.get("work_id") == work["id"] and j.get("status") == "running" for j in jobs):
+        return "job"
+    if work.get("wake_at") or any(r.get("work_id") == work["id"] and r.get("fired_at") is None for r in reminders):
+        return "clock"
+    return None
+
+
+def wait_problem(store, work):
+    """None, or why this waiting work has nothing that will end the wait."""
+    if store._is_routine(work) or ends_wait(work, store._all("questions"), store._all("jobs"), store._all("reminders")):
+        return None
+    answered = [n["id"] for n in listing(store) if n["state"] == "to_check" and work["id"] in n["work_ids"]]
+    if answered:
+        return "Need %s: %s" % (", ".join(answered), _CHECK)
+    return ("Nothing will end this wait; text alone doesn't. Give it an open question (question_ask to a colleague, "
+            "need_open to a human), a running job or a wake_at, or leave it ready.")
+
+
+def waits(works, questions, jobs, reminders, needs, now=None):
+    """For doctor: IDs of waiting works nothing will end, of those only a clock ends, and of needs answered over
+    TO_CHECK_MINUTES ago that nobody settled. Routines are left out: they always wait on the clock."""
+    asked = {q["id"]: q for q in questions}
+    late = ((now or datetime.now(timezone.utc)) - timedelta(minutes=TO_CHECK_MINUTES)).strftime("%Y-%m-%dT%H:%M:%S")
+
+    def overdue(question):
+        return question.get("status") != "open" and (question.get("answered_at") or "") < late
+    found = dict(no_reason=[], clock_only=[], needs_to_check=[])
+    for work in works:
+        if work.get("status") == "waiting" and not isinstance(work.get("routine"), dict):
+            end = ends_wait(work, questions, jobs, reminders)
+            if end in (None, "clock"):
+                found["clock_only" if end else "no_reason"].append(work["id"])
+    found["needs_to_check"] = [n["id"] for n in needs if n["status"] == "open"
+                               and overdue(asked.get(n["question_ids"][-1]) or {})]
+    return found
 
 
 def listing(store, status="open"):

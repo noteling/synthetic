@@ -29,13 +29,13 @@ class FixtureTests(unittest.TestCase):
         # i17: store imports ledgerline. Backlog 40: capture imports sqlro. VIS P1: engine imports sharedstatus -> docket. RW-1: sharedstatus -> glance. Stage 2: sharedstatus -> click.
         # Defaults P1: store.run_begin imports profiles. #144: engine imports authmark. #164: engine -> contextbudget -> promptcontext; P3: contextbudget/store -> compaction.
         # #188: store imports ids. #181: click imports countersign. image-send S1: store imports imagefile. Team ask T1: engine/store import asks. Claim C1: store imports requestclaims.
-        # Storage P3a: capture imports remoteproject; engine imports runlease. P4a: engine imports projectmirror.
+        # Storage P3a: capture imports remoteproject; engine imports runlease. P4a: engine imports projectmirror. Needs: store imports needs.
         for name in ("authmark.py", "capture.py", "projects.py", "projectlog.py", "roster.py", "rostertools.py", "board.py",
                      "sqlro.py", "sharedstatus.py", "weekly.py", "docket.py", "glance.py", "click.py", "routines.py", "ledgerline.py",
                      "desk_blob.py", "desk_content.py", "desk_stage.py", "desk_policy.py", "store_meetings.py",
                      "profiles.py", "contextbudget.py", "promptcontext.py", "compaction.py", "ids.py",
                      "jobs.py", "jobrun.py", "countersign.py", "imagefile.py", "asks.py", "actpolicy.py", "requestclaims.py",
-                     "remoteproject.py", "runlease.py", "projectmirror.py",
+                     "remoteproject.py", "runlease.py", "projectmirror.py", "needs.py",
                      "browser_host.py", "browser_driver.py", "browser_session.py", "browser_ipc.py", "zoom_launch.py",
                      "stand_transport.py", "brain.py"):
             (self.source / "synthetics" / name).write_text((ROOT / "synthetics" / name).read_text())

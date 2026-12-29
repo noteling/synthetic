@@ -56,7 +56,7 @@ python3 -m synthetics --home "$H" worker install --runtime-config --limit-notify
   `senders` or its `source` starts with one of these prefixes. Use one prefix for
   both, e.g. `postern:`, and send `source` values such as `postern:shell`.
 - **Reply address.** The employee answers with its own `message_send` /
-  `question_ask`. It normally addresses the inbound event's `sender` (the prompt
+  `question_ask`, or asks a human with `need_open`. It normally addresses the inbound event's `sender` (the prompt
   asks it to keep the thread and set `in_reply_to`). The adapter only sees a reply
   if that address is one of the channel's `--route`s. Route every sender you feed
   in. Otherwise the reply is still queued, but it waits undelivered: the
