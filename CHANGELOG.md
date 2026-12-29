@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- `inbox_take`: a session can take in colleagues' messages that arrive while it runs, so a message it has already
+  dealt with no longer starts another session. Messages from people always start their own
+  ([docs/inbox-take.md](docs/inbox-take.md)).
+- Project logs: `project redact` and `project export --rebuild` now fail with an error when they can't rewrite
+  `log.jsonl`; `redact` used to report success. The next write to the project finishes an interrupted redaction.
+  A new or rewritten `log.jsonl` is readable by its owner only.
+
 ## 0.3.0
 
 - `synthetics desk setup` and `synthetics desk remove`: the owner connects the Desk app on this Mac with one command
