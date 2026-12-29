@@ -24,9 +24,7 @@ import os
 import socket
 import stat
 from pathlib import Path
-from urllib import error as urlerror
 from urllib import parse as urlparse
-from urllib import request as urlrequest
 
 from .projects import ProjectError
 
@@ -178,6 +176,7 @@ def _check_migrated(home) -> None:
 # ---- transport ------------------------------------------------------------------------------------------------
 def urllib_transport(method: str, url: str, headers: dict, data: bytes | None, timeout: float):
     """One HTTP call: (status, body bytes). urlopen's default context checks certificates (G3)."""
+    from urllib import error as urlerror, request as urlrequest  # Lazy: they load http.client and ssl.
     req = urlrequest.Request(url, data=data, method=method, headers=headers)
     try:
         with urlrequest.urlopen(req, timeout=timeout) as resp:

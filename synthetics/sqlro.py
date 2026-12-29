@@ -12,10 +12,10 @@ from __future__ import annotations
 
 import os
 import sqlite3
-from urllib.request import pathname2url
 
 
 def _uri(path, mode: str) -> str:
+    from urllib.request import pathname2url  # Lazy: urllib.request loads http.client and ssl.
     # pathname2url quotes ?, # and % so they cannot end the path part.
     return "file:%s?mode=%s" % (pathname2url(os.path.abspath(str(path))), mode)
 

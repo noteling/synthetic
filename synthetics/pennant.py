@@ -29,9 +29,7 @@ import stat
 import subprocess
 import sys
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
 import uuid
 from pathlib import Path
 
@@ -234,6 +232,7 @@ class SlackClient:
         self.timeout = float(timeout)
 
     def _request(self, method, payload):
+        import urllib.request  # Lazy: every command builds the parser, and this loads http.client and ssl.
         data = json.dumps(payload).encode("utf-8")
         request = urllib.request.Request(self.api_base + "/" + method, data=data, method="POST", headers={
             "Content-Type": "application/json; charset=utf-8", "Authorization": "Bearer " + self._token})
@@ -259,6 +258,7 @@ class SlackClient:
             payload["icon_url"] = icon_url
         if thread_ts:
             payload["thread_ts"] = thread_ts
+        import urllib.error  # Lazy, as in _request.
         try:
             response = self._request("chat.postMessage", payload)
         except urllib.error.HTTPError as exc:
