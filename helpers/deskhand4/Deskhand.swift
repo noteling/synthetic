@@ -2130,16 +2130,18 @@ func runViewer(_ digest: String, _ job: String) -> Never {
 // BEGIN chrome policy
 
 // The page is ours: a contact form. Below it stands one line per field, written by the page's input event, and one that
-// says whether anything else in the form was used.
+// says whether anything else in the form was used. A checkbox that is off counts as empty, one that is on holds "on".
 struct ChromeField {
     let label, role, text: String
+    var box: Bool { role == "AXCheckBox" }
     var line: String { label + " heard: " }
     var heard: String { line + text.replacingOccurrences(of: "\n", with: " / ") }
 }
 let chromePlan = [ChromeField(label: "Name", role: "AXTextField", text: "Cedar Test"),
                   ChromeField(label: "Email", role: "AXTextField", text: "cedar@example.invalid"),
                   ChromeField(label: "Phone", role: "AXTextField", text: "555-0100"),
-                  ChromeField(label: "Message", role: "AXTextArea", text: "First line\nSecond line")]
+                  ChromeField(label: "Message", role: "AXTextArea", text: "First line\nSecond line"),
+                  ChromeField(label: "Send me a copy", role: "AXCheckBox", text: "on")]
 let chromeRest = "Sent: no; changed otherwise: none"
 
 // Everything a label can belong to counts when labels are matched, also what we can't fill. Buttons are no fields.
@@ -2148,6 +2150,12 @@ let chromeRoles: Set<String> = ["AXTextField", "AXTextArea", "AXComboBox", "AXPo
 
 struct ChromeControl: Equatable {
     var role = "", labels = [String](), value: String?, usable = false
+}
+
+/// A checkbox's state in the plan's words. Only a plain 0 or 1 is a state we know.
+func chromeState(_ raw: AnyObject?) -> String? {
+    guard let number = raw as? NSNumber else { return nil }
+    return number == 0 ? "" : number == 1 ? "on" : nil
 }
 
 /// Where each planned field is among the page's controls, or why the form can't be filled and at which planned field.
@@ -2920,10 +2928,12 @@ private final class ChromeApp: ChromeWorld {
         else if frame { out.stop = .fail("unreadFrame") }
         look.place = ", control"
         // `usable` is about yes or no: a failed read there is a no and refuses the field.
-        let controls = hits.map { el, role in
-            ChromeControl(role: role, labels: labelSources(el, look.read).values.sorted(),
-                          value: (look.read(el, kAXValueAttribute) as? String).map(normalizeReadBack),
-                          usable: valueSettable(el) && !isSecure(el, look.read) && isVisible(el)
+        let controls = hits.map { el, role -> ChromeControl in
+            // Chrome calls a checkbox's value settable but ignores the setting, so only its press counts.
+            let box = role == "AXCheckBox", raw = look.read(el, kAXValueAttribute)
+            return ChromeControl(role: role, labels: labelSources(el, look.read).values.sorted(),
+                          value: box ? chromeState(raw) : (raw as? String).map(normalizeReadBack),
+                          usable: (box ? pressable(el) : valueSettable(el)) && !isSecure(el, look.read) && isVisible(el)
                               && (attr(el, kAXEnabledAttribute) as? Bool) == true)
         }
         out.unread = look.failed
@@ -2934,7 +2944,7 @@ private final class ChromeApp: ChromeWorld {
         out.same = chosen.map { $0.count == fields.count && zip($0, fields).allSatisfy { CFEqual($0, $1) } } ?? true
         if record {
             info["texts"] = out.texts.map { String($0.prefix(200)) }
-            // Read only: what a drop-down and a checkbox would let us do.
+            // Read only: what each control would let us do, also the drop-down we leave alone.
             info["controls"] = hits.map { el, role -> [String: Any] in
                 var names: CFArray?
                 let status = AXUIElementCopyActionNames(el, &names)
@@ -2945,10 +2955,31 @@ private final class ChromeApp: ChromeWorld {
         return out
     }
 
+    private func pressable(_ el: AXUIElement) -> Bool {
+        var names: CFArray?
+        return AXUIElementCopyActionNames(el, &names) == .success && (names as? [String])?.contains(kAXPressAction) == true
+    }
+
+    /// The only press in the Chrome part: a planned checkbox that is still the one we chose and still reads as off. A press
+    /// toggles, so `write` never lets it happen twice. nil means nothing was pressed.
+    private func press(_ i: Int) -> AXError? {
+        let el = fields[i]
+        guard chromePlan[i].box, let chosen = chosen, chosen.indices.contains(i), CFEqual(chosen[i], el),
+              attr(el, kAXRoleAttribute) as? String == "AXCheckBox",
+              chromeState(attr(el, kAXValueAttribute)) == "", pressable(el) else { return nil }
+        return AXUIElementPerformAction(el, kAXPressAction as CFString)
+    }
+
     func write(_ i: Int) -> Bool {
         guard fields.indices.contains(i), !written.contains(i), mine(fields[i]) else { return false }
         if chosen == nil { chosen = fields }
         written.insert(i)
+        if chromePlan[i].box {
+            // Chrome changes the state it reports before the page has answered. Only the page's own line, in the looks after this, counts.
+            let status = press(i)
+            info["press"] = status.map { Int($0.rawValue) as Any } ?? "notPressed"
+            return status == .success
+        }
         let status = AXUIElementSetAttributeValue(fields[i], kAXValueAttribute as CFString, chromePlan[i].text as CFString)
         info["writes"] = (info["writes"] as? [Int] ?? []) + [Int(status.rawValue)]
         return status == .success
@@ -3045,7 +3076,7 @@ func runChrome(_ arguments: [String]) -> Never {
     requireTrust()
     let app = ChromeApp(options)
     let r = chromeTry(options, app)
-    var row: [String: Any] = ["schema": "chrome2", "mode": options.fill ? "fill" : "probe", "stage": r.stage,
+    var row: [String: Any] = ["schema": "chrome3", "mode": options.fill ? "fill" : "probe", "stage": r.stage,
         "setter": r.setter, "bound": r.bound, "quit": r.quit, "done": r.done, "marks": r.marks].merging(app.state) { a, _ in a }
     row["fields"] = zip(chromePlan, r.fields).map { ["label": $0.label, "state": $1] }
     if let why = r.failure { row["failure"] = why }

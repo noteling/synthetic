@@ -16,14 +16,17 @@ SHA = "a" * 64
 EVENT = "event-" + "1" * 32
 
 
+NAMES = ("Name", "Email", "Phone", "Message", "Send me a copy")
+
+
 def rows(*states):
-    return [dict(label=label, state=state) for label, state in zip(("Name", "Email", "Phone", "Message"), states)]
+    return [dict(label=label, state=state) for label, state in zip(NAMES, states)]
 
 
 def good(mode, **change):
-    r = dict(exit=0, schema="chrome2", mode=mode, stage="complete", quit=True, bound=True, done=True, marks={"end": 9},
+    r = dict(exit=0, schema="chrome3", mode=mode, stage="complete", quit=True, bound=True, done=True, marks={"end": 9},
              setter="verified" if mode == "fill" else "untouched")
-    r["fields"] = rows(*[r["setter"]] * 4)
+    r["fields"] = rows(*[r["setter"]] * 5)
     r.update(change)
     return r
 
@@ -100,7 +103,8 @@ class Worker(unittest.TestCase):
         self.assertTrue(re.fullmatch(r"http://127\.0\.0\.1:[1-9][0-9]{3,4}/deskhand/[0-9a-f]{32}", self.calls[0][2]))
         row = self.run_try("fill")
         self.assertEqual((row["try"], row["ok"], row["next"], row["setter"]), (2, True, False, "verified"))
-        self.assertEqual((row["fields"], row["at"]), (dict.fromkeys(("Name", "Email", "Phone", "Message"), "verified"), None))
+        self.assertEqual((row["fields"], row["at"]), (dict.fromkeys(NAMES, "verified"), None))
+        self.assertEqual(row["by_hand"], ["Topic"])
         self.assertNotEqual(self.calls[0][2], self.calls[1][2])
         self.assertEqual(self.held, ["take", "drop"] * 3)
         self.assertEqual(sorted(os.listdir(self.folder)), ["go.json", "try-1.json", "try-2.json"])
@@ -128,7 +132,7 @@ class Worker(unittest.TestCase):
                   (good("probe", exit=6, done=False, quit=False, failure="noPage"), "noPage"),
                   (good("probe", quit="true"), "unclear"), (good("probe", exit=False), "unclear"),
                   (good("probe", setter="uncertain"), "unclear"), (good("probe", bound=False), "unclear"),
-                  (good("fill"), "no_answer"), (good("probe", schema="chrome1"), "no_answer"),
+                  (good("fill"), "no_answer"), (good("probe", schema="chrome2"), "no_answer"),
                   (dict(exit=-1, reason="timeout"), "timeout"), (dict(exit=5, reason="parent_identity"), "parent_identity"),
                   (dict(exit=4, reason="Some private text"), "no_answer"), ({}, "no_answer"),
                   (good("probe", exit=6, done=False, end="Cedar text!"), "unknown")]
@@ -148,22 +152,28 @@ class Worker(unittest.TestCase):
 
     def test_a_fill_needs_every_field(self):
         # A report that says verified as a whole but not for each planned field is no success.
-        for states in (rows("verified", "verified", "verified", "untouched"), rows("verified", "verified", "verified"),
-                       rows("verified", "uncertain", "verified", "verified"), rows(*["done"] * 4), rows(*[["verified"]] * 4),
-                       rows(*["verified"] * 4)[::-1], [dict(r, extra=1) for r in rows(*["verified"] * 4)], ["verified"] * 4, None):
+        for states in (rows(*["verified"] * 4, "untouched"), rows(*["verified"] * 4), rows(*["verified"] * 4, "uncertain"),
+                       rows("verified", "uncertain", *["verified"] * 3), rows(*["done"] * 5), rows(*[["verified"]] * 5),
+                       rows(*["verified"] * 5)[::-1], [dict(r, extra=1) for r in rows(*["verified"] * 5)], ["verified"] * 5, None):
             with self.subTest(states=states):
                 self.assertEqual(c.judge(good("fill", fields=states), "fill"), (False, False, "unclear"))
-        self.assertEqual(c.judge(good("probe", fields=rows("untouched", "untouched", "untouched", "uncertain")), "probe"),
+        self.assertEqual(c.judge(good("probe", fields=rows(*["untouched"] * 4, "uncertain")), "probe"),
                          (False, False, "unclear"))
         self.assertEqual(c.judge(good("fill"), "fill"), (True, False, None))
 
     def test_says_which_fields_were_filled(self):
         self.run_try()
         self.report = lambda a: good("fill", exit=6, stage="readback", done=False, setter="uncertain", failure="valueMismatch",
-                                     at="Email", fields=rows("verified", "uncertain", "untouched", "untouched"))
+                                     at="Email", fields=rows("verified", "uncertain", *["untouched"] * 3))
         row = self.run_try("fill")
         self.assertEqual((row["ok"], row["next"], row["reason"], row["at"]), (False, True, "valueMismatch", "Email"))
-        self.assertEqual(row["fields"], dict(Name="verified", Email="uncertain", Phone="untouched", Message="untouched"))
+        self.assertEqual(row["fields"], dict(zip(NAMES, ["verified", "uncertain"] + ["untouched"] * 3)))
+        # An unclear press of the checkbox doesn't hide which text fields were filled.
+        self.report = lambda a: good("fill", exit=6, stage="readback", done=False, setter="uncertain", failure="mirrorMismatch",
+                                     at="Send me a copy", fields=rows(*["verified"] * 4, "uncertain"))
+        row = self.run_try("fill")
+        self.assertEqual((row["ok"], row["reason"], row["at"]), (False, "mirrorMismatch", "Send me a copy"))
+        self.assertEqual(row["fields"], dict(zip(NAMES, ["verified"] * 4 + ["uncertain"])))
         self.report = lambda a: good("fill", exit=6, done=False, failure="noMatch", at="Private label", fields=[dict(label="Private")])
         row = self.run_try("fill")
         self.assertEqual((row["fields"], row["at"]), (None, None))
@@ -261,10 +271,15 @@ class Worker(unittest.TestCase):
         kinds = {}
         for label, role, text in plan:
             name = re.search(r'<label for="(\w+)">%s</label> <(input|textarea) id="\1"' % label, page)
-            self.assertEqual(role, "AXTextArea" if name.group(2) == "textarea" else "AXTextField")
+            box = '<input id="%s" type="checkbox">' % name.group(1) in page
+            self.assertEqual(role, "AXCheckBox" if box else "AXTextArea" if name.group(2) == "textarea" else "AXTextField")
+            self.assertEqual(text == "on", box)
             self.assertIn('<p id="%s-heard">%s heard: empty</p>' % (name.group(1), label), page)
             kinds[label] = name.group(2)
-        self.assertEqual(kinds, dict(Name="input", Email="input", Phone="input", Message="textarea"))
+        self.assertEqual(kinds, {"Name": "input", "Email": "input", "Phone": "input", "Message": "textarea", "Send me a copy": "input"})
+        self.assertIn('at.type === "checkbox" ? (at.checked ? "on" : "")', page)
+        # Every labelled control is either filled by the helper or left to a person by name.
+        self.assertEqual(set(re.findall(r"<label for=[^>]*>(.*?)</label>", page)), set(c.LABELS) | set(c.BY_HAND))
         self.assertIn('replace(/\\n/g, " / ")', page)
         for part in ('<select id="topic">', '<input id="copy" type="checkbox">', '<button id="send">Send</button>'):
             self.assertIn(part, page)
