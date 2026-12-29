@@ -1,34 +1,54 @@
 # Changelog
 
-## Unreleased
+## 0.4.0
 
-- `inbox_take`: a session can take in colleagues' messages that arrive while it runs, so a message it has already
-  dealt with no longer starts another session. Messages from people always start their own
-  ([docs/inbox-take.md](docs/inbox-take.md)).
+**After updating:** restart each employee, then run `synthetics desk setup` and choose Connect in the app. The steps are
+in [docs/desk-setup.md](docs/desk-setup.md#update-synthetics). Employees keep their memory and their work.
+
+New in Desk
+- **Approve or decline on the card.** When an employee needs your yes, for example to press a button on a website, the
+  card in its chat has Approve and Decline. The app asks for Touch ID or your Mac password before every approval.
+  `synthetics desk setup` turns this on, also when you update, and says so before you confirm. `--approvals off` leaves
+  it out (docs/answer-desk.md, "Approving on a card"). It needs a Desk app with these buttons.
+- **Set Desk up in the app, without Terminal.** This is the Synthetics half, for a Desk app that has the Set Up button:
+  `synthetics desk plan` returns the setup plan as data and changes nothing, and `desk apply` does exactly that plan or
+  refuses (docs/answer-desk.md, "Setting Desk up from the app"). `synthetics desk setup` still works.
+
+Fixed in Desk
+- One employee who was moved to another computer or can't be read no longer hides the others (#429, #434). A moved
+  employee leaves the list and the Team view by itself. Someone who can't be read stays in the list, marked as
+  unavailable, and the service's log names them. The list and the Team view wait at most 10 seconds.
+- `desk setup` stops when anything it showed changed while you were reading, not only the list of employees. The same
+  employees in another order no longer sign the app out.
+- When you sign out, an answer or approval that Desk hasn't handed over yet is refused.
+- The question before raising today's limit gives the time as 7:00 PM. A settings tab whose file is missing says which
+  file it is and who can add it.
+
+Employees
+- Employees can take in colleagues' messages that arrive while they work, so a message they have already dealt with
+  doesn't start another session. Your own messages always start their own ([docs/inbox-take.md](docs/inbox-take.md)).
+- If the browser isn't in front when an employee presses a button you approved, nothing is pressed and the approval
+  stays valid until its deadline. It used to fail for good.
+
+For whoever runs the company
 - Project logs: `project redact` and `project export --rebuild` now fail with an error when they can't rewrite
   `log.jsonl`; `redact` used to report success. The next write to the project finishes an interrupted redaction.
   A new or rewritten `log.jsonl` is readable by its owner only.
-- Answer desk: the session is checked again right before an answer, context or approval is handed over to be stored, so
-  one whose session `logout-all` or a disconnect ended on the way is refused (docs/answer-desk.md).
 - Delegated `adapter install --review`: when the reviewed code or its review changes just before the install, the
-  refusal is now recorded in the audit log and comes at once. It used to block the employee's home and the company log
-  for up to 30 seconds, and the record was lost.
-- Desk shows the other employees again when one was moved away with `home extract --move` (#429). `desk setup` leaves a
-  moved employee out and says so, and moving one after setup only takes that one off the list. When an employee's chat
-  can't be read for another reason, they stay listed, marked `unavailable`, and the service's log names them. One
-  whose files another program holds no longer delays the list or the Team view past the app's limit, and a moved employee is gone from
-  the Team view too, without running setup again (#434).
-- Desk service: the question before raising today's limit gives the time as 7:00 PM, like the rest of Desk. A settings
-  tab whose file doesn't exist and can't be started from Desk says who to ask and which file is missing.
+  refusal comes at once and is recorded in the audit log. It used to block the employee's home and the company log for
+  up to 30 seconds, and the record was lost.
+- Exporting a Codex chat no longer fails when the Codex command ends just before it is stopped.
+- The trial scripts from November (`scripts/experiment_*.py`) are gone.
 
-- The Desk app can set itself up: `synthetics desk plan` returns the setup plan as data and changes nothing, and
-  `desk apply` does exactly that plan or refuses (docs/answer-desk.md, "Setting Desk up from the app"). For a coming
-  version of the app; `synthetics desk setup` works as before. It now also stops when anything it showed changed while
-  you were reading, not only the list of employees. The same employees in another order no longer sign the app out.
-- The owner can approve or decline an employee's request on its Desk card. The app asks for Touch ID or the Mac
-  password before every approval. `synthetics desk setup` turns this on (`--approvals off` leaves it out), so after an
-  update run setup again and choose Connect. Homes without `owner_approvals` in desk-chat.json are unchanged
-  (docs/answer-desk.md, "Approving on a card").
+Known limits
+- **More than 8 employees:** Desk reads 8 at a time. If 8 of them hang at the same moment, for example because another
+  program has their files locked, others can show as unavailable too until the next read. With 8 or fewer, one that
+  hangs doesn't affect the rest.
+- **Approvals:** a program that runs under your own Mac account can approve without the app and without Touch ID. Don't
+  use Desk on a Mac account you share with others.
+
+Not tested
+- The real Touch ID prompt.
 
 ## 0.3.0
 

@@ -88,7 +88,7 @@ Setup is safe to run as often as you like. If nothing changed, it asks nothing a
 
    ```
    python3 -m pip install --user --upgrade pip
-   python3 -m pip install --user --force-reinstall "git+https://github.com/noteling/synthetic@v0.3.0"
+   python3 -m pip install --user --force-reinstall "git+https://github.com/noteling/synthetic@v0.4.0"
    ```
 
    Keep `--force-reinstall`: without it, pip can keep the old copy when both have the same version number.
