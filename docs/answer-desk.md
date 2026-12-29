@@ -117,7 +117,8 @@ boundary against malicious processes running as that user. Lookout remains keyle
   Reason is null or fixed wording with an optional UTC wake time; no work
   or question text. Waiting rows with a future wake include the earliest
   as `next_check` (ISO 8601 UTC Z, optional fractional seconds); use it
-  instead of reason for local time labels. This is shared status, not authority to act.
+  instead of reason for local time labels. This is shared status, not authority to act:
+  a fix (below) looks at the home again.
   `today` is null when the current UTC day's export isn't available, else
   `{runs,unknown_cost_runs,cost_usd,window_start}` as of the last status
   write. Window starts at midnight UTC (ISO 8601); running sessions count
@@ -160,6 +161,26 @@ boundary against malicious processes running as that user. Lookout remains keyle
   (confirmed direct recipients only), `wake_at` and `since` (null: update
   time is **not** the start of a wait). Shared exports may lag or be missing;
   recent accepted desk answers are filtered out even before refresh.
+* **Fix buttons** (#392, enrolled sessions only). A team row may carry `fixes`, a list of `{action,label,text}`.
+  `text` is the reason, because an open question can hide the light. The service chooses them from the health
+  state; an app shows one button for each, and none when the field is absent.
+  `restart` appears when health is `down` and this Mac has a launch agent for that home. `raise_limit` appears when
+  health is `limit` and today's limit is still used up.
+  - GET `/api/v1/fix/<employee_id>/<action>` changes nothing and returns `{title,text,confirm,seen,nonce,token}`:
+    the confirmation to show, the word for its button, and what the click will be held to.
+  - POST to the same URL with Origin, cookie, `application/json` and exactly `{nonce,token,seen}` does it. 200 is
+    `{receipt,text}`. `done` means it was checked afterwards; `unconfirmed` means the Mac accepted the start but the
+    worker was not up within 8 seconds. After a lost reply send **the identical body** again: it can't count twice, and
+    a click that already acted is never answered with "nothing was changed".
+  - 409 `{error,message}`: nothing was changed, because the state or amount is no longer the one shown (`changed`) or
+    work is still running (`busy`). 503 with a `message` (`failed`): the Mac refused the start.
+  - Restart only ever starts a stopped worker; it never replaces a running one. It is refused while a session's
+    processes outlive their worker, or while something else holds the home (an install, a meeting).
+  - Raise today's limit sets today's override, as `limit raise` does: what is spent plus half the usual daily limit,
+    rounded up to a whole dollar. It ends at midnight UTC. It is never permanent.
+  - Both run as the owner through the authority path (`authority.owner` with `worker.manage` or `limit.raise`), and
+    each click that acts is recorded as `desk.fix` in the employee's audit first. If that record can't be written,
+    nothing is done.
 * GET `/api/v1/q/<home>/<question-id>` checks the contract and returns
   `{question_id,body,nonce,token}`. Use the row's home and ref.id, not the row id.
   Approval requests return 409 `approval_required`; use the existing web page instead.
@@ -183,6 +204,66 @@ globally namespaced stable IDs. Identical copies collapse; conflicting IDs are o
 messages. No dynamic imports from requests. Only real local channel questions
 can be answered here. Chat and provider transport belong in
 [the channel contract](channel-contract.md), not in the feed.
+
+## Settings tabs (#391)
+
+A deployment can let the owner edit its own JSON files in Desk, for example which channels each employee listens to.
+Desk carries no code for any deployment: the tabs, and the rules for a file, live beside the service. With nothing
+registered, Desk looks as before. A working made-up example is in [examples/desk-settings](examples/desk-settings).
+
+**Register a tab** in `ROOT/answer-desk/deployment.json` (yours, not writable by others; `chmod 600`), then restart
+Answer Desk. The file, the schema and the hook command are read once, at start.
+
+```json
+{"v": 1, "tabs": [{
+  "id": "sites", "name": "Site access",
+  "file": "{home}/sites.json",
+  "schema": "sites.schema.json",
+  "submit": ["/usr/bin/python3", "/opt/acme/sites_hook.py"]
+}]}
+```
+
+- `file` must contain `{home}`, the name of the employee's folder: one file per home. A relative path starts at ROOT;
+  an absolute path may point outside it.
+- `schema` (optional; relative to `answer-desk/`) refines the form. Desk reads `title`, `description`, `type`, `enum`
+  (a menu), `default`, `required`, `readOnly`, `properties` and `items`, and ignores the rest. It is not validation:
+  the hook is. A changed `readOnly` field is refused, except inside list rows or when the object around it is removed
+  or becomes another type. There only the form holds it back. `default` and `required` fill in new rows and a first
+  file. They never add anything to what is already there.
+- `submit` (optional) is a list of arguments, never a shell line. Without it every edit is accepted.
+- A wrong entry turns all settings tabs off and Desk shows why. Everything else keeps working.
+
+**The form comes from the file.** Lists can add and remove rows, other values are fields. A new row copies the shape
+of the schema's `items` or of the rows already there; an empty list with no schema takes text. Fields missing from the
+file show "Not set" and stay missing unless the owner fills them in; filling in one adds only that one. A missing file can be started only from a schema.
+
+**The hook** gets `{"v":1,"tab","home","file","owner","old","new"}` on stdin (`old` is null for a first file) and has
+30 seconds to print one of:
+
+- `{"result": "accept"}`
+- `{"result": "accept", "value": <the file to save instead>}`
+- `{"result": "reject", "message": "shown beside the form"}`
+
+Anything else, including an error exit, saves nothing. Processes the hook leaves behind in its group are stopped.
+Desk doesn't tell the adapter to reload: "saved" means the file was saved.
+
+**The write.** Only the owner's paired session, only that owner's homes, only registered files. After the hook accepts,
+the service checks the session and the file again, adds a line to `ROOT/answer-desk/owner-actions.jsonl` (0600: time,
+owner, tab, home, file, hashes before and after, never the content) and replaces the file atomically with the same
+mode. If the line can't be written, neither is the file. Another program that writes in the instant between the last
+check and the replacement can still be overwritten. The file must be plain UTF-8 JSON up to 256 KiB, not a link, with no
+decimal too long for a double to hold; Desk rewrites it with two-space indentation and keeps the order. This is a stop for mistakes, not a boundary against other
+programs running as the same user.
+
+**Endpoints** (native session; older services answer 404, older apps never ask):
+
+* GET `/api/v1/settings` → `{tabs:[{id,name}],homes:[{home,employee_id,employee}],error?}`.
+* GET `/api/v1/settings/<tab>/<home>` → `{tab,home,file,version,form,nonce,token}`. `form` is a tree, described at the
+  top of `synthetics/desk_settings.py`.
+* POST to the same URL, with Origin and JSON `{nonce,token,version,form}` → the same shape as GET plus
+  `receipt:"saved"` and `rewritten` (the hook changed something), ready for the next save.
+* Errors are `{error,message}`, and the message is for the owner: 409 `changed`, 422 `rejected` (the hook's words),
+  `invalid`, `unreadable` or `no_file`, 503 `not_saved`. After a lost reply, load the file again to see what it holds.
 
 ## Pages
 
@@ -476,6 +557,10 @@ On a manifest-pinned server only, under `/api/v1/chat/{employee}/`:
 Accept UTF-8 text/plain, text/markdown and text/csv without unsafe controls,
 application/pdf (header and EOF check only), image/png and image/jpeg
 (single macOS ImageIO decode; width + height ≤ 10000, aspect ratio ≤ 20).
+For other files, including ones that fail local format checks, send
+application/octet-stream. This stays opaque from upload to download:
+save only, no inline preview or type inference from name or bytes.
+Invalid declared formats are still rejected, not silently converted.
 Treat names and content as untrusted data. Never auto-open documents or
 use the supplied name as a path. Employee images use the existing outgoing
 snapshot rather than reopening the original workspace file.
@@ -525,3 +610,70 @@ can still reach a worker, including attachment delivery and image failure
 notices. Before switching installations, stop old writers and explicitly
 drain or quarantine their queues; do not import local stamps as trusted
 history or let the new consumer act on them.
+
+## Owner groups: delivery and worker turns (off by default)
+
+For disposable integration homes only. Upgrade the server and all workers
+together before enabling. A waiting turn is a reserved slot, not a running worker.
+The design scopes transcript routing, not an employee's knowledge or
+tools. Do not enable for a second human or a non-owner.
+
+Use an enrolled Desk with the exact company owner and at least two
+compose-enabled employees. Stop and drain Desk and workers. From the
+operator side, call `group_gate.enable(root, pin, owner=..., employees=...)`
+with the enrollment manifest digest, independently confirmed owner and
+ordered employee IDs. Keep identity, policy and enrollment writers stopped
+while enabled. The root publishes answer-desk/groups.json **last**, after
+creating a fresh private ledger and matching desk-groups.json grants and
+desk-groups/ mirrors at every home. If interrupted, check the marker
+before doing anything else. Do not copy, restore or edit grants by hand.
+
+Start the enrolled server. Under /api/v1/chat:
+
+* GET groups and groups/{id}/timeline use the normal newest-first pages.
+  Restart from the first page on 409 (even a delivery update can invalidate
+  history); bound retries. An absent grant or unverifiable pin can make the
+  whole collection unavailable. Never fall back to sending individual DMs.
+* GET groups/create for nonce and token, then POST both with request_id
+  (UUID), name (1–80 UTF-8 bytes, nonblank) and members (two or more
+  distinct enrolled employee IDs). Membership is fixed. Use a new group
+  for a different audience; history does not transfer.
+* GET groups/{id}/send then POST the same way with request_id, text
+  (same limits as DM), and mentions (distinct member IDs, possibly empty).
+  No implicit mentions, attachments or client-supplied sender. Both writes
+  use the normal session and Origin checks. A 200 returns id and receipt
+  "accepted". Reconcile uncertain writes by request_id only within the
+  same pairing, grant, operation and target. Changed payload conflicts.
+* Delivery is per employee. Delivered means committed at the home, not
+  read. After 30 seconds queued becomes slow. Unavailable or failed
+  delivery blocks later rows for that member in that group. The server
+  retries in order, including after restart; an identical durable copy
+  re-acknowledges without inserting another row. Investigate conflicting
+  copies rather than deleting history.
+
+Stop and drain before changing policy. Call `group_gate.disable(root)`
+under the old policy first. This removes the central marker, not data.
+Re-enabling creates a new epoch: old rooms, pending deliveries, tokens
+and cursors do not carry over. Logout revokes session access but does
+not withdraw already accepted posts. Keep retained databases private.
+
+### What starts an employee turn
+
+Only a human post creates a slot per member. The dispatcher offers one
+turn at a time per group, oldest eligible post first. Members must have
+received every row through the selected watermark. Mentions go first
+among eligible members; starting order rotates with the human post count.
+A running slot includes queue time. An attempt expires after 30 minutes;
+the dispatcher may retry once. A provider pause or meeting interruption
+can spend that retry within the same deadline. Rejected late replies
+cannot replace a newer attempt. Retrying can repeat work outside the
+ledger, so don't infer exactly-once execution from a single visible reply.
+
+The worker claims a pointer alone, not alongside a DM or another group.
+It receives the trigger and up to eight recent rows, with earlier history
+available through desk_group_history for that active run. A local Unix
+socket serves pages; the worker checks the grant and attempt again.
+Return {"reply":"text"} (up to 8192 UTF-8 bytes) or {"reply":null}.
+A pass on a mention or malformed output counts as failed. A reply adds a
+post and deliveries but no more turns. Ordinary tools and memory remain
+available: the transcript boundary is **not** confidentiality isolation.
