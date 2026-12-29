@@ -5,13 +5,14 @@ event_search and dealt with it. That next session then starts only to find nothi
 
 A taken message joins the run's inputs as if it had been there at the start: it is processed when the run finishes
 and stays pending when the run fails. Only authenticated messages from employees can be taken. A person's message,
-Board posts, team asks, Desk group turns, and clock, job and engine events always get their own session.
+Board posts, team asks, meetings, Desk group turns, and clock, job and engine events always get their own session.
 """
 
 from __future__ import annotations
 
 import json
 
+from .flooraccept import WRAP_SOURCE_SUFFIX
 from .ids import EMPLOYEE_ID
 from .store import LEVELS, event_level, timestamp
 
@@ -29,7 +30,11 @@ def takeable(store, event, cfg) -> bool:
         return False
     if capture.role_of(event, "in", cfg) != "other":
         return False
-    if event.get("group_turn") or event.get("team_ask") or event.get("desk_request") or store.admission_held(event):
+    if event.get("group_turn") or event.get("desk_request") or store.admission_held(event):
+        return False
+    if event.get("team_ask") or event.get("team_leg"):  # team_leg: a team ask from another host
+        return False
+    if str(event.get("source") or "").endswith(WRAP_SOURCE_SUFFIX):  # a meeting to read, maybe a whole transcript
         return False
     ref = event.get("work_ref") if isinstance(event.get("work_ref"), dict) else {}
     work = store._find("works", ref["id"]) if ref.get("found") and ref.get("valid") and ref.get("id") else None
@@ -76,9 +81,6 @@ def take(store) -> dict:
             levels = dict(run.get("levels") or {})
             for event in chosen:
                 levels[event_level(event)] = levels.get(event_level(event), 0) + 1
-                ref = event.get("work_ref") if isinstance(event.get("work_ref"), dict) else {}
-                if ref.get("found") and ref.get("valid") and ref.get("id"):
-                    store._run_work(ref["id"], "woke", run["id"])
             run["levels"] = levels
             store._save("runs", run, "run.inputs_taken")
     result = dict(taken=chosen, left=len(waiting) - len(chosen))
@@ -96,8 +98,8 @@ TOOLS = [{
                    "again once this session finishes; if it fails, they stay pending. taken holds the full messages, "
                    "urgent first; left counts those still waiting for the next session (at most %d per session; "
                    "too_long lists the ones too large to take). taken_earlier lists what this session already took. "
-                   "Messages from people, Board posts, team asks and scheduled work are never taken: they start "
-                   "a session of their own." % RUN_LIMIT,
+                   "Messages from people, Board posts, team asks, meetings and scheduled work are never taken: they "
+                   "start a session of their own." % RUN_LIMIT,
     "inputSchema": {"type": "object", "properties": {}, "required": [], "additionalProperties": False},
 }]
 NAMES = {t["name"] for t in TOOLS}

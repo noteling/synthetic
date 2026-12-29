@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from synthetics import inboxtake
+from synthetics import costwhy, inboxtake
 from synthetics.mcp import METHODS, MUTATIONS, Server
 from synthetics.store import Store
 from tests.humans_fixture import write_host_humans
@@ -108,6 +108,7 @@ class InboxTakeTest(unittest.TestCase):
             self.s._save("works", work, "test")
         base = self.feed("plain")
         for extra in ({"source": "board:synthetics"}, {"group_turn": True}, {"team_ask": {"project": "p"}},
+                      {"team_leg": {"project": "p", "ask": "a", "asker": WREN}}, {"source": "stand:meeting"},
                       {"desk_request": "r"}, {"work_ref": {"found": True, "valid": True, "id": routine["id"]}}):
             with self.subTest(extra), bound._tx():
                 self.assertFalse(inboxtake.takeable(bound, dict(base, **extra), {
@@ -117,6 +118,28 @@ class InboxTakeTest(unittest.TestCase):
                 self.assertFalse(inboxtake.takeable(bound, base, dict(
                     {"secretary_prefixes": [], "operators": {}, "senders": []}, **cfg)))
         self.assertEqual(self.take(bound)["taken"], [base])
+
+    def test_an_imported_meeting_from_a_colleague_is_left(self):
+        _, bound = self.start()
+        wrap = self.s.floor_import_wrap("mtg-1", WREN, "read it", {"channel": "floor-import", "actor": WREN})
+        self.assertEqual(self.take(bound), {"taken": [], "left": 0})
+        self.assertIn(wrap["id"], self.pending())
+
+    def test_the_cost_stays_with_what_started_the_session(self):
+        work = self.s.work_put(title="W", status="waiting", waiting_for="x", wake_at="2099-01-01T00:00:00Z")
+        run, bound = self.start()
+        self.feed("about W", sender="employee-" + "b" * 32, recipient_work_id=work["id"])
+        self.take(bound)
+        self.s.run_finish(run["id"], "done")
+        saved = self.s.run_get(run["id"])
+        cfg = {"secretary_prefixes": [], "operators": {}, "senders": []}
+        self.assertEqual((costwhy.run_work(saved), costwhy._sender(saved)), (None, WREN))
+        self.assertEqual(costwhy.run_waker(saved, cfg, {}), ("colleague", None))
+        started = dict(saved, events=[dict(saved["events"][0], kind="job_exit"), saved["events"][1]])
+        self.assertEqual((costwhy.run_waker(started, cfg, {}), costwhy._sender(started)), (("job", None), None))
+        started = dict(saved, events=saved["events"][1:], woke_by="work")
+        self.assertEqual(costwhy.run_waker(started, cfg, {}), ("work", None))
+        self.assertIsNone(costwhy.run_work(dict(saved, attribution=None)))
 
     def test_an_answer_taken_lets_the_work_wait_again(self):
         work = self.s.work_put(title="W", status="waiting", waiting_for="Wren", wake_at="2099-01-01T00:00:00Z")

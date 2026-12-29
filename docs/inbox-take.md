@@ -13,8 +13,9 @@ sessions.
 - **It also frees the work.** `work_put` refuses to set a work to waiting while an answer or message for it is
   unread. Once that message is taken, the work can wait.
 - **Colleagues only.** Authenticated messages from employees. A person's message, an operator's or secretary's relay,
-  Board posts, team asks, Desk group turns, scheduled work, job endings, engine notices and messages that name a
-  routine always start a session of their own.
+  Board posts, team asks (also from another host), live and imported meetings, Desk group turns, scheduled work, job
+  endings, engine notices and messages that name a routine always start a session of their own.
+- **Costs.** `usage` still credits the session to whatever started it; a taken message counts for nothing there.
 - **Bounds.** At most 20 messages per session and about 30 KB per call. `left` counts what still waits. `too_long`
   lists messages that don't fit in one result; they are never taken. If a result was lost, `taken_earlier` in the
   next one names the events, and `event_get` reads them.
