@@ -148,6 +148,8 @@ boundary against malicious processes running as that user. Lookout remains keyle
   (read failed). Only ok has a count. Top-level `questions_incomplete`
   is true if any home is missing or non-ok. An employee whose home was moved
   away is in neither the cards nor the team, and doesn't count as missing.
+  All these reads together get 10 seconds; whoever isn't read by then is
+  `error` this time.
   Missing fields on earlier
   servers do not establish coverage. A v1 pin cannot grant this read.
 
