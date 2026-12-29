@@ -74,8 +74,8 @@ class _ReadOnlyAppServer:
         for sig in (signal.SIGTERM, signal.SIGKILL):
             try:
                 os.killpg(self.process.pid, sig)
-            except ProcessLookupError:
-                pass
+            except (ProcessLookupError, PermissionError):
+                pass  # macOS answers EPERM when the CLI has just ended and isn't reaped yet; wait() reaps it
             if sig == signal.SIGTERM:
                 try:
                     self.process.wait(timeout=2)

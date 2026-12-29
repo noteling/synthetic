@@ -1,9 +1,12 @@
 import json
 import os
 from pathlib import Path
+import signal
+import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 from synthetics.codex_history import CodexHistoryError, CodexHistoryExporter, write_snapshot
 from synthetics.store import Store
@@ -151,6 +154,25 @@ class CodexHistoryTests(unittest.TestCase):
                 self.assertNotIn("secret-token", str(raised.exception))
                 self.assertEqual(path.read_text(), "prior accepted snapshot")
                 self.assertFalse(list(self.root.glob(".snapshot.json.*")))
+
+    def test_a_cli_that_ends_just_before_the_stop_signal_is_no_error(self):
+        # macOS answers a signal to a group whose only process has ended, but isn't reaped yet, with EPERM.
+        real, answers = os.killpg, []
+
+        def killpg(pid, sig):
+            if sig == signal.SIGTERM:  # the first signal; afterwards the process number may be someone else's
+                os.kill(pid, signal.SIGKILL)
+                time.sleep(0.1)
+            try:
+                real(pid, sig)
+            except OSError as error:
+                answers.append(type(error))
+                raise
+        with patch("synthetics.codex_history.os.killpg", killpg):
+            result = CodexHistoryExporter(self.executable([{"data": []}])).export(THREAD, "david")
+        self.assertEqual(result["messages"], [])
+        if sys.platform == "darwin":
+            self.assertIn(PermissionError, answers)
 
     def test_limits_fail_visibly_instead_of_publishing_truncated_history(self):
         executable = self.executable([{"data": [], "nextCursor": "more"}])
