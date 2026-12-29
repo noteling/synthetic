@@ -1,0 +1,9 @@
+# Test files that `python3 -m tests.parallel` runs one at a time, after the others.
+# One per line: file name, then why. Add a file when a run lists it as "passed only alone" and the
+# reason is the machine's load or something shared; fix the test instead when that is easy.
+test_brain.py             real time limit of 0.15 s, and checks that a child process is stopped before 0.8 s
+test_codex_history.py     real time limit of 0.15 s, and checks that a child process is stopped before 0.6 s
+test_glance.py            waits of 0.3 s and 0.5 s on real child processes; has failed under load before
+test_satchel_i110.py      a text scan must finish within 2 s
+test_service_recovery.py  loads real launchd test jobs and sweeps up leftover ones
+test_usage.py             Ctrl-C on a real server; failed when two suites ran at once
