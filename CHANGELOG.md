@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `synthetics machine`: employees book this computer for work that must run alone, as a waiting line without clock
+  times ([docs/machine.md](docs/machine.md)). Off until the manager runs `machine setup`.
 - Owners can use [managed credentials](docs/secrets.md) for model gateways and
   single-home Telegram bots. The new `secret` command manages local values,
   employee grants and access roles independently of employee memory.

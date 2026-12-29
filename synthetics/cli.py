@@ -847,6 +847,10 @@ def main(argv=None):
             from . import jobs
             output(jobs.cli(args, home))
             return 0
+        if args.command == "machine":
+            # Never opens a Store: bookings are shared by every home on this computer (docs/machine.md).
+            from . import machine
+            return machine.cli(args, home)
         if args.command == "lantern":
             # #177 (2): a company process; it never opens a Store. once/run refuse real homes in a session (F3).
             from . import lantern
