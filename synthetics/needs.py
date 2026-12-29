@@ -21,6 +21,7 @@ from . import roster
 
 TABLE = "needs"
 KINDS = ("decide", "approve", "do", "access", "information")
+TO_DO = ("do", "access")  # the person has to act, so the Desk card offers Done
 OUTCOMES = ("met", "withdrawn")
 TITLE_CHARS = 55  # with "[do] " in front it still fits docket.SUMMARY_CHARS, so no list cuts it
 FIELD_CHARS = 600
@@ -79,7 +80,7 @@ def human(store, to=None):
 
 def body(need, note=None):
     """What the person reads. ``[do]`` gives the Desk card its Done button."""
-    first = ("[do] " if need["kind"] in ("do", "access") else "") + need["title"]
+    first = ("[do] " if need["kind"] in TO_DO else "") + need["title"]
     guess = "My best guess, or what I'll do meanwhile" if need["kind"] == "information" else "My recommendation"
     parts = [first]
     if note:
@@ -115,11 +116,16 @@ def open_ids(needs):
     return {need["id"] for need in needs if need["status"] == "open"}
 
 
+def of(store, need_id):
+    """The need a question asks for; None for a plain question."""
+    return store._find(TABLE, need_id) if need_id and has_table(store) else None
+
+
 def relay_hop(store, question):
     """What the asker of a question this one carries is told: an answer counts only once the need is met."""
     if question["status"] == "open":
         return "with-person"
-    need = store._find(TABLE, question["need_id"]) if question.get("need_id") and has_table(store) else None
+    need = of(store, question.get("need_id"))
     return "answered-pending-relay" if need is None or need["status"] == "met" else "with-manager"
 
 
@@ -294,7 +300,7 @@ def refuse_plain(store, to, body, key, linked):
 
 def join(store, question, work_id, now):
     """A work that starts waiting on a need's question belongs to the need, so asking again links it again."""
-    need = store._find(TABLE, question["need_id"]) if question.get("need_id") and has_table(store) else None
+    need = of(store, question.get("need_id"))
     if need and need["status"] == "open" and work_id not in need["work_ids"]:
         need.update(work_ids=need["work_ids"] + [work_id], updated_at=now)
         store._save(TABLE, need, "need.work_joined")
