@@ -2,8 +2,10 @@
 import hashlib
 import json
 import subprocess
+import sqlite3
 import sys
 import threading
+import time
 import unittest
 from unittest.mock import patch
 
@@ -90,6 +92,41 @@ class Together(fixture.EnrolledHTTP):
                 self.assertEqual([r["id"] for r in self.api(self.index)["rows"]], [first])
                 self.assertEqual(told, [("fern", code)])
             told.clear()
+
+    def test_a_home_that_hangs_does_not_hold_up_the_list(self):
+        """Its database is held by another program. The app gives up on the list after 15 seconds."""
+        other = sqlite3.connect(str(self.root / "fern" / "state.sqlite3"), isolation_level=None)
+        self.addCleanup(other.close)
+        other.execute("BEGIN IMMEDIATE")
+        with patch.object(desk, "PEOPLE_LIMIT", 4, create=True):
+            started = time.monotonic()
+            rows = self.api(self.index)["rows"]
+            took = time.monotonic() - started
+            self.assertEqual({r["name"]: r.get("unavailable", False) for r in rows}, {"Rowan": False, "fern": True})
+            self.assertLess(took, 9)
+            other.execute("ROLLBACK")
+            self.assertEqual([r.get("unavailable") for r in self.api(self.index)["rows"]], [None, None])
+        self.assertLess(getattr(desk, "PEOPLE_LIMIT", 60), 15 - 3)
+
+    def test_the_limit_is_for_the_whole_list_and_only_for_it(self):
+        real, limits = desk.ChatBinding.call, []
+
+        def call(*args, **kwargs):
+            limits.append(kwargs.get("timeout"))
+            time.sleep(.3)
+            return real(*args, **kwargs)
+        with patch.object(desk.ChatBinding, "call", call), patch.object(desk.desk_feed, "READERS", 1):
+            self.api(self.index)
+            self.assertEqual(len(limits), 2)
+            self.assertTrue(all(limits), limits)
+            self.assertLess(limits[1], limits[0] - .25)
+            limits.clear()
+            with patch.object(desk, "PEOPLE_LIMIT", .1, create=True):  # no time left for the second one
+                self.assertEqual([r.get("unavailable") for r in self.api(self.index)["rows"]], [True, True])
+            self.assertEqual(len(limits), 1)
+            limits.clear()
+            self.api("/api/v1/chat/%s/timeline" % self.members[0]["employee"])
+            self.assertEqual(limits, [None])
 
     def test_access_removed_during_the_reads(self):
         real = desk.ChatBinding.call

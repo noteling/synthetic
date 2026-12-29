@@ -5,6 +5,7 @@ import re
 from datetime import datetime, timezone
 
 from . import capture, desk_fix, docket, lookout, needs, projectlog, remoteproject, roster, sharedstatus
+from .store import SEALED_FILE
 
 GROUPS = ("needs_you", "worth_noticing", "blockers", "you_could")
 RECENT_LIMIT = 50
@@ -116,12 +117,18 @@ def together(read, items):
         return list(pool.map(read, items))
 
 
+def _moved(home):
+    """`home extract --move` sealed it: that employee works elsewhere now, so nothing here is missing."""
+    return (home / SEALED_FILE).exists()
+
+
 def owner_inbox(scope):
     """V2 members are explicit. A missing row or failed read is never an empty success."""
     states = {}
+    expected = sum(not _moved(member.home) for member in scope.members.values())
 
     def cards(scope):
-        homes = list(scope.homes())
+        homes = [home for home in scope.homes() if not _moved(home)]
         members = [scope.members[home.name] for home in homes]
         for home, member, (state, rows) in zip(homes, members, together(scope.owner_questions, members)):
             states[member.employee] = state
@@ -144,7 +151,7 @@ def owner_inbox(scope):
     visible = {row["employee_id"] for row in data["team"]}
     for group in ("needs_you", "you_could"):
         data[group] = [r for r in data[group] if r["employee_id"] in visible]
-    data["questions_incomplete"] = len(visible) != len(scope.members)
+    data["questions_incomplete"] = len(visible) != expected
     for row in data["team"]:
         employee = row["employee_id"]
         row["questions_state"] = states.get(employee, "error")
@@ -396,11 +403,13 @@ def _health(home, employee, view, now, rosters):
 
 
 def team(scope, as_of, closed, *, live=None):
-    """Enrolled owner only. A failed identity check is not an unknown-state employee."""
+    """Enrolled owner only. A failed identity check is not an unknown-state employee. Moved homes are left out."""
     rows = []
     rosters = {}
     now = lookout._parse(as_of)
     for home in scope.homes():
+        if _moved(home):
+            continue
         employee = scope.members[home.name].employee
         try:
             view = lookout.liveness(home, lookout.UnknownAgents(), now)

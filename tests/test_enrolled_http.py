@@ -203,6 +203,23 @@ class EnrolledHTTP(DeskBase):
             audit = list(store.db.execute("SELECT record_id FROM audit WHERE action='channel.question_read'"))
             self.assertIn(second, [r[0] for r in audit])
 
+    def test_a_moved_employee_is_not_in_the_inbox(self):
+        for second in (True, False):  # also one whose questions aren't shared
+            with self.subTest(shared=second):
+                self.grant(second)
+                self.assertEqual(len(self.api("/api/v1/inbox")["team"]), 2)
+                seal = self.root / "fern" / "SEALED.json"
+                seal.write_text("{}")
+                data = self.api("/api/v1/inbox")
+                self.assertEqual([(r["employee"], r["questions_state"]) for r in data["team"]], [("Rowan", "ok")])
+                self.assertIs(data["questions_incomplete"], False)
+                self.assertEqual(len(data["needs_you"]), 1)
+                policy = self.home / "desk-chat.json"
+                policy.rename(self.home / "kept")  # someone who wasn't moved still counts as missing
+                self.assertIs(self.api("/api/v1/inbox")["questions_incomplete"], True)
+                (self.home / "kept").rename(policy)
+                seal.unlink()
+
     RID = "de4728a9-7937-4518-8015-be2350338255"
 
     def allow_answers(self, value=True):

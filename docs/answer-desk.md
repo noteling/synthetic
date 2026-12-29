@@ -146,7 +146,9 @@ boundary against malicious processes running as that user. Lookout remains keyle
   Team rows add `questions_state`: `ok` with integer `needs_count` (not
   suggestions), `not_shared` (off), `refused` (grant rejected) or `error`
   (read failed). Only ok has a count. Top-level `questions_incomplete`
-  is true if any home is missing or non-ok. Missing fields on earlier
+  is true if any home is missing or non-ok. An employee whose home was moved
+  away is in neither the cards nor the team, and doesn't count as missing.
+  Missing fields on earlier
   servers do not establish coverage. A v1 pin cannot grant this read.
 
   **Legacy question path:** Docket IDs are checked via keyed `channel question`. First-line summaries
@@ -472,7 +474,8 @@ Under `/api/v1/chat/`, GET:
   `unavailable:true` (absent otherwise), latest_reply_id null and route
   `unavailable`: keep what you last knew about them, and don't take the null
   for a new baseline. Their own collections answer 503. An employee whose
-  home was moved away is not listed. When `synthetics desk setup` started the
+  home was moved away is not listed. All reads for this list together get 10
+  seconds; whoever isn't read by then is `unavailable` this time. When `synthetics desk setup` started the
   service, its log (`ROOT/answer-desk/logs`) names each home that is
   unavailable or left out, with the error code, at most once an hour.
 - `{employee}/timeline`: the same direct message rows and IDs across all
