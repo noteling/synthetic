@@ -158,14 +158,17 @@ def parser():
     for name, text in (("setup", "set up Desk, update it, or add new employees; safe to run again"),
                        ("remove", "stop the Desk service and delete the files setup added"),
                        ("connect", None),  # run by the app's Connect button
+                       ("plan", None), ("apply", None),  # run by the app's own setup screen
                        ("serve", None)):  # run by the launch agent
         cmd = app_sub.add_parser(name, **({"help": text} if text else {}))
-        cmd.add_argument("--root", required=name in ("connect", "serve"),
+        cmd.add_argument("--root", required=name in ("connect", "plan", "apply", "serve"),
                          help="the folder that holds your employees' folders (default: found for you)")
-        if name in ("setup", "remove"):  # a trial keeps everything in its own folder
+        if name in ("setup", "plan", "apply", "remove"):  # a trial keeps everything in its own folder
             cmd.add_argument("--launch-agents", metavar="FOLDER", help=argparse.SUPPRESS)
             cmd.add_argument("--app-folder", metavar="FOLDER", help=argparse.SUPPRESS)
-        if name == "setup":
+        if name == "apply":
+            cmd.add_argument("--plan", metavar="ID", required=True, help=argparse.SUPPRESS)
+        if name in ("setup", "plan", "apply"):
             cmd.add_argument("--human", metavar="ID", help="which owner you are, when the employees have several")
             cmd.add_argument("--port", type=int, help="default: 8766")
             cmd.add_argument("--approvals", choices=("on", "off"),

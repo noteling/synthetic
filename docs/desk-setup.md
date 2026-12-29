@@ -139,6 +139,9 @@ your employees.
 - Desk can't tell who clicks. An employee that controls your screen could click Connect or answer as you,
   and Disconnect doesn't prevent that. It can't approve that way: that takes your finger or your password.
 - A program that runs under your own Mac account can approve without the app and without Touch ID.
+- Terminal's typed `yes` and a click on **Set up** in the app count the same. Synthetics can't tell the app from another
+  program that runs under your own Mac account, so such a program can set Desk up, or connect to it, without asking you.
+  An employee's own session is refused, but that stops mistakes, not an employee that sets out to get around it.
 - Desk doesn't protect you from an employee that sets out to act as you on your own Mac account.
 
 Don't use Desk on a Mac account you share with others.

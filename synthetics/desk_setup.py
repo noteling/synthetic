@@ -1,4 +1,5 @@
 """`synthetics desk setup | remove`: the owner's one command to put the Desk app on this Mac's employees.
+`desk plan | apply` do the same for the app: the plan as data, then exactly that plan.
 
 It writes the same enrollment the service already checks (desk_enrollment.py, chat_history._grant): one pinned list
 of homes in ROOT/answer-desk, one key per home, one desk-chat.json in each home. Nothing here answers a request, so
@@ -25,13 +26,14 @@ import socket
 import stat
 import subprocess
 import sys
+import textwrap
 import threading
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import answer_desk as desk, capture, desk_enrollment, desk_policy, lookout, service, sharedstatus
+from . import __version__, answer_desk as desk, capture, desk_enrollment, desk_policy, lookout, service, sharedstatus
 from .store import SESSION_ENV, Store, read_credential_file
 
 RECORD = "setup.json"      # ours: the generation, the port and the homes that got a desk-chat.json
@@ -49,7 +51,11 @@ CONNECT_SECONDS = 30       # the app uses the code at once; a typed `answer-desk
 
 
 class SetupError(ValueError):
-    pass
+    """`code` and `facts` are for the app (see `for_app`); the words are for Terminal."""
+
+    def __init__(self, words="", code="failed", **facts):
+        super().__init__(words)
+        self.code, self.facts = code, facts
 
 
 def command():
@@ -60,7 +66,7 @@ def command():
 def refuse_in_session(what):
     if os.environ.get(SESSION_ENV):
         raise SetupError("desk %s is the owner's own command and is refused inside an employee session (%s is set). "
-                         "Run it in your own Terminal." % (what, SESSION_ENV))
+                         "Run it in your own Terminal." % (what, SESSION_ENV), "in_session")
 
 
 # ---------------------------------------------------------------- the service at login
@@ -104,7 +110,7 @@ class Agent:
                                    environment={"HOME": str(Path.home()), "PYTHONPATH": desk.PACKAGE_ROOT})
         if self._launchctl("bootstrap", "gui/%d" % os.getuid(), str(self.path)) != 0:
             raise SetupError("macOS refused to start the Desk service. Check that it isn't switched off in System "
-                             "Settings > General > Login Items, then run the same command again.")
+                             "Settings > General > Login Items, then run the same command again.", "start_refused")
 
     def delete(self):
         self.stop()
@@ -157,14 +163,14 @@ class Connection:
     def root(self):
         """The employees' folder it names, or None without a file. One we can't read is never replaced."""
         if self.folder.is_symlink():
-            raise SetupError("%s is a link, not a folder. Nothing was changed." % self.folder)
+            raise SetupError("%s is a link, not a folder. Nothing was changed." % self.folder, "unreadable")
         if not os.path.lexists(self.path):
             return None
         value = None if self.path.is_symlink() else desk._read_private(self.path)
         root = value.get("root") if value else None
         if not isinstance(root, str) or not root.startswith("/"):
             raise SetupError("%s can't be read. Nothing was changed. Delete that file, then run the same command again."
-                             % self.path)
+                             % self.path, "unreadable")
         return Path(root)
 
     def write(self, root, port):
@@ -261,10 +267,10 @@ def choose_owner(found, human):
     if human is None:
         if len(owners) > 1:
             raise SetupError("These employees have different owners: %s. Say which one is you: %s setup --human ID"
-                             % (", ".join(owners), command()))
+                             % (", ".join(owners), command()), "several_owners", owners=owners)
         human, = owners
     if human not in owners:
-        raise SetupError("No employee here has the owner %s." % human)
+        raise SetupError("No employee here has the owner %s." % human, "unknown_owner")
     return human
 
 
@@ -327,18 +333,23 @@ def _record(state):
     generation = record.get("generation") if record else None
     if (not isinstance(generation, str) or not generation or not isinstance(homes, list)
             or not all(isinstance(name, str) and desk.SLUG.fullmatch(name) for name in homes)):
-        raise SetupError("Desk's own record %s can't be read. Nothing was changed." % path)
+        raise SetupError("Desk's own record %s can't be read. Nothing was changed." % path, "unreadable")
     return record
 
 
 def _in_use(state):
     """What another way of using Desk leaves behind. A missing record means none of it can be ours."""
     if any(os.path.lexists(state / name) for name in ("controller.json", MANIFEST, MARKER)):
-        raise SetupError("Desk was already set up here in another way. Nothing was changed.")
+        raise SetupError("Desk was already set up here in another way. Nothing was changed.", "other_setup")
     if any(os.path.lexists(state / name) for name in ("sessions.json", "pairing.json")):
         raise SetupError("The answer page is already in use here, and setup would sign it out. Nothing was changed. If "
                          "you don't need it any more, sign it out yourself with `%s logout-all`, then run setup again."
-                         % command().replace("synthetics desk", "synthetics answer-desk"))
+                         % command().replace("synthetics desk", "synthetics answer-desk"), "other_setup")
+
+
+def _any_order(manifest):
+    """Rewriting the list only to sort it would end every login: they are tied to its exact bytes."""
+    return dict(manifest, homes=sorted(manifest.get("homes") or [], key=lambda row: row["home"]))
 
 
 def make_plan(root, human=None, approvals=None):
@@ -346,7 +357,7 @@ def make_plan(root, human=None, approvals=None):
     root = Path(root)
     state = root / "answer-desk"
     if state.is_symlink():
-        raise SetupError("%s is a link, not a folder. Nothing was changed." % state)
+        raise SetupError("%s is a link, not a folder. Nothing was changed." % state, "other_setup")
     record = _record(state)
     if record is None:
         _in_use(state)
@@ -355,7 +366,7 @@ def make_plan(root, human=None, approvals=None):
     found, skipped = people(root)
     if not found:
         raise SetupError("No employees with an owner were found in %s. If yours are in another folder, name it: "
-                         "%s setup --root FOLDER" % (root, command()))
+                         "%s setup --root FOLDER" % (root, command()), "no_employees")
     before_owner = old.get("human")
     if human is None and any(p.owner == before_owner for p in found):
         human = before_owner
@@ -367,11 +378,11 @@ def make_plan(root, human=None, approvals=None):
     twice = sorted({p.home.name for p in chosen for q in chosen if p.employee == q.employee and p.home != q.home})
     if twice:
         raise SetupError("These folders hold the same employee: %s. Nothing was changed. Move the copy out of %s, then "
-                         "run the same command again." % (", ".join(twice), root))
+                         "run the same command again." % (", ".join(twice), root), "same_employee_twice")
     foreign = [p.name for p in chosen if _foreign(p.home / POLICY, record.get("generation"))]
     if foreign:
         raise SetupError("These employees already have Desk settings that this command didn't make: %s. Nothing was "
-                         "changed." % ", ".join(foreign))
+                         "changed." % ", ".join(foreign), "other_setup")
     generation = record.get("generation") or secrets.token_hex(16)
     if approvals is None:
         approvals = record.get("approvals") is not False
@@ -391,8 +402,35 @@ def make_plan(root, human=None, approvals=None):
                 approvals=approvals)
     plan.added = [p.name for p in chosen if p.home.name not in before]
     plan.dropped = sorted(set(before) - {p.home.name for p in chosen})
-    plan.changed = not same or old != plan.manifest or (state / MARKER).exists()
+    plan.changed = not same or _any_order(old) != _any_order(plan.manifest) or (state / MARKER).exists()
     return plan
+
+
+def _file_state(path):
+    """Enough to notice that a file changed in any way, without following a link."""
+    if path.is_symlink():
+        return "link to " + os.readlink(path)
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError as error:
+        return error.errno
+
+
+def plan_id(plan, port, agent, connection):
+    """The same while nothing setup reads, shows or replaces has changed. New random keys are left out: they differ
+    each time a plan is made, and nobody reads them. Who is added or dropped, and approvals, follow from the rest."""
+    root, state = plan.root, plan.root / "answer-desk"
+    homes = {p.home.name for p in plan.people} | set(plan.record["homes"])
+    value = dict(
+        root=str(root), port=port, python=str(Path(sys.executable).absolute()), package=desk.PACKAGE_ROOT,
+        engine=__version__, can=abilities(plan),  # an update in between may let Desk do more than was shown
+        human=plan.human, people=[[str(p.home), p.employee, p.name, p.owner] for p in plan.people],
+        skipped=plan.skipped,
+        kept=[row for row in plan.rows if row["slot"] not in plan.keys],
+        files=[_file_state(path) for path in (state / RECORD, state / MANIFEST, state / MARKER, agent.path,
+                                              connection.path)],
+        settings={name: _file_state(root / name / POLICY) for name in homes})
+    return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
 
 
 # ---------------------------------------------------------------- changing files; the service is stopped
@@ -470,7 +508,7 @@ def _one_at_a_time(root):
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            raise SetupError("Another Desk setup is running. Wait for it to finish.") from None
+            raise SetupError("Another Desk setup is running. Wait for it to finish.", "busy") from None
         yield
     finally:
         os.close(fd)
@@ -484,6 +522,19 @@ def _ask(prompt):
     return sys.stdin.readline()
 
 
+def abilities(plan):
+    """What the owner agrees to, in the words Terminal and the app both show."""
+    can = ["read your direct chats with these employees and send messages as you",
+           "show the questions they have open for you, with their full text",
+           "send your answers to those questions",
+           "start an employee that has stopped, and raise an employee's daily limit until midnight UTC, when you "
+           "choose it and confirm"]
+    if plan.approvals:
+        can.append("approve or decline what an employee asks to do, such as pressing a button on a website. Every "
+                   "approval needs Touch ID or your Mac password")
+    return can
+
+
 def notice(plan, port):
     first = not plan.old
     lines = ["Synthetics Desk setup", "", "Owner: %s" % plan.human,
@@ -494,17 +545,10 @@ def notice(plan, port):
         if plan.dropped:
             lines.append("No longer in Desk: %s" % ", ".join(plan.dropped))
     lines += ["Left out: %s (%s)" % item for item in sorted(plan.skipped.items())]
-    lines += ["", "Once you connect the Desk app, it can:",
-              "  - read your direct chats with these employees and send messages as you",
-              "  - show the questions they have open for you, with their full text",
-              "  - send your answers to those questions",
-              "  - start an employee that has stopped, and raise an employee's daily limit until midnight UTC,",
-              "    when you choose it and confirm",
-]
+    lines += ["", "Once you connect the Desk app, it can:"]
+    lines += [textwrap.fill(text, 92, initial_indent="  - ", subsequent_indent="    ") for text in abilities(plan)]
     if plan.approvals:
-        lines += ["  - approve or decline what an employee asks to do, such as pressing a button on a website.",
-                  "    Every approval needs Touch ID or your Mac password",
-                  "To leave approvals out: %s setup --approvals off" % command(), ""]
+        lines += ["To leave approvals out: %s setup --approvals off" % command(), ""]
     else:
         lines += ["Approving in Desk is off. If an employee also messages you in another app, such as",
                   "Telegram, reply there. Otherwise the action that needs approval won't be done.",
@@ -524,7 +568,7 @@ def _start(agent, port):
     while not port_free(port):  # our own old service may need a moment to let go
         if time.monotonic() > deadline:
             raise SetupError("Port %d is in use by another program, so the Desk service can't start. Close that "
-                             "program, then run the same command again." % port)
+                             "program, then run the same command again." % port, "port_in_use")
         time.sleep(.2)
     agent.start()
     deadline = time.monotonic() + START_WAIT
@@ -532,8 +576,54 @@ def _start(agent, port):
         if time.monotonic() > deadline:
             agent.stop()
             raise SetupError("Desk's settings are saved, but its service didn't start. The reason is in %s. Then run "
-                             "the same command again." % (agent.logs / (agent.label + ".stderr.log")))
+                             "the same command again." % (agent.logs / (agent.label + ".stderr.log")), "not_started")
         time.sleep(.2)
+
+
+def _look(root, human, approvals, port, agent, connection):
+    """What setup would do now: (plan, port, id). Every refusal that can come before the first change is here."""
+    other = connection.root()
+    if other not in (None, root):
+        raise SetupError("The Desk app is already set up for the employees in %s. Nothing was changed. To switch, first "
+                         "run: %s remove --root %s" % (other, command(), shlex.quote(str(other))), "other_folder",
+                         root=str(other))
+    plan = make_plan(root, human, approvals)
+    port = port or plan.record.get("port") or desk.DEFAULT_PORT
+    if not agent.loaded() and not port_free(port):
+        raise SetupError("Port %d is in use by another program. Nothing was changed. Close that program, then run "
+                         "the same command again." % port, "port_in_use")
+    return plan, port, plan_id(plan, port, agent, connection)
+
+
+def _carry_out(root, wanted, human, approvals, port, agent, connection):
+    """Do the plan with the ID `wanted`, or nothing. Returns (plan, port)."""
+    with _one_at_a_time(root):
+        plan, port, found = _look(root, human, approvals, port, agent, connection)
+        if found != wanted:
+            raise _changed()
+        try:
+            agent.stop()
+            if plan.changed:
+                apply(plan, port)
+            elif plan.record.get("port") != port:
+                plan.record["port"] = port
+                _save(desk.state_dir(root), plan.record)
+            _start(agent, port)
+            connection.write(root, port)
+        except Exception as error:
+            error.unchanged = False  # for_app tells the app
+            raise
+    return plan, port
+
+
+def _changed():
+    return SetupError("The employees or their settings changed while you were reading. Nothing was changed. Run it "
+                      "again.", "plan_changed")
+
+
+def _started(person):
+    """The service lists an employee only once its worker has written this file."""
+    return (sharedstatus.read(person.home) or {}).get("employee") == person.employee
 
 
 def setup(root, *, human=None, approvals=None, port=None, agent=None, connection=None, ask=_ask, out=None):
@@ -543,45 +633,74 @@ def setup(root, *, human=None, approvals=None, port=None, agent=None, connection
     agent = agent or Agent(root)
     connection = connection or Connection()
     out = out or sys.stdout
-    other = connection.root()
-    if other not in (None, root):
-        raise SetupError("The Desk app is already set up for the employees in %s. Nothing was changed. To switch, first "
-                         "run: %s remove --root %s" % (other, command(), shlex.quote(str(other))))
-    plan = make_plan(root, human, approvals)
-    port = port or plan.record.get("port") or desk.DEFAULT_PORT
-    if not agent.loaded() and not port_free(port):
-        raise SetupError("Port %d is in use by another program. Nothing was changed. Close that program, then run "
-                         "the same command again." % port)
+    plan, shown_port, shown = _look(root, human, approvals, port, agent, connection)
     if plan.changed:
-        print(notice(plan, port), file=out, flush=True)
+        print(notice(plan, shown_port), file=out, flush=True)
         if (ask("Set up Desk? Type yes to continue [no]: ") or "").strip().lower() not in ("yes", "y"):
             print("Nothing was changed.", file=out)
             return False
-    with _one_at_a_time(root):
-        now = make_plan(root, human, approvals)
-        if ([p for p in now.people], now.changed) != (plan.people, plan.changed):
-            raise SetupError("The employees changed while you were reading. Nothing was changed. Run it again.")
-        agent.stop()
-        if now.changed:
-            apply(now, port)
-        elif now.record.get("port") != port:
-            now.record["port"] = port
-            _save(desk.state_dir(root), now.record)
-        _start(agent, port)
-        connection.write(root, port)
-        names = "%d employee%s: %s" % (len(now.people), "" if len(now.people) == 1 else "s",
-                                       ", ".join(p.name for p in now.people))
-        if now.changed:
-            print("\nDesk is ready for %s\nOpen the Desk app and choose Connect." % names, file=out)
-        else:
-            print("Desk is up to date for %s\nIf the Desk app isn't connected, choose Connect in it." % names, file=out)
-        # The service lists an employee only once its worker has written this file.
-        new = [p.name for p in now.people if (sharedstatus.read(p.home) or {}).get("employee") != p.employee]
-        if new:
-            print("Not in Desk until they have started once: %s\nTo start one, run the command you created it with "
-                  "again (%s --home FOLDER setup ...); it then shows up in Desk by itself."
-                  % (", ".join(new), command().rsplit(" ", 1)[0]), file=out)
+    plan, _ = _carry_out(root, shown, human, approvals, port, agent, connection)
+    names = "%d employee%s: %s" % (len(plan.people), "" if len(plan.people) == 1 else "s",
+                                   ", ".join(p.name for p in plan.people))
+    if plan.changed:
+        print("\nDesk is ready for %s\nOpen the Desk app and choose Connect." % names, file=out)
+    else:
+        print("Desk is up to date for %s\nIf the Desk app isn't connected, choose Connect in it." % names, file=out)
+    new = [p.name for p in plan.people if not _started(p)]
+    if new:
+        print("Not in Desk until they have started once: %s\nTo start one, run the command you created it with "
+              "again (%s --home FOLDER setup ...); it then shows up in Desk by itself."
+              % (", ".join(new), command().rsplit(" ", 1)[0]), file=out)
     return True
+
+
+# ---------------------------------------------------------------- the same for the app: a plan, then exactly that plan
+
+
+def app_plan(root, *, human=None, approvals=None, port=None, agent=None, connection=None):
+    """The setup plan as data. Changes nothing."""
+    refuse_in_session("plan")
+    desk_policy.require_legacy()
+    root = Path(root).expanduser().resolve()
+    plan, port, name = _look(root, human, approvals, port, agent or Agent(root), connection or Connection())
+    before = {row["home"] for row in plan.old.get("homes") or []}
+    return dict(id=name, engine=__version__, python=str(Path(sys.executable).absolute()), package=desk.PACKAGE_ROOT,
+                root=str(root), port=port, human=plan.human,
+                employees=[dict(id=p.employee, name=p.name, home=str(p.home), new=p.home.name not in before)
+                           for p in plan.people],
+                left_out=[dict(home=str(root / home), why=why) for home, why in sorted(plan.skipped.items())],
+                no_longer=plan.dropped, approvals=plan.approvals, first=not plan.old, changes=plan.changed,
+                signs_out=bool(plan.old) and plan.changed, can=abilities(plan))
+
+
+def app_apply(root, wanted, *, human=None, approvals=None, port=None, agent=None, connection=None):
+    """Exactly the plan with this ID. The click in the app stands for the typed yes: nothing here can tell the app from
+    another program on this account (docs/desk-setup.md says so)."""
+    refuse_in_session("apply")
+    desk_policy.require_legacy()
+    root = Path(root).expanduser().resolve()
+    given = dict(human=human, approvals=approvals, port=port, agent=agent or Agent(root),
+                 connection=connection or Connection())
+    if _look(root, **given)[2] != wanted:  # before the lock, which would leave a folder behind
+        raise _changed()
+    plan, port = _carry_out(root, wanted, **given)
+    return dict(root=str(root), port=port, employees=[
+        dict(id=p.employee, name=p.name, home=str(p.home), started=_started(p)) for p in plan.people])
+
+
+def for_app(key, call, out=None):
+    """One line of JSON whatever happens, so the app can tell a refusal from a Synthetics without these commands: that
+    one exits with 2 and prints nothing here."""
+    try:
+        if sys.platform != "darwin":
+            raise SetupError("Desk needs a Mac.", "not_mac")
+        reply, status = {key: call()}, 0
+    except (Exception, SystemExit) as error:  # noqa: BLE001 - every failure must reach the app as data
+        code, facts = (error.code, error.facts) if isinstance(error, SetupError) else ("failed", {})
+        reply, status = dict(error=dict(facts, code=code, message=str(error) or type(error).__name__,
+                                        unchanged=getattr(error, "unchanged", True))), 1
+    print(json.dumps(dict(v=1, **reply)), file=out or sys.stdout, flush=True)
+    return status
 
 
 def connect(root, *, stdout=1):
@@ -707,18 +826,30 @@ def find_root(given, home, folder=None, connection=None):
     return roots[0] if roots else home.parent
 
 
+def _switch(given):
+    return None if given is None else given == "on"
+
+
 def cli(args, home):
     if args.desk_setup_command == "serve":
         return serve(args.root)
+    if args.desk_setup_command in ("plan", "apply"):
+        def call():
+            root = Path(args.root).expanduser().resolve()
+            given = dict(human=args.human, port=args.port, approvals=_switch(args.approvals),
+                         agent=Agent(root, args.launch_agents), connection=Connection(args.app_folder))
+            return (app_plan(root, **given) if args.desk_setup_command == "plan"
+                    else app_apply(root, args.plan, **given))
+        return for_app("plan" if args.desk_setup_command == "plan" else "done", call)
     refuse_in_session(args.desk_setup_command)
     if args.desk_setup_command == "connect":
         return 0 if connect(args.root) else 1
     if sys.platform != "darwin":
-        raise SetupError("Desk needs a Mac.")
+        raise SetupError("Desk needs a Mac.", "not_mac")
     connection = Connection(args.app_folder)
     root = find_root(args.root, home, args.launch_agents, connection)
     agent = Agent(root.expanduser().resolve(), args.launch_agents)
     if args.desk_setup_command == "setup":
         return 0 if setup(root, human=args.human, port=args.port, agent=agent, connection=connection,
-                          approvals=None if args.approvals is None else args.approvals == "on") else 1
+                          approvals=_switch(args.approvals)) else 1
     return 0 if remove(root, agent=agent, connection=connection) else 1
