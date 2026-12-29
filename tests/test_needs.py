@@ -321,6 +321,17 @@ class CarriedQuestionTests(_Base):
         with self.assertRaisesRegex(ValueError, "unknown_relay"):
             self.store.question_relays(self.need["question_id"], settle=["question-" + "e" * 32], reason="x")
 
+    def test_settling_by_the_first_question_a_link_added_again_after_an_earlier_settle(self):
+        first = self.need["question_id"]
+        self.store.question_relays(first, settle=[self.asked], reason="Rowan closed it")
+        self.answer(self.need)
+        again = needs.ask_again(self.store, self.need["id"], "The office one.", "n2")
+        self.assertFalse(self.store._get("questions", again["question_id"]).get("relays"))
+        self.assertEqual(self.store.question_relays(first, settle=[self.asked], reason="x")["id"], first)
+        self.store.question_relays(first, add=[self.asked])
+        out = self.store.question_relays(first, settle=[self.asked], reason="Rowan closed it again")
+        self.assertEqual((out["id"], bool(out["relays"][0].get("settled"))), (again["question_id"], True))
+
     def test_the_age_of_an_owed_relay_starts_when_the_need_is_closed(self):
         self.answer(self.need, "The small one.")
         question = self.store._get("questions", self.need["question_id"])

@@ -157,7 +157,9 @@ fairness guarantee yet.
   or it was answered another way), the carrier settles the link: `question_relays(question_id, settle=[...],
   reason)` (reason required, at most 300 characters; only links already on that question). The link stays on the
   question marked `settled {at, reason, by_run}`, `relay_owed` and doctor skip it, nothing is sent, and the store
-  audits `question.relays_settled` (relay-answer G1). Published works add
+  audits `question.relays_settled` (relay-answer G1). The asker gets no later notices either: when a link is
+  settled while the question is still open, the asker's side keeps showing the last hop it got (such as
+  `with-person`), also after the person answers. Published works add
   `blocked_by` lines `"<question ID> <hop>"` to their backlog row (ID and hop only; queued / with-<to> when
   no notice has arrived); the project log refuses any other shape.
 - Project memory (M21) is a per-project append-only log under `.synthetics/projects/<project>/`

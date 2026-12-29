@@ -2059,8 +2059,12 @@ class Store(_MeetingStore):
             if asked is not None and asked.get("sender") not in (None, self.identity()["id"]):
                 raise ValueError("Only the asker can settle relay links on a question.")
             wanted = list(dict.fromkeys(_text(item, "settle item") for item in settle))
-            if not {link["question_id"] for link in question.get("relays") or []}.issuperset(wanted):
-                question = needs.carrier(self, question)  # asking again moved the links to the need's newest question
+            # Asking again moves what is still owed to the need's newest question, so look there first. A link
+            # settled before that stays where it was.
+            newest = needs.carrier(self, question)
+            if ({link["question_id"] for link in newest.get("relays") or []}.issuperset(wanted)
+                    or not {link["question_id"] for link in question.get("relays") or []}.issuperset(wanted)):
+                question = newest
             links = [dict(link) for link in question.get("relays") or []]
             by_id = {link["question_id"]: link for link in links}
             unknown = [item for item in wanted if item not in by_id]
