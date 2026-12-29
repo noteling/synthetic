@@ -59,6 +59,8 @@ def parser():
     add_lantern_parser(sub)
     from .jobs import add_parser as add_jobs_parser
     add_jobs_parser(sub)
+    from .machine import add_arguments as add_machine_arguments
+    add_machine_arguments(sub.add_parser("machine", help="book this computer for work that must run alone"))
     from .companyjoin import add_parser as add_company_parser
     add_company_parser(sub)
     from .upgradecheck import add_parser as add_upgrade_parser

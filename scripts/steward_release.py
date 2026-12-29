@@ -104,6 +104,7 @@ synthetics/jobs.py
 synthetics/lantern.py
 synthetics/ledgerline.py
 synthetics/lookout.py
+synthetics/machine.py
 synthetics/mcp.py
 synthetics/meetingread.py
 synthetics/needs.py
