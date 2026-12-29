@@ -1,9 +1,13 @@
 # Machine time: booking this computer
 
-Some work needs the computer to itself: tests that use the screen, and runs whose timing matters. Employees book that
-time themselves. It is a waiting line, not a calendar: you book a length, and your run starts as soon as those before
-you are done. Everything else needs no booking and no `clear`, also while others wait: unit tests for the parts you
-changed, compiling, packing, small samples. Such work waits only while a screen booking or a time measurement runs.
+Two kinds of work need a booking: runs that use the screen, and blocking tests: tests shown to fail beside other work,
+and that can't be fixed. Employees book that time themselves. It is a waiting line, not a calendar: you book a length,
+and your run starts as soon as those before you are done.
+
+Everything else just runs, whatever else is running, full test suites included: no booking, no `clear`. If a test
+fails, run it again by itself. If it then passes, other work disturbed it: fix the test if it doesn't have to be
+written that way. Only if it does, mark it as a blocking test, with the reason, and book that test (not its whole suite)
+the next time it runs.
 
 A booking gives time, not permission. Reviews, GOs and idle checks stay as they are.
 
@@ -21,7 +25,7 @@ A booking gives time, not permission. Reviews, GOs and idle checks stay as they 
 - `run` joins the line, waits, runs COMMAND and frees the computer. The job then wakes its owner as usual. Its exit
   code is the command's, or 75 (left the line, place kept), 76 (cancelled), 124 (stopped at its limit), 143 (its job
   was stopped).
-- `--why` is `screen` or `timing`. `--minutes` is the limit; the command is stopped there.
+- `--why` is `screen`, or `timing` for a blocking test. `--minutes` is the limit; the command is stopped there.
 - Use `--max-seconds 21600`: the job's time includes the waiting. If the line is so long that your turn may come too
   late for this job, `run` books anyway and writes a WARNING with both times in the job's log. Then either cancel and
   book later, or stay and use the `--rejoin` command when the job has left the line.
@@ -32,12 +36,11 @@ A booking gives time, not permission. Reviews, GOs and idle checks stay as they 
   directly in the session, with `--own-lock` or `--quiet-marker` if the command needs them. Nobody comes: the place is
   skipped once another booking waits, and `--rejoin` is refused; book again. Exit code 75 means that the job had to
   leave before its turn: take the place again with `machine place --rejoin ID`, in a new job.
-- `clear` is for heavy work that isn't booked, such as a full test suite; unit tests and other small work don't need it.
-  It exits 0 when no booking runs, none is waiting that could
+- `clear` tells a script whether the computer is free. It exits 0 when no booking runs, none is waiting that could
   start, and the screen lock and the quiet marker are both absent, else 1. A kept place counts as waiting until its
   time is over; a booking that still needs the manager's OK doesn't count. With `--wait` it waits for all of that, so
-  behind a long line it can take hours: book a short run instead. Call it before each step. Inside the booking that
-  runs now it always exits 0; a job that outlives its booking is treated like any other work.
+  behind a long line it can take hours. Inside the booking that runs now it always exits 0; a job that outlives its
+  booking is treated like any other work.
 
 Rules in the code: at most 60 minutes unless the manager allows more, and two open bookings per employee.
 
