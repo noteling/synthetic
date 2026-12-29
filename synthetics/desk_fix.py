@@ -132,7 +132,7 @@ def prepare(store, action):
     return dict(title="Raise %s’s limit for today?" % name, confirm="Raise to %s" % _usd(new),
                 seen=_seen(day, limit, new),
                 text="Today’s limit is %s, and about $%.2f is used. This raises it to %s for today only. It %s at %s."
-                     % (_usd(limit), spent, _usd(new), after, midnight.astimezone().strftime("%H:%M")))
+                     % (_usd(limit), spent, _usd(new), after, midnight.astimezone().strftime("%I:%M %p").lstrip("0")))
 
 
 def _raise(store, human, nonce, seen):

@@ -20,15 +20,16 @@ offline() {
 # Values are set. The one press there is belongs to the planned checkbox: no menu, no key, no send button.
 chrome=$(sed -n '/^\/\/ BEGIN chrome policy/,/^\/\/ MARK: main/p' "$src")
 if printf '%s\n' "$chrome" | grep -n 'fixtureStep(\|[^a-zA-Z]finish(\|CGEvent\|ShowMenu\|dispatchKeyEvent\|Runtime\.'; then echo 'FAIL the Chrome part uses keys, menus or scripts'; exit 1; fi
-[ "$(printf '%s\n' "$chrome" | grep -c 'PerformAction')" = 1 ] &&
+[ "$(printf '%s\n' "$chrome" | grep -c 'PerformAction')" = 2 ] &&
+    [ "$(printf '%s\n' "$chrome" | sed -n '/^    func show(/,/^    }$/p' | grep -c 'let status = AXUIElementPerformAction(fields\[i\], "AXScrollToVisible" as CFString)$')" = 1 ] &&
     [ "$(printf '%s\n' "$chrome" | sed -n '/^    private func press(/,/^    }$/p' | grep -c 'return AXUIElementPerformAction(el, kAXPressAction as CFString)$')" = 1 ] &&
     [ "$(printf '%s\n' "$chrome" | grep -v 'func press(' | grep -c '[^a-zA-Z]press(')" = 1 ] &&
-    printf '%s\n' "$chrome" | grep -q 'let status = press(i)$' ||
-    { echo 'FAIL the Chrome part presses more than its one checkbox'; exit 1; }
+    printf '%s\n' "$chrome" | grep 'let status = press(i)$' > /dev/null ||
+    { echo 'FAIL the Chrome part presses more than its one checkbox, or does more than scroll'; exit 1; }
 # The three outside it are in press(), fixtureStep() and finish(). A new one must be ruled out above first.
-[ "$(grep -c 'PerformAction(' "$src")" = 4 ] || { echo 'FAIL another function presses'; exit 1; }
+[ "$(grep -c 'PerformAction(' "$src")" = 5 ] || { echo 'FAIL another function presses'; exit 1; }
 policy() {
-    sed -n '/^func normalizeReadBack(/,/^}/p' "$src"
+    sed -n '/^func normalizeReadBack(/,/^}/p; /^func normalizeLabel(/,/^}/p' "$src"
     sed -n '/^func fixtureURL(/,/^}/p' "$src"
     sed -n '/^\/\/ BEGIN chrome policy/,/^\/\/ END chrome policy/p' "$src"
 }
@@ -79,6 +80,7 @@ final class World: ChromeWorld {
         v.ours = fault == "manyPages" ? 2 : fault == "pageGone" && wrote ? 0 : 1
         if fault == "manyMatches" { (v.why, v.at) = ("manyMatches", 2); return v }
         v.found = site.fields.map { ChromeControl(role: $0.role, labels: [$0.label], value: "", usable: true) }
+        if site.planned { return unseen(v) }
         if !site.echoes { return foreign(v) }
         v.texts = [chromeRest] + chromePlan.map { $0.start }
         for i in writes { v.found[i].value = chromePlan[i].text; v.texts[i + 1] = chromePlan[i].heard; v.found[i].usable = false }
@@ -146,6 +148,31 @@ final class World: ChromeWorld {
         }
         return v
     }
+    /// A page from a plan. Its fields 1 and 2 lie below the window's edge, and scrolling to one takes the others out of view.
+    func unseen(_ page: ChromeView) -> ChromeView {
+        var v = page
+        for i in writes { v.found[i].value = site.fields[i].text; v.found[i].usable = false }
+        for i in v.found.indices { v.found[i].shown = scrolled.isEmpty ? i == 0 : scrolled.contains(i) }
+        // A ticked box, a password field and one without a name are all fine, as long as they stay.
+        v.others = [ChromeControl(role: "AXCheckBox", labels: ["News"], value: "on"), ChromeControl(role: "AXTextField", labels: ["Password"], value: "password"),
+                    ChromeControl(role: "AXPopUpButton", labels: [], value: "text Any")]
+        if site.fields.isEmpty && fault == "nothing" { v.others = [] }
+        switch fault {
+        case "loading" where now < 2: v.others = Array(v.others.prefix(Int(now)))
+        case "restless": v.others[2].value = "text \(now)"
+        case "strangeValue": v.others[2].value = nil
+        case "unticked" where writes.count == 2: v.others[0].value = ""
+        case "nameless" where writes.count == 2: v.others[2].value = "text One"
+        case "grew" where writes.count == 2: v.others.append(ChromeControl(role: "AXTextField", labels: ["Coupon"], value: "nothing"))
+        case "grewFirst" where writes.count == 2: v.others.insert(ChromeControl(role: "AXTextField", labels: ["Coupon"], value: "nothing"), at: 0)
+        case "shrank" where writes.count == 2: v.others.remove(at: 1)
+        case "scrollChanges" where !scrolled.isEmpty: v.others[0].value = ""
+        case "lockedLast": v.found[2].usable = false
+        case "prefilled": v.found[2].value = "x"
+        default: break
+        }
+        return v
+    }
     /// A page that isn't ours: it says nothing about its fields, and has boxes, radio buttons and a time that nobody may change.
     func foreign(_ page: ChromeView) -> ChromeView {
         var v = page
@@ -180,6 +207,8 @@ final class World: ChromeWorld {
         return v
     }
     var counted = 0, since = 0.0
+    var scrolled = Set<Int>()
+    func show(_ i: Int) -> Bool { trace += "s\(i)"; if fault != "scrollIgnored" { scrolled = [i] }; return fault != "scrollRefused" }
     func write(_ i: Int) -> Bool { trace += "\(i)"; writes.append(i); return !(fault == "writeRefused" && i == 1 || fault == "boxRefused" && i == 4) }
     func audit() -> ChromeStop? { trace += "I"; return fault == "listens" ? .end(.listener) : nil }
     func quit() -> [ChromeStop] {
@@ -320,6 +349,128 @@ for (fault, mode, stage, fields, failure, at, end, trace) in foreign {
     let unsaid = r.marks["verified"] == nil && !r.fields.contains("verified") && r.setter != "verified"
     expect(stopped && unsaid && states == fields && w.trace == trace, "httpbin \(fault) \(mode): \(r) \(w.trace)")
 }
+// A page nobody knew before. s: scrolled to that field. K at the end: the window stays, nothing is asked to quit.
+func plan(_ fields: [[String: String]], _ at: String = "https://example.com/form") -> Data {
+    try! JSONSerialization.data(withJSONObject: ["url": at, "fields": fields])
+}
+let three = [["label": "First name", "kind": "line", "text": "Cedar"], ["label": "Notes", "kind": "lines", "text": "One\nTwo"], ["label": "I agree", "kind": "tick", "text": "on"]]
+func planned(_ mode: String = "fill", _ data: Data? = plan(three), keep: Bool = false) -> ChromeOptions? {
+    ChromeOptions([mode, "/r/plan-1.json", "/p", "5", "1", "5", "attribute"] + (keep ? ["keep"] : []), profileOK: { $0 == "/p" }, load: { $0 == "/r/plan-1.json" ? data : nil })
+}
+let unseen: [(String, Bool, String, String, String?, Int?, String?, ChromeEnd?, String)] = [
+    ("ok", false, "complete", "rrr", nil, nil, nil, nil, "L0s11s22RIQUS"),
+    ("ok", true, "complete", "rrr", nil, nil, nil, nil, "L0s11s22RIUSK"),
+    ("loading", true, "complete", "rrr", nil, nil, nil, nil, "L0s11s22RIUSK"),
+    ("restless", true, "page", "uuu", "stillChanging", nil, nil, nil, "LRIQUS"),
+    ("strangeValue", true, "page", "uuu", "restUnknown", nil, nil, nil, "LARIQUS"),
+    // Before the first write nothing is worth keeping. One field that can't be filled stops all of them.
+    ("lockedLast", true, "page", "uuu", "notEligible", 2, nil, nil, "LARIQUS"),
+    ("prefilled", true, "page", "uuu", "notEmpty", 2, nil, nil, "LARIQUS"),
+    // Out of view: scroll once, look again, write only what is in view.
+    ("scrollRefused", true, "scroll", "ruu", "notShown", 1, nil, nil, "L0s1RIUSK"),
+    ("scrollIgnored", true, "scroll", "ruu", "notShown", 1, nil, nil, "L0s1ARIUSK"),
+    ("scrollIgnored", false, "scroll", "ruu", "notShown", 1, nil, nil, "L0s1ARIQUS"),
+    ("scrollChanges", true, "scroll", "ruu", "restChanged", nil, "News", nil, "L0s1ARIUSK"),
+    // Something else changed: named, not repaired, and the window stays for the person.
+    ("unticked", true, "readback", "r?u", "restChanged", nil, "News", nil, "L0s11ARIUSK"),
+    ("nameless", true, "readback", "r?u", "restChanged", nil, "AXPopUpButton", nil, "L0s11ARIUSK"),
+    ("grew", true, "readback", "r?u", "restChanged", nil, "Coupon", nil, "L0s11ARIUSK"),
+    ("grewFirst", true, "readback", "r?u", "restChanged", nil, "Coupon", nil, "L0s11ARIUSK"),
+    ("shrank", true, "readback", "r?u", "restChanged", nil, "Password", nil, "L0s11ARIUSK"),
+    ("idleAfterWrite", true, "readback", "?uu", "notIdle", nil, nil, nil, "L0RIUSK"),
+    ("writeRefused", true, "write", "r?u", "writeRefused", 1, nil, nil, "L0s11RIUSK"),
+    // What ends the kit closes Chrome as before, also when it shows only at the end.
+    ("listens", true, "complete", "rrr", nil, nil, nil, .listener, "L0s11s22RIQUS"),
+    ("lateFront", true, "complete", "rrr", nil, nil, nil, .foreground, "L0s11s22RIUSQUS"),
+    ("othersLater", true, "complete", "rrr", nil, nil, nil, .othersChanged, "L0s11s22RIUSQUS"),
+    ("unsigned", true, "launch", "uuu", "chromeSignature", nil, nil, nil, "LQUS"),
+]
+for (fault, keep, stage, fields, failure, at, other, end, trace) in unseen {
+    let o = planned(keep: keep)!
+    let w = World(fault, o.site)
+    let r = chromeTry(o, w)
+    let states = r.fields.map { $0 == "uncertain" ? "?" : String($0.prefix(1)) }.joined()
+    let kept = trace.hasSuffix("K")
+    expect(r.stage == stage && states == fields && r.failure == failure && r.at == at && r.other == other && r.end == end
+        && w.trace + (r.kept ? "K" : "") == trace && r.kept == kept && r.quit == !kept && r.done == (stage == "complete" && end == nil), "plan \(fault) \(keep): \(r) \(w.trace)")
+}
+for (fault, data, want) in [("ok", plan([]), nil), ("nothing", plan([]), "noControls"), ("loading", plan(three), nil)] as [(String, Data, String?)] {
+    let o = planned("probe", data)!, w = World(fault, o.site), r = chromeTry(o, w)
+    expect(r.failure == want && r.setter == "untouched" && r.done == (want == nil) && r.quit && w.writes.isEmpty && w.scrolled.isEmpty, "look \(fault): \(r)")
+}
+// A fixed form never scrolls: one that isn't in view is refused as before.
+expect(planned("fill", plan([])) == nil && planned("probe", keep: true) == nil && planned("fill", nil) == nil, "a fill without fields, a look that keeps, no plan")
+for a in [["fill", url], ["fill", "httpbin"]] {
+    expect(ChromeOptions(a + ["/p", "5", "1", "5", "attribute", "keep"], profileOK: { _ in true }) == nil, "\(a[1]) kept")
+    expect(ChromeOptions(a + ["/p", "5", "1", "5", "attribute", "close"], profileOK: { _ in true }) == nil, "another eighth word")
+}
+expect(ChromeOptions(["fill", "/r/plan-1.json", "/p", "5", "1", "5", "attribute", "close"], profileOK: { _ in true }, load: { _ in plan(three) }) == nil, "another eighth word for a plan")
+do {
+    let o = planned()!
+    expect(o.url == "https://example.com/form" && o.site.host == "example.com" && o.site.proof == "readBack" && !o.keep && planned(keep: true)!.keep, "plan")
+    expect(o.arguments.filter { $0.contains("resolver") } == ["--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE example.com"] && !o.arguments.contains { $0.contains("/form") }, "plan's arguments")
+    expect(o.site.fields == [ChromeField(label: "First name", role: "AXTextField", text: "Cedar"), ChromeField(label: "Notes", role: "AXTextArea", text: "One\nTwo"), ChromeField(label: "I agree", role: "AXCheckBox", text: "on")], "plan's fields")
+}
+for (at, host) in [("https://www.w3.org/WAI/tutorials/forms/labels/", "www.w3.org"), ("https://www.selenium.dev/selenium/web/web-form.html", "www.selenium.dev"), ("https://a.example.com/x?y=1&z=%20", "a.example.com"), (url, "127.0.0.1"),
+                   ("http://example.com/", nil), ("https://example.com", nil), ("https://example.com:8443/", nil), ("https://me@example.com/", nil), ("https://example.com/#x", nil), ("https://127.0.0.1/", nil),
+                   ("https://localhost/", nil), ("https://printer.local/", nil), ("https://box.lan/", nil), ("https://EXAMPLE.com/", nil), ("https://example.com/a b", nil), ("https://example.com/\n", nil), ("https://-a.com/", nil),
+                   ("https://a..com/", nil), ("https://exämple.com/", nil), ("file:///etc/hosts", nil), ("javascript:alert(1)", nil), ("https://example.com , EXCLUDE */", nil), ("https://example.com/" + String(repeating: "a", count: 1000), nil), ("", nil)] as [(String, String?)] {
+    expect(chromeHost(at) == host && planned("fill", plan(three, at))?.site.host == host, "address \(at.prefix(60))")
+}
+func one(_ label: String = "Name", _ kind: String = "line", _ text: String = "x") -> [String: String] { ["label": label, "kind": kind, "text": text] }
+for (what, fields, ok) in [("plain", [one()], true), ("twelve", (1...12).map { one("Field \($0)") }, true), ("thirteen", (1...13).map { one("Field \($0)") }, false), ("twice", [one(), one()], false),
+                           ("no label", [one("")], false), ("a label as the page writes it", [one("Name:")], false), ("a label with a new line", [one("Na\nme")], false), ("a label that turns round", [one("Na\u{202E}me")], false),
+                           ("a hidden letter", [one("Na\u{200B}me")], false), ("an emoji", [one("Name", "line", "\u{1F600}")], true), ("another kind", [one("Name", "choice")], false), ("no text", [one("Name", "line", "")], false),
+                           ("a new line in one line", [one("Name", "line", "a\nb")], false), ("two lines", [one("Name", "lines", "a\nb")], true), ("a carriage return", [one("Name", "lines", "a\r\nb")], false), ("a tab", [one("Name", "lines", "a\tb")], false),
+                           ("long", [one("Name", "lines", String(repeating: "a", count: 2001))], false), ("a box off", [one("Name", "tick", "")], false), ("a box with a text", [one("Name", "tick", "yes")], false),
+                           ("one word more", [one().merging(["role": "x"]) { a, _ in a }], false), ("a card", [one("Name", "line", "4111 1111 1111 1111")], false), ("a card in a text", [one("Name", "lines", "pay with\n4111-1111-1111-1111 now")], false)] as [(String, [[String: String]], Bool)] {
+    expect((planned("fill", plan(fields)) != nil) == ok, "plan: " + what)
+}
+for raw in ["", "[]", "{}", "{\"url\":\"https://example.com/\"}", "{\"url\":\"https://example.com/\",\"fields\":[],\"x\":1}", "{\"url\":1,\"fields\":[]}", "{\"url\":\"https://example.com/\",\"fields\":[{\"label\":\"a\",\"kind\":\"line\",\"text\":1}]}"] {
+    expect(planned("probe", Data(raw.utf8)) == nil, "plan file \(raw)")
+}
+for (text, card) in [("4111111111111111", true), ("4111 1111 1111 1111", true), ("4111-1111-1111-1111", true), ("4111.1111.1111.1111", true), ("x4111111111111111x", true), ("004111111111111111", true), ("5500 0000 0000 0004", true), ("3400 0000 0000 009", true), ("4222222222222", true),
+                     ("4111 1111 1111 1112", false), ("411111111111", false), ("555-0100", false), ("+1 (555) 010-0100", false), ("4111  1111  1111  1111", false), ("2026-12-29", false), ("", false),
+                     // Twelve and twenty digits, right by the sum alone.
+                     (String(repeating: "0", count: 12), false), (String(repeating: "0", count: 20), false), (String(repeating: "0", count: 19), true),
+                     // Other groups around it: a security code, an expiry date, a count.
+                     ("4111 1111 1111 1111 123", true), ("4111 1111 1111 1111 12/27", true), ("4111 1111 1111 1111\n12/27", true), ("4111111111111111 12/27 123", true),
+                     ("2 4111 1111 1111 1111", true), ("4111 1111 1111 1111, 12/27", true), ("4111 1111 1111 1112 12/27", false), ("4111111111111112 123", false)] {
+    expect(chromeCard(text) == card, "card \(text)")
+}
+// The file itself: ours alone, small, no link, and only under the name the worker gives it.
+do {
+    let folder = NSTemporaryDirectory() + "deskhand-plan-" + UUID().uuidString
+    let real = URL(fileURLWithPath: folder).resolvingSymlinksInPath().path
+    try! FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+    func put(_ name: String, _ mode: Int, _ data: Data = plan(three)) -> String {
+        FileManager.default.createFile(atPath: real + "/" + name, contents: data)
+        try! FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: real + "/" + name)
+        return real + "/" + name
+    }
+    expect(chromePlanFile(put("plan-1.json", 0o600)) == plan(three) || chromePlanFile(real + "/plan-1.json").flatMap(ChromeSite.planned) == ChromeSite.planned(plan(three)), "plan file")
+    expect(ChromeSite.asked(real + "/plan-1.json")?.fields.count == 3, "plan file as a site")
+    expect(chromePlanFile(put("plan-2.json", 0o644)) == nil && chromePlanFile(put("other.json", 0o600)) == nil, "a shared plan file, another name")
+    expect(chromePlanFile(put("plan-3.json", 0o600, Data(count: 65537))) == nil && chromePlanFile(put("plan-4.json", 0o600, Data())) == nil && chromePlanFile(real + "/plan-9.json") == nil, "plan file's size")
+    symlink(real + "/plan-1.json", real + "/plan-5.json")
+    expect(chromePlanFile(real + "/plan-5.json") == nil, "a link")
+    try! FileManager.default.removeItem(atPath: folder)
+}
+// What a person's window can meet: only its end, and only when that is certain.
+final class Left: ChromeKept {
+    var answers: [Int?], lives: Int, trace = ""
+    init(_ answers: [Int?], lives: Int = 99) { (self.answers, self.lives) = (answers, lives) }
+    func alive() -> Bool { lives -= 1; return lives >= 0 }
+    func windows() -> Int? { trace += "w"; return answers.isEmpty ? (trace.count > 40 ? 0 : 1) : answers.removeFirst() }   // a wait that never ends is a failure, not a hang
+    func rest() { trace += "r" }
+    func close() { trace += "C" }
+}
+for (answers, lives, trace) in [([0, 0, 0], 99, "rwrwrwC"), ([1, 0, 0, 0], 99, "rwrwrwrwC"), ([0, 0, 1, 0, 0, 0], 99, "rwrwrwrwrwrwC"), ([0, 0, nil, 0, 0, 0], 99, "rwrwrwrwrwrwC"),
+                                ([nil, nil, nil, nil], 4, "rwrwrwrwC"), ([1, 1], 2, "rwrwC"), ([2, 1], 5, "rwrwrwrwrwC"), ([], 0, "C")] as [([Int?], Int, String)] {
+    let left = Left(answers, lives: lives)
+    chromeKeep(left)
+    expect(left.trace == trace, "kept \(answers): \(left.trace)")
+}
 expect(real.url == "https://httpbin.org/forms/post" && real.site == .httpbin && options()!.site == .ours && options()!.url == url, "addresses")
 expect(ChromeSite.httpbin.proof == "readBack" && ChromeSite.ours.proof == "verified", "words")
 for at in ["https://httpbin.org/forms/post", "http://httpbin.org/forms/post", "httpbin.org", "HTTPBIN", "httpbin ", "ours", "", "httpbin\n"] {
@@ -373,7 +524,7 @@ expect(list.allSatisfy { $0.hasPrefix("--") && !$0.contains("remote-debugging-po
 expect(list.suffix(2) == ["--no-startup-window", "--remote-debugging-pipe"], "pipe")
 expect(!list.contains("--force-renderer-accessibility") &&
        options("fill", "5", "1", "5", "switch")!.arguments.contains("--force-renderer-accessibility"), "ax switch")
-print("policy", rows.count + foreign.count, "bad", bad)
+print("policy", rows.count + foreign.count + unseen.count, "bad", bad)
 exit(bad == 0 ? 0 : 1)
 SWIFT
 } > "$dir/a/main.swift"
@@ -401,6 +552,7 @@ func AXUIElementPerformAction(_ el: AXUIElement, _ action: CFString) -> AXError 
     presses.append("\(el.a["AXTitle"] ?? "?") \(action)")
     onPress()
     guard pressAnswer == .success else { return pressAnswer }
+    if action as String == "AXScrollToVisible" { el.a["hidden"] = el.a["stuck"]; return .success }
     if let n = el.a["AXValue"] as? Int { el.a["AXValue"] = 1 - n }
     return .success
 }
@@ -451,7 +603,7 @@ let watchdog = Told()
 SWIFT
 policy
 echo 'let FORM_LABEL_MAX = 120'
-sed -n '/^typealias AXRead/p; /^func normalizeLabel(/,/^}/p; /^func isSecure(/,/^}/p; /^func elementText(/,/^}/p; /^func labelSources(/,/^}/p' "$src"
+sed -n '/^typealias AXRead/p; /^func isSecure(/,/^}/p; /^func elementText(/,/^}/p; /^func labelSources(/,/^}/p' "$src"
 sed -n '/^final class ChromeLook {/,/^}/p' "$src"
 cat <<'SWIFT'
 final class Reader {
@@ -787,6 +939,63 @@ for at in ["http://httpbin.org/forms/post", "https://httpbin.org/post", "https:/
 }
 // The site's page is no page for our own plan, and the other way round.
 expect(good().r.options.site == .ours && Reader(options, [AXUIElement("AXWindow", [:], [AXUIElement("AXWebArea", ["AXURL": real.url])])]).view(record: false).stop == .end(.otherPage), "a real page on our own plan")
+// A page nobody knew before, from a plan: a password field, a ticked box, and two planned fields below the window's edge.
+do {
+    let data = try! JSONSerialization.data(withJSONObject: ["url": "https://example.com/form", "fields": [["label": "First name", "kind": "line", "text": "Cedar"],
+        ["label": "Notes", "kind": "lines", "text": "One\nTwo"], ["label": "I agree", "kind": "tick", "text": "on"]]])
+    func reader(_ mode: String, _ kids: [AXUIElement], _ at: String = "https://example.com/form") -> Reader {
+        let o = ChromeOptions([mode, "/r/plan-1.json", "/p", "5", "1", "5", "switch"], profileOK: { _ in true }, load: { _ in data })!
+        return Reader(o, [AXUIElement("AXWindow", [:], [AXUIElement("AXWebArea", ["AXURL": at], kids)])])
+    }
+    let on = ["AXPress", "AXScrollToVisible"]
+    let first = field(["AXTitle": "First name:", "AXEnabled": true]), notes = AXUIElement("AXTextArea", ["AXTitle": "Notes", "AXValue": "", "AXEnabled": true, "hidden": true])
+    let agree = AXUIElement("AXCheckBox", ["AXTitle": "I agree *", "AXValue": 0, "AXEnabled": true, "actions": on, "hidden": true])
+    let news = AXUIElement("AXCheckBox", ["AXTitle": "News", "AXValue": 1, "AXEnabled": true, "actions": on])
+    let hush = field(secret.merging(["AXValue": "hunter2", "AXEnabled": true]) { a, _ in a })
+    let kids = [first, news, hush, notes, field(["AXTitle": "Search"]), field(["AXTitle": "Search"]), agree]
+    let r = reader("fill", kids)
+    presses = []; setValues = 0
+    let ready = r.view(record: true)
+    expect(ready.stop == nil && ready.wrong(0) == nil && ready.found.map { $0.shown } == [true, false, false], "plan's page \(ready)")
+    expect(ready.others.map { $0.value } == ["on", "password", "text ", "text "], "what a plan leaves alone \(ready.others)")
+    let said = "\(r.nodes) \(r.info) \(ready)"
+    expect(!said.contains("hunter2") && (r.info["controls"] as! [[String: Any]]).map { $0["secure"] as! Bool } == [false, false, true, false, false, false, false], "a password was read")
+    expect(r.write(0) && !r.show(0) && presses.isEmpty, "scrolled to a field that is written")
+    expect(r.show(1) && presses == ["Notes AXScrollToVisible"] && r.view(record: false).found[1].shown && r.write(1), "scroll \(presses)")
+    expect(r.show(2) && agree.a["AXValue"] as? Int == 0 && r.view(record: false).wrong(2, ready.others) == nil && r.write(2), "box \(presses)")
+    expect(presses == ["Notes AXScrollToVisible", "I agree * AXScrollToVisible", "I agree * AXPress"] && setValues == 2 && r.info["scrolls"] as? [Int] == [0, 0], "all actions \(presses)")
+    expect(r.view(record: false).wrong(3, ready.others) == nil && !r.show(3) && !r.show(-1), "plan filled")
+    news.a["AXValue"] = 0
+    let after = r.view(record: false)
+    expect(after.wrong(3, ready.others)?.why == "restChanged" && after.moved(ready.others) == "News", "an unticked box")
+    news.a["AXValue"] = 1
+    // A field from another process, one that was swapped, and a look: no scrolling.
+    first.a["AXValue"] = ""; notes.a["AXValue"] = ""; agree.a["AXValue"] = 0; presses = []
+    let s = reader("fill", kids); _ = s.view(record: false); notes.pid = 8
+    expect(!s.show(1) && presses.isEmpty, "scrolled in another process"); notes.pid = 7
+    let look = reader("probe", kids); _ = look.view(record: false)
+    expect(!look.show(1) && !look.write(1) && presses.isEmpty, "a look scrolled")
+    let own = good().r; _ = own.view(record: false)
+    expect(!own.show(1) && presses.isEmpty, "a fixed form scrolled")
+    // What is planned must still be there once, of the right kind and no password field, whatever it is called.
+    for (name, change, why) in [("a second First name", { kids[4].a["AXTitle"] = "First name" }, "manyMatches"), ("a password field called Notes", { notes.a["AXRole"] = "AXTextArea"; notes.a["AXSubrole"] = "AXSecureTextField" }, "notEligible"),
+                                ("locked", { first.a["AXEnabled"] = false }, "notEligible")] as [(String, () -> Void, String)] {
+        let old = kids.map { $0.a }
+        change()
+        expect(reader("fill", kids).view(record: false).wrong(0)?.why == why, name)
+        for (kid, a) in zip(kids, old) { kid.a = a }
+    }
+    // Frames aren't read, whatever address they have, and refuse the form. Another page still ends the kit.
+    for at in ["https://ads.example.net/", "chrome-error://chromewebdata/", "about:blank", ""] {
+        let trap = AXUIElement("AXTextField", ["trap": true]); readsInsideOther = 0
+        expect(reader("fill", kids + [AXUIElement("AXWebArea", ["AXURL": at], [trap])]).view(record: false).stop == .fail("unreadFrame") && readsInsideOther == 0, "frame at \(at)")
+    }
+    for at in ["https://example.com/form/", "https://example.com/other", "http://example.com/form", "https://httpbin.org/forms/post"] {
+        expect(reader("fill", kids, at).view(record: false).stop == .end(.otherPage), "plan at \(at)")
+    }
+    let many = (0..<3900).map { _ in AXUIElement("AXGroup") }
+    expect(reader("fill", kids + many).view(record: false).stop == nil && reader("fill", kids + many + many).view(record: false).stop == .fail("treeCut"), "a long page")
+}
 print("tree bad", bad)
 exit(bad == 0 ? 0 : 1)
 SWIFT
@@ -1000,6 +1209,7 @@ let kAXPressAction = "AXPress"
 func AXUIElementPerformAction(_ el: AXUIElement, _ action: CFString) -> AXError { .failure }
 func fixtureRead(_ el: AXUIElement, _ key: String) -> (AXError, Any?) {
     if ["stuck-running", "stuck-stays"].contains(CommandLine.arguments[1]) { stick() }
+    if key == kAXWindowsAttribute, let n = number("seen") { return (.success, (0..<n).map { _ in AXUIElement() }) }
     return (.noValue, nil)
 }
 func attr(_ el: AXUIElement, _ key: String) -> AnyObject? { nil }
@@ -1013,6 +1223,22 @@ cat <<X
 let standID = "$id"
 X
 cat <<'SWIFT'
+/// The number in a file beside the profile, or nil.
+func number(_ name: String) -> Int? {
+    (try? String(contentsOfFile: (CommandLine.arguments[2] as NSString).deletingLastPathComponent + "/" + name, encoding: .utf8)).flatMap { Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+}
+/// All windows, as the window server would list them: always one of somebody else's, a small one of ours and one that ours never showed.
+/// The others are on the screen unless there is a file "away".
+func standAll() -> [[String: Any]]? {
+    guard let n = number("drawn"), let pid = number("pid") else { return nil }
+    func one(_ id: Int, _ pid: Int, _ wide: Double, _ layer: Int = 0, on: Bool = true) -> [String: Any] {
+        var row: [String: Any] = ["kCGWindowNumber": id, "kCGWindowOwnerPID": pid, "kCGWindowLayer": layer, "kCGWindowBounds": ["Width": wide, "Height": wide]]
+        if on { row["kCGWindowIsOnscreen"] = true }   // as in the real list: left out if it isn't
+        return row
+    }
+    let first = number("first") ?? 100, on = number("away") == nil
+    return [one(1, 1, 500), one(2, pid, 20), one(3, pid, 500, 25), one(4, pid, 500, on: false)] + (0..<n).map { one(first + $0, pid, 500, on: on) }
+}
 // Never the real window list: a real question may be open while tests run.
 func standWindows() -> [[String: Any]]? {
     let what = CommandLine.arguments[1]
@@ -1025,7 +1251,8 @@ policy
 sed -n '/^\/\/ END chrome policy/,/^func runChrome(/{ /^func runChrome(/!p; }' "$src" |
     sed -e "s#\"/Applications/Google Chrome.app\"#\"$app\"#" -e "s#\"com.google.Chrome\"#\"$id\"#" -e 's#MacOS/Google Chrome#MacOS/Standin#' \
         -e "s#\"/usr/bin/osascript\"#\"$dir/who\"#" -e 's#AXUIElementCreateApplication(pid)#AXUIElement()#' \
-        -e 's#CGWindowListCopyWindowInfo(\[.optionOnScreenOnly\], kCGNullWindowID)#standWindows()#'
+        -e 's#CGWindowListCopyWindowInfo(\[.optionOnScreenOnly\], kCGNullWindowID)#standWindows()#' \
+        -e 's#CGWindowListCopyWindowInfo(\[.optionAll\], kCGNullWindowID)#standAll()#'
 cat <<'SWIFT'
 let fault = CommandLine.arguments[1]
 let profile = CommandLine.arguments[2]
@@ -1047,6 +1274,15 @@ if fault == "gone" {
     kill(NSRunningApplication.runningApplications(withBundleIdentifier: chromeID)[0].processIdentifier, SIGKILL)
     sleep(1)
     print("gone", stop == nil, a.quit().map { "\($0)" })
+    exit(0)
+}
+if fault == "stuck-kept" {
+    // The try is over and a person has the window. The watchdog's 12 s pass meanwhile.
+    let stop = a.launch()
+    watchdog.rest()
+    print("kept", stop == nil); fflush(stdout)
+    chromeKeep(a.kept())
+    print("over", a.info["quitBy"] ?? "-", a.info["left"] ?? "-", FileManager.default.fileExists(atPath: profile))
     exit(0)
 }
 let r = chromeTry(o, a)
@@ -1209,6 +1445,40 @@ grep -A 3 '^case "--chrome-try":' "$src" | grep -n . | grep -q '^3:    watchdog.
 limit=$(sed -n 's/^let CHROME_LIMIT = \([0-9]*\)\.0$/\1/p' "$src") worker=$(sed -n 's/^TIMEOUT = \([0-9]*\)$/\1/p' synthetics/deskhand_chrome.py)
 [ "$limit" -ge 150 ] && [ "$limit" -le $((worker - 10)) ] || say "watchdog limit $limit, worker $worker"
 echo "stuck checked"
+# A person has the window: nothing ends Chrome while there is one, or while that can't be told, however long it takes.
+keeps() {   # starts one; SEEN DRAWN are what the two lists say, - for no answer
+    rm -rf "$dir/profile-1"; rm -f "$dir/asked" "$dir/signalled" "$dir/pid" "$dir/child"; mkdir -m 700 "$dir/profile-1"
+    now "$1" "$2"
+    "$dir/c/run" stuck-kept "$dir/profile-1" > "$dir/kept" 2>&1 & helper=$!
+    i=0; until grep -q '^kept true' "$dir/kept" || [ $i = 100 ]; do sleep 0.1; i=$((i + 1)); done
+    [ $i -lt 100 ] || say "kept: not started: $(cat "$dir/kept")"
+}
+now() { for x in "seen $1" "drawn $2"; do set -- $x; if [ "$2" = - ]; then rm -f "$dir/$1"; else echo "$2" > "$dir/$1.new"; mv "$dir/$1.new" "$dir/$1"; fi; done; }
+stays_kept() { sleep "$2"; kill -0 $helper 2>/dev/null && kill -0 "$(cat "$dir/pid")" 2>/dev/null && [ ! -e "$dir/asked" ] && [ -d "$dir/profile-1" ] || say "kept: ended although $1"; }
+over() {    # WHAT LINE
+    i=0; while kill -0 $helper 2>/dev/null && [ $i -lt 400 ]; do sleep 0.1; i=$((i + 1)); done
+    wait $helper || say "kept, $1: helper failed"
+    [ "$(tail -1 "$dir/kept")" = "$2" ] || say "kept, $1: $(cat "$dir/kept")"
+    none "kept, $1"; [ ! -e "$dir/signalled" ] || say "kept, $1: signalled"
+}
+keeps 1 1; stays_kept 'there is a window' 16   # past the watchdog's limit
+echo 1 > "$dir/away"; now 0 1; stays_kept 'a window is on another desktop' 9; rm "$dir/away"
+# A second window that was on the screen at some look counts like the first.
+now 1 2; sleep 5; echo 1 > "$dir/away"; echo 101 > "$dir/first"; now 0 1; stays_kept 'a later window is on another desktop' 9; rm "$dir/away" "$dir/first"
+now 1 0; stays_kept 'only one list is empty' 9
+now 0 -; stays_kept "the window server doesn't answer" 9
+now - 0; stays_kept "Accessibility doesn't answer" 9
+now 0 0; over 'last window closed' 'over browserClose - false'
+# Ours wasn't on the screen when the person got it. Then a hidden window can't be told from ours, also not later.
+echo 1 > "$dir/away"; keeps 0 1; stays_kept 'ours was on another desktop from the start' 9; rm "$dir/away"
+now 1 1; sleep 5; now 0 0; stays_kept 'a hidden window could be ours' 9
+kill -KILL "$(cat "$dir/child")"; kill -KILL "$(cat "$dir/pid")"; over 'Chrome quit by the person' 'over - - false'
+# A process of ours that stays may still use the profile.
+touch "$dir/orphan"; keeps 1 1; now 0 0; i=0; while kill -0 $helper 2>/dev/null && [ $i -lt 500 ]; do sleep 0.1; i=$((i + 1)); done; rm "$dir/orphan"
+grep -q '^over browserClose .*sleep pid [0-9]* started 1[0-9]*.* true$' "$dir/kept" || say "kept, something stays: $(cat "$dir/kept")"; end_child 'kept orphan'
+rm -f "$dir/seen" "$dir/drawn"
+grep -A 3 '    let kept = app.kept()' "$src" | tr -d '\n' | grep -q 'watchdog.rest().*tell(r.done ? .ok : .failed, row).*chromeKeep(kept)' || say 'the watchdog can end a kept window'
+echo "kept checked"
 expect promptFirst 'stage launch failure promptOpen end - bound false quit true'; unrun promptFirst
 expect nolistFirst 'stage launch failure promptUnreadable end - bound false quit true'
 expect promptLater "end prompt .*quit true"

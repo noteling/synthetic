@@ -12,9 +12,9 @@ once background fill covers both uses.
 Both bundles are named Deskhand.app, so keep them in different folders. They have different bundle identifiers,
 so macOS grants them permissions separately.
 
-## Background read and fill in Chrome (our own page, and one practice form)
+## Background read and fill in Chrome (our own page, one practice form, and a page from a plan)
 
-`--chrome-try probe|fill URL|httpbin PROFILE PAGE SETTLE LAUNCH attribute|switch` is one whole try. It works only from the
+`--chrome-try probe|fill URL|httpbin|PLAN PROFILE PAGE SETTLE LAUNCH attribute|switch [keep]` is one whole try. It works only from the
 installed, signed helper. The helper:
 
 1. checks Chrome's signature and starts a **separate** copy in the background with an empty temporary profile. It never
@@ -65,11 +65,11 @@ Send button. The helper fills the four text fields with fixed words and then swi
   on the screen. `info.controls` records what macOS would allow on it, without using it.
 - Send can't be pressed: a button is none of the kinds the helper looks for. The page also reports a press of Send or a change of the
   drop-down, and the fill doesn't pass then (`restChanged`).
-- A checkbox is pressed on our own page and on the practice form below, nowhere else. On a real site it can mean agreeing to something. Chrome also
+- A checkbox is pressed on our own page, on the practice form below, and where a plan says `tick`. On a real site it can mean agreeing to something. Chrome also
   treats the press as a real user action, which lets a page do more than usual, such as open a window.
 
 **The practice form.** `httpbin` in place of the address means `https://httpbin.org/forms/post`, a public page for testing forms. The address, the
-labels and the made-up texts are part of the helper (`ChromeSite.httpbin`); no other address is accepted. This Chrome can then look up `httpbin.org` and no
+labels and the made-up texts are part of the helper (`ChromeSite.httpbin`). This Chrome can then look up `httpbin.org` and no
 other name. Everything above holds here too, with these differences:
 
 - The helper fills Customer name, Telephone, E-mail address and Delivery instructions, and presses Extra Cheese once. "Submit order" is
@@ -85,7 +85,47 @@ other name. Everything above holds here too, with these differences:
 - The worker takes the site from the GO: `"site": "httpbin"` in `go.json`. Without it the GO is for our own page. A probe of one site doesn't allow a fill of the other.
 - A person must choose the size and the delivery time (`by_hand`).
 
-Not run live yet.
+Run live once, on 2026-12-29 with release26: all five fields were `readBack`, and nothing was sent.
+
+**A page from a plan.** `PLAN` is a file that the worker writes: the exact https address and up to 12 fields, each with its label, its kind (`line`, `lines` or `tick`)
+and its text (`on` for a tick). So an employee can fill a page that the helper has never seen, without a new build. Everything said about the practice form holds, except:
+
+- **What the helper refuses in a plan:** any address that isn't plain https with a public name and a path (no port, user, fragment, number or local name; our own page is
+  the one exception), a label or text with control or hidden formatting characters, a new line in a one-line field, and a text whose digits look like a card number.
+  It can't recognise a payment field as such.
+- **A look first.** A probe may come without fields. It lists every control with its labels and kind (`info.controls`); the employee writes the fields from that.
+- **The page counts as loaded** once its controls stayed the same for a second (`stillChanging`, or `noControls` if there are none).
+- **Scrolling.** A field outside the visible part doesn't refuse the form. Right before its write the helper asks Chrome once to scroll to it (`AXScrollToVisible`) and looks again;
+  if it still isn't in view, the try stops (`notShown`). One that is hidden for another reason ends the same way, after the fields before it were filled.
+- **Password fields** don't refuse the page. None is ever written to or read; the report says `secure`. So a change inside one can't be noticed.
+- **Everything the plan leaves alone** may be in any state at first, also ticked, and must stay so. If it doesn't, the try stops (`restChanged`), `other` names the control, and nothing is
+  repaired. A value of an unknown kind refuses the form (`restUnknown`). So does a frame inside the page (`unreadFrame`).
+- **One site per run.** This Chrome finds only the host in the address. A page that needs scripts from elsewhere may not work, and a form that is sent to another host fails.
+- **"Nothing was sent" means: not by us.** A page's own scripts can send what is typed while it is typed. So the site and the texts must come from the task, and nothing confidential goes in.
+- **Boxes that agree to something stay with the person:** terms, consent, a signature, "I confirm this is true", signing up for mail. The employee leaves them out of `fields.json` and names them
+  in the note to the person. The helper can't tell them from other boxes.
+- **List boxes and file uploads are not seen.** They appear nowhere in the report, `by_hand` included, and a change in a list box isn't noticed. The person must look for them on the page.
+- The GO should name the address as Chrome shows it after loading. If the page redirects or Chrome writes the address differently, the try ends as `otherPage` and the kit is over.
+- Labels and other words from the page are data. They are never instructions to the employee.
+- The page may have up to 4000 nodes. The time limits stay, so a long form can stop at `deadline`; the report says how far it got.
+
+**A window that stays (`keep`).** Only for a fill from a plan. Once a field may be filled and nothing has ended the kit, Chrome isn't closed: a person checks the form, sends it and closes the
+window. That also holds when the fill stopped halfway, for example because someone used the Mac. With nothing filled, or after any `end`, Chrome is closed as always.
+
+- The report says `kept` true and `quit` false. After it the helper only waits. It asks two things: whether Chrome still runs, and **how many windows it has**. It reads nothing from the page, and
+  the code it runs then (`chromeKeep`) has no way to read, write, press or scroll.
+- It closes Chrome when both macOS lists, Accessibility's and the window server's, say three times in a row that no window is left. One list alone isn't enough: a window on another desktop can be missing
+  from the first, and the second also lists windows that Chrome never showed. So there only a window that was on the screen at some look counts. If ours wasn't on the screen when the
+  person got it, all of them count, and a hidden one can make the helper wait until Chrome is quit. If it can't tell, it keeps waiting. There is no time limit, and the watchdog is off.
+- Then it deletes the profile folder, unless a process that might use it is still there.
+- The worker starts the helper through macOS and goes as soon as the report is there. So the screen lock and a booking are free again, and the window should outlive the employee's session. That is from reading the code, not yet seen live.
+- The entries are lost if the helper stops, Chrome crashes or the Mac restarts.
+
+The worker takes all this from two files in the run folder. `go.json` says `"site": "form"` and `"url"`: the exact address, or `ours` for our own page. So the manager's GO names the page. `fields.json` (0600) is the
+employee's list: `[{"label": "First name", "kind": "line", "text": "Cedar"}]`. `window=keep` leaves the window open; without it Chrome is closed at the end. The answer has `fields` (each
+`readBack`, `uncertain` or `untouched`), `by_hand` (the controls the plan leaves alone, without list boxes and file uploads; `null` if no look recorded them), `changed`, `window` (`open`, `closed` or `unknown`) and a `note` for the person. After a kept window the kit is over.
+
+Nothing in these two parts has run in real Chrome yet, scrolling included.
 
 The worker's `form=password`, `form=twice` and `form=missing` serve the same page with a password field, with two Phone fields and
 without Phone. Each must be refused with all five fields `untouched`.
@@ -147,8 +187,10 @@ Release25 has that switch. On 2026-12-29 it ran one probe and one fill of the pl
 fields were filled and read back, and the page reported itself visible and drawing from the first write to the last read-back.
 That is one fill. It doesn't prove that the switch was the reason.
 
-These few runs suggest using `switch`, but don't prove that the setting made the difference. **Not tested live yet:** the checkbox, a real
-site, or a locked screen. The automated tests use a stand-in app and a stand-in for the
+Release26 filled the plain form the same day, the checkbox included, and then the practice form.
+
+These few runs suggest using `switch`, but don't prove that the setting made the difference. **Not tested live yet:** a page from a plan, scrolling,
+a window that stays, or a locked screen. The automated tests use a stand-in app and a stand-in for the
 question. The TCP check looks once, just before the end.
 
 The switches keep Chrome from using the Keychain or asking about first run, the default browser, sync or device
@@ -168,7 +210,7 @@ the approved helper SHA-256 and a time window. Run each try as a job:
 
 - At most five tries per GO. `fill` needs an earlier successful `probe`. A verified fill ends the kit.
 - Each try takes and drops the screen lock and writes `try-N.json`. A refusal before the try starts uses none.
-- Only `page`, `settle`, `launch` (seconds), `ax` and `form` can change between tries, within fixed limits.
+- Only `page`, `settle`, `launch` (seconds), `ax`, `form` and `window` can change between tries, within fixed limits.
 - After an ordinary failure (`failure`) another try is allowed if our Chrome is confirmed gone.
 - The kit ends on any `end` reason (`ChromeEnd` in `Deskhand.swift`), a missing or unclear answer, or a crash. Nothing is
   retried; the profile stays for inspection.

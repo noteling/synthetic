@@ -224,7 +224,8 @@ class Fix(unittest.TestCase):
         shown = self.api("GET", "raise_limit")
         self.assertEqual(shown["confirm"], "Raise to $16")  # 10.40 spent, plus half of 10, rounded up
         self.assertIn("Today’s limit is $10, and about $10.40 is used.", shown["text"])
-        self.assertIn("for today only. It goes back to $10 at ", shown["text"])
+        # The way Desk writes times everywhere else: 7:00 PM, never 19:00 or 07:00 PM.
+        self.assertRegex(shown["text"], r"for today only\. It goes back to \$10 at (1[0-2]|[1-9]):[0-5][0-9] [AP]M\.$")
         self.assertEqual(engine.read_limit_override(self.home), {})
         for _ in range(2):  # and the same click after a lost reply
             self.assertEqual(self.press("raise_limit", shown=shown), dict(receipt="done", text="Fern’s limit is $16 for today."))
