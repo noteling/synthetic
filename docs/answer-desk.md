@@ -430,6 +430,7 @@ Under `/api/v1/chat/`, GET:
   visible threads, newest audit entry first. To send from this view, use
   thread null for the first message in a batch, then its accepted Desk
   thread for followers. Never infer a target from the latest provider row.
+  Card answers are here too, and in no thread (see below).
 - `{employee}/threads`: visible conversations (id, channel, title, latest).
 - `{employee}/threads/{thread}`: visible messages (id, direction, channel,
   time, parent, kind, text, receipt; optional request_id on Desk human rows).
@@ -520,6 +521,17 @@ The same request ID and text returns that again. 409: same ID, other text.
 this owner. 403: not allowed, or an approval, which Desk never answers.
 The permission, addressee and open state are checked in the transaction that
 saves the answer. A chat message (`/send`) never answers a question.
+
+A saved card answer is also a row in `{employee}/timeline`, at the time it was
+saved, with the POST's `request_id` and `answered`: `{"title","done"}`, the
+request's title and whether he pressed Done. `text` is what he wrote, or "Done"
+when he pressed it without a note. It shows only while the home shares its
+questions (`owner_questions` in both the policy and the manifest), because the
+title comes from one. Turning off `owner_answers` stops new answers and keeps
+the old ones in view. No row in `{employee}/threads` names it and it takes no
+replies, though `threads/{thread}` with the row's own id returns just that row.
+It never sets `processing`. Answers given elsewhere, such as Telegram or the
+web desk, aren't shown.
 
 ### Attachments in an enrolled Desk
 

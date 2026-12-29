@@ -62,6 +62,7 @@ synthetics/desk_enrollment.py
 synthetics/desk_feed.py
 synthetics/desk_fix.py
 synthetics/desk_policy.py
+synthetics/desk_setup.py
 synthetics/desk_settings.py
 synthetics/desk_stage.py
 synthetics/deskhand.py
