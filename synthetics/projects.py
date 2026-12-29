@@ -11,10 +11,12 @@ the same transaction; test 9 asserts that a fresh re-fold equals it. Reads accep
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import os
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -838,25 +840,40 @@ class ProjectStore:
 
     # ---- export / import --------------------------------------------------------------------
     def export(self, rebuild: bool = False) -> int:
-        """Append entries after export_through to log.jsonl. Returns the new export_through."""
-        row = self.backend.meta_get("export_through")
-        through = 0 if (rebuild or row is None) else int(row)
-        mode = "w" if through == 0 else "a"
-        new = [e for e in self.entries() if e["seq"] > through]
+        """Append entries after export_through to log.jsonl. Returns the new export_through.
+
+        Reading export_through, writing the rows and storing the new value is one step under a file lock: every
+        employee's process exports the same project, and two at once used to write the same rows twice."""
+        last = 0
         try:
-            with open(self.export_path, mode, encoding="utf-8") as fh:
-                for e in new:
-                    line = dict(e)
-                    if e["kind"] == "source":
-                        line["bytes"] = self.source_bytes(e["id"]).decode("utf-8")
-                    fh.write(_canon(line) + "\n")
+            with self._export_lock():
+                row = self.backend.meta_get("export_through")
+                last = through = 0 if (rebuild or row is None) else int(row)
+                mode = "w" if through == 0 else "a"
+                new = [e for e in self.entries() if e["seq"] > through]
+                with open(self.export_path, mode, encoding="utf-8") as fh:
+                    for e in new:
+                        line = dict(e)
+                        if e["kind"] == "source":
+                            line["bytes"] = self.source_bytes(e["id"]).decode("utf-8")
+                        fh.write(_canon(line) + "\n")
+                if new:
+                    last = new[-1]["seq"]
+                self.backend.meta_put("export_through", str(last))
         except OSError:
-            self.write_view()
-            return through
-        last = new[-1]["seq"] if new else through
-        self.backend.meta_put("export_through", str(last))
+            pass  # The append stands; the next export catches up from export_through.
         self.write_view()
         return last
+
+    @contextmanager
+    def _export_lock(self):
+        """Not projectmirror's lock file: the mirror drain holds that one while it calls export."""
+        fd = os.open(str(self.export_path.with_name(".export.lock")), os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            yield
+        finally:
+            os.close(fd)  # closing the descriptor releases the flock
 
     # ---- generated read-only view (M21 phase 3) ---------------------------------------------
     def view(self, as_of: int | None = None) -> str:
@@ -892,19 +909,27 @@ class ProjectStore:
 
     @classmethod
     def import_jsonl(cls, jsonl: str | os.PathLike, path: str | os.PathLike, project: str) -> "ProjectStore":
-        """Load an exported log into an empty store, keeping seq/id/author/at, and re-fold."""
+        """Load an exported log into an empty store, keeping seq/id/author/at, and re-fold. A row repeated exactly
+        (older exports have them, and a crash before export_through is stored can still leave some) loads once."""
         store = cls(path, project)
         if store.head_seq():
             store.close()
             raise ProjectError("not_empty", "import target must be empty")
         be = store.backend
         be.begin()
+        loaded: dict[int, str] = {}  # seq -> sha256 of its line
         try:
             with open(jsonl, encoding="utf-8") as fh:
                 for line in fh:
                     if not line.strip():
                         continue
                     e = json.loads(line)
+                    digest = hashlib.sha256(line.rstrip("\n").encode("utf-8")).hexdigest()
+                    if e["seq"] in loaded:
+                        if loaded[e["seq"]] != digest:
+                            raise ProjectError("conflicting_rows", f"two different rows have seq {e['seq']}")
+                        continue
+                    loaded[e["seq"]] = digest
                     be.insert_entry(e["seq"], e["id"], e["batch"], e["kind"], e["author"], e["run"], e["at"],
                                     _canon(e["body"]))
                     if e["kind"] == "source":
