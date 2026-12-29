@@ -58,20 +58,28 @@ def _limits(home):
     return float(standing), limit_today(home, standing) or 0.0
 
 
+def _single(argv, option):
+    """The value of ``--option VALUE`` given exactly once. argparse also takes ``--option=VALUE`` and shortened
+    names, and the last one wins, so any second spelling makes it uncertain: None."""
+    flags = [arg.split("=", 1)[0] for arg in argv]
+    given = [arg for arg, flag in zip(argv, flags) if len(flag) > 2 and option.startswith(flag)]
+    return argv[argv.index(option) + 1] if given == [option] else None
+
+
 def _only_home(configuration):
     """The one home this installed adapter serves, or None when that isn't certain."""
     argv = configuration["ProgramArguments"]
     if ("postern", "run") in zip(argv, argv[1:]):  # its homes are in its config file, whatever else argv says
-        if argv.count("--config") != 1:
+        config = _single(argv, "--config")
+        if config is None:
             return None
-        path = Path(configuration["WorkingDirectory"]) / Path(argv[argv.index("--config") + 1]).expanduser()
+        path = Path(configuration["WorkingDirectory"]) / Path(config).expanduser()
         if not stat.S_ISREG(path.stat().st_mode):
             return None
         homes = postern.load_config(path)["homes"]
         return Path(homes[0]).resolve() if len(homes) == 1 else None
-    if argv.count("--home") != 1:
-        return None
-    return Path(argv[argv.index("--home") + 1]).expanduser().resolve()
+    home = _single(argv, "--home")
+    return None if home is None else Path(home).expanduser().resolve()
 
 
 def _adapters(home):

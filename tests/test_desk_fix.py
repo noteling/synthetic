@@ -409,6 +409,24 @@ class Adapter(Base):
         self.assertEqual(self.fixes()[1], ["start_adapter"])
         self.assertEqual(self.api("GET", "start_adapter")["seen"], name % 11)
 
+    def test_a_second_home_or_config_written_another_way(self):
+        other = str(self.root / "other")
+        mine = self.postern("com.synthetics.adapter.own", self.home)
+        config = service._managed_plist(mine)["ProgramArguments"][-1]
+        mine.unlink()
+        self.adapter.unlink()
+        home, bridge = ("--home", str(self.home)), ("postern", "run", "--config", config)
+        label = "com.synthetics.adapter.y"
+        for argv, shown in ((home + ("--host", "h", "--", "-", "=x"), True), (bridge + ("--once",), True),
+                            (home + ("--home=" + other,), False), (home + ("--hom", other), False),
+                            (home + ("--ho=" + other,), False), (("--home=" + other,) + home, False),
+                            (bridge + ("--config=" + other,), False), (bridge + ("--conf", other), False),
+                            (bridge + ("--c=" + other,), False)):
+            with self.subTest(argv=argv):
+                path = self.install(label, *argv)
+                self.assertEqual(self.fixes()[1], ["start_adapter"] if shown else [])
+                path.unlink()
+
     def test_start(self):
         for state, command in (("absent", "bootstrap"), ("not running", "kickstart")):
             with self.subTest(command=command):

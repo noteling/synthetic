@@ -194,7 +194,8 @@ boundary against malicious processes running as that user. Lookout remains keyle
     rounded up to a whole dollar. It ends at midnight UTC. It is never permanent.
   - Start connection starts that one adapter and never replaces a running one; the employee isn't touched. macOS can't
     say whether an adapter crashed or was stopped on purpose, so the confirmation says so and names the launch agent.
-    `done` means the same process was there for 2 seconds. With several stopped adapters, each click starts one.
+    `done` means the same process was there for 2 seconds after the start, or that the adapter was already running
+    when the click arrived (then nothing is started and nobody waits). With several stopped adapters, each click starts one.
   - All run as the owner through the authority path (`authority.owner` with `worker.manage`, `limit.raise` or
     `adapter.manage`), and each click that acts is recorded as `desk.fix` in the employee's audit first. If that
     record can't be written, nothing is done.
