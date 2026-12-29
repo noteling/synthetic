@@ -506,6 +506,20 @@ class WaitingRuleTests(_Base):
         with self.assertRaisesRegex(ValueError, "Nothing will end"):
             self.put(status="waiting", waiting_for="the suite")
 
+    def test_only_this_works_own_open_links_jobs_and_reminders_count(self):
+        def end(question="open", job="running", fired=None, owner="work-a", linked=("q",)):
+            return needs.ends_wait(dict(id="work-a", waiting_question_ids=list(linked)),
+                                   [dict(id="q", status=question)] if question else [],
+                                   [dict(work_id=owner, status=job)] if job else [],
+                                   [dict(work_id=owner, fired_at=fired)] if fired != "none" else [])
+        self.assertEqual(end(), "question")
+        self.assertEqual(end(question="answered"), "job")
+        self.assertEqual(end(linked=()), "job")
+        self.assertEqual(end(question="answered", job="exited"), "clock")
+        self.assertIsNone(end(question="answered", job="exited", fired="2026-01-01T00:00:00Z"))
+        self.assertIsNone(end(question="answered", owner="work-b"))
+        self.assertIsNone(end(linked=(), owner="work-b"))
+
     def test_an_answered_need_is_no_reason_until_it_is_asked_again(self):
         need = self.open()
         self.answer(need)
