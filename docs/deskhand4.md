@@ -20,14 +20,14 @@ installed, signed helper. The helper:
 1. checks Chrome's signature and starts a **separate** copy in the background with an empty temporary profile. It never
    reads or quits any other copy;
 2. opens one window without activating it, with our loopback page, a contact form. `probe` waits until the form could be
-   filled and stops there. `fill` then sets the four text fields, one after the other (**The form**, below);
+   filled and stops there. `fill` then sets the four text fields, one after the other, and presses the checkbox once (**The form**, below);
 3. records what Chrome exposes and checks that nothing of our Chrome listens for TCP connections;
 4. closes that one copy and confirms that it, its direct child processes and its detached crash handler are gone, and
    that every other Chrome still runs a second later.
 
 **The form.** The page has Name, Email, Phone, a drop-down (Topic), a checkbox (Send me a copy), a multi-line Message and a
-Send button. The helper fills the four text fields with fixed words that are part of its own code (`chromePlan`). It takes no
-labels or values from outside.
+Send button. The helper fills the four text fields with fixed words and then switches the checkbox on. Both are part of its own code
+(`chromePlan`). It takes no labels or values from outside.
 
 - Each field is found by its label: the element's title, description, placeholder or label element, compared as in
   docs/forms.md. Every control with that label counts, also hidden, disabled and non-text ones.
@@ -54,12 +54,22 @@ labels or values from outside.
   untouched), `uncertain`, `verified`.
 - The nodes and `info.texts` in the report come from one more look, newer than `fields`, and the helper doesn't compare the
   two. A change after the try's last look shows only there. Compare them by eye before calling a live fill good.
-- The Chrome part has no way to press anything. The page also reports a press of Send or a change of the drop-down or checkbox,
-  and the fill doesn't pass then (`restChanged`).
-- **The drop-down and checkbox are not filled.** `info.controls` records what macOS would allow on them, without using it.
+- **The checkbox is pressed, once.** Chrome says its value can be set, but by its source code it ignores that. The press is the only one in the
+  Chrome part. Right before it, the helper reads again that the control is the element chosen before the first write, belongs to our
+  Chrome, is an enabled checkbox without a subrole (switches and toggle buttons have one), offers `AXPress` and reads as off. One that is on already, or in any state but off, refuses the whole form (`notEmpty`). A second press would switch it off
+  again, so there is none, and nothing is undone. `info.press` is `pressed`, noted before the call, or `notPressed`. `info.pressAnswer` is
+  macOS's answer; an error there doesn't mean that nothing was pressed, so the checkbox is then `uncertain` and the try ends.
+- Chrome changes the checkbox state it reports before the page has answered. So `verified` needs that state and the page's own
+  line, which must say `on` after exactly one input event, in the same look. The checkbox comes last: if its press stays unclear, `fields` still says which text fields were verified.
+- **The drop-down is not filled; a person must choose in it.** The worker's answer names it (`by_hand`). Pressing it should open a macOS menu
+  on the screen. `info.controls` records what macOS would allow on it, without using it.
+- Send can't be pressed: a button is none of the kinds the helper looks for. The page also reports a press of Send or a change of the
+  drop-down, and the fill doesn't pass then (`restChanged`).
+- Pressing a checkbox is for our own page only. On a real site it can mean agreeing to something. Chrome also
+  treats the press as a real user action, which lets a page do more than usual, such as open a window.
 
 The worker's `form=password`, `form=twice` and `form=missing` serve the same page with a password field, with two Phone fields and
-without Phone. Each must be refused with all four fields `untouched`.
+without Phone. Each must be refused with all five fields `untouched`.
 
 **The start.** The helper starts Chrome itself and talks to it over a pipe (`--remote-debugging-pipe`, descriptors 3
 and 4). It never asks for a DevTools port and never falls back to one. Chrome starts suspended. It runs only if
@@ -75,13 +85,19 @@ and 4). It never asks for a DevTools port and never falls back to one. Chrome st
   on disk.
 
 A refusal kills a program that never ran. The helper waits up to 5 s for a child it killed to end. If one is still there,
-the try ends without starting anything more, `quit` is false, and `info.left` gives its program name, pid and start time. `end` is
+the try ends without starting Chrome, `quit` is false, and `info.left` gives its program name, pid and start time. `end` is
 `childrenLeft` unless something else had already stopped the try. The setting that makes Chrome responsible for itself is a private macOS
 call; if it is missing, nothing starts (`symbolMissing`).
 
 **The end.** `Browser.close`, 10 s; closing the pipe, 10 s; one SIGTERM after checking pid, start time and profile
 again. Only the first counts as clean (`quitForced`, `notQuit`). Never SIGKILL to a Chrome that has run. If the helper
 dies, the pipe closes with it, and Chrome should end by itself.
+
+**A helper that gets stuck.** A second thread ends the helper 165 s after its start, before the worker stops waiting at 180 s. A normal
+try takes at most about 146 s. The report then has `end` `stuck` and `stage` with the step it was at. A field whose write had begun is `uncertain`,
+even if it had been checked, and `quit` is false because nobody saw Chrome end. A Chrome that is still suspended is killed first. One that has
+run is never killed: the pipe closes, and it should end by itself. If the helper gets stuck inside the call that starts or resumes Chrome, nobody can tell
+whether it has run, so it is left alone and may stay. If it gets stuck while it writes its report, a complete report stands and half of one counts as `no_answer`.
 
 **Tested live (2026-12-28, Chrome 159):** the same start from an unsigned program, twice. Chrome never came to the front.
 It ended once by `Browser.close`, and once by itself after that program was killed.
@@ -112,7 +128,7 @@ Release25 has that switch. On 2026-12-29 it ran one probe and one fill of the pl
 fields were filled and read back, and the page reported itself visible and drawing from the first write to the last read-back.
 That is one fill. It doesn't prove that the switch was the reason.
 
-These few runs suggest using `switch`, but don't prove that the setting made the difference. **Not tested live yet:** a real
+These few runs suggest using `switch`, but don't prove that the setting made the difference. **Not tested live yet:** the checkbox, a real
 site, or a locked screen. The automated tests use a stand-in app and a stand-in for the
 question. The TCP check looks once, just before the end.
 

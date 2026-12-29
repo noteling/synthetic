@@ -27,10 +27,12 @@ from . import deskhand_trial as t
 MAX = 5
 WINDOW_MAX = 24 * 3600
 # The helper stops looking at 90 to 100 s and waits at most about 45 s more: 10 + 10 + 5 for Chrome, 20 for its children.
+# One that is stuck ends itself at 165 s (CHROME_LIMIT in Deskhand.swift).
 TIMEOUT = 180
 SETTINGS = {"page": (20, 5, 40), "settle": (5, 1, 15), "launch": (20, 5, 30)}
 AX = ("attribute", "switch")
-LABELS = ("Name", "Email", "Phone", "Message")
+LABELS = ("Name", "Email", "Phone", "Message", "Send me a copy")
+BY_HAND = ["Topic"]  # The helper has no way to choose in a drop-down without opening its menu. A person must.
 STATES = ("untouched", "uncertain", "verified")
 SHA = re.compile("[0-9a-f]{64}")
 WORD = re.compile("[A-Za-z_]{1,40}")
@@ -49,11 +51,12 @@ PAGE = b"""<!doctype html><html lang="en"><meta charset="utf-8"><title>Deskhand 
 <p id="email-heard">Email heard: empty</p>
 <p id="phone-heard">Phone heard: empty</p>
 <p id="message-heard">Message heard: empty</p>
+<p id="copy-heard">Send me a copy heard: off, input events 0</p>
 <p id="rest">Sent: no; changed otherwise: none</p>
 <p id="events">Events: none</p>
 <script>
 const form = document.getElementById("form"), seen = [], others = [];
-let sent = "no";
+let sent = "no", copies = 0;
 const rest = () => { document.getElementById("rest").textContent = "Sent: " + sent + "; changed otherwise: " + (others.join(" ") || "none"); };
 for (const kind of ["focusin", "input", "change"]) form.addEventListener(kind, event => {
   const at = event.target, line = document.getElementById(at.id + "-heard");
@@ -61,7 +64,7 @@ for (const kind of ["focusin", "input", "change"]) form.addEventListener(kind, e
   document.getElementById("events").textContent = "Events, page " + document.visibilityState + ": " + seen.slice(0, 12).join(" ");
   if (kind === "focusin") return;
   if (!line) { others.push(at.id); rest(); }
-  else if (kind === "input") line.textContent = line.textContent.split(":")[0] + ": " + (at.value.replace(/\\n/g, " / ") || "empty");
+  else if (kind === "input") line.textContent = line.textContent.split(":")[0] + ": " + (at.type === "checkbox" ? (at.checked ? "on" : "off") + ", input events " + ++copies : at.value.replace(/\\n/g, " / ") || "empty");
 });
 document.getElementById("send").addEventListener("click", () => { sent = "yes"; rest(); });
 form.addEventListener("submit", event => { event.preventDefault(); sent = "yes"; rest(); });
@@ -177,7 +180,7 @@ def told(report):
 def judge(report, mode):
     """(ok, next, reason) from the helper's report. Only a complete, clean report allows another try."""
     code = report.get("exit")
-    if report.get("schema") != "chrome2" or report.get("mode") != mode:
+    if report.get("schema") != "chrome3" or report.get("mode") != mode:
         # The helper refused before it could start Chrome, or gave no usable answer.
         why = report.get("reason")
         return False, False, why if isinstance(why, str) and d.REASON.match(why) else "no_answer"
@@ -255,7 +258,7 @@ def attempt(folder, mode, chosen):
         store(result, row)
     marks, at = report.get("marks"), report.get("at")
     return {"try": n, "mode": mode, "ok": ok, "next": row["next"], "reason": why, "stage": report.get("stage"),
-            "setter": report.get("setter"), "fields": told(report), "at": at if at in LABELS else None, "quit": report.get("quit"), "marks": marks if isinstance(marks, dict) else None,
+            "setter": report.get("setter"), "fields": told(report), "at": at if at in LABELS else None, "by_hand": BY_HAND, "quit": report.get("quit"), "marks": marks if isinstance(marks, dict) else None,
             "result": str(result)}
 
 
