@@ -321,6 +321,19 @@ class Setup(Case):
                     break
             self.assertGreater(cuts, 8)
 
+    def test_a_cut_update_keeps_the_service_refusing(self):
+        """The first setup's files are valid, so only the marker stops the service from using a half-updated mix."""
+        self.setup_desk()
+        self.hire("cy", "Cy")
+        for step in ("_end_logins", "_drop_keys"):
+            with self.subTest(step), patch.object(desk_setup, step, side_effect=KeyboardInterrupt):
+                with self.assertRaises(KeyboardInterrupt):
+                    self.setup_desk()
+                with self.assertRaises(ValueError):
+                    desk_enrollment.load(self.root, desk_setup.pin(self.root))
+        self.setup_desk()
+        self.assertEqual(len(desk_enrollment.load(self.root, desk_setup.pin(self.root)).members), 3)
+
 
 class Remove(Case):
     def test_leaves_what_setup_did_not_make(self):
