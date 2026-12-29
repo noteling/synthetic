@@ -303,6 +303,14 @@ class TheLine(Base):
         self.assertEqual(process.wait(timeout=30), 0)
         self.assertEqual(self.row(booking)["alone"], 1)
 
+    def test_a_screen_booking_starts_on_a_busy_computer_and_claims_nothing_about_it(self):
+        self.configure(calm_cpu=-1.0, calm_wait=20)
+        process, booking = self.start("ann", "true", "--why", "screen")
+        self.assertEqual(process.wait(timeout=60), 0)
+        row = self.row(booking)
+        self.assertEqual((row["state"], row["alone"], row["detail"]), ("done", None, "finished"))
+        self.assertLess(row["started_at"] - row["created_at"], 15)
+
 
 class Rules(Base):
     def test_limits_on_reason_length_and_number(self):
@@ -451,6 +459,18 @@ class Stopping(Base):
         self.assertFalse(running(int(inner.read_text())))
         self.assertEqual(self.row(row["id"])["state"], "limit")
         self.assertFalse(self.lock.exists())
+
+    def test_a_screen_booking_stopped_or_cancelled_at_its_turn_never_starts_its_command(self):
+        for how, code in (("stopped", 143), ("cancelled", 76)):
+            row = self.line.book({"id": "employee-ann", "name": "ann", "owner": False}, 1, "screen", "x")
+            with self.line.open() as db:
+                self.assertEqual(self.line.try_start(db, row["id"]), (True, ""))
+                if how == "cancelled":
+                    db.execute("UPDATE bookings SET cancel='ann' WHERE id=?", (row["id"],))
+            runner = machine.Runner(self.line, row, ["/bin/sh", "-c", "echo ran > %s/ran" % self.dir])
+            runner.stopping = how == "stopped"
+            self.assertEqual((runner.turn(), self.row(row["id"])["state"], self.text("ran")), (code, how, ""))
+            self.assertFalse(self.lock.exists())
 
     def test_processes_left_by_a_finished_command_are_stopped(self):
         process, booking = self.start("ann", "sleep 60 & echo $! > inner; exit 3")
@@ -649,6 +669,15 @@ class InAJob(Base):
         self.assertTrue(wait_for(lambda: (folder / "exit.json").exists()))
         self.assertIn("--max-seconds 21600", (folder / "log.txt").read_text())
         self.assertEqual(self.rows(), [])
+
+    def test_only_a_timing_booking_needs_room_for_the_calm_wait_in_its_job(self):
+        self.configure(calm_wait=300)
+        # 1 minute for the run and 1 to spare fit into 200 seconds; 5 more for the calm wait don't.
+        for name, why, code, count in (("ann", "timing", 2, 0), ("ben", "screen", 0, 1)):
+            folder = self.job(name, 200, "run", "--minutes", "1", "--why", why, "--", "true")
+            self.assertTrue(wait_for(lambda: (folder / "exit.json").exists()))
+            log = (folder / "log.txt").read_text()
+            self.assertEqual((json.loads((folder / "exit.json").read_text())["rc"], len(self.rows())), (code, count), log)
 
     def test_a_job_leaves_the_line_before_its_own_end(self):
         self.marker.write_text("hold\n")

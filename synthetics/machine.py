@@ -35,7 +35,7 @@ DEFAULTS = {
     "left_hold": 900,          # seconds a place is kept after its job left on purpose
     "gone_hold": 600,          # the same after its job vanished (crash, restart)
     "calm_cpu": 100.0,         # everybody else's processes together, in percent of one core
-    "calm_wait": 300,          # longest wait for that before running anyway, marked "not alone"
+    "calm_wait": 300,          # timing only: longest wait for that before running anyway, marked "not alone"
     "poll": 5.0,
     "grace": 5.0,              # TERM to KILL; jobrun kills us 10 s after its own TERM
 }
@@ -604,6 +604,11 @@ class _Connection:
             self.db.close()
 
 
+def calm_wait(settings, why):
+    """Seconds a booking may wait for a calm computer. A screen run needs the screen, not a quiet processor."""
+    return 0 if why == "screen" else settings["calm_wait"]
+
+
 def tag(row):
     """The lock's owner name for a booking. Unique per booking, in the characters lock.sh accepts."""
     return "%s.%s" % (re.sub(r"[^A-Za-z0-9_-]", "", row["owner_name"]).lower() or "employee", row["id"])
@@ -650,7 +655,7 @@ class Runner:
         except (sqlite3.Error, OSError):
             return
         if self.deadline and start + needed > self.deadline:
-            say("%s WARNING: it may not get its turn in this job. It could start as late as %s, but must start by %s, "
+            say("%s WARNING: it may not get its turn in this job. Estimated start: %s. It must start by %s, "
                 "because the job's time limit includes the waiting. Either book later (`machine cancel %s` now), or "
                 "stay in the line: if the job has to leave, your place is kept for %d minutes, and a new job with "
                 "`%s` takes it again."
@@ -663,7 +668,7 @@ class Runner:
         shown, poll, looked = None, self.line.settings["poll"], None
         needed = 60  # to say it's the owner's turn and end; the command itself runs outside this job
         if self.argv is not None:
-            needed += self.row["minutes"] * 60 + self.line.settings["calm_wait"]
+            needed += self.row["minutes"] * 60 + calm_wait(self.line.settings, self.row["why"])
         self.warn(needed)
         while True:
             row = self.latest()
@@ -706,10 +711,10 @@ class Runner:
     def turn(self):
         state, rc, detail, alone, stopped_all = "failed", 1, "the booking tool failed", None, True
         try:
-            alone, busiest = self.calm()
-            if alone is not None:
+            go, alone, busiest = self.calm()
+            if go:
                 state, rc, detail = self.command()
-                if not alone:
+                if alone is False:
                     detail = "%s; not alone, busiest others at the start: %s" % (detail, busiest)
             elif self.stopping:
                 state, rc, detail = "stopped", RC_STOPPED, "its job was stopped before the command started"
@@ -746,16 +751,20 @@ class Runner:
                        (state, rc, detail, None if alone is None else int(alone), time.time(), self.id))
 
     def calm(self):
-        """Wait until the others are quiet. (True, ""), (False, who is busy), or (None, "") when stopped meanwhile."""
-        end = time.monotonic() + self.line.settings["calm_wait"]
+        """Wait until the others are quiet. Returns (whether to start, alone, who is busy). alone is None when nobody
+        looked: always for `screen`, and when stopped meanwhile."""
+        look = self.row["why"] != "screen"
+        end = time.monotonic() + calm_wait(self.line.settings, self.row["why"])
         while True:
-            used, busiest = others_cpu()
+            used, busiest = others_cpu() if look else (None, "")
             if self.stopping or self.cancelled():
-                return None, ""
+                return False, None, ""
+            if not look:
+                return True, None, ""
             if used is not None and used <= self.line.settings["calm_cpu"]:
-                return True, ""
+                return True, True, ""
             if time.monotonic() >= end:
-                return False, busiest
+                return True, False, busiest
             self.pause(self.line.settings["poll"])
 
     def command(self):
@@ -929,7 +938,7 @@ def dispatch(args, home):
         raise MachineError("this already runs inside booking %s; a second one would wait for itself." % inside)
     deadline = job_deadline()
     if (deadline and argv and args.minutes
-            and time.time() + args.minutes * 60 + line.settings["calm_wait"] + 60 > deadline):
+            and time.time() + args.minutes * 60 + calm_wait(line.settings, args.why) + 60 > deadline):
         raise MachineError("this job ends too soon for %d minutes; start it with --max-seconds 21600." % args.minutes)
     # A rejoined booking keeps its label unless a new one is given.
     label = args.label or ("" if args.rejoin else os.path.basename(argv[0]) if argv else "for an open session")
