@@ -1,5 +1,6 @@
 """Disposable owner root only. No launcher or real employee data."""
 import os
+import subprocess
 import sys
 import time
 from unittest.mock import patch
