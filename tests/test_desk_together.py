@@ -108,6 +108,46 @@ class Together(fixture.EnrolledHTTP):
             self.assertEqual([r.get("unavailable") for r in self.api(self.index)["rows"]], [None, None])
         self.assertLess(getattr(desk, "PEOPLE_LIMIT", 60), 15 - 3)
 
+    def test_a_home_that_hangs_does_not_hold_up_the_inbox(self):
+        self.grant()
+        other = sqlite3.connect(str(self.root / "fern" / "state.sqlite3"), isolation_level=None)
+        self.addCleanup(other.close)
+        other.execute("BEGIN IMMEDIATE")
+        with patch.object(desk, "PEOPLE_LIMIT", 4, create=True):
+            started = time.monotonic()
+            data = self.api("/api/v1/inbox")
+            took = time.monotonic() - started
+            self.assertEqual({r["employee"]: r["questions_state"] for r in data["team"]},
+                             {"Rowan": "ok", "fern": "error"})
+            self.assertIs(data["questions_incomplete"], True)
+            self.assertEqual(len(data["needs_you"]), 1)
+            self.assertLess(took, 9)
+            other.execute("ROLLBACK")
+            data = self.api("/api/v1/inbox")
+            self.assertEqual([r["questions_state"] for r in data["team"]], ["ok", "ok"])
+            self.assertIs(data["questions_incomplete"], False)
+
+    def test_the_inbox_limit_is_shared_by_all_reads(self):
+        self.grant()
+        real, limits = desk.ChatBinding.call, []
+
+        def call(*args, **kwargs):
+            limits.append(kwargs.get("timeout"))
+            time.sleep(.3)
+            if (limits[-1] or 60) < .3:  # as the real one, which ends its process
+                raise desk.Refused(503, "Chat unavailable.")
+            return real(*args, **kwargs)
+        with patch.object(desk.ChatBinding, "call", call), patch.object(desk.desk_feed, "READERS", 1):
+            self.api("/api/v1/inbox")
+            self.assertEqual(len(limits), 2)
+            self.assertTrue(all(limits), limits)
+            self.assertLess(limits[1], limits[0] - .25)
+            limits.clear()
+            with patch.object(desk, "PEOPLE_LIMIT", .1, create=True):  # no time left for the second one
+                data = self.api("/api/v1/inbox")
+            self.assertEqual([r["questions_state"] for r in data["team"]], ["error", "error"])
+            self.assertEqual(len(limits), 1)
+
     def test_the_limit_is_for_the_whole_list_and_only_for_it(self):
         real, limits = desk.ChatBinding.call, []
 

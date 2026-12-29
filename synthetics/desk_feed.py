@@ -131,7 +131,7 @@ def owner_inbox(scope):
     def cards(scope):
         homes = list(scope.homes())
         members = [scope.members[home.name] for home in homes]
-        for home, member, (state, rows) in zip(homes, members, together(scope.owner_questions, members)):
+        for home, member, (state, rows) in zip(homes, members, scope.all_owner_questions(members)):
             states[member.employee] = state
             name = _name(sharedstatus.read(home) or {}, home)
             for item in rows:

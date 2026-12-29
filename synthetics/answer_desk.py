@@ -72,7 +72,7 @@ DECLINE_TEXT = "no"
 JOURNAL_DAYS = 7
 JOURNAL_MAX = 200
 CONTRACT_TIMEOUT = 60
-PEOPLE_LIMIT = 10  # seconds for the whole people list: the Desk app gives up on it after 15
+PEOPLE_LIMIT = 10  # seconds to ask everyone, for the people list or the inbox: the Desk app gives up after 15
 # Vesper's #71 L1: a `pending` entry still missing this long after its claim can't be in flight any more (the
 # inbound call is bounded by CONTRACT_TIMEOUT), so it settles `lost` and `/` stops looking it up on every view.
 LOST_AFTER = 2 * CONTRACT_TIMEOUT
@@ -542,6 +542,15 @@ class Scope:
             if self.home(home.name):
                 yield home
 
+    def read_by(self, deadline, binding, key_file, action):
+        """One home's answer, or Refused if it isn't there by `deadline` (None: the usual limit)."""
+        more = {}
+        if deadline is not None:
+            more["timeout"] = deadline - time.monotonic()
+            if more["timeout"] <= 0:  # its turn never came
+                raise Refused(503, "Chat unavailable.")
+        return binding.call(key_file, action, session=self.session, **more)
+
     def histories(self, employee=None, unreadable=None):
         """Homes whose chat can be read. Moved (sealed) homes and homes without a grant are skipped. Any other failure
         refuses the whole request, unless the caller passes the list `unreadable` to get those bindings in. Then all
@@ -562,13 +571,8 @@ class Scope:
                 self.report(slug, "not_routed" if sharedstatus.read(self.members[slug].home) else "no_status")
 
         def read(binding):
-            more = {}
-            if deadline is not None:
-                more["timeout"] = deadline - time.monotonic()
-                if more["timeout"] <= 0:  # its turn never came
-                    return dict(error=dict(code="no_response"))
             try:
-                return binding.call(self.key_file, "history", session=self.session, **more)
+                return self.read_by(deadline, binding, self.key_file, "history")
             except Refused:  # its process failed or took too long; the other homes still answer
                 return dict(error=dict(code="no_response"))
         for binding, result in zip(bindings, desk_feed.together(read, bindings)):
@@ -664,12 +668,17 @@ class Scope:
         slug = entry.get("home")
         return entry.get("sender") == self.human and isinstance(slug, str) and self.home(slug) is not None
 
-    def owner_questions(self, member):
+    def all_owner_questions(self, members):
+        """(state, rows) for each member. All reads together get PEOPLE_LIMIT seconds; whoever isn't done is `error`."""
+        deadline = time.monotonic() + PEOPLE_LIMIT
+        return desk_feed.together(lambda member: self.owner_questions(member, deadline), members)
+
+    def owner_questions(self, member, deadline=None):
         if member.owner_questions is not True:
             return "not_shared", []
         binding = ChatBinding(member.home, member.employee, self.human, self.manifest)
         try:
-            result = binding.call(None, "questions", session=self.session)
+            result = self.read_by(deadline, binding, None, "questions")
             if result.get("error"):
                 return "refused", []
             if result["human"] != self.human or result["employee"] != member.employee:
