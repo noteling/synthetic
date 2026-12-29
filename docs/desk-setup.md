@@ -32,7 +32,7 @@ same command again. More options are in [setup.md](setup.md).
 
 ## Install
 
-1. Double-click the Desk zip you were given and drag **SyntheticsDesk** to Applications.
+1. Double-click the Desk dmg you were given and drag **SyntheticsDesk** to Applications.
 2. Open **SyntheticsDesk** and choose **Set Up…**. It shows your employees and what it will change.
 3. Choose **Set Up**. Desk connects by itself. There is no code to type.
 
