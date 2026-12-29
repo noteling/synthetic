@@ -300,6 +300,8 @@ Each prints one line of JSON and nothing else on stdout. Readers ignore fields t
   `port_in_use`, `busy`, `not_mac`, `start_refused`, `not_started`, and `failed` for everything else. `message` is
   worded for Terminal.
 * Exit 2 with nothing on stdout: this Synthetics is too old for these commands.
+* `apply` that is killed or takes too long prints nothing. The result is then unknown: make a new plan, and never say that
+  nothing was changed. Allow 15 s for `plan` and 180 s for `apply`.
 
 ## Pages
 
