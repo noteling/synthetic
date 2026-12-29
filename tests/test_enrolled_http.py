@@ -350,6 +350,25 @@ class EnrolledHTTP(DeskBase):
             ("Done", dict(title="Renew it", done=True)),
             ("David pressed Done, no text", dict(title=title, done=False))])
 
+    def test_an_answered_need_keeps_its_cards_title_and_done(self):
+        """The chat takes both from the need, as its card did, not from the question's text."""
+        self.grant()
+        self.allow_answers()
+        said = []
+        for kind, body, text, done in (("do", None, "", True), ("do", "Reworded", "Blue pen", True),
+                                       ("decide", "[do] Reworded", "Friday", False)):
+            title = "NEED FROM YOU: form %d" % len(said)  # read as text, the first words would be dropped
+            with Store(self.home) as store:
+                need = needs.open_need(store, kind, title, "Today.", "We can send it.", "It is in.", key=title)
+                if body:
+                    store._save("questions", dict(store._get("questions", need["question_id"]), body=body),
+                                "question.asked")
+            card = next(r for r in self.api("/api/v1/inbox")["needs_you"] if r["ref"]["id"] == need["question_id"])
+            self.assertEqual((card["title"], card["do"]), (title, kind == "do"))
+            self.answer(question=need["question_id"], text=text, done=done, request_id=str(uuid.uuid4()))
+            said.insert(0, (text or "Done", dict(title=title, done=done)))
+        self.assertEqual(self.answered(), said)
+
     def test_answers_show_only_where_questions_are_shared(self):
         self.grant()
         self.allow_answers()

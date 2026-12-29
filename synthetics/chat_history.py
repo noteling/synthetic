@@ -84,16 +84,18 @@ def _card_answer(store, item, employee, human):
             or asked.get("approval_id") is not None or asked.get("click_id") is not None
             or asked.get("answer_event_id") != item["id"]):
         return None
+    from . import needs
     from .desk_feed import asks_to_do, question_title
+    need = needs.of(store, asked.get("need_id"))  # title and Done as its card had them
     done, text = False, item["body"]
     pressed = _pressed(human)
-    if asks_to_do(asked["body"], False):
+    if asks_to_do(asked["body"], False, need):
         if text == pressed + NO_NOTE:
             done, text = True, "Done"  # never an empty row in an app that doesn't know `answered`
         elif text.startswith(pressed + NOTE):
             done, text = True, text[len(pressed + NOTE):]
     return dict(text=text, request_id=external[len(prefix):],
-                answered=dict(title=question_title(asked["body"], False)[1], done=done))
+                answered=dict(title=question_title(asked["body"], False, need)[1], done=done))
 
 
 def _visible(store, employee, human, labels, routed, answers=None):
