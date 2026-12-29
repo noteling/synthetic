@@ -2009,8 +2009,9 @@ class Store(_MeetingStore):
             asked = self._find("messages", question.get("message_id") or "")
             if asked is not None and asked.get("sender") not in (None, self.identity()["id"]):
                 raise ValueError("Only the asker can add relay links to a question.")
+            question = needs.carrier(self, question)
             if question["status"] == "withdrawn":
-                raise ValueError("Question %s is withdrawn; it carries nothing onward." % question_id)
+                raise ValueError("Question %s is withdrawn; it carries nothing onward." % question["id"])
             links = list(question.get("relays") or [])
             have = {link["question_id"] for link in links}
             new = []
@@ -2023,9 +2024,7 @@ class Store(_MeetingStore):
                 return question
             question["relays"] = links + new
             self._save("questions", question, "question.relays")
-            hop = ("with-person" if question["status"] == "open" else
-                   "with-manager" if question.get("relay_held") else "answered-pending-relay")
-            self._queue_hops(question, hop, timestamp(), new)
+            self._queue_hops(question, needs.relay_hop(self, question), timestamp(), new)
             return question
 
     def _question_relays_settle(self, question_id, settle, reason):
@@ -2108,11 +2107,13 @@ class Store(_MeetingStore):
 
     def relay_owed(self, now=None):
         """Relays I still owe: my answered relay questions whose carried questions I have not replied to since."""
-        return self.relay_owed_from(self._all("messages"), self._all("questions"), now)
+        return self.relay_owed_from(self._all("messages"), self._all("questions"), now,
+                                    needs.open_ids(needs.every(self)))
 
     @staticmethod
-    def relay_owed_from(messages, questions, now=None):
-        """relay_owed over plain rows (doctor reads them read-only)."""
+    def relay_owed_from(messages, questions, now=None, open_needs=()):
+        """relay_owed over plain rows (doctor reads them read-only). open_needs: IDs of needs still open; what their
+        questions carry isn't owed yet, whichever engine took the reply."""
         now = now or datetime.now(timezone.utc)
         replies = {}
         for message in messages:
@@ -2120,18 +2121,19 @@ class Store(_MeetingStore):
                 replies.setdefault(message["in_reply_to"], []).append(message["created_at"])
         items = []
         for question in questions:
-            # Needs: held until the need is met; one met without an answer owes the relay from relay_due_at.
-            if not question.get("relays") or question.get("relay_held") or not (
+            # Needs: owed from relay_due_at, when the need was closed, also if nobody replied to this question.
+            if not question.get("relays") or question.get("need_id") in open_needs or not (
                     question["status"] in ("answered", "answered_by_proxy") or question.get("relay_due_at")):
                 continue
             answered = question.get("answered_at") or question.get("relay_due_at") or ""
+            due = question.get("relay_due_at") or answered
             for link in question["relays"]:
                 if link.get("settled"):
                     continue  # relay-answer G1: the carrier settled it with a reason
                 if any(at >= answered for at in replies.get(link["question_id"], [])):
                     continue
                 try:
-                    age = int((now - datetime.fromisoformat(answered.replace("Z", "+00:00"))).total_seconds() // 60)
+                    age = int((now - datetime.fromisoformat(due.replace("Z", "+00:00"))).total_seconds() // 60)
                 except ValueError:
                     age = None
                 items.append(dict(question_id=link["question_id"], asker=link["asker"], via=question["id"],
@@ -2156,11 +2158,13 @@ class Store(_MeetingStore):
     def relay_view(self, now=None):
         """relay-answer G5: every relay owed (as relay_owed) with state "owed", then the newest RELAY_SETTLED_SHOWN
         settled links with state "settled" and settled_at. IDs and times only: never a body or a settle reason."""
-        return self.relay_view_from(self._all("messages"), self._all("questions"), now)
+        return self.relay_view_from(self._all("messages"), self._all("questions"), now,
+                                    needs.open_ids(needs.every(self)))
 
     @classmethod
-    def relay_view_from(cls, messages, questions, now=None):
-        owed = [dict(item, state="owed", settled_at=None) for item in cls.relay_owed_from(messages, questions, now)]
+    def relay_view_from(cls, messages, questions, now=None, open_needs=()):
+        owed = [dict(item, state="owed", settled_at=None)
+                for item in cls.relay_owed_from(messages, questions, now, open_needs)]
         settled = []
         for question in questions:
             for link in question.get("relays") or []:
@@ -3425,13 +3429,9 @@ class Store(_MeetingStore):
         why = "question %s %s" % (question["id"], "answered" if status == "answered" else
                                   "answered by proxy: %s" % extra.get("close_reason"))
         question["outbox"] = self._cancel_question_message(question, why, answered_at)  # #182 flag (a)
-        # A reply to an open need may settle nothing, so its askers hear "answered" only when the need is met.
-        held = needs.is_open(self, question.get("need_id"))
-        if held:
-            question["relay_held"] = True
         self._save("questions", question, action)
-        self._queue_hops(question, "with-manager" if held else "answered-pending-relay",
-                         answered_at)  # Docket P1b: tell each original asker
+        # Docket P1b: tell each original asker; "answered" only when no open need still has to settle it.
+        self._queue_hops(question, needs.relay_hop(self, question), answered_at)
         for work, linked in waiting:
             if question["id"] in linked and self._is_routine(work):
                 # P2-fix (5): a routine that somehow holds a link loses only the link; status and wake_at stay.
@@ -5519,8 +5519,8 @@ class Store(_MeetingStore):
 
     def _needs_line(self):
         """Open needs from a human, those to check first; left out when there are none."""
-        view = needs.line(self)
-        return {"needs": view} if view else {}
+        view, more = needs.line(self)
+        return dict({"needs": view} if view else {}, **({"needs_more": more} if more else {}))
 
     def _approvals_line(self):
         """#181 F4: open approval requests (kind, action, state, answer_by); left out when there are none."""

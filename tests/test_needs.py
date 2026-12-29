@@ -5,8 +5,9 @@ import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
+from unittest import mock
 
-from synthetics import capture, cli, desk_feed, needs, satchel
+from synthetics import capture, cli, desk_feed, doctor, needs, satchel
 from synthetics.mcp import METHODS, MUTATIONS, STATUS_TOOLS, Server
 from synthetics.store import Store
 
@@ -55,7 +56,7 @@ class RecordTests(_Base):
             for value in ("", "  ", "TBD", "n/a.", "None"):
                 with self.subTest(name=name, value=value), self.assertRaisesRegex(ValueError, "placeholder"):
                     self.open(**{name: value})
-        for change in (dict(kind="other"), dict(title="x" * 61), dict(title="a\nb"), dict(title="[suggest] a")):
+        for change in (dict(kind="other"), dict(title="x" * 56), dict(title="a\nb"), dict(title="[suggest] a")):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 self.open(**change)
         self.assertEqual((self.store.question_list(), needs.listing(self.store, "all")), ([], []))
@@ -164,6 +165,22 @@ class LifeTests(_Base):
         with self.store._tx():
             self.store._question_withdraw(question, "older engine", question["created_at"])
         self.assertEqual((self.state(need), self.store.docket()["count"]), ("to_check", 0))
+        self.assertEqual(self.w()["status"], "waiting")
+        self.assertEqual(needs.close(self.store, need["id"], "withdrawn", "Not needed")["work_ready"],
+                         [self.work["id"]])
+        self.assertEqual(self.w()["status"], "ready")
+
+    def test_asking_again_keeps_the_choice_of_no_project(self):
+        note = dict(work_id=self.work["id"], project="synthetics", applied=True)
+        with mock.patch.object(Store, "_work_project_default", return_value=note), \
+                mock.patch.object(capture, "enqueue", return_value=[]):
+            for key, project in (("a", ""), ("b", None)):
+                with self.subTest(project=project):
+                    need = self.open(key, project=project)
+                    self.answer(need, external_id=key)
+                    again = needs.ask_again(self.store, need["id"], "The office one.", key + "2")
+                    tags = [self.store._get("questions", q).get("project") for q in again["question_ids"]]
+                    self.assertEqual(tags, [None, None] if project == "" else ["synthetics"] * 2)
 
     def test_two_needs_of_one_person_both_hold_the_work(self):
         first, second = self.open(), self.open("n2", title="Who signs the order?")
@@ -206,18 +223,71 @@ class CarriedQuestionTests(_Base):
         self.assertEqual(self.hops(), ["with-person", "answered-pending-relay"])
         self.assertEqual([o["question_id"] for o in self.store.relay_owed()], [self.asked])
 
-    def test_a_withdrawn_need_never_says_answered(self):
+    def owed(self):
+        owed = self.store.relay_owed()
+        report = doctor.diagnose(self.home, launchd=lambda label: None)
+        self.assertEqual(report["outbox"]["relay_owed"], len(owed))  # doctor reads plain rows; same answer
+        return [o["question_id"] for o in owed]
+
+    def late(self, letter="c"):
+        other = "question-" + letter * 32
+        self.store.feed("rowan", "from: rowan\nquestion-id: %s\n\n---\n\nLate?" % other,
+                        source="fieldpost", external_id="late-" + letter)
+        return other
+
+    def test_withdrawn_after_a_reply_never_says_answered_but_is_owed(self):
+        self.answer(self.need, "Skip it.")
+        self.assertEqual(self.owed(), [])
+        needs.close(self.store, self.need["id"], "withdrawn", "David said skip it")
+        self.assertEqual((self.hops(), self.owed()), (["with-person", "with-manager"], [self.asked]))
+        self.store.message_send("rowan", "David said skip it.", key="tell", in_reply_to=self.asked)
+        self.assertEqual(self.owed(), [])
+
+    def test_withdrawn_after_a_second_ask_is_owed_too(self):
         self.answer(self.need)
+        needs.ask_again(self.store, self.need["id"], "The office one.", "n2")
         needs.close(self.store, self.need["id"], "withdrawn", "We keep the old plan")
-        self.assertEqual((self.hops(), self.store.relay_owed()), (["with-person", "with-manager"], []))
+        self.assertNotIn("answered-pending-relay", self.hops())
+        self.assertEqual(self.owed(), [self.asked])
+
+    def test_withdrawn_before_any_reply_owes_nothing_like_a_plain_question(self):
+        needs.close(self.store, self.need["id"], "withdrawn", "We keep the old plan")
+        self.assertEqual((self.hops(), self.owed()), (["with-person", "with-manager"], []))
+
+    def test_a_link_added_after_the_need_was_met(self):
+        need = self.open("plain", relays=None)
+        self.answer(need, "The small one.")
+        needs.close(self.store, need["id"], "met", "Small plan chosen")
+        late = self.late()
+        self.store.question_relays(need["question_id"], add=[late])
+        self.assertEqual((self.hops()[-1], self.owed()), ("answered-pending-relay", [late]))
+
+    def test_a_link_added_to_the_first_question_goes_to_the_newest(self):
+        self.answer(self.need)
+        late, later = self.late(), self.late("d")
+        self.store.question_relays(self.need["question_id"], add=[late])
+        self.assertEqual((self.hops()[-1], self.owed()), ("with-manager", []))
+        again = needs.ask_again(self.store, self.need["id"], "The office one.", "n2")
+        out = self.store.question_relays(self.need["question_id"], add=[later])
+        self.assertEqual((out["id"], self.hops()[-1]), (again["question_id"], "with-person"))
+        self.answer(again, "The small one.", "a2")
+        self.assertEqual(self.owed(), [])
+        needs.close(self.store, self.need["id"], "met", "Small plan chosen")
+        self.assertEqual(sorted(self.owed()), sorted([self.asked, late, later]))
+
+    def test_the_age_of_an_owed_relay_starts_when_the_need_is_closed(self):
+        self.answer(self.need, "The small one.")
+        question = self.store._get("questions", self.need["question_id"])
+        self.store._save("questions", dict(question, answered_at="2020-01-01T00:00:00.000000Z"), "test.old")
+        needs.close(self.store, self.need["id"], "met", "Small plan chosen")
+        self.assertLess(self.store.relay_owed()[0]["age_minutes"], 60)
 
     def test_an_answer_taken_by_an_older_engine(self):
-        # What an older engine leaves: the question answered, no relay_held, the need untouched.
-        self.answer(self.need)
+        # What an older engine leaves: the question answered, the need untouched, nothing about the need stored.
         question = self.store._get("questions", self.need["question_id"])
-        question.pop("relay_held")
-        self.store._save("questions", question, "test.older")
-        self.assertEqual(self.state(self.need), "to_check")
+        self.store._save("questions", dict(question, status="answered", answer_event_id="event-" + "1" * 32,
+                                           answered_at=question["created_at"]), "test.older")
+        self.assertEqual((self.state(self.need), self.owed()), ("to_check", []))
         again = needs.ask_again(self.store, self.need["id"], "The plan for the office phones.", "n2")
         self.assertEqual((self.store.relay_owed(), self.hops()[-1]), ([], "with-person"))
         self.assertEqual(self.state(again), "with_human")
@@ -247,6 +317,17 @@ class SurfaceTests(_Base):
         for text in ("PRIVATE DETAIL", FULL["recommendation"], FULL["impact"], FULL["done_when"]):
             self.assertNotIn(text, dumped)
         self.assertEqual(self.store.context()["needs"][0]["id"], need["id"])
+
+    def test_the_longest_title_is_never_cut(self):
+        title = "x" * needs.TITLE_CHARS
+        self.open(kind="do", title=title)
+        self.assertEqual(self.store.docket()["items"][0]["summary"], "[do] " + title)
+
+    def test_the_snapshot_says_how_many_more(self):
+        for number in range(needs.LINE_ROWS + 1):
+            self.open("k%d" % number, work_ids=None)
+        context = self.store.context()
+        self.assertEqual((len(context["needs"]), context["needs_more"]), (needs.LINE_ROWS, 1))
 
     def test_desk_card_offers_done_only_for_something_to_do(self):
         for number, kind in enumerate(needs.KINDS):

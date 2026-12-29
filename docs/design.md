@@ -122,12 +122,16 @@ fairness guarantee yet.
   and asks it as an ordinary question in the same transaction (`need_id` on the question). An answer closes the
   question and wakes the work, never the need: the employee closes it with evidence (`need_close`) or sends it again
   (`need_ask_again`). Colleagues' questions a need carries (`relays`) hear `with-manager` after an answer, move to the
-  next question when it is asked again, and hear `answered-pending-relay` only when the need is met. `with_human` and `to_check` are read from the newest question, never stored. Withdrawing a need
+  next question when it is asked again, and hear `answered-pending-relay` only when the need is met. Closing it after a
+  reply, met or withdrawn, makes the relay owed from that moment. `with_human` and `to_check` are read from the newest question, never stored. Withdrawing a need
   withdraws its open question; a work left with nothing to wait for becomes ready. `docket` items carry `need`, and
   `needs_to_check` lists the answered ones apart from what waits on the person; the shared status gets only a need's
   ID, kind, title, opening time and number of asks. The snapshot has `needs` while one is open. The table is created
   with the first need, so a home without one is unchanged. In a home that has one, an engine older than this ignores
-  it, except that its `extract` refuses the unknown table. CLI: `synthetics need open|again|close|list`.
+  it, with these limits: its `extract` (also with `--move`) refuses the unknown table; its `verify` and `recreate`
+  accept an archive with needs, and that engine then can't extract the restored home; its `question_close` can
+  withdraw a need's question; it tells a carried question's asker "answered" on any reply; and its plain question to
+  the same person takes the need's link off the work. CLI: `synthetics need open|again|close|list`.
 - Docket P1b (relays and hops): `question_ask(relays=[...])` and `question_relays(question_id, add)` link
   questions this home received (the `question-id:` header of an authenticated message, or of a Fieldpost
   event with auth null, stored as `link_auth` null) to the question that carries them onward. In the same

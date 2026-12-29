@@ -21,8 +21,9 @@ from . import roster
 TABLE = "needs"
 KINDS = ("decide", "approve", "do", "access", "information")
 OUTCOMES = ("met", "withdrawn")
-TITLE_CHARS = 60  # the length lists cut to (docket.SUMMARY_CHARS), so a title is never cut
+TITLE_CHARS = 55  # with "[do] " in front it still fits docket.SUMMARY_CHARS, so no list cuts it
 FIELD_CHARS = 600
+LINE_ROWS = 20
 DETAIL_CHARS = 6000
 NOT_AN_ANSWER = {"", "none", "n/a", "na", "tbd", "todo", "unknown", "no recommendation", "nothing"}
 
@@ -99,6 +100,25 @@ def is_open(store, need_id):
     return bool(need_id) and has_table(store) and (store._find(TABLE, need_id) or {}).get("status") == "open"
 
 
+def open_ids(needs):
+    return {need["id"] for need in needs if need["status"] == "open"}
+
+
+def relay_hop(store, question):
+    """What the asker of a question this one carries is told: an answer counts only once the need is met."""
+    if question["status"] == "open":
+        return "with-person"
+    need = store._find(TABLE, question["need_id"]) if question.get("need_id") and has_table(store) else None
+    return "answered-pending-relay" if need is None or need["status"] == "met" else "with-manager"
+
+
+def carrier(store, question):
+    """While its need is open, a link belongs on the need's newest question, which is the one asked again."""
+    if is_open(store, question.get("need_id")):
+        return store._get("questions", store._get(TABLE, question["need_id"])["question_ids"][-1])
+    return question
+
+
 def turn(store, need):
     """with_human | to_check for an open need, else its final status."""
     if need["status"] != "open":
@@ -133,6 +153,8 @@ def open_need(store, kind, title, recommendation, impact, done_when, key, to=Non
                 recommendation=_field(recommendation, "recommendation"),
                 impact=_field(impact, "impact (what the answer changes)"),
                 done_when=_field(done_when, "done_when"), detail=detail.strip(), work_ids=[], question_ids=[])
+    if isinstance(project, str) and not project.strip():
+        need["untagged"] = True  # project="" stays in force when it is asked again
 
     def record(question, now):
         if not has_table(store):
@@ -178,7 +200,7 @@ def ask_again(store, need_id, note, key):
 
     last = store._find("questions", need["question_ids"][-1]) or {}
     # A project tag that came from the work by default is worked out afresh; only a chosen one is repeated.
-    project = last.get("project") if last.get("project_by") != "work" else None
+    project = "" if need.get("untagged") else last.get("project") if last.get("project_by") != "work" else None
     question = store._with_route(store._send(
         need["to"], body(need, note), None, key, True, last.get("thread"), None, None, project,
         works or None, None, marks=dict(need_id=need["id"], need_note=note), on_question=record))
@@ -212,27 +234,32 @@ def close(store, need_id, outcome, reason, evidence=None):
         elif evidence is not None:
             raise ValueError("evidence applies to outcome met only.")
         need.update(status=outcome, close_reason=reason, closed_at=now, updated_at=now, closed_by_run=store.run_id)
+        store._save(TABLE, need, "need." + outcome)
+        # From now on I owe the carried questions' askers word, met or not. Only a need withdrawn before anyone
+        # replied owes nothing, like a plain question withdrawn unanswered.
+        asked = [q for q in (store._find("questions", i) for i in need["question_ids"]) if q]
+        if outcome == "met" or any(q.get("answer_event_id") for q in asked):
+            for item in asked:
+                item["relay_due_at"] = now
+                store._save("questions", item, "question.relays_due")
+                if outcome == "met" and item["status"] != "open":
+                    store._queue_hops(item, "answered-pending-relay", now)
+            question = asked[-1]
+        stranded = []
         if question.get("status") == "open":
-            if outcome == "met":
-                question["relay_due_at"] = now
             result = store._question_withdraw(question, "need %s: %s" % (outcome, reason), now,
                                               "answered-pending-relay" if outcome == "met" else "with-manager")
             need["outbox"] = result["outbox"]
-            for work_id in result["work_unlinked"]:
+            store._save(TABLE, need, "need.question_withdrawn")
+            stranded = result["work_unlinked"]
+        elif question.get("status") == "withdrawn":  # by an older engine, which left the works waiting
+            stranded = need["work_ids"]
+        for work_id in stranded:
+            if store._without_wake(work_id):
                 work = store._get("works", work_id)
-                running = any(j["work_id"] == work_id and j["status"] == "running" for j in store._all("jobs"))
-                if work.get("wake_at") or running or store._is_routine(work):
-                    continue
                 work.update(status="ready", waiting_for="", updated_at=now)
                 store._save("works", work, "work.need_closed")
                 freed.append(work_id)
-        elif outcome == "met" and question.get("relays"):
-            # Now the carried questions are answered. A withdrawn need leaves them held: "with-manager" stays true.
-            question.pop("relay_held", None)
-            question["relay_due_at"] = now
-            store._save("questions", question, "question.relays_due")
-            store._queue_hops(question, "answered-pending-relay", now)
-        store._save(TABLE, need, "need." + outcome)
     return dict(view(store, need), work_ready=freed)
 
 
@@ -243,10 +270,11 @@ def listing(store, status="open"):
 
 
 def line(store):
-    """Snapshot ``needs``: open ones only, those I have to check first; left out when there are none."""
+    """Snapshot ``needs``: open ones only, those I have to check first, and how many more need_list has."""
     rows = sorted(listing(store), key=lambda n: (n["state"] != "to_check", n["opened_at"]))
-    return [dict(id=n["id"], state=n["state"], kind=n["kind"], to=n["to"], title=n["title"], done_when=n["done_when"],
-                 question_id=n["question_ids"][-1], work_ids=n["work_ids"]) for n in rows[:20]]
+    view = [dict(id=n["id"], state=n["state"], kind=n["kind"], to=n["to"], title=n["title"], done_when=n["done_when"],
+                 question_id=n["question_ids"][-1], work_ids=n["work_ids"]) for n in rows[:LINE_ROWS]]
+    return view, len(rows) - len(view)
 
 
 def brief(need):
