@@ -505,7 +505,9 @@ On a manifest-pinned server only. Off unless the home's `desk-chat.json` has
 `"owner_answers": true` as well as `owner_questions` and `compose`. This is a
 separate permission: reading the questions doesn't allow answering them.
 Inbox cards say what they offer: `answer`, `do` (the body starts with `[do] `,
-so the card has a Done button) and `approval`.
+so the card has a Done button) and `approval`. A card asked through `need_open`
+also has `need`: `{"id","kind"}`. Its title and `do` then come from the need
+(`do` for the kinds `do` and `access`), not from the text.
 
 GET `/api/v1/chat/{employee}/answer` for a nonce and token, then POST
 `{"nonce","token","question","text","done","request_id"}`. With `"done": true`

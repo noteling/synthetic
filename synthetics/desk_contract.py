@@ -25,7 +25,8 @@ def _questions(store, key, human, *, binding, session):
         selected = store.db.execute("""
             SELECT id, json_extract(data,'$.body') AS body,
                    json_extract(data,'$.created_at') AS created_at,
-                   coalesce(json_extract(data,'$.approval_id'), json_extract(data,'$.click_id')) AS approval_id
+                   coalesce(json_extract(data,'$.approval_id'), json_extract(data,'$.click_id')) AS approval_id,
+                   json_extract(data,'$.need_id') AS need_id
             FROM questions WHERE json_extract(data,'$.status')='open'
               AND json_extract(data,'$.to')=:owner
               AND coalesce(json_extract(data,'$.to_id'),:owner)=:owner
@@ -34,12 +35,14 @@ def _questions(store, key, human, *, binding, session):
         for q in selected:
             if not store.QUESTION_FULL_ID.fullmatch(q["id"]):
                 raise ValueError
-            from . import desk_feed  # a third of the import time, and only needed here
+            from . import desk_feed, needs  # a third of the import time, and only needed here
             approval = q["approval_id"] is not None
-            group, title = desk_feed.question_title(q["body"], approval)
+            need = needs.of(store, q["need_id"])
+            group, title = desk_feed.question_title(q["body"], approval, need)
             rows.append(dict(id=q["id"], title=title, body=q["body"], group=group, created_at=q["created_at"],
                              approval=approval, answer=answers and not approval,
-                             do=desk_feed.asks_to_do(q["body"], approval)))
+                             do=desk_feed.asks_to_do(q["body"], approval, need),
+                             need=need and dict(id=need["id"], kind=need["kind"])))
             store._audit("channel.question_read", q["id"], dict(channel=channel["id"], result="returned"))
     return dict(employee=employee, human=human, rows=rows)
 

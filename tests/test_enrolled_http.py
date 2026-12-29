@@ -4,7 +4,7 @@ import os
 import uuid
 from unittest.mock import patch
 
-from synthetics import answer_desk as desk, capture, sharedstatus
+from synthetics import answer_desk as desk, capture, needs, sharedstatus
 from synthetics.store import SESSION_ENV, Store
 from tests.test_i25_answer_desk import BODY, DeskBase
 
@@ -255,6 +255,40 @@ class EnrolledHTTP(DeskBase):
         self.assertEqual([card.get(k) for k in ("answer", "approval")], [False, True])
         with Store(self.home) as store:
             self.assertEqual({store._get("questions", q)["status"] for q in (peer, approval["id"])}, {"open"})
+
+    def test_a_need_names_its_own_card(self):
+        self.grant()
+        self.allow_answers()
+        plain, = self.api("/api/v1/inbox")["needs_you"]
+        self.assertNotIn("need", plain)
+        for kind in needs.KINDS:
+            with self.subTest(kind=kind):
+                title = "NEED FROM YOU: the %s form" % kind  # read as text, the first words would be dropped
+                with Store(self.home) as store:
+                    need = needs.open_need(store, kind, title, "Use the short one.", "We can send it.",
+                                           "The form is in.", key=kind, detail="[do] Not the title")
+                card = next(r for r in self.api("/api/v1/inbox")["needs_you"]
+                            if r["ref"]["id"] == need["question_id"])
+                self.assertEqual((card["title"], card.get("need")), (title, dict(id=need["id"], kind=kind)))
+                self.assertIs(card["do"], kind in ("do", "access"))
+                self.answer(200 if card["do"] else 400, question=need["question_id"], text="", done=True,
+                            request_id=self.RID[:-1] + str(needs.KINDS.index(kind)))
+
+    def test_done_follows_the_need_not_its_text(self):
+        self.grant()
+        self.allow_answers()
+        with Store(self.home) as store:
+            for kind, body, status in (("decide", "[do] Sign it", 400), ("do", "Sign it", 200)):
+                need = needs.open_need(store, kind, "Sign the form", "Today.", "We can send it.", "It is signed.",
+                                       key=kind)
+                store._save("questions", dict(store._get("questions", need["question_id"]), body=body),
+                            "question.asked")
+                with self.subTest(kind=kind):
+                    card = next(r for r in self.api("/api/v1/inbox")["needs_you"]
+                                if r["ref"]["id"] == need["question_id"])
+                    self.assertEqual((card["title"], card["do"]), ("Sign the form", status == 200))
+                    self.answer(status, question=need["question_id"], text="", done=True,
+                                request_id=self.RID[:-1] + str(status)[0])
 
     def test_done_only_where_something_is_to_be_done(self):
         self.grant()

@@ -400,9 +400,11 @@ def chat_answer(store, credential, human, request, *, binding=None):
     rid, _, _ = _envelope(employee, human, None, text or ("-" if request["done"] else ""), request["request_id"])
     if request["done"]:
         _answer_grant(store, credential, human, employee, binding)  # before the body is looked at
+        from . import needs
         from .desk_feed import asks_to_do
         asked = store._find("questions", qid)
-        if asked is None or not asks_to_do(asked["body"], asked.get("approval_id") is not None):
+        if asked is None or not asks_to_do(asked["body"], asked.get("approval_id") is not None,
+                                           needs.of(store, asked.get("need_id"))):
             raise ChannelError("bad_line", "This question doesn't ask for something to be done.")
         # Say what happened. A bare "Done" would read as words he wrote, or as a yes.
         who = human[:1].upper() + human[1:]
