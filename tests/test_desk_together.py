@@ -1,4 +1,5 @@
 """Desk asks every employee at once. One slow home costs its own time, not everyone's."""
+import hashlib
 import json
 import subprocess
 import sys
@@ -70,12 +71,25 @@ class Together(fixture.EnrolledHTTP):
             self.assertEqual(len(data["needs_you"]), 1)
 
     def test_people_failures(self):
-        with self.swapped("history", desk.Refused(503, "Chat unavailable.")):
-            self.api(self.index, status=503)
-        first = self.members[0]["employee"]
-        for answer in (dict(error=dict(code="not_routed")), dict(human="david", employee=first), dict(human="x", employee="y")):
-            with self.swapped("history", answer):
+        told = []
+        pin = hashlib.sha256(self.manifest.read_bytes()).hexdigest()
+        more = {"report": lambda *args: told.append(args)} if "report" in desk.make_handler.__kwdefaults__ else {}
+        self.server.RequestHandlerClass = desk.make_handler(self.root, self.key, manifest=pin, **more)
+        first, second = (member["employee"] for member in self.members)
+        for answer, code in ((desk.Refused(503, "Chat unavailable."), "no_response"),
+                             (dict(error=dict(code="unknown")), "unknown")):
+            with self.subTest(code), self.swapped("history", answer):
+                self.assertEqual({r["id"]: r.get("unavailable") for r in self.api(self.index)["rows"]},
+                                 {first: None, second: True})
+                self.assertEqual(told, [("fern", code)])
+            told.clear()
+        for answer, code in ((dict(error=dict(code="not_routed")), "not_routed"),
+                             (dict(human="david", employee=first), "wrong_identity"),
+                             (dict(human="x", employee="y"), "wrong_identity")):
+            with self.subTest(code), self.swapped("history", answer):
                 self.assertEqual([r["id"] for r in self.api(self.index)["rows"]], [first])
+                self.assertEqual(told, [("fern", code)])
+            told.clear()
 
     def test_access_removed_during_the_reads(self):
         real = desk.ChatBinding.call

@@ -63,6 +63,42 @@ class EnrolledHTTP(DeskBase):
         self.server.RequestHandlerClass = desk.make_handler(self.root, self.key, manifest=pin)
         self.cookie = desk.redeem(self.root, desk.pair(self.root, human="david", manifest=pin), manifest=pin)
 
+    def listed(self):
+        return {row["name"]: row.get("unavailable", False) for row in self.api(self.index)["rows"]}
+
+    def test_a_moved_employee_does_not_hide_the_others(self):
+        self.assertEqual(self.listed(), {"Rowan": False, "fern": False})
+        (self.root / "fern" / "SEALED.json").write_text("{}")
+        self.assertEqual(self.request("GET", self.index, cookie=self.cookie)[0], 200)
+        self.assertEqual(self.listed(), {"Rowan": False})
+        first, moved = (member["employee"] for member in self.members)
+        self.api("/api/v1/chat/%s/timeline" % first)
+        self.api("/api/v1/chat/%s/timeline" % moved, status=404)
+
+    def test_an_unreadable_employee_stays_listed_and_is_reported(self):
+        told = []
+        pin = hashlib.sha256(self.manifest.read_bytes()).hexdigest()
+        more = {"report": lambda *args: told.append(args)} if "report" in desk.make_handler.__kwdefaults__ else {}
+        self.server.RequestHandlerClass = desk.make_handler(self.root, self.key, manifest=pin, **more)
+        self.assertEqual(self.listed(), {"Rowan": False, "fern": False})
+        self.assertEqual(told, [])
+        database = self.root / "fern" / "state.sqlite3"
+        kept = database.read_bytes()
+        database.write_bytes(b"damaged" * 1000)
+        self.assertEqual(self.request("GET", self.index, cookie=self.cookie)[0], 200)
+        fern, = [row for row in self.api(self.index)["rows"] if row["name"] == "fern"]
+        self.assertEqual(fern, dict(id=self.members[1]["employee"], name="fern", route="unavailable",
+                                    latest_reply_id=None, processing=None, unavailable=True))
+        self.assertEqual(self.listed()["Rowan"], False)
+        self.assertEqual(set(told), {("fern", "no_response")})
+        self.api("/api/v1/chat/%s/timeline" % fern["id"], status=503)  # never an empty history
+        database.write_bytes(kept)
+        self.assertEqual(self.listed(), {"Rowan": False, "fern": False})
+        told.clear()
+        sharedstatus.path(self.root / "fern").unlink()
+        self.assertEqual(self.listed(), {"Rowan": False})
+        self.assertEqual(told, [("fern", "no_status")])
+
     def test_pinned_read(self):
         member = self.members[0]
         path = self.home / "desk-chat.json"

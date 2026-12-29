@@ -300,6 +300,8 @@ Each prints one line of JSON and nothing else on stdout. Readers ignore fields t
   `port_in_use`, `busy`, `not_mac`, `start_refused`, `not_started`, and `failed` for everything else. `message` is
   worded for Terminal.
 * Exit 2 with nothing on stdout: this Synthetics is too old for these commands.
+* No line of JSON although it started (`apply` was killed, or the app stopped waiting): the result is unknown. Make a
+  new plan; it shows what is still to do. `apply` can take about 110 seconds, so wait longer than that before giving up.
 
 ## Pages
 
@@ -466,6 +468,13 @@ Under `/api/v1/chat/`, GET:
   even without messages. latest_reply_id is the opaque ID of the newest
   visible employee row in audit order, or null. It is not a read receipt.
   Reset the comparison baseline after pairing or key rotation.
+  An employee whose chat can't be read right now is still listed, with
+  `unavailable:true` (absent otherwise), latest_reply_id null and route
+  `unavailable`: keep what you last knew about them, and don't take the null
+  for a new baseline. Their own collections answer 503. An employee whose
+  home was moved away is not listed. When `synthetics desk setup` started the
+  service, its log (`ROOT/answer-desk/logs`) names each home that is
+  unavailable or left out, with the error code, at most once an hour.
 - `{employee}/timeline`: the same direct message rows and IDs across all
   visible threads, newest audit entry first. To send from this view, use
   thread null for the first message in a batch, then its accepted Desk
