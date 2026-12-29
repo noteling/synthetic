@@ -25,6 +25,12 @@ class Bridge(unittest.IsolatedAsyncioTestCase):
         self.args2 = dict(session=receipt["session"], action="status")
         self.window.origin = self.args["return_origin"]
         self.window.visible.add("Inventory")
+        await self.acknowledged()
+
+    async def acknowledged(self):
+        """The client has sent its last ACK, but the broker may not have read it. A revoke now would close
+        the connection first, and the session would count as uncertain."""
+        await asyncio.wait_for(asyncio.gather(*(task for _, task in self.broker.clients)), timeout=3)
 
     async def test_rendezvous_not_in_satchel_run_stream(self):
         from synthetics import ledgerline
@@ -223,10 +229,7 @@ class Bridge(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await dispatch(first), {"status": outcome})
             launch.assert_called_once_with("123456789", "original")
             self.client.close()
-            # Client.call sent the ACK, but revoke closes transports before
-            # joining handlers. Let the broker consume it for this clean run change.
-            handlers = [task for _, task in self.broker.clients]
-            await asyncio.wait_for(asyncio.gather(*handlers), timeout=3)
+            await self.acknowledged()
             await self.broker.revoke()
             self.store.run_finish(self.first.run_id, "waiting")
             second = self.caller()
@@ -357,6 +360,7 @@ class Bridge(unittest.IsolatedAsyncioTestCase):
         self.window.perform.assert_not_called()
         result = await asyncio.to_thread(self.client.call, "browser_session", args)
         self.assertEqual(result["status"], "dispatched")
+        await self.acknowledged()
         await asyncio.wait_for(self.broker.revoke(), 2)
         self.assertFalse(self.controller.sessions[self.args2["session"]].uncertain)
         self.window.perform.assert_awaited_once()
