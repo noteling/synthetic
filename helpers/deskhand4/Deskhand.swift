@@ -2596,6 +2596,15 @@ func chromeKeep(_ kept: ChromeKept) {
     }
     kept.close()
 }
+
+/// How many pages an answer to `Target.getTargets` lists. nil: can't tell, because it isn't a whole, well-formed list.
+/// Such an answer also holds the pages' titles and addresses. Only the word `type` is looked at.
+func chromePages(_ answer: [String: Any]?) -> Int? {
+    guard let answer = answer, answer["error"] == nil, let result = answer["result"] as? [String: Any],
+          let rows = result["targetInfos"] as? [[String: Any]] else { return nil }
+    let kinds = rows.compactMap { $0["type"] as? String }
+    return kinds.count == rows.count ? kinds.filter { $0 == "page" }.count : nil
+}
 // END chrome policy
 
 // MARK: a limit for the whole Chrome try
@@ -2895,12 +2904,14 @@ private func listeners(_ marks: [ProcessMark]) -> Int? {
     return count
 }
 
-/// Our own Chrome over its pipe: open one window that isn't activated, and close Chrome. Nothing else is asked.
+/// Our own Chrome over its pipe: open one window that isn't activated, count the pages while a person has it, and close Chrome.
+/// Nothing else is asked.
 /// Messages are JSON, each ended by a zero byte.
 private final class PageOpener: @unchecked Sendable {
     private let lock = NSLock()
     private var stored = "notAsked", toChrome: Int32 = -1
     private(set) var closing = "notAsked"
+    private var counting = 3, waiting = false, answer: [String: Any]?   // the last count's id, whether it is still open, its answer
     private func locked<T>(_ body: () -> T) -> T { lock.lock(); defer { lock.unlock() }; return body() }
     var state: String { locked { stored } }
 
@@ -2944,6 +2955,7 @@ private final class PageOpener: @unchecked Sendable {
         locked {
             if id == 1, stored == "greeted" { stored = row["result"] == nil ? "refused" : "answered" }
             if id == 2, stored == "asked" { stored = row["result"] == nil ? "refused" : "opened" }
+            if id == counting, waiting { (waiting, answer) = (false, row) }
         }
     }
 
@@ -2958,6 +2970,23 @@ private final class PageOpener: @unchecked Sendable {
         case "answered": step("asked", 2, "Target.createTarget", ["url": page, "newWindow": true, "background": true])
         default: break
         }
+    }
+
+    /// How many pages Chrome has now. nil: no usable answer within 2 s. One that comes later is dropped, and until it has come
+    /// nothing is asked again: a pipe full of questions would block this program.
+    func pages() -> Int? {
+        let id: Int? = locked {
+            if waiting { return nil }
+            (counting, waiting, answer) = (counting + 1, true, nil)
+            return counting
+        }
+        guard let id = id, send(id, "Target.getTargets") else { return nil }
+        let until = ticks() + 2_000_000_000
+        while ticks() < until {
+            if let row = locked({ answer }) { return chromePages(row) }
+            usleep(50_000)
+        }
+        return nil
     }
 
     /// Only Chrome's exit counts as an answer.
@@ -3452,37 +3481,17 @@ private final class ChromeApp: ChromeWorld {
         return left
     }
 
-    private var shown = Set<Int>(), everyWindow = true   // for a kept window: which ones were on the screen, and whether that is no help
     /// What is left of this try once a person has the window.
-    func kept() -> ChromeKept {
-        // If ours isn't on the screen right now, nobody can tell it from a hidden one, and all of them count.
-        if let now = listed() { shown = Set(now.filter { $0.1 }.map { $0.0 }) }
-        everyWindow = shown.isEmpty
-        return ChromeLeft(alive: { self.mark?.alive == true }, count: { self.openWindows() }, end: { self.leave() })
-    }
+    func kept() -> ChromeKept { ChromeLeft(alive: { self.mark?.alive == true }, count: { self.openWindows() }, end: { self.leave() }) }
 
-    /// The windows of our Chrome that the window server lists: number, and whether it is on the screen now. nil: no clear answer.
-    private func listed() -> [(Int, Bool)]? {
-        guard let mark = mark, let list = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]], !list.isEmpty else { return nil }
-        var out = [(Int, Bool)]()
-        for row in list where (row[kCGWindowOwnerPID as String] as? Int) == Int(mark.pid) && (row[kCGWindowLayer as String] as? Int) == 0 {
-            let size = row[kCGWindowBounds as String] as? [String: Double] ?? [:]
-            guard size["Width"] ?? 100 >= 100 && size["Height"] ?? 100 >= 100 else { continue }
-            guard let number = row[kCGWindowNumber as String] as? Int else { return nil }
-            out.append((number, row[kCGWindowIsOnscreen as String] as? Bool == true))
-        }
-        return out
-    }
-
-    /// Two answers must agree that there is none: Accessibility leaves out windows on another desktop, and the window server says
-    /// nothing if it can't be asked. It also lists windows that an app made but never showed, so only one that was on the screen
-    /// at some look counts. Nothing about a window is looked at but its number, size and place in the list.
+    /// Two answers must agree that there is none. Chrome's own count has every tab, minimized or on another desktop, which
+    /// Accessibility leaves out; Accessibility also sees a window that shows no page. macOS's window list is no help: it goes on
+    /// listing a closed window, off the screen, exactly like a minimized one.
     private func openWindows() -> Int? {
         guard let root = root else { return nil }
         let (status, raw) = fixtureRead(root, kAXWindowsAttribute)
-        guard status == .success, let seen = raw as? [AXUIElement], let drawn = listed() else { return nil }
-        shown.formUnion(drawn.filter { $0.1 }.map { $0.0 })
-        return max(seen.count, drawn.filter { everyWindow || shown.contains($0.0) }.count)
+        guard status == .success, let seen = raw as? [AXUIElement], let pages = opener.pages() else { return nil }
+        return max(seen.count, pages)
     }
 
     /// Chrome has no window or is gone. Its profile holds what the person's visit left, so it goes too, but only when nothing uses it.
