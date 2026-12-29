@@ -72,6 +72,7 @@ DECLINE_TEXT = "no"
 JOURNAL_DAYS = 7
 JOURNAL_MAX = 200
 CONTRACT_TIMEOUT = 60
+PEOPLE_LIMIT = 10  # seconds to ask everyone, for the people list or the inbox: the Desk app gives up after 15
 # Vesper's #71 L1: a `pending` entry still missing this long after its claim can't be in flight any more (the
 # inbound call is bounded by CONTRACT_TIMEOUT), so it settles `lost` and `/` stops looking it up on every view.
 LOST_AFTER = 2 * CONTRACT_TIMEOUT
@@ -429,14 +430,15 @@ def home_of(root, slug):
     return home if home.is_dir() and sharedstatus.path(home).exists() else None
 
 
-def contract(home, key_file, command, *args, lines=None):
+def contract(home, key_file, command, *args, lines=None, timeout=None):
     env = dict(os.environ)  # keeps SYNTHETICS_SESSION_RUN if set, so the contract refuses (fail closed)
     env["PYTHONPATH"] = PACKAGE_ROOT + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
     stdin = "".join(json.dumps(item) + "\n" for item in lines) if lines is not None else None
     try:
         out = subprocess.run([sys.executable, "-m", "synthetics", "--home", str(home), "channel", command,
                               "--key-file", str(key_file)] + list(args),
-                             input=stdin, capture_output=True, text=True, env=env, timeout=CONTRACT_TIMEOUT)
+                             input=stdin, capture_output=True, text=True, env=env,
+                             timeout=CONTRACT_TIMEOUT if timeout is None else timeout)
     except subprocess.TimeoutExpired:
         return dict(result="rejected", error=dict(code="no_response", message="the contract call timed out"))
     rows = []
@@ -468,9 +470,11 @@ class ChatBinding:
     human: str
     manifest: str = None
 
-    def call(self, key_file, action, request=None, *, session=None, payload=None):
+    def call(self, key_file, action, request=None, *, session=None, payload=None, timeout=None):
         if self.manifest is None:
             args = {} if request is None else dict(lines=[dict(request, v=1)])
+            if timeout is not None:
+                args["timeout"] = timeout
             return contract(self.home, key_file, "chat-" + action, "--human", self.human, **args)
 
         # The pinned manifest + unique employee bind generation, home and slot.
@@ -485,8 +489,8 @@ class ChatBinding:
             if payload is not None:
                 cmd.append("--media")
                 raw += b"\n" + payload
-            out = subprocess.run(cmd, input=raw, capture_output=True,
-                                 env=env, timeout=CONTRACT_TIMEOUT, check=True)
+            out = subprocess.run(cmd, input=raw, capture_output=True, env=env, check=True,
+                                 timeout=CONTRACT_TIMEOUT if timeout is None else timeout)
             header, _, body = out.stdout.partition(b"\n")
             result = json.loads(header)
             if isinstance(result, dict):
@@ -538,10 +542,21 @@ class Scope:
             if self.home(home.name):
                 yield home
 
+    def read_by(self, deadline, binding, key_file, action):
+        """One home's answer, or Refused if it isn't there by `deadline` (None: the usual limit)."""
+        more = {}
+        if deadline is not None:
+            more["timeout"] = deadline - time.monotonic()
+            if more["timeout"] <= 0:  # its turn never came
+                raise Refused(503, "Chat unavailable.")
+        return binding.call(key_file, action, session=self.session, **more)
+
     def histories(self, employee=None, unreadable=None):
         """Homes whose chat can be read. Moved (sealed) homes and homes without a grant are skipped. Any other failure
-        refuses the whole request, unless the caller passes the list `unreadable` to get those bindings in."""
+        refuses the whole request, unless the caller passes the list `unreadable` to get those bindings in. Then all
+        reads together get PEOPLE_LIMIT seconds, and a home that isn't done by then counts as unreadable."""
         seen, bindings = set(), []
+        deadline = None if unreadable is None else time.monotonic() + PEOPLE_LIMIT
         for home in self.homes():
             if not (home / "desk-chat.json").is_file():
                 continue
@@ -557,7 +572,7 @@ class Scope:
 
         def read(binding):
             try:
-                return binding.call(self.key_file, "history", session=self.session)
+                return self.read_by(deadline, binding, self.key_file, "history")
             except Refused:  # its process failed or took too long; the other homes still answer
                 return dict(error=dict(code="no_response"))
         for binding, result in zip(bindings, desk_feed.together(read, bindings)):
@@ -653,12 +668,17 @@ class Scope:
         slug = entry.get("home")
         return entry.get("sender") == self.human and isinstance(slug, str) and self.home(slug) is not None
 
-    def owner_questions(self, member):
+    def all_owner_questions(self, members):
+        """(state, rows) for each member. All reads together get PEOPLE_LIMIT seconds; whoever isn't done is `error`."""
+        deadline = time.monotonic() + PEOPLE_LIMIT
+        return desk_feed.together(lambda member: self.owner_questions(member, deadline), members)
+
+    def owner_questions(self, member, deadline=None):
         if member.owner_questions is not True:
             return "not_shared", []
         binding = ChatBinding(member.home, member.employee, self.human, self.manifest)
         try:
-            result = binding.call(None, "questions", session=self.session)
+            result = self.read_by(deadline, binding, None, "questions")
             if result.get("error"):
                 return "refused", []
             if result["human"] != self.human or result["employee"] != member.employee:
