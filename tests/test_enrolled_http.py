@@ -214,10 +214,11 @@ class EnrolledHTTP(DeskBase):
                 self.assertEqual([(r["employee"], r["questions_state"]) for r in data["team"]], [("Rowan", "ok")])
                 self.assertIs(data["questions_incomplete"], False)
                 self.assertEqual(len(data["needs_you"]), 1)
-                policy = self.home / "desk-chat.json"
-                policy.rename(self.home / "kept")  # someone who wasn't moved still counts as missing
-                self.assertIs(self.api("/api/v1/inbox")["questions_incomplete"], True)
-                (self.home / "kept").rename(policy)
+                # Someone who wasn't moved still counts as missing: refused, or not found at all.
+                for path in (self.home / "desk-chat.json", sharedstatus.path(self.home)):
+                    path.rename(self.home / "kept")
+                    self.assertIs(self.api("/api/v1/inbox")["questions_incomplete"], True)
+                    (self.home / "kept").rename(path)
                 seal.unlink()
 
     RID = "de4728a9-7937-4518-8015-be2350338255"

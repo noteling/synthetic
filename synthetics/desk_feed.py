@@ -128,7 +128,7 @@ def owner_inbox(scope):
     expected = sum(not _moved(member.home) for member in scope.members.values())
 
     def cards(scope):
-        homes = [home for home in scope.homes() if not _moved(home)]
+        homes = list(scope.homes())
         members = [scope.members[home.name] for home in homes]
         for home, member, (state, rows) in zip(homes, members, together(scope.owner_questions, members)):
             states[member.employee] = state
