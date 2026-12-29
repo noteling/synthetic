@@ -495,8 +495,9 @@ class WaitingRuleTests(_Base):
             with self.subTest(make=make):
                 self.store.work_put(id=self.work["id"], status="ready")
                 self.assertEqual(self.put(status="waiting", **make())["status"], "waiting")
-                self.store._save("jobs", dict(self.store._find("jobs", "job-1") or dict(id="job-1"), status="exited"),
-                                 "test.job")
+                job = self.store._find("jobs", "job-1")
+                if job:
+                    self.store._save("jobs", dict(job, status="exited"), "test.job")
                 for row in self.store.reminders_list():
                     self.store.reminder_cancel(row["id"], "test")
 
@@ -564,8 +565,10 @@ class WaitingRuleTests(_Base):
         with self.assertRaisesRegex(ValueError, "Nothing will end"):
             self.put(waiting_for="David, still")
         self.assertNotIn("warning", self.put(wake_at=FAR))
+        self.store.employee_tools = True  # the tool's schema has no null, so ask the store as the tool does
         with self.assertRaisesRegex(ValueError, "Nothing will end"):
-            self.put(wake_at=None)
+            self.store.work_put(id=self.work["id"], wake_at=None)
+        self.store.employee_tools = False
         self.assertNotIn("warning", self.put(status="ready"))
 
     def test_the_command_line_and_routines_are_not_held_to_it(self):

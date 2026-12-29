@@ -69,7 +69,7 @@ class DecideTests(CountersignBase):
     def test_t2_timeout_expires_withdraws_cancels_outbox_and_wakes_while_waiting_on_another(self):
         work = self.work()
         asked = self.ask(work_id=work["id"])
-        other = self.server.call("question_ask", {"to": "erin", "body": "Which colour?", "key": "q-other",
+        other = self.server.call("question_ask", {"to": "rowan", "body": "Which colour?", "key": "q-other",
                                                   "work_id": work["id"]})
         self.wait_on(work["id"], asked["question_id"], other["id"])
         waiting = self.store._get("works", work["id"])
