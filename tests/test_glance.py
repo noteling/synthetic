@@ -426,7 +426,7 @@ class LaunchReaderTest(unittest.TestCase):
         patch = mock.patch.object(glance.tempfile, "mkdtemp", recording_mkdtemp)
         patch.start()
         self.addCleanup(patch.stop)
-        read = glance.LaunchReader(str(self.app), timeout=0.5, opener=self.opener("sleep 5"),
+        read = glance.LaunchReader(str(self.app), timeout=0.5, opener=self.opener("exec sleep 5"),
                                    processes=lambda: snapshots.pop(0) if len(snapshots) > 1 else snapshots[0],
                                    kill=lambda pid, sig: killed.append((pid, sig)))
         with self.assertRaises(glance.GlanceError) as caught:

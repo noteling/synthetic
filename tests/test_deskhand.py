@@ -677,7 +677,7 @@ class LauncherTests(unittest.TestCase):
                       (2, "/Apps/Deskhand.app/Contents/MacOS/Deskhand --type x"),
                       (3, "/Apps/Other.app/Contents/MacOS/Deskhand --type x")]])
         slow = Path(self.tmp.name) / "slow-open"
-        slow.write_text("#!/bin/sh\nsleep 5\n")
+        slow.write_text("#!/bin/sh\nexec sleep 5\n")   # exec: no child is left behind
         slow.chmod(0o700)
         run = deskhand.Launcher("/Apps/Deskhand.app", timeout=0.3, opener=str(slow), processes=lambda: next(seen),
                                 kill=lambda pid, sig: killed.append((pid, sig)))

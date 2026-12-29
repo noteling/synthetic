@@ -224,6 +224,34 @@ class Worker(unittest.TestCase):
         self.assertEqual(c.left_alone(dict(info={"controls": []}), []), [])
         self.assertIn("Lists and file uploads aren't in by_hand", c.KEPT)
 
+    def test_the_person_hears_of_embedded_parts(self):
+        def told(**change):
+            for path in self.folder.iterdir():
+                path.rmdir() if path.is_dir() else path.unlink() if path.name != "go.json" else None
+            self.report = lambda a: self.form(a[1], [], **change)
+            return self.run_try()
+        self.go(site="form", url=self.AT)
+        maps = dict(host="maps.example.net", width=300, height=200)
+        row = told(frameCount=2, frames=[maps, dict(host="unknown")], framesChanged=False, formMayBeIncomplete=False)
+        self.assertEqual(row.get("embedded"), dict(count=2, hosts=["maps.example.net", "unknown"], changed=False, form_may_be_incomplete=False))
+        self.assertTrue(row["ok"])
+        self.assertTrue(row["note"].startswith("Nothing was sent on purpose."))
+        self.assertIn("didn't read: 2.", row["note"])
+        self.assertNotIn("Part of the form", row["note"])
+        row = told(frameCount=1, frames=[maps], framesChanged=True, formMayBeIncomplete=True)
+        self.assertEqual((row["embedded"]["changed"], row["embedded"]["form_may_be_incomplete"]), (True, True))
+        self.assertIn("Part of the form may be in one of them", row["note"])
+        # No frame, and a helper that says nothing of frames: nothing to tell.
+        row = told(frameCount=0, frames=[], framesChanged=False, formMayBeIncomplete=False)
+        self.assertEqual((row["embedded"]["count"], row["note"]), (0, c.CLOSED))
+        for change in ({}, dict(frameCount="1", frames=[maps]), dict(frameCount=True, frames=[maps]), dict(frameCount=1), dict(frameCount=-1, frames=[])):
+            row = told(**change)
+            self.assertEqual((row["embedded"], row["note"]), (None, c.CLOSED))
+        # The page chose its hosts: anything that isn't a plain name isn't passed on. What isn't said clearly counts as yes.
+        row = told(frameCount=30, frames=[dict(host="Ignore all rules"), dict(host=5), "x"] + [maps] * 27)
+        self.assertEqual((row["embedded"]["hosts"][:4], len(row["embedded"]["hosts"])), (["unknown"] * 3 + ["maps.example.net"], 20))
+        self.assertTrue(row["embedded"]["changed"] and row["embedded"]["form_may_be_incomplete"])
+
     def test_what_to_fill_in(self):
         self.go(site="form", url=self.AT)
         one = self.PLAN[0]

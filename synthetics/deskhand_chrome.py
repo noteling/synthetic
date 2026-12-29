@@ -58,6 +58,10 @@ KEPT = ("Nothing was sent on purpose. The Chrome window belongs to the helper: c
         "What is filled in is lost if the helper stops or the Mac restarts. Lists and file uploads aren't in by_hand: look for "
         "them on the page.")
 CLOSED = "Nothing was sent on purpose. The Chrome window is closed and what was filled in is gone."
+FRAMES = (" Embedded parts of the page that we didn't read: %d. Parts from other websites, such as maps or captchas, can't load in this "
+          "window, so sending may not work here.")
+INCOMPLETE = " Part of the form may be in one of them: compare the page with this list."
+HOST = re.compile("[a-z0-9.-]{1,253}")
 SHA = re.compile("[0-9a-f]{64}")
 WORD = re.compile("[A-Za-z_]{1,40}")
 
@@ -305,6 +309,24 @@ def left_alone(report, labels):
     return out
 
 
+def embedded(report):
+    """The page's frames, which the helper never reads: how many, whose, and whether part of the form may be in one.
+    None: the report doesn't say."""
+    count, listed = report.get("frameCount"), report.get("frames")
+    if type(count) is not int or count < 0 or not isinstance(listed, list):
+        return None
+    hosts = [row.get("host") if isinstance(row, dict) else None for row in listed[:20]]
+    return dict(count=count, hosts=[h if isinstance(h, str) and HOST.fullmatch(h) else "unknown" for h in hosts],
+                changed=report.get("framesChanged") is not False, form_may_be_incomplete=report.get("formMayBeIncomplete") is not False)
+
+
+def about(frames):
+    """What a person must know of the frames."""
+    if not frames or not frames["count"]:
+        return ""
+    return FRAMES % frames["count"] + (INCOMPLETE if frames["form_may_be_incomplete"] else "")
+
+
 def judge(report, mode, site="ours", labels=(), keep=False):
     """(ok, next, reason) from the helper's report. Only a complete, clean report allows another try."""
     code = report.get("exit")
@@ -436,12 +458,12 @@ def attempt(folder, mode, chosen):
         store(result, row)
     marks, at = report.get("marks"), report.get("at")
     if site == FORM:
-        other = report.get("other")
+        other, frames = report.get("other"), embedded(report)
         return {"try": n, "mode": mode, "site": site, "url": url, "ok": ok, "next": row["next"], "reason": why, "stage": report.get("stage"),
                 "setter": report.get("setter"), "fields": told(report, site, labels), "at": at if at in labels else None,
-                "changed": other[:120] if isinstance(other, str) else None, "by_hand": left_alone(report, labels),
+                "changed": other[:120] if isinstance(other, str) else None, "by_hand": left_alone(report, labels), "embedded": frames,
                 "window": "open" if kept else "closed" if report.get("quit") is True else "unknown",
-                "note": KEPT if kept else CLOSED if report.get("quit") is True else "Nothing was sent on purpose. Whether the Chrome window is still open is unknown.",
+                "note": (KEPT if kept else CLOSED if report.get("quit") is True else "Nothing was sent on purpose. Whether the Chrome window is still open is unknown.") + about(frames),
                 "marks": marks if isinstance(marks, dict) else None, "result": str(result)}
     return {"try": n, "mode": mode, "site": site, "ok": ok, "next": row["next"], "reason": why, "stage": report.get("stage"),
             "setter": report.get("setter"), "fields": told(report, site), "at": at if at in SITES[site]["labels"] else None, "by_hand": SITES[site]["by_hand"], "quit": report.get("quit"), "marks": marks if isinstance(marks, dict) else None,
