@@ -198,13 +198,16 @@ class ParallelTests(unittest.TestCase):
         self.file("test_a", body)
         self.file("test_b", body)
         marks = [Path(self.env["MARK"] + n) for n in "ab"]
-        for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP, signal.SIGALRM):
+        stops = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP, signal.SIGALRM)
+        for number in stops:
             with self.subTest(number):
                 for mark in marks:
                     if mark.exists():
                         mark.unlink()
                 run = subprocess.Popen(self.argv("-j", "2"), cwd=str(self.tests.parent), env=self.env,
-                                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                       # under nohup or `&` this process may ignore some of them; the run must not
+                                       preexec_fn=lambda: [signal.signal(n, signal.SIG_DFL) for n in stops])
                 self.addCleanup(run.wait)
                 self.addCleanup(run.kill)
                 end = time.monotonic() + 30
