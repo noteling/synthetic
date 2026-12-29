@@ -141,6 +141,174 @@ class Worker(unittest.TestCase):
             self.refused("bad_settings", "probe", "form=" + form)
         self.refused("read_first", "fill")
 
+    PLAN = [dict(label="First name", kind="line", text="Cedar"), dict(label="I agree", kind="tick", text="on")]
+    AT = "https://www.example.com/form?x=1"
+
+    def form(self, mode, plan=None, **change):
+        """A helper's report about a form, with two controls that the plan leaves alone."""
+        names = [row["label"] for row in (self.PLAN if plan is None else plan)]
+        state = "untouched" if mode == "probe" else "readBack"
+        controls = [dict(role="AXTextField", labels=dict(title="First name"), secure=False), dict(role="AXTextField", labels=dict(title="Password"), secure=True),
+                    dict(role="AXCheckBox", labels=dict(title="I agree"), secure=False), dict(role="AXPopUpButton", labels={}, secure=False)]
+        return good(mode, "form", **dict(dict(setter=state, fields=rows(*[state] * len(names), names=names), kept=False, info=dict(controls=controls)), **change))
+
+    def write(self, value, name="fields.json", mode=0o600):
+        path = self.folder / name
+        path.write_text(value if isinstance(value, str) else json.dumps(value))
+        path.chmod(mode)
+
+    def test_a_form_from_the_go(self):
+        self.go(site="form", url=self.AT)
+        plans = []
+
+        def answer(args):
+            path = Path(args[2])
+            self.assertEqual((path.parent, path.stat().st_mode & 0o777), (self.folder, 0o600))
+            plans.append(json.loads(path.read_text()))
+            return self.form(args[1], plans[-1]["fields"])
+        self.report = answer
+        with mock.patch.object(c, "Server", side_effect=AssertionError("our own page was served")):
+            row = self.run_try("probe", "ax=switch")
+            self.assertEqual((row["ok"], row["next"], row["site"], row["url"], row["fields"]), (True, True, "form", self.AT, {}))
+            self.assertEqual([r["labels"] for r in row["by_hand"]], [["First name"], ["Password"], ["I agree"], []])
+            self.refused("bad_fields", "fill")
+            self.write(self.PLAN)
+            row = self.run_try("fill", "ax=switch")
+        self.assertEqual(plans, [dict(url=self.AT, fields=[]), dict(url=self.AT, fields=self.PLAN)])
+        self.assertEqual((row["ok"], row["next"], row["setter"], row["window"], row["note"]), (True, False, "readBack", "closed", c.CLOSED))
+        self.assertEqual(row["fields"], {"First name": "readBack", "I agree": "readBack"})
+        self.assertEqual(row["by_hand"], [dict(kind="AXTextField", labels=["Password"], password=True), dict(kind="AXPopUpButton", labels=[], password=False)])
+        # Nothing of the plan stands among the arguments, which any program can list.
+        self.assertNotIn("Cedar", json.dumps(self.calls))
+        self.assertNotIn("example.com", json.dumps(self.calls))
+        self.assertEqual([len(a) for a in self.calls], [8, 8])
+        self.assertFalse((self.folder / "profile-2").exists())
+
+    def test_our_own_page_as_a_form(self):
+        self.go(site="form", url="ours")
+
+        def answer(args):
+            url = json.loads(Path(args[2]).read_text())["url"]
+            self.assertTrue(re.fullmatch(r"http://127\.0\.0\.1:[1-9][0-9]{3,4}/deskhand/[0-9a-f]{32}", url))
+            host, route = url[7:].split("/", 1)
+            link = http.client.HTTPConnection(host, timeout=5)
+            link.request("GET", "/" + route)
+            self.assertEqual(link.getresponse().read(), c.FORMS["password"])
+            link.close()
+            return self.form(args[1], [])
+        self.report = answer
+        self.assertTrue(self.run_try("probe", "form=password")["ok"])
+
+    def test_the_go_names_the_page(self):
+        for bad in ("http://example.com/", "example.com", "", None, 5, "https://", "https://example.com/ x", "httpbin", "https://example.com/\n"):
+            self.go(site="form", url=bad)
+            self.refused("no_go")
+        self.go(site="form")
+        self.refused("no_go")
+        self.go(url=self.AT)   # an address without the word
+        self.refused("no_go")
+        self.refused("no_go")
+        self.go(site="form", url=self.AT)
+        self.refused("bad_settings", "probe", "url=" + self.AT)
+        self.go(site="form", url=self.AT)
+        self.refused("bad_settings", "probe", "form=password")
+        self.report = lambda a: self.form(a[1], [])
+        self.assertTrue(self.run_try()["ok"])
+        self.write(self.PLAN)
+        self.go(site="form", url=self.AT + "2")
+        self.refused("kit_ended", "fill")   # that probe was of another page
+
+    def test_nobody_knows_what_is_left_without_a_last_look(self):
+        for info in ({}, None, {"controls": None}):
+            self.assertIsNone(c.left_alone(dict(info=info), []))
+        self.assertEqual(c.left_alone(dict(info={"controls": []}), []), [])
+        self.assertIn("Lists and file uploads aren't in by_hand", c.KEPT)
+
+    def test_what_to_fill_in(self):
+        self.go(site="form", url=self.AT)
+        one = self.PLAN[0]
+        for bad in ("", "{}", [], [1], [dict(one, kind="choice")], [dict(one, text="")], [dict(one, text=5)], [dict(one, more="x")], [one, one],
+                    [dict(label="a", kind="line")], [dict(one, kind=["line"])], [dict(one, label=["a"])]):
+            self.write(bad)
+            self.refused("bad_fields")
+        self.write(self.PLAN, mode=0o644)
+        self.refused("bad_fields")
+        self.write(self.PLAN)
+        self.refused("read_first", "fill")
+
+    def test_the_window_can_stay(self):
+        for site, mode in (("ours", "fill"), ("httpbin", "fill"), ("form", "probe")):
+            self.go(**dict(site=site, url=self.AT) if site == "form" else dict(site=site))
+            self.refused("bad_settings", mode, "window=keep")
+        self.refused("bad_settings", "probe", "window=open")
+        self.write(self.PLAN)
+        cases = (({}, True, "open", c.KEPT, None), (dict(kept=False, quit=True), False, "closed", c.CLOSED, "unclear"),
+                 (dict(exit=6, done=False, stage="readback", failure="restChanged", other="News", setter="uncertain",
+                       fields=rows("readBack", "uncertain", names=["First name", "I agree"])), False, "open", c.KEPT, "restChanged"),
+                 (dict(exit=6, done=False, kept=False, quit=True, end="foreground"), False, "closed", c.CLOSED, "foreground"),
+                 (dict(quit=True), False, "open", c.KEPT, "unclear"), (dict(kept="yes"), False, "unknown", None, "unclear"))
+        for change, ok, window, note, why in cases:
+            with self.subTest(change=change):
+                for path in self.folder.iterdir():
+                    if path.name.startswith(("try", "plan")):
+                        path.unlink()
+                    elif path.is_dir():
+                        path.rmdir()
+                self.report = lambda a: self.form(a[1])
+                self.assertTrue(self.run_try()["ok"])
+                self.calls.clear()
+
+                def keeper(args):
+                    self.calls.append(args)
+                    self.assertEqual(self.held[-1], "take")
+                    return self.form("fill", **dict(dict(kept=True, quit=False), **change))
+                with mock.patch.object(c, "keeper", keeper):
+                    row = self.run_try("fill", "window=keep")
+                self.assertEqual(self.calls[0][-2:], ["attribute", "keep"])
+                self.assertEqual((row["ok"], row["next"], row["window"], row["reason"]), (ok, False, window, why))
+                self.assertEqual(note or row["note"], row["note"])
+                self.assertEqual(row["changed"], change.get("other"))
+                # The person's Chrome still uses its profile, so it stays. So does one we know nothing of.
+                self.assertTrue((self.folder / "profile-2").is_dir())
+                # The screen is free again although the window is open.
+                self.assertEqual(self.held[-1], "drop")
+                self.refused("kit_ended", "fill")
+
+    def test_the_keeper_goes_once_the_report_is_there(self):
+        report = json.dumps(dict(good("fill", "form"), kept=True)) + "\n"
+        seen = []
+
+        def later(path, parts):
+            for wait, text in parts:
+                time.sleep(wait)
+                with open(path, "a") as out:
+                    out.write(text)
+
+        def run(parts, code=0, limit=30):
+            def start(argv, **kw):
+                seen.append(argv)
+                if code:
+                    raise c.subprocess.CalledProcessError(code, argv)
+                out = argv[argv.index("-o") + 1]
+                self.assertEqual(os.stat(os.path.dirname(out)).st_mode & 0o777, 0o700)
+                thread = threading.Thread(target=later, args=(out, parts))
+                thread.start()
+                self.addCleanup(thread.join)
+            with mock.patch.object(c.subprocess, "run", start), mock.patch.object(c, "TIMEOUT", limit):
+                return c.keeper(["--chrome-try", "fill"])
+        self.assertEqual(run([(0, report)]), json.loads(report))
+        # Half a line is no report yet.
+        self.assertEqual(run([(0, report[:50]), (.6, report[50:])]), json.loads(report))
+        self.assertEqual(run([(0, report[:50])], limit=1), {"exit": -1, "reason": "timeout"})
+        since = time.monotonic()
+        self.assertEqual(run([], limit=1), {"exit": -1, "reason": "timeout"})
+        self.assertLess(time.monotonic() - since, 10)
+        self.assertEqual(run([], code=1), {"exit": -1, "reason": "launch_failed"})
+        for argv in seen:
+            self.assertEqual(argv[:4] + argv[-3:], ["/usr/bin/open", "-n", "-g", "-a", "--args", "--chrome-try", "fill"])
+            self.assertNotIn("-W", argv)   # that would hold the screen for as long as the window is open
+            self.assertFalse(os.path.exists(os.path.dirname(argv[argv.index("-o") + 1])))
+
     def test_a_report_is_for_its_own_site(self):
         for site, other in (("ours", "httpbin"), ("httpbin", "ours")):
             self.assertEqual(c.judge(good("fill", site), "fill", site), (True, False, None))
