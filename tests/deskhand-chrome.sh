@@ -1037,9 +1037,9 @@ stays() {
     sleep 2; [ ! -e "$dir/signalled" ] || say "$1: signalled"
     if kill -KILL "$(cat "$dir/pid")"; then end_child "$1"; else say "$1: a Chrome that had run is gone"; fi
 }
-stuck stuck-running ask uuuuu; ends stuck-running
+stuck stuck-running look uuuuu; ends stuck-running
 touch "$dir/staysOpen"
-stuck stuck-stays ask uuuuu; stays stuck-stays
+stuck stuck-stays look uuuuu; stays stuck-stays
 stuck stuck-resume resume uuuuu; stays stuck-resume
 rm "$dir/staysOpen"
 stuck stuck-written write '??uuu'; unrun stuck-written
