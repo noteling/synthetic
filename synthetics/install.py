@@ -1152,10 +1152,15 @@ def delegated_adapter_install(home, args, plan, warrant, refuse):
     row["pid_before"] = pid_intent(before)
     row["op_id"] = ledger_begin(warrant["home"], dict(row, kind="adapter", home=str(Path(home).resolve())))
     authority.audit(warrant["home"], "authority.adapter", dict(row, stage="requested"))
-    started = []
+    started, late = [], []
+
+    def refuse_later(code, message):
+        """refuse() writes an audit row to the actor home, which the fence still has locked: call it after the fence."""
+        late.append((code, message))
+        raise authority.AuthorityError(code, message, action="adapter.install")
 
     def run():
-        _recheck_review(warrant["home"], plan, refuse)  # D17c: inside the fence, before any effect
+        _recheck_review(warrant["home"], plan, refuse_later)  # D17c: inside the fence, before any effect
         started.append(True)
         written = write_adapter(home, label, plan["argv"], plan["keep"], agents, cwd=plan["cwd"])
         result = {"label": label, "plist": str(written), "argv": plan["argv"], "cwd": str(plan["cwd"]),
@@ -1167,6 +1172,11 @@ def delegated_adapter_install(home, args, plan, warrant, refuse):
     try:
         result = authority.fenced_file(warrant, run)
     except Exception as error:
+        if late:
+            try:
+                refuse(*late[0])
+            except authority.AuthorityError as refusal:
+                error = refusal
         return _failure(warrant["home"], warrant["home"], "authority.adapter", row, error, bool(started), warrant)
     try:
         with open(path, "rb") as handle:
