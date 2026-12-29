@@ -23,9 +23,10 @@ python3 -m tests.parallel tests/test_store.py  # only the files you name
 ```
 
 It ends with `PASSED` only if every test that was found also ran. A file that fails, then passes when rerun
-alone, is listed as "passed only alone", and the run doesn't count as passed. Files that can't share the
-machine are listed in `tests/alone.txt` with the reason; they run one at a time after the others. Each file's
-log and a `summary.json` are in the folder named in the first line.
+alone, is listed as "passed only alone", and the run doesn't count as passed: fix the test if you can. Only a
+test that failed beside other work and can't be fixed goes in `tests/alone.txt`, with the failure you saw; those
+files run one at a time after the others. Each file's log and a `summary.json` are in the folder named in the
+first line.
 
 An employee session can run it as written. Importing the `tests` package clears
 `SYNTHETICS_SESSION_RUN`, `SYNTHETICS_HOME` and `XPC_SERVICE_NAME` for the test process
