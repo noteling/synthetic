@@ -32,6 +32,54 @@ esac
 '''
 
 
+# One per test, in a session of its own. It reads the pids the test started until its input closes, which also happens
+# when the test run is killed halfway. Then it stops the test's processes. A process counts as the test's only when
+# its working folder is the test's own temporary folder, so a reused pid is never signalled.
+WATCHER = r"""
+import os, shutil, signal, sqlite3, subprocess, sys, time
+folder = sys.argv[1]
+signal.signal(signal.SIGINT, signal.SIG_IGN)
+words = sys.stdin.read().split()
+
+def ours():
+    pids, groups = {w for w in words if w != "done"}, set()
+    try:
+        db = sqlite3.connect("file:%s/mt/bookings.sqlite3?mode=ro" % folder, uri=True, timeout=5)
+        for runner, child in db.execute("SELECT runner_pid, child_pid FROM bookings"):
+            pids.add(str(runner or ""))
+            groups.add(str(child or ""))
+        db.close()
+    except sqlite3.Error:
+        pass
+    found = set()
+    for option, numbers in (("-p", pids - {""}), ("-g", groups - {""})):
+        if numbers:
+            out = subprocess.run(["/usr/sbin/lsof", "-nPw", "-a", "-d", "cwd", option, ",".join(sorted(numbers)),
+                                  "-Fpn"], stdout=subprocess.PIPE, universal_newlines=True).stdout
+            pid = None
+            for line in out.splitlines():
+                if line[0] == "p":
+                    pid = int(line[1:])
+                elif line[0] == "n" and (line[1:] + "/").startswith(folder + "/"):
+                    found.add(pid)
+    return found
+
+end, clear = time.time() + 15, 0
+while clear < 2 and time.time() < end:
+    left = ours()
+    clear = 0 if left else clear + 1
+    for pid in left:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    time.sleep(0.1)
+if "done" not in words:
+    shutil.rmtree(folder, ignore_errors=True)
+sys.exit(0 if clear == 2 else "test processes still running: %s" % ours())
+"""
+
+
 def wait_for(predicate, timeout=25.0):
     end = time.time() + timeout
     while time.time() < end:
@@ -57,6 +105,8 @@ class Base(unittest.TestCase):
         self.line = machine.Line.create(self.dir / "mt", self.dir / "lock.sh", self.marker, "employee-boss")
         self.configure(poll=0.1, grace=1.0, calm_cpu=1e9, calm_wait=0)
         self.started = []
+        self.watcher = subprocess.Popen([sys.executable, "-c", WATCHER, str(self.dir)], cwd="/", stdin=subprocess.PIPE,
+                                        stdout=subprocess.DEVNULL, start_new_session=True, universal_newlines=True)
         self.addCleanup(self.reap)
         self.homes = {}
 
@@ -66,9 +116,8 @@ class Base(unittest.TestCase):
                 process.kill()
             process.wait()
             process.stdout.close()
-        for row in self.rows():
-            if row["child_pid"] and machine.start_time(row["child_pid"]) == row["child_start"]:
-                os.killpg(row["child_pid"], signal.SIGKILL)
+        self.watcher.communicate("done\n")
+        self.assertEqual(self.watcher.returncode, 0)
 
     def configure(self, **settings):
         with self.line.open() as db:
@@ -102,6 +151,8 @@ class Base(unittest.TestCase):
                                    cwd=str(self.dir), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                    stderr=subprocess.STDOUT, universal_newlines=True)
         self.started.append(process)
+        self.watcher.stdin.write("%d\n" % process.pid)
+        self.watcher.stdin.flush()
         if "--rejoin" in options:
             return process, options[options.index("--rejoin") + 1]
         new = wait_for(lambda: {r["id"] for r in self.rows()} - before or process.poll() is not None)
@@ -129,6 +180,28 @@ class Base(unittest.TestCase):
     def text(self, name):
         path = self.dir / name
         return path.read_text() if path.exists() else ""
+
+
+class TheTestsThemselves(unittest.TestCase):
+    def test_a_test_run_killed_halfway_leaves_no_process_and_no_folder(self):
+        code = ("import time, unittest\nfrom tests.test_machine import Base, wait_for\n"
+                "class Halfway(Base):\n"
+                "    def runTest(self):\n"
+                "        process, booking = self.start('ann', 'sleep 40 & echo $! > inner; wait')\n"
+                "        inner = wait_for(lambda: self.text('inner').strip())\n"
+                "        print(self.dir, process.pid, self.row(booking)['child_pid'], inner, flush=True)\n"
+                "        time.sleep(40)\n"
+                "unittest.TextTestRunner().run(Halfway())\n")
+        run = subprocess.Popen([sys.executable, "-c", code], cwd=str(ROOT), stdout=subprocess.PIPE,
+                               universal_newlines=True)
+        self.addCleanup(run.stdout.close)
+        self.addCleanup(run.wait)
+        self.addCleanup(run.kill)
+        folder, *pids = run.stdout.readline().split()
+        self.assertEqual([running(int(pid)) for pid in pids], [True] * 3)
+        run.kill()
+        self.assertTrue(wait_for(lambda: not any(running(int(pid)) for pid in pids), 15), pids)
+        self.assertTrue(wait_for(lambda: not Path(folder).exists(), 15), folder)
 
 
 class TheLine(Base):
@@ -333,7 +406,8 @@ class Stopping(Base):
         self.assertTrue(self.lock.exists())
         row["minutes"] = 0.03
         inner = self.dir / "inner"
-        script = "trap '' TERM; (trap '' TERM; for i in 1 2 3 4 5 6 7 8 9; do sleep 1; done) & echo $! > %s; wait" % inner
+        script = ("cd %s; trap '' TERM; (trap '' TERM; for i in 1 2 3 4 5 6 7 8 9; do sleep 1; done) & "
+                  "echo $! > inner; wait" % self.dir)
         self.assertEqual(machine.Runner(self.line, row, ["/bin/sh", "-c", script]).turn(), 124)
         self.assertFalse(running(int(inner.read_text())))
         self.assertEqual(self.row(row["id"])["state"], "limit")
