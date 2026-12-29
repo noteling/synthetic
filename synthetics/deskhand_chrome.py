@@ -61,7 +61,7 @@ KEPT = ("Nothing was sent on purpose. The Chrome window belongs to the helper: c
 CLOSED = "Nothing was sent on purpose. The Chrome window is closed and what was filled in is gone."
 FRAMES = (" Embedded parts of the page that we didn't read: %d. Parts from other websites, such as maps or captchas, can't load in this "
           "window, so sending may not work here.")
-WANTED = " Choose by hand: %s. If a choice isn't in its list, leave the field and tell the employee, don't pick a similar one."
+WANTED = " Choose by hand: %s. If a choice isn't in its list, don't pick a similar one and don't send the form: tell the employee."
 INCOMPLETE = " Part of the form may be in one of them: compare the page with this list."
 HOST = re.compile("[a-z0-9.-]{1,253}")
 SHA = re.compile("[0-9a-f]{64}")

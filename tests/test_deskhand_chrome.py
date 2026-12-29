@@ -345,7 +345,7 @@ class Worker(unittest.TestCase):
             sent.append(json.loads(Path(args[2]).read_text())["fields"])
             return self.form(args[1], sent[-1], info=dict(controls=controls), **change)
         for plan, window, more in ((asked[:1] + self.PLAN + asked[1:], "keep", ' Choose by hand: Subject = "Billing question"; Country = "100% Malta". '
-                                    "If a choice isn't in its list, leave the field and tell the employee, don't pick a similar one."),
+                                    "If a choice isn't in its list, don't pick a similar one and don't send the form: tell the employee."),
                                    (self.PLAN, "keep", ""), (self.PLAN + asked, "close", None)):
             with self.subTest(plan=plan, window=window):
                 for path in self.folder.iterdir():
