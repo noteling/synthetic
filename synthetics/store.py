@@ -19,6 +19,7 @@ from . import board
 from . import capture
 from . import imagefile
 from . import ledgerline
+from . import needs
 from . import requestclaims
 from . import roster
 from .store_meetings import _MeetingStore
@@ -56,9 +57,9 @@ def event_level(event):
     return level if level in ("urgent", "background") else "normal"
 # Backlog 24: a unique prefix (8..31 lowercase hex) of an own-home record ID is accepted at the tool
 # boundary and expanded to the full ID before anything is checked, keyed or stored.
-SHORT_ID = re.compile(r"^(event|run|question|message|memory|work|reminder)-([0-9a-f]{8,31})$")
+SHORT_ID = re.compile(r"^(event|run|question|message|memory|work|reminder|need)-([0-9a-f]{8,31})$")
 ID_TABLES = {"event": "events", "run": "runs", "question": "questions", "message": "messages",
-             "memory": "memories", "work": "works", "reminder": "reminders"}
+             "memory": "memories", "work": "works", "reminder": "reminders", "need": "needs"}
 
 
 def _known_cost(value):
@@ -356,6 +357,8 @@ class Store(_MeetingStore):
         """
         match = SHORT_ID.match(value) if isinstance(value, str) else None
         if not match or (table is not None and ID_TABLES[match.group(1)] != table):
+            return value
+        if match.group(1) == "need" and not needs.has_table(self):
             return value
         rows = [row["id"] for row in self.db.execute(
             "SELECT id FROM %s WHERE id >= ? AND id < ? ORDER BY id LIMIT 3" % ID_TABLES[match.group(1)],
@@ -1581,11 +1584,14 @@ class Store(_MeetingStore):
         return [work for work in self.work_list("ready") if not (work.get("routine") or {}).get("quarantine")]
 
     def _send(self, to, body, work_id, key, question, thread=None, in_reply_to=None, recipient_work_id=None,
-              project=None, work_ids=None, relays=None, marks=None, level=None, image=None, team_pass=None, *, in_tx=False):
+              project=None, work_ids=None, relays=None, marks=None, level=None, image=None, team_pass=None, *, in_tx=False,
+              on_question=None):
         """team_pass (team ask T2): {project, ask} of a leg this home passes; the row becomes kind "team_pass" (body =
         the reason, in_reply_to = the leg event) so the relay client sends a structured pass, never text.
         marks: engine-only fields stored on the question record (never a model tool argument), e.g. the
         click_id and approval_id of an engine-created approval question (synthetics/click.py, countersign.py).
+        on_question(question, now): called in this transaction once a new question is saved (needs.py records the
+        need it asks for); what it raises rolls everything back. Never called on a keyed replay.
         level (#170): messages only; stored on the outbox row and in the idempotency payload when not normal.
         image (image-send S1): messages only; a PNG/JPEG in this home's workspace, to its default human only. The
         checked bytes are snapshotted (synthetics/imagefile.py) and the row becomes kind "image" with an `image`
@@ -1726,14 +1732,19 @@ class Store(_MeetingStore):
                 if links:
                     result["relays"] = links
                 self._save("questions", result, "question.asked")
+                if on_question is not None:
+                    on_question(result, now)
                 self._queue_hops(result, "with-person", now)
                 for work in works:
                     # M27 (iii): re-asking the same canonical recipient supersedes that link; questions to other
                     # recipients stay linked, so any of their answers wakes the work. Superseded questions stay open.
+                    # Another need of the same person stays linked too: it is a different thing to wait for.
                     ids = []
                     for qid in self._linked_ids(work):
                         linked = self._find("questions", qid)
-                        if linked and linked["status"] == "open" and self._recipient(linked) != self._recipient(result):
+                        if linked and linked["status"] == "open" and (
+                                self._recipient(linked) != self._recipient(result)
+                                or linked.get("need_id") not in (None, result.get("need_id"))):
                             ids.append(qid)
                     ids.append(question_id)
                     work.update(status="waiting", waiting_for=", ".join(ids), waiting_question_id=question_id,
@@ -3520,7 +3531,14 @@ class Store(_MeetingStore):
                              secondhand=True, unauthenticated=not auth, close_reason=reason,
                              closed_by_run=self.run_id)
                 return dict(question, work_unlinked=[], unlinked_from=[])
+            if question.get("need_id") and needs.get(self, question["need_id"])["status"] == "open":
+                raise ValueError("Question %s asks for %s; close the need with need_close instead." % (
+                    question_id, question["need_id"]))
             return self._question_withdraw(question, reason, now)
+
+    @staticmethod
+    def _now():
+        return timestamp()
 
     def _question_withdraw(self, question, reason, now):
         """Withdraw an open question inside the caller's transaction (question_close without event_id, and the
@@ -5489,7 +5507,12 @@ class Store(_MeetingStore):
                     routines_due=self.routines_due(run, now=as_of),
                     **self._reminder_line(), **self._board_section(run_id), **self._team_ask_section(),
                     **self._background_line(events),
-                    **self._jobs_line(), **self._approvals_line())
+                    **self._jobs_line(), **self._approvals_line(), **self._needs_line())
+
+    def _needs_line(self):
+        """Open needs from a human, those to check first; left out when there are none."""
+        view = needs.line(self)
+        return {"needs": view} if view else {}
 
     def _approvals_line(self):
         """#181 F4: open approval requests (kind, action, state, answer_by); left out when there are none."""

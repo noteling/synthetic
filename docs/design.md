@@ -117,6 +117,16 @@ fairness guarantee yet.
   `ack: "not acked (route ...)"` with the age taken from the ask (never dropped), outbox
   `stuck`, and the waiting works it blocks; `text` is a paste-ready block. Home-local: it
   never reads another home or private views. JSON fields (v1) are stable: add, never rename.
+- Needs from a human (`synthetics/needs.py`): `need_open` records what only a person can give, with a kind (`decide`,
+  `approve`, `do`, `access`, `information`), a title, a recommendation, what the answer changes and when it is done,
+  and asks it as an ordinary question in the same transaction (`need_id` on the question). An answer closes the
+  question and wakes the work, never the need: the employee closes it with evidence (`need_close`) or sends it again
+  (`need_ask_again`). `with_human` and `to_check` are read from the newest question, never stored. Withdrawing a need
+  withdraws its open question; a work left with nothing to wait for becomes ready. `docket` items carry `need`, and
+  `needs_to_check` lists the answered ones apart from what waits on the person; the shared status gets only a need's
+  ID, kind, title, opening time and number of asks. The snapshot has `needs` while one is open. The table is created
+  with the first need, so a home without one is unchanged. In a home that has one, an engine older than this ignores
+  it, except that its `extract` refuses the unknown table. CLI: `synthetics need open|again|close|list`.
 - Docket P1b (relays and hops): `question_ask(relays=[...])` and `question_relays(question_id, add)` link
   questions this home received (the `question-id:` header of an authenticated message, or of a Fieldpost
   event with auth null, stored as `link_auth` null) to the question that carries them onward. In the same

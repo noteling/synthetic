@@ -1277,6 +1277,9 @@ def main(argv=None):
                         print(json.dumps(store.feed(credential=credential, **item), ensure_ascii=False), flush=True)
                 elif args.command == "outbox":
                     output(store.outbox_list())
+                elif args.command == "need":
+                    from . import needs
+                    output(needs.run(store, args))
                 elif args.command == "docket":
                     view = store.docket(args.person)
                     if args.format == "json":
