@@ -289,6 +289,28 @@ class Setup(Case):
                                + "\n" for n, entry in enumerate(entries, 1)))
         self.left_out("bo", "retired")
 
+    def test_a_moved_employee_is_left_out(self):
+        (self.bo / "SEALED.json").write_text("{}")
+        self.left_out("bo", "moved away")
+
+    def test_an_employee_moved_after_setup_is_taken_out_by_the_next_one(self):
+        self.setup_desk()
+        (self.bo / "SEALED.json").write_text("{}")
+        said = self.setup_desk()
+        self.assertIn("No longer in Desk: bo", said)
+        self.assertIn("Left out: bo (moved away)", said)
+        self.assertFalse((self.bo / "desk-chat.json").exists())
+        self.assertEqual([p.name for p in desk_setup.people(self.root)[0]], ["Ada"])
+
+    def test_a_moved_home_beside_its_new_copy(self):
+        shutil.copytree(self.bo, self.root / "bo2")
+        with self.assertRaisesRegex(desk_setup.SetupError, "same employee"):
+            self.setup_desk()
+        (self.bo / "SEALED.json").write_text("{}")
+        self.setup_desk()
+        self.assertEqual([m.home.name for m in desk_enrollment.load(self.root, desk_setup.pin(self.root)).members],
+                         ["ada", "bo2"])
+
     def test_an_owner_who_may_not_write_to_the_employee_is_left_out(self):
         capture.write_humans(self.bo, dict(default_human="sam", senders=["kim"]))
         self.left_out("bo", "its humans.json doesn't name an owner")
@@ -672,6 +694,7 @@ class App(Case):
         yield "someone new", lambda: self.hire("cy", "Cy")
         yield "someone new who is left out", lambda: self.hire("cy", "Cy", owner="kim")
         yield "someone gone", lambda: shutil.rmtree(self.bo)
+        yield "someone moved away", lambda: (self.bo / "SEALED.json").write_text("{}")
         yield "another name", lambda: self.rename(self.bo, "Bob")
         yield "the launch agent", text(self.agent.path, "another")
         yield "another owner", humans(default_human="kim", senders=["kim"])
@@ -718,6 +741,12 @@ class App(Case):
                                     (desk_setup, "abilities", lambda plan: ["more"])):
             with self.subTest(name), patch.object(target, name, value):
                 self.assert_refused("plan_changed", lambda: self.apply(shown))
+        for name in ("agent", "connection"):  # another place for the same file, with nothing there yet
+            other = Agent() if name == "agent" else desk_setup.Connection(self.base / "app2")
+            if name == "agent":
+                other.path = Path("/logs/other.plist")
+            with self.subTest(name):
+                self.assert_refused("plan_changed", lambda: self.apply(shown, **{name: other}))
         self.apply(shown)
         self.assert_refused("plan_changed", lambda: self.apply(shown))  # good for one use
 
@@ -804,8 +833,9 @@ class App(Case):
     @unittest.skipUnless(sys.platform == "darwin", "Desk needs a Mac")
     def test_a_failure_halfway_says_so_and_a_new_plan_finishes(self):
         shown = self.run_main("plan")[1]["plan"]["id"]
-        for step in ("_write_text", "_start"):
-            with self.subTest(step), patch.object(desk_setup, step, side_effect=OSError(28, "No space left")):
+        for step, error in (("_write_text", OSError(28, "No space left")), ("_start", OSError(28, "No space left")),
+                            ("_start", SystemExit("stopped"))):
+            with self.subTest(step, error=error), patch.object(desk_setup, step, side_effect=error):
                 status, reply = self.run_main("apply", "--plan", shown)
                 self.assertEqual((status, reply["error"]["code"], reply["error"]["unchanged"]), (1, "failed", False))
             shown = self.run_main("plan")[1]["plan"]["id"]
@@ -922,6 +952,42 @@ class Connect(Case):
     def test_an_owner_change_stops_connect(self):
         capture.write_humans(self.ada, dict(default_human="kim", senders=["kim"]))
         self.assert_no_code(self.run_connect())
+
+    def test_the_log_names_an_employee_missing_from_the_people_list(self):
+        import http.client
+        for home in (self.ada, self.bo):
+            with Store(home) as store:
+                sharedstatus.write(store)
+        cookie = self.post(json.loads(self.run_connect().stdout)["code"]).getheader("Set-Cookie").split(";")[0]
+
+        def names():
+            connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=60)
+            self.addCleanup(connection.close)
+            connection.request("GET", "/api/v1/chat/employees", headers={"Cookie": cookie})
+            reply = connection.getresponse()
+            return reply.status, [row["name"] for row in json.loads(reply.read()).get("rows", [])]
+        self.assertEqual(names()[0], 200)
+        self.assertEqual(self.agent.errors.read_bytes(), b"")
+        (self.bo / "SEALED.json").write_text("{}")
+        for _ in range(3):
+            self.assertEqual(names(), (200, ["Ada"]))
+        self.assertRegex(self.agent.errors.read_text(),
+                         r"\A\d{4}-\d\d-\d\dT[\d:]{8}Z bo is left out of the people list: sealed\n\Z")
+
+    def test_trouble_is_logged_again_after_an_hour(self):
+        read, write = os.pipe()
+        self.addCleanup(os.close, read)
+        report = desk_setup._trouble(write)
+        with patch.object(desk_setup.time, "monotonic") as now:
+            for now.return_value, home, code in ((5, "bo", "sealed"), (6, "bo", "sealed"), (7, "ada", "no_response"),
+                                                 (3604, "bo", "sealed"), (3606, "bo", "sealed")):
+                report(home, code)
+            os.close(write)
+            report("cy", "sealed")  # a log that can't be written is no reason to fail the request
+        self.assertEqual([line.split(" ", 1)[1] for line in os.read(read, 4096).decode().splitlines()],
+                         ["bo is left out of the people list: sealed",
+                          "ada is unavailable in the people list: no_response",
+                          "bo is left out of the people list: sealed"])
 
     def test_stops_cleanly_and_logs_nothing(self):
         process = self.agent.process

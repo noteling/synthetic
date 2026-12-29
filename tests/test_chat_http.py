@@ -1,4 +1,5 @@
 import json
+import shutil
 from unittest import mock
 
 from synthetics import answer_desk, sharedstatus
@@ -80,6 +81,21 @@ class ChatHTTP(DeskBase):
             call.reset_mock()
             self.assertEqual(self.get(self.index)["rows"], [])
             call.assert_not_called()
+
+    def test_two_homes_of_one_employee(self):
+        """A moved home beside its new copy is fine. Two that may both be in use are refused, readable or not."""
+        copy = self.root / "copy"
+        shutil.copytree(self.home, copy)
+        history = dict(employee=self.employee, human="david", name="Rowan", route="unavailable")
+        for code, status in ((None, 503), ("no_response", 503), ("sealed", 200), ("not_routed", 200)):
+            for broken in (self.home, copy):
+                def call(home, *args, **more):
+                    return dict(error=dict(code=code)) if code and home == broken else history
+                with self.subTest(code=code, broken=broken.name), \
+                        mock.patch.object(answer_desk, "contract", side_effect=call):
+                    rows = self.get(self.index, status).get("rows")
+                    self.assertEqual(rows and [(row["id"], row.get("unavailable")) for row in rows],
+                                     rows and [(self.employee, None)])
 
     def test_pages(self):
         rows = [dict(id=str(n)) for n in range(101)]

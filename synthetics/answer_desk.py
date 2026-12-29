@@ -506,6 +506,7 @@ class Scope:
         self.manifest = manifest
         self.session = None
         self.members = None
+        self.report = lambda home, code: None  # told about each home the people list couldn't read
         self.read_only_questions = False
         if manifest is not None:
             try:
@@ -537,7 +538,9 @@ class Scope:
             if self.home(home.name):
                 yield home
 
-    def histories(self, employee=None):
+    def histories(self, employee=None, unreadable=None):
+        """Homes whose chat can be read. Moved (sealed) homes and homes without a grant are skipped. Any other failure
+        refuses the whole request, unless the caller passes the list `unreadable` to get those bindings in."""
         seen, bindings = set(), []
         for home in self.homes():
             if not (home / "desk-chat.json").is_file():
@@ -548,15 +551,33 @@ class Scope:
             if self.members is not None and target != self.members[home.name].employee:
                 continue
             bindings.append(ChatBinding(home, target, self.human, self.manifest))
-        results = desk_feed.together(
-            lambda binding: binding.call(self.key_file, "history", session=self.session), bindings)
-        for binding, result in zip(bindings, results):
+        if unreadable is not None and self.members is not None:
+            for slug in sorted(set(self.members) - {binding.home.name for binding in bindings}):
+                self.report(slug, "not_routed" if sharedstatus.read(self.members[slug].home) else "no_status")
+
+        def read(binding):
+            try:
+                return binding.call(self.key_file, "history", session=self.session)
+            except Refused:  # its process failed or took too long; the other homes still answer
+                return dict(error=dict(code="no_response"))
+        for binding, result in zip(bindings, desk_feed.together(read, bindings)):
             target = binding.employee
             if result.get("error"):
-                if result["error"].get("code") == "not_routed":
+                code = result["error"].get("code")
+                if unreadable is not None:
+                    self.report(binding.home.name, code)
+                if code in ("not_routed", "sealed"):
                     continue
-                raise Refused(503, "History unavailable.")
+                if unreadable is None:
+                    raise Refused(503, "History unavailable.")
+                if target in seen:
+                    raise Refused(503, "Ambiguous identity.")
+                seen.add(target)
+                unreadable.append(binding)
+                continue
             if result.get("human") != self.human or result.get("employee") != target:
+                if unreadable is not None:
+                    self.report(binding.home.name, "wrong_identity")
                 continue
             if target in seen:
                 raise Refused(503, "Ambiguous identity.")
@@ -604,9 +625,15 @@ class Scope:
 
     def chat_rows(self, parts):
         if parts == ["employees"]:
-            return sorted((dict(id=h["employee"], name=h["name"], route=h["route"],
-                                latest_reply_id=h.get("latest_reply_id"), processing=h.get("processing"))
-                           for _, h in self.histories()), key=lambda r: r["id"])
+            unreadable = []
+            rows = [dict(id=h["employee"], name=h["name"], route=h["route"],
+                         latest_reply_id=h.get("latest_reply_id"), processing=h.get("processing"))
+                    for _, h in self.histories(unreadable=unreadable)]
+            # Still listed, so that nobody vanishes; their own collections keep answering 503.
+            rows += [dict(id=b.employee, name=desk_feed._name(sharedstatus.read(b.home) or {}, b.home),
+                          route="unavailable", latest_reply_id=None, processing=None, unavailable=True)
+                     for b in unreadable]
+            return sorted(rows, key=lambda r: r["id"])
         if len(parts) == 2 and parts[1] == "timeline":
             for _, history in list(self.histories(parts[0])):
                 try:
@@ -927,7 +954,8 @@ def status_page(root, slug, event_id, event_status, replies=None):
 # ---------------------------------------------------------------- HTTP
 
 
-def make_handler(root, key_file, *, manifest=None, sources=(desk_feed.local,)):
+def make_handler(root, key_file, *, manifest=None, sources=(desk_feed.local,), report=None):
+    """`report(folder, code)`: called for every home the people list couldn't read, on every read of the list."""
     root = str(root)
     settings = desk_settings.Settings(root, Path(root) / "answer-desk", lambda: _locked(root))
 
@@ -1072,6 +1100,7 @@ def make_handler(root, key_file, *, manifest=None, sources=(desk_feed.local,)):
                 pass  # still valid until its current end; the next request tries again
             self.scope = Scope(root, key_file, human, manifest)
             self.scope.session = _sha(cookie)
+            self.scope.report = report or self.scope.report
             return cookie
 
         def _parts(self):
@@ -1702,7 +1731,7 @@ def _drain_groups(root, manifest, stop):
         stop.wait(2)
 
 
-def serve(root, key_file, port=DEFAULT_PORT, ready=None, *, manifest=None, sources=(desk_feed.local,)):
+def serve(root, key_file, port=DEFAULT_PORT, ready=None, *, manifest=None, sources=(desk_feed.local,), report=None):
     desk_policy.require_legacy()
     key_file = Path(key_file).expanduser().resolve()
     mode = key_file.stat().st_mode
@@ -1711,7 +1740,8 @@ def serve(root, key_file, port=DEFAULT_PORT, ready=None, *, manifest=None, sourc
     root = Path(root).resolve()
     state_dir(root)
     desk_enrollment.load(root, manifest)  # never announce readiness during recovery
-    server = ThreadingHTTPServer((BIND, port), make_handler(root, key_file, manifest=manifest, sources=sources))
+    server = ThreadingHTTPServer((BIND, port), make_handler(root, key_file, manifest=manifest, sources=sources,
+                                                              report=report))
     # shutdown() stops admission. The launcher must wait for serve() to
     # return: server_close() joins non-daemon workers, including keyed calls.
     server.daemon_threads = False

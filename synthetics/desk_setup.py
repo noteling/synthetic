@@ -34,7 +34,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import __version__, answer_desk as desk, capture, desk_enrollment, desk_policy, lookout, service, sharedstatus
-from .store import SESSION_ENV, Store, read_credential_file
+from .store import SEALED_FILE, SESSION_ENV, Store, read_credential_file
 
 RECORD = "setup.json"      # ours: the generation, the port and the homes that got a desk-chat.json
 MANIFEST = "enrollment.json"
@@ -45,6 +45,7 @@ READER = "desk-owner-v1"
 LABEL = "com.synthetics.desk."
 START_WAIT = 60.0
 LOG_LIMIT = 64 * 1024
+LOG_AGAIN = 3600.0         # the app asks every two seconds; the same trouble is logged once an hour
 CONNECT = "connect.json"   # in the app's own folder: how the app reaches this setup; never a secret
 APP_FOLDER = "org.noteling.SyntheticsDesk"
 CONNECT_SECONDS = 30       # the app uses the code at once; a typed `answer-desk pair` code keeps its 5 minutes
@@ -251,7 +252,9 @@ def people(root):
             skipped[home.name] = "its files couldn't be read"
             continue
         owner = humans["default_human"]
-        if employee in retired:
+        if (home / SEALED_FILE).exists():
+            skipped[home.name] = "moved away"
+        elif employee in retired:
             skipped[home.name] = "retired"
         elif not desk.SLUG.fullmatch(home.name):
             skipped[home.name] = "Desk can't use this folder name"
@@ -429,6 +432,7 @@ def plan_id(plan, port, agent, connection):
         kept=[row for row in plan.rows if row["slot"] not in plan.keys],
         files=[_file_state(path) for path in (state / RECORD, state / MANIFEST, state / MARKER, agent.path,
                                               connection.path)],
+        places=[str(agent.path), str(connection.path)],  # the files there can be equal, or both missing
         settings={name: _file_state(root / name / POLICY) for name in homes})
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
 
@@ -610,7 +614,7 @@ def _carry_out(root, wanted, human, approvals, port, agent, connection):
                 _save(desk.state_dir(root), plan.record)
             _start(agent, port)
             connection.write(root, port)
-        except Exception as error:
+        except BaseException as error:  # SystemExit too: it can come after the first change
             error.unchanged = False  # for_app tells the app
             raise
     return plan, port
@@ -782,6 +786,28 @@ def _quiet_log():
     return log
 
 
+def _trouble(log):
+    """For the people list: one line naming the home it couldn't read and the error code, never any content."""
+    told, lock = {}, threading.Lock()
+
+    def report(home, code):
+        now = time.monotonic()
+        with lock:
+            if now - told.get((home, code), -LOG_AGAIN) < LOG_AGAIN:
+                return
+            told[home, code] = now
+        shown = "left out of" if code in ("sealed", "not_routed", "no_status", "wrong_identity") else "unavailable in"
+        try:
+            os.write(log, ("%s %s is %s the people list: %s\n" % (_utc(), home, shown, code)).encode())
+        except OSError:
+            pass  # a full disk must not take the list away
+    return report
+
+
+def _utc():
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
 def serve(root):
     log = _quiet_log()
     try:
@@ -795,12 +821,12 @@ def serve(root):
         def ready(server):
             # serve() then finishes the requests it has: a chat message is never cut by an update.
             signal.signal(signal.SIGTERM, lambda *_: threading.Thread(target=server.shutdown).start())
-        desk.serve(root, state / NO_KEY, port=record["port"], ready=ready, manifest=pin(root))
+        desk.serve(root, state / NO_KEY, port=record["port"], ready=ready, manifest=pin(root),
+                   report=_trouble(log))
         return 0
     except (Exception, SystemExit) as error:  # noqa: BLE001 - one line, without paths, IDs or content
         reason = os.strerror(error.errno) if isinstance(error, OSError) and error.errno else type(error).__name__
-        os.write(log, ("%s Desk did not start: %s\n" % (time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                                                       reason)).encode())
+        os.write(log, ("%s Desk did not start: %s\n" % (_utc(), reason)).encode())
         return 1
 
 
