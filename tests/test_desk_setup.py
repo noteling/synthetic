@@ -1,6 +1,7 @@
 """`synthetics desk setup | connect | remove` on throwaway homes. No launchd: the agent here is a stand-in that
 starts the same `desk serve` command as a child process, or nothing at all."""
 import contextlib
+import fcntl
 import io
 import json
 import os
@@ -16,7 +17,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from synthetics import answer_desk as desk, capture, desk_enrollment, desk_setup, service, sharedstatus
+from synthetics import answer_desk as desk, capture, desk_enrollment, desk_setup, roster, service, sharedstatus
 from synthetics.store import SESSION_ENV, Store
 
 REPO = str(Path(__file__).resolve().parents[1])
@@ -215,6 +216,60 @@ class Setup(Case):
         self.assertFalse((self.bo / "desk-chat.json").exists())
         self.assertEqual(desk_enrollment.load(self.root, desk_setup.pin(self.root)).human, "sam")
 
+    def left_out(self, folder, why):
+        said = self.setup_desk()
+        self.assertIn("Left out: %s (%s)" % (folder, why), said)
+        self.assertFalse((self.root / folder / "desk-chat.json").exists())
+        self.assertEqual([m.home for m in desk_enrollment.load(self.root, desk_setup.pin(self.root)).members],
+                         [self.ada])
+
+    def test_a_retired_employee_is_left_out(self):
+        with Store(self.bo) as store:
+            employee = store.identity()["id"]
+        log = self.root / roster.COMPANY / "log.jsonl"
+        log.parent.mkdir()
+        entries = [dict(kind="person", body=dict(id=employee, kind="employee", name="Bo")),
+                   dict(kind="retire", body=dict(id=employee, reason="left"))]
+        log.write_text("".join(json.dumps(dict(entry, id="co-%d" % n, seq=n, author="operator:sam", at="2026-12-29"))
+                               + "\n" for n, entry in enumerate(entries, 1)))
+        self.left_out("bo", "retired")
+
+    def test_an_owner_who_may_not_write_to_the_employee_is_left_out(self):
+        capture.write_humans(self.bo, dict(default_human="sam", senders=["kim"]))
+        self.left_out("bo", "its humans.json doesn't name an owner")
+
+    def test_employees_changed_while_the_owner_was_reading(self):
+        def ask(prompt):
+            self.hire("cy", "Cy")
+            return "yes"
+        with self.assertRaisesRegex(desk_setup.SetupError, "changed while you were reading"):
+            desk_setup.setup(self.root, agent=self.agent, connection=self.connection, port=self.port, ask=ask,
+                             out=io.StringIO())
+        self.assertEqual(self.agent.starts, 0)
+        self.assertFalse((self.ada / "desk-chat.json").exists())
+        self.assertFalse((self.state / "setup.json").exists())
+
+    def test_one_setup_at_a_time(self):
+        with open(desk.state_dir(self.root) / "setup.lock", "w") as other:
+            fcntl.flock(other, fcntl.LOCK_EX)
+            self.refused("Another Desk setup is running")
+        self.setup_desk()
+        with open(self.state / "setup.lock", "w") as other:
+            fcntl.flock(other, fcntl.LOCK_EX)
+            before = self.files()
+            with self.assertRaisesRegex(desk_setup.SetupError, "Another Desk setup is running"):
+                self.remove_desk()
+        self.assertEqual(self.files(), before)
+        self.assertTrue(self.agent.running)
+
+    def test_the_yes_must_come_from_a_terminal(self):
+        before = self.files()
+        with patch.object(sys, "stdin", io.StringIO("yes\n")), contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaisesRegex(desk_setup.SetupError, "your own Terminal"):
+                desk_setup.setup(self.root, agent=self.agent, connection=self.connection, port=self.port)
+        self.assertEqual(self.files(), before)
+        self.assertEqual(self.agent.starts, 0)
+
     def test_the_owner_of_everyone_changed(self):
         self.setup_desk()
         for home in (self.ada, self.bo):
@@ -366,6 +421,43 @@ class Remove(Case):
         self.assertFalse((self.ada / "desk-chat.json").exists())
         self.assertFalse((self.state / "maintenance").exists())
         self.assertFalse(self.connection.path.exists())
+
+    def test_stops_before_its_first_change_without_a_readable_record(self):
+        self.setup_desk()
+        record = self.state / "setup.json"
+        good = record.read_bytes()
+
+        def refused(words):
+            before = self.files()
+            with self.assertRaisesRegex(desk_setup.SetupError, words):
+                self.remove_desk()
+            self.assertEqual(self.files(), before)
+            self.assertEqual((self.agent.running, self.agent.deleted), (True, 0))
+        for text in ("{broken", "{}", "[]", '{"v": 1}', '{"homes": "ada"}', '{"homes": ["../ada"]}'):
+            with self.subTest(text):
+                record.write_text(text)
+                refused("can't be read")
+        record.unlink()
+        with self.subTest("missing, with the employee list"):
+            refused("is missing")
+        (self.state / "enrollment.json").rename(self.base / "kept")
+        (self.state / "maintenance").touch()
+        with self.subTest("missing, with the marker"):
+            refused("is missing")
+        (self.state / "maintenance").unlink()
+        (self.base / "kept").rename(self.state / "enrollment.json")
+        record.write_bytes(good)
+        self.remove_desk()
+        self.assertFalse((self.ada / "desk-chat.json").exists())
+
+    def test_a_folder_renamed_since_setup(self):
+        before = {name for name in self.files() if "/bo/" not in name}
+        self.setup_desk()
+        self.bo.rename(self.root / "bob")
+        self.remove_desk()
+        self.assertFalse((self.root / "bob" / "desk-chat.json").exists())
+        self.assertEqual({name for name in self.files() if "/bob/" not in name}, before)
+        self.assertIn("Ada, Bo", self.setup_desk())
 
     def test_the_whole_folder_is_gone(self):
         self.setup_desk()

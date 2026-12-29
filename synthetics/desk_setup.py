@@ -314,6 +314,19 @@ def _foreign(path, generation):
     return os.path.lexists(path) and not _ours(path, generation)
 
 
+def _record(state):
+    """Our own record, or None without one. A damaged one stops every command before its first change: only the record
+    says which files are ours."""
+    path = state / RECORD
+    if not os.path.lexists(path):
+        return None
+    record = None if path.is_symlink() else desk._read_private(path)
+    homes = record.get("homes") if record else None
+    if not isinstance(homes, list) or not all(isinstance(name, str) and desk.SLUG.fullmatch(name) for name in homes):
+        raise SetupError("Desk's own record %s can't be read. Nothing was changed." % path)
+    return record
+
+
 def _in_use(state):
     """What another way of using Desk leaves behind. A missing record means none of it can be ours."""
     if any(os.path.lexists(state / name) for name in ("controller.json", MANIFEST, MARKER)):
@@ -329,10 +342,8 @@ def make_plan(root, human=None):
     state = root / "answer-desk"
     if state.is_symlink():
         raise SetupError("%s is a link, not a folder. Nothing was changed." % state)
-    record = desk._read_private(state / RECORD)
+    record = _record(state)
     if record is None:
-        if os.path.lexists(state / RECORD):
-            raise SetupError("Desk's own record in %s can't be read. Nothing was changed." % state)
         _in_use(state)
         record = dict(v=1, homes=[])
     old = desk._read_private(state / MANIFEST) or {}
@@ -476,7 +487,8 @@ def notice(plan, port):
     lines += ["", "Once you connect the Desk app, it can:",
               "  - read your direct chats with these employees and send messages as you",
               "  - show the questions they have open for you, with their full text",
-              "  - send your answers to those questions (approvals can't be answered in Desk)", ""]
+              "  - send your answers to those questions (approvals can't be given in Desk: reply",
+              "    where the employee sent them to you, for example in Telegram)", ""]
     if first:
         lines += ["Setup adds one settings file per employee (desk-chat.json) and starts a",
                   "background service when you log in. Only this Mac can reach it (%s:%d)." % (desk.BIND, port),
@@ -580,21 +592,29 @@ def remove(root, *, agent=None, connection=None, out=None):
     out = out or sys.stdout
     state = root / "answer-desk"
     mine = connection.root() == root
-    if not desk._read_private(state / RECORD):
+    if _record(state) is None:
         if not mine:
             raise SetupError("Desk wasn't set up here with this command. Nothing was changed.")
+        # Remove deletes the record last, so these without it mean that something else deleted it.
+        if any(os.path.lexists(state / name) for name in (MANIFEST, MARKER)):
+            raise SetupError("Desk's own record %s is missing, so this command can't tell which files are its own. "
+                             "Nothing was changed." % (state / RECORD))
         # The employees' folder is gone, or an earlier remove was cut at its very end.
         agent.delete()
         connection.delete(root)
         print("Desk is removed.", file=out)
         return True
     with _one_at_a_time(root):
-        record = desk._read_private(state / RECORD)
+        record = _record(state)
+        if record is None:
+            raise SetupError("Another remove just finished. Nothing was changed.")
+        # A folder renamed since setup still holds our settings file.
+        homes = set(record["homes"]) | {p.name for p in root.iterdir() if p.is_dir() and not p.is_symlink()}
         agent.delete()
         with desk._locked(root):
             _write_text(state / MARKER, "remove")
             _end_logins(state)
-            for name in record["homes"]:
+            for name in sorted(homes):
                 _take_back(root, record, name)
             _drop_keys(state)
             # The record goes last, so a remove that was cut can be run again.
