@@ -655,7 +655,7 @@ def project_command(store, args):
             return authority.fenced(warrant, lambda: ps.redact(args.entry, reason=args.reason, by=by,
                                                                warrant=warrant))
         if cmd == "export":
-            return dict(project=args.project, export_through=ps.export(rebuild=args.rebuild))
+            return dict(project=args.project, export_through=ps.rebuild_export() if args.rebuild else ps.export())
         if cmd == "view":
             a = authority.actor()
             if not a["owner"] and not ps.may_read(a["id"]):

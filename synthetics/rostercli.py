@@ -102,7 +102,7 @@ def company_command(store, args):
         if cmd == "state":
             return cs.state()
         if cmd == "export":
-            return dict(project=roster.COMPANY, export_through=cs.export(rebuild=args.rebuild))
+            return dict(project=roster.COMPANY, export_through=cs.rebuild_export() if args.rebuild else cs.export())
         if a["owner"] or Path(a["home"]) == Path(store.home):
             auth = _source_auth(store, args.source)
         else:  # C3 + R4: a session cites events in its own home, whatever --home names

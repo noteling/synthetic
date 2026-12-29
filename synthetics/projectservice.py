@@ -84,6 +84,8 @@ class _ServerProject(ProjectStore):
     def export(self, rebuild: bool = False) -> int:
         return 0
 
+    rebuild_export = export  # no log.jsonl on the server
+
     def write_view(self) -> bool:
         return False
 
@@ -102,6 +104,8 @@ class _ServerCompany(CompanyStore):
 
     def export(self, rebuild: bool = False) -> int:
         return 0
+
+    rebuild_export = export  # no log.jsonl on the server
 
     def write_view(self) -> bool:
         return False

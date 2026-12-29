@@ -38,7 +38,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import remoteproject, roster
-from .projects import ProjectError, ProjectStore, _canon
+from .projects import EXPORT_TMP, ProjectError, ProjectStore, _canon
 
 MIRROR_FILE = "mirror.sqlite3"
 READERS = ".mirror-readers"
@@ -168,7 +168,7 @@ def _sync_company(config, me: str, home, head: dict, transport, now: datetime) -
         if result == "updated":
             if rebuild:
                 for name in (MIRROR_FILE, MIRROR_FILE + "-wal", MIRROR_FILE + "-shm", MIRROR_FILE + "-journal",
-                             "log.jsonl", "view.md"):
+                             EXPORT_TMP) + EXPORTS:
                     try:
                         (d / name).unlink()
                     except FileNotFoundError:
@@ -218,7 +218,8 @@ def _locked(d: Path):
 
 
 def _remove_files(d: Path) -> None:
-    for name in (MIRROR_FILE, MIRROR_FILE + "-wal", MIRROR_FILE + "-shm", MIRROR_FILE + "-journal") + EXPORTS:
+    for name in (MIRROR_FILE, MIRROR_FILE + "-wal", MIRROR_FILE + "-shm", MIRROR_FILE + "-journal",
+                 EXPORT_TMP) + EXPORTS:
         try:
             (d / name).unlink()
         except FileNotFoundError:
