@@ -2352,7 +2352,7 @@ func chromeTry(_ options: ChromeOptions, _ world: ChromeWorld) -> ChromeReceipt 
 
     // Poll until the first `filled` fields are filled and all else is as it was, checking the guards around every look.
     func wait(_ limit: Int, _ filled: Int) -> ChromeStop? {
-        let start = world.seconds()
+        let since = world.seconds()
         while true {
             if let stop = world.check() { return stop }
             let view = world.view(record: false)
@@ -2362,7 +2362,7 @@ func chromeTry(_ options: ChromeOptions, _ world: ChromeWorld) -> ChromeReceipt 
             if !view.found.isEmpty { mark("fields") }
             if let stop = view.stop ?? world.check() { return stop }
             guard let wrong = view.wrong(filled, start) else { return nil }
-            if world.seconds() - start >= Double(limit) { return failed(wrong) }
+            if world.seconds() - since >= Double(limit) { return failed(wrong) }
             world.prepare()
             world.pause()
         }

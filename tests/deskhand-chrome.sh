@@ -316,9 +316,9 @@ for (fault, mode, stage, fields, failure, at, end, trace) in foreign {
     let w = World(fault, .httpbin)
     let r = chromeTry(options(mode, at: "httpbin")!, w)
     let states = r.fields.map { $0 == "uncertain" ? "?" : String($0.prefix(1)) }.joined()
-    expect(r.stage == stage && states == fields && r.failure == failure && r.at == at && r.end == end && w.trace == trace
-           && r.done == (stage == "complete") && r.marks["verified"] == nil && !r.fields.contains("verified") && r.setter != "verified",
-           "httpbin \(fault) \(mode): \(r) \(w.trace)")
+    let stopped = r.stage == stage && r.failure == failure && r.at == at && r.end == end && r.done == (stage == "complete")
+    let unsaid = r.marks["verified"] == nil && !r.fields.contains("verified") && r.setter != "verified"
+    expect(stopped && unsaid && states == fields && w.trace == trace, "httpbin \(fault) \(mode): \(r) \(w.trace)")
 }
 expect(real.url == "https://httpbin.org/forms/post" && real.site == .httpbin && options()!.site == .ours && options()!.url == url, "addresses")
 expect(ChromeSite.httpbin.proof == "readBack" && ChromeSite.ours.proof == "verified", "words")
@@ -733,11 +733,16 @@ let real = ChromeOptions(["fill", "httpbin", "/p", "5", "1", "5", "switch"], pro
 func practice(_ at: Any = "https://httpbin.org/forms/post") -> (all: [AXUIElement], body: AXUIElement, r: Reader) {
     func box(_ role: String, _ name: String) -> AXUIElement { AXUIElement(role, ["AXTitle": name, "AXValue": 0, "AXEnabled": true, "actions": ["AXPress"]]) }
     func input(_ role: String, _ name: String) -> AXUIElement { AXUIElement(role, ["AXTitle": name + ":", "AXValue": "", "AXEnabled": true, "actions": ["AXPress"]]) }
-    let all = ["Customer name", "Telephone", "E-mail address"].map { input("AXTextField", $0) } + ["Small", "Medium", "Large"].map { box("AXRadioButton", $0) }
-        + ["Bacon", "Extra Cheese", "Onion", "Mushroom"].map { box("AXCheckBox", $0) }
-        + [AXUIElement("AXTimeField", ["AXTitle": "Preferred delivery time:", "AXValue": "", "AXEnabled": true]), input("AXTextArea", "Delivery instructions")]
-        + [AXUIElement("AXPopUpButton", ["AXTitle": "Show time picker Preferred delivery time:", "AXValue": "", "AXEnabled": true])]
-        + ["Hours", "Minutes", "AM/PM"].map { AXUIElement("AXIncrementor", ["AXTitle": $0 + " Preferred delivery time:", "AXPlaceholderValue": "--", "AXValue": 0, "AXEnabled": true]) }
+    // One step each: the compiler gives up on a long sum of lists.
+    var all: [AXUIElement] = ["Customer name", "Telephone", "E-mail address"].map { input("AXTextField", $0) }
+    all += ["Small", "Medium", "Large"].map { box("AXRadioButton", $0) }
+    all += ["Bacon", "Extra Cheese", "Onion", "Mushroom"].map { box("AXCheckBox", $0) }
+    all.append(AXUIElement("AXTimeField", ["AXTitle": "Preferred delivery time:", "AXValue": "", "AXEnabled": true]))
+    all.append(input("AXTextArea", "Delivery instructions"))
+    all.append(AXUIElement("AXPopUpButton", ["AXTitle": "Show time picker Preferred delivery time:", "AXValue": "", "AXEnabled": true]))
+    for part in ["Hours", "Minutes", "AM/PM"] {
+        all.append(AXUIElement("AXIncrementor", ["AXTitle": part + " Preferred delivery time:", "AXPlaceholderValue": "--", "AXValue": 0, "AXEnabled": true]))
+    }
     let body = AXUIElement("AXGroup", [:], all + [AXUIElement("AXButton", ["AXTitle": "Submit order", "actions": ["AXPress"]])])
     return (all, body, Reader(real, [AXUIElement("AXWindow", [:], [AXUIElement("AXWebArea", ["AXURL": at], [body])])]))
 }
