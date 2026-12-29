@@ -10,6 +10,7 @@ A booking gives time, not permission. Reviews, GOs and idle checks stay as they 
 
     synthetics job start --work WORK --wait --max-seconds 21600 -- \
         synthetics machine run --minutes 25 --why screen -- COMMAND ARGS...
+    synthetics machine place --minutes 25 --why timing --label TEXT     # for a command that needs an open session
     synthetics machine list
     synthetics machine cancel ID
     synthetics machine clear [--wait]
@@ -23,6 +24,12 @@ A booking gives time, not permission. Reviews, GOs and idle checks stay as they 
 - Use `--max-seconds 21600`: the job's time includes the waiting. If the line is so long that your turn may come too
   late for this job, `run` books anyway and writes a WARNING with both times in the job's log. Then either cancel and
   book later, or stay and use the `--rejoin` command when the job has left the line.
+- `place` is for a command that must run in an open session, not in a job. Start it as a job like `run`, but without a
+  command. At its turn the job ends with exit code 0, which wakes its owner, and the place is kept for 15 minutes.
+  Meanwhile no other booking starts and `clear` says busy. The owner then runs `machine run --rejoin ID -- COMMAND`
+  directly in the session, with `--own-lock` or `--quiet-marker` if the command needs them. Nobody comes: the place is
+  skipped once another booking waits, and `--rejoin` is refused; book again. Exit code 75 means that the job had to
+  leave before its turn: take the place again with `machine place --rejoin ID`, in a new job.
 - `clear` is for heavy work that isn't booked. It exits 0 when no booking runs, none is waiting that could
   start, and the screen lock and the quiet marker are both absent, else 1. A kept place counts as waiting until its
   time is over; a booking that still needs the manager's OK doesn't count. With `--wait` it waits for all of that, so
@@ -59,7 +66,7 @@ programs, and the owner decides whether it counts. Only the start is checked, no
 ## Leaving, crashes and restarts
 
 - **The job would end too soon, or is stopped while waiting:** the place is kept for 15 minutes.
-  `machine run --rejoin ID -- COMMAND` takes it again.
+  `machine run --rejoin ID -- COMMAND` takes it again. It keeps the label unless you give a new one.
 - **The job is gone without a word (crash, restart):** the place is kept for 10 minutes from when another booking
   notices.
 - **Nobody is there at its turn and the time is over:** the booking is skipped.

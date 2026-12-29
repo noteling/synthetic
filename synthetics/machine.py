@@ -404,8 +404,10 @@ class Line:
         return db.execute("SELECT * FROM bookings WHERE state='waiting' AND allowed AND (hold_until IS NULL OR "
                           "hold_until > ?) ORDER BY place", (time.time(),)).fetchone()
 
-    def try_start(self, db, booking):
-        """Start `booking` if it is its turn. Returns (started, what it waits for)."""
+    def try_start(self, db, booking, only_place=False):
+        """Start `booking` if it is its turn. Returns (started, what it waits for). With only_place it doesn't start:
+        its place is kept for its owner, who comes back with a command, and the answer is (True, until when). That is
+        written in this same transaction, so nobody can get in between."""
         if not self.sweep(db):
             return False, "an interrupted booking that isn't cleaned up yet; see `machine list`"
         running = db.execute("SELECT * FROM bookings WHERE state='running'").fetchone()
@@ -417,9 +419,14 @@ class Line:
                     return False, "the manager's OK for %d minutes (`machine allow %s`)" % (row["minutes"], row["id"])
                 continue
             if row["id"] == booking:
-                why = self.take(row)
+                why = self.busy() if only_place else self.take(row)
                 if why:
                     return False, why
+                if only_place:
+                    until = time.time() + self.settings["left_hold"]
+                    db.execute("UPDATE bookings SET runner_pid=NULL, hold_until=?, detail=? WHERE id=?",
+                               (until, "its turn; place kept for its owner until %s" % stamp(until), booking))
+                    return True, stamp(until)
                 db.execute("UPDATE bookings SET state='running', detail='' WHERE id=?", (booking,))
                 return True, ""
             if row["hold_until"] is None or time.time() < row["hold_until"]:
@@ -479,8 +486,8 @@ class Line:
                     raise MachineError("a rejoined booking can't get longer than its %d minutes." % row["minutes"])
                 db.execute("UPDATE bookings SET runner_pid=?, runner_start=?, boot=?, hold_until=NULL, minutes=?, "
                            "why=?, label=?, own_lock=?, quiet=?, detail='' WHERE id=?",
-                           (me, started, boot_id(), minutes or row["minutes"], why or row["why"], label,
-                            int(own_lock), int(quiet), rejoin))
+                           (me, started, boot_id(), minutes or row["minutes"], why or row["why"],
+                            label or row["label"], int(own_lock), int(quiet), rejoin))
                 return dict(self.find(db, rejoin))
             if minutes is None or why is None:
                 raise MachineError("say --minutes and --why.")
@@ -605,11 +612,14 @@ def tag(row):
 # ---- running one booking ---------------------------------------------------------------------------------
 
 class Runner:
+    """argv None: only wait for the turn (`machine place`)."""
+
     def __init__(self, line, row, argv, deadline=None):
         self.line, self.row, self.argv, self.deadline = line, row, argv, deadline
         self.id = row["id"]
         self.stopping = False
         self.child = None
+        self.again = ("machine place --rejoin %s" if argv is None else "machine run --rejoin %s -- COMMAND") % self.id
 
     def on_signal(self, signum, frame):
         self.stopping = True
@@ -622,10 +632,16 @@ class Runner:
         with self.line.open() as db:
             db.execute("UPDATE bookings SET runner_pid=NULL, hold_until=?, detail=? WHERE id=? AND state='waiting'",
                        (time.time() + self.line.settings["left_hold"], why + "; place kept", self.id))
-        say("%s: %s. Your place is kept for %d minutes: start a new job with `machine run --rejoin %s -- COMMAND`, "
-            "or free the place with `machine cancel %s`."
-            % (self.id, why, self.line.settings["left_hold"] // 60, self.id, self.id))
+        say("%s: %s. Your place is kept for %d minutes: start a new job with `%s`, or free the place with "
+            "`machine cancel %s`." % (self.id, why, self.line.settings["left_hold"] // 60, self.again, self.id))
         return RC_LEFT
+
+    def called(self, until):
+        """`machine place` at its turn: end, so that the job wakes the owner."""
+        say("%s: IT IS YOUR TURN. Your place is kept until %s. Before then, run `machine run --rejoin %s -- COMMAND` "
+            "directly in your session, or free the place with `machine cancel %s`."
+            % (self.id, until, self.id, self.id))
+        return 0
 
     def warn(self, needed):
         """Say it when the job may have to leave the line before its turn. Only advice: it never stops a booking."""
@@ -637,15 +653,17 @@ class Runner:
             say("%s WARNING: it may not get its turn in this job. It could start as late as %s, but must start by %s, "
                 "because the job's time limit includes the waiting. Either book later (`machine cancel %s` now), or "
                 "stay in the line: if the job has to leave, your place is kept for %d minutes, and a new job with "
-                "`machine run --rejoin %s -- COMMAND` takes it again."
+                "`%s` takes it again."
                 % (self.id, stamp(start), stamp(self.deadline - needed), self.id,
-                   self.line.settings["left_hold"] // 60, self.id))
+                   self.line.settings["left_hold"] // 60, self.again))
 
     def run(self):
         for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
             signal.signal(sig, self.on_signal)
         shown, poll, looked = None, self.line.settings["poll"], None
-        needed = self.row["minutes"] * 60 + self.line.settings["calm_wait"] + 60
+        needed = 60  # to say it's the owner's turn and end; the command itself runs outside this job
+        if self.argv is not None:
+            needed += self.row["minutes"] * 60 + self.line.settings["calm_wait"]
         self.warn(needed)
         while True:
             row = self.latest()
@@ -663,12 +681,12 @@ class Runner:
                 skip = looked is not None and time.monotonic() - looked < 60 and self.line.running_now(db)
                 if not skip:
                     looked = time.monotonic()
-                    started, why = self.line.try_start(db, self.id)
+                    started, why = self.line.try_start(db, self.id, only_place=self.argv is None)
             if skip:
                 self.pause(poll)
                 continue
             if started:
-                return self.turn()
+                return self.called(why) if self.argv is None else self.turn()
             if why != shown:
                 say("%s waits for: %s" % (self.id, why))
                 shown = why
@@ -810,6 +828,12 @@ def add_arguments(parser):
     r.add_argument("--quiet-marker", action="store_true", help="put up the quiet marker during the run")
     r.add_argument("--rejoin", metavar="ID", help="take a kept place again")
     r.add_argument("argv", nargs=argparse.REMAINDER, metavar="-- COMMAND")
+    p = sub.add_parser("place", help="for a command that needs an open session: join the line without it, and end at "
+                                     "your turn with the place kept; use it inside `synthetics job start`")
+    p.add_argument("--minutes", type=int, help="the later run's limit")
+    p.add_argument("--why", help="screen (needs the screen) or timing (needs a quiet computer)")
+    p.add_argument("--label", help="what the line shows")
+    p.add_argument("--rejoin", metavar="ID", help="wait in a kept place again")
     v = sub.add_parser("list", help="who runs now, who waits, and estimated starts")
     v.add_argument("--json", action="store_true")
     c = sub.add_parser("cancel", help="leave the line, or stop your running booking")
@@ -895,18 +919,22 @@ def dispatch(args, home):
     if command == "allow":
         print(line.allow(who, args.id))
         return 0
-    argv = args.argv[1:] if args.argv[:1] == ["--"] else list(args.argv)
-    if not argv:
-        raise MachineError("machine run needs a command after --.")
+    argv = None  # `place`: no command yet
+    if command == "run":
+        argv = args.argv[1:] if args.argv[:1] == ["--"] else list(args.argv)
+        if not argv:
+            raise MachineError("machine run needs a command after --.")
     inside = line.inside()
     if inside:
         raise MachineError("this already runs inside booking %s; a second one would wait for itself." % inside)
     deadline = job_deadline()
-    if deadline and args.minutes and time.time() + args.minutes * 60 + line.settings["calm_wait"] + 60 > deadline:
+    if (deadline and argv and args.minutes
+            and time.time() + args.minutes * 60 + line.settings["calm_wait"] + 60 > deadline):
         raise MachineError("this job ends too soon for %d minutes; start it with --max-seconds 21600." % args.minutes)
-    label = " ".join((args.label or os.path.basename(argv[0])).split())[:80]
-    row = line.book(who, args.minutes, args.why, label, own_lock=args.own_lock, quiet=args.quiet_marker,
-                    rejoin=args.rejoin)
+    # A rejoined booking keeps its label unless a new one is given.
+    label = args.label or ("" if args.rejoin else os.path.basename(argv[0]) if argv else "for an open session")
+    row = line.book(who, args.minutes, args.why, " ".join(label.split())[:80], own_lock=bool(argv) and args.own_lock,
+                    quiet=bool(argv) and args.quiet_marker, rejoin=args.rejoin)
     say("%s booked: %d minutes, %s" % (row["id"], row["minutes"], row["why"]))
     return Runner(line, row, argv, deadline).run()
 
