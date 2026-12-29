@@ -402,6 +402,23 @@ class Setup(Case):
         self.setup_desk()
         self.assertEqual(len(desk_enrollment.load(self.root, desk_setup.pin(self.root)).members), 3)
 
+    def test_settings_of_someone_who_left_after_a_cut_setup_are_taken_back(self):
+        """Only the record, written before the first settings file, still names a home the next setup doesn't want."""
+        real = desk._write_private
+
+        def cut(path, value):
+            if path == self.state / "enrollment.json":
+                raise KeyboardInterrupt
+            return real(path, value)
+        with patch.object(desk, "_write_private", cut), self.assertRaises(KeyboardInterrupt):
+            self.setup_desk()
+        self.assertTrue(self.policy(self.bo))
+        capture.write_humans(self.bo, dict(default_human="kim", senders=["kim"]))
+        self.setup_desk(human="sam")
+        self.assertFalse((self.bo / "desk-chat.json").exists())
+        scope = desk_enrollment.load(self.root, desk_setup.pin(self.root))
+        self.assertEqual([m.home for m in scope.members], [self.ada])
+
 
 class Remove(Case):
     def test_leaves_what_setup_did_not_make(self):

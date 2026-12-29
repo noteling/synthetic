@@ -441,8 +441,8 @@ class ExitCodeTests(unittest.TestCase):
             self.assertNotEqual(busy.returncode, 0, stderr)
         finally:
             holder.terminate()
-            holder.communicate(timeout=10)
-        self.assertEqual(holder.returncode, 0)
+            _, stderr = holder.communicate(timeout=10)
+        self.assertEqual(holder.returncode, 0, stderr)
 
     def test_cli_usage_limit_and_backfill_commands(self):
         def call(*args):
