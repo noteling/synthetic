@@ -535,6 +535,18 @@ class WaitingRuleTests(_Base):
         self.answer(self.open())
         self.assertEqual(self.put(status="waiting", wake_at=FAR)["status"], "waiting")
 
+    def test_naming_a_need_that_is_not_with_the_human_is_refused_even_with_a_wake_up_time(self):
+        need = self.open()
+        self.answer(need)
+        for closed, why in ((False, "it was answered, so it is yours to settle"), (True, "it is already withdrawn")):
+            if closed:
+                needs.close(self.store, need["id"], "withdrawn", "We keep the old plan")
+            before = self.w()
+            refusal = "Cannot wait for need %s: %s" % (need["id"], why)
+            with self.subTest(why), self.assertRaisesRegex(ValueError, refusal):
+                self.put(status="waiting", waiting_for=need["id"], wake_at=FAR)
+            self.assertEqual(self.w(), before)
+
     def test_naming_a_need_links_it_and_asking_again_links_it_again(self):
         need = self.open(work_ids=None)
         out = self.put(status="waiting", waiting_for=need["id"][:13])
