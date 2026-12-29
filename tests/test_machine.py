@@ -606,6 +606,37 @@ class InAJob(Base):
         self.assertEqual(json.loads((folder / "exit.json").read_text())["rc"], 75, (folder / "log.txt").read_text())
         self.assertIn("place kept", self.rows()[0]["detail"])
 
+    def warned(self, name, seconds, minutes="1"):
+        """Book in a job of that length, cancel once it waits, and return the job's log."""
+        folder = self.job(name, seconds, "run", "--minutes", minutes, "--why", "timing", "--", "true")
+        log = folder / "log.txt"
+        self.assertTrue(wait_for(lambda: log.exists() and "waits for" in log.read_text()))
+        booking = next(r["id"] for r in self.rows() if r["owner_name"] == name)
+        self.assertEqual(self.row(booking)["state"], "waiting")  # a warning refuses nothing
+        self.assertEqual(self.tool(name, "cancel", booking).returncode, 0)
+        self.assertTrue(wait_for(lambda: (folder / "exit.json").exists()))
+        return booking, log.read_text()
+
+    def test_a_wait_that_may_outlast_the_job_is_warned_about_at_booking(self):
+        _, first = self.start("ben", "sleep 60", minutes="10")
+        self.until_command(first)
+        self.start("cat", "true", minutes="10")
+        # 20 minutes of others, then 1 for the run and 1 to spare: 1320 seconds.
+        booking, log = self.warned("ann", 1000)
+        self.assertIn("WARNING", log)
+        self.assertIn("machine cancel %s" % booking, log)
+        self.assertIn("--rejoin %s" % booking, log)
+        self.assertLess(log.index("WARNING"), log.index("waits for"))
+        self.assertNotIn("WARNING", self.warned("dan", 1500)[1])
+
+    def test_the_warning_counts_only_what_can_run_before_it(self):
+        self.marker.write_text("hold\n")
+        _, first = self.start("ben", "true", minutes="200")  # needs the manager's OK, so others pass it
+        self.assertNotIn("WARNING", self.warned("ann", 1500)[1])
+        self.start("cat", "true", minutes="30")
+        self.assertLess(self.line.expected_start(first), time.time() + 60)  # cat is behind it
+        self.assertIn("WARNING", self.warned("dan", 5000, minutes="61")[1])  # its own missing OK hides nothing
+
     def test_the_installed_command_reaches_the_same_line(self):
         env = dict(self.session("ann"), PYTHONPATH=str(ROOT), SYNTHETICS_MACHINE_DIR=str(self.dir / "mt"))
         done = subprocess.run([sys.executable, "-m", "synthetics", "machine", "run", "--minutes", "1", "--why",

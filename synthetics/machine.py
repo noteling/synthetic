@@ -534,6 +534,21 @@ class Line:
             db.execute("UPDATE bookings SET allowed=1 WHERE id=?", (booking,))
         return "%s may use %d minutes" % (booking, row["minutes"])
 
+    def expected_start(self, booking):
+        """When `booking` would start if everybody before it uses all their minutes. Reads only and starts no ps.
+        A booking before it that still needs the manager's OK isn't counted; `booking` itself may need it."""
+        now = at = time.time()
+        with self.open() as db:
+            for row in db.execute("SELECT * FROM bookings WHERE state IN ('waiting', 'running') "
+                                  "ORDER BY state='waiting', place"):
+                if row["id"] == booking:
+                    break
+                if row["state"] == "running":
+                    at = max(now, (row["started_at"] or now) + row["minutes"] * 60)
+                elif row["allowed"]:
+                    at += row["minutes"] * 60
+        return at
+
     def view(self):
         """The line as shown to people. Reads only: it settles nothing."""
         with self.open() as db:
@@ -606,11 +621,26 @@ class Runner:
             % (self.id, why, self.line.settings["left_hold"] // 60, self.id, self.id))
         return RC_LEFT
 
+    def warn(self, needed):
+        """Say it when the job may have to leave the line before its turn. Only advice: it never stops a booking."""
+        try:
+            start = self.line.expected_start(self.id)
+        except (sqlite3.Error, OSError):
+            return
+        if self.deadline and start + needed > self.deadline:
+            say("%s WARNING: it may not get its turn in this job. It could start as late as %s, but must start by %s, "
+                "because the job's time limit includes the waiting. Either book later (`machine cancel %s` now), or "
+                "stay in the line: if the job has to leave, your place is kept for %d minutes, and a new job with "
+                "`machine run --rejoin %s -- COMMAND` takes it again."
+                % (self.id, stamp(start), stamp(self.deadline - needed), self.id,
+                   self.line.settings["left_hold"] // 60, self.id))
+
     def run(self):
         for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
             signal.signal(sig, self.on_signal)
         shown, poll, looked = None, self.line.settings["poll"], None
         needed = self.row["minutes"] * 60 + self.line.settings["calm_wait"] + 60
+        self.warn(needed)
         while True:
             row = self.latest()
             if row["state"] != "waiting":

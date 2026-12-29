@@ -20,7 +20,9 @@ A booking gives time, not permission. Reviews, GOs and idle checks stay as they 
   code is the command's, or 75 (left the line, place kept), 76 (cancelled), 124 (stopped at its limit), 143 (its job
   was stopped).
 - `--why` is `screen` or `timing`. `--minutes` is the limit; the command is stopped there.
-- Use `--max-seconds 21600`: the job's time includes the waiting.
+- Use `--max-seconds 21600`: the job's time includes the waiting. If the line is so long that your turn may come too
+  late for this job, `run` books anyway and writes a WARNING with both times in the job's log. Then either cancel and
+  book later, or stay and use the `--rejoin` command when the job has left the line.
 - `clear` is for heavy work that isn't booked. It exits 0 when no booking runs and the screen lock and the quiet
   marker are both absent, else 1. With `--wait` it waits for that. Call it before each step. Inside the booking that
   runs now it always exits 0; a job that outlives its booking is treated like any other work.
