@@ -1,0 +1,18 @@
+{
+  "type": "object",
+  "properties": {
+    "sites": {
+      "type": "array",
+      "title": "Sites",
+      "description": "Paste a page's address. Only the site's name is kept.",
+      "items": {
+        "type": "object",
+        "required": ["site"],
+        "properties": {
+          "site": {"type": "string", "title": "Site"},
+          "access": {"type": "string", "title": "Access", "enum": ["read", "write"], "default": "read"}
+        }
+      }
+    }
+  }
+}

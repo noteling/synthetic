@@ -48,6 +48,26 @@ class Upload(unittest.TestCase):
         self.assertEqual(status, expected)
         return json.loads(result)
 
+    def test_unknown_file(self):
+        mime = "application/octet-stream"
+        data = b"PK\x03\x04opaque"
+        headers = {"Content-Type": mime}
+        # ../x: reject before staging, then reuse the ID with a safe name.
+        self.upload(400, data, **headers, **{"X-Desk-Name": "Li4veA"})
+        meta = self.upload(body=data, **headers, **{"X-Desk-Name": None})
+        self.assertEqual((meta["mime"], meta["name"]), (mime, "attachment.bin"))
+        fields = dict(self.get("send"), text="", thread=None, request_id=self.uid, attachment_handle=meta["handle"])
+        self.assertEqual(self.request("POST", self.base+"send", raw=json.dumps(fields), cookie=self.cookie,
+                                      headers={"Content-Type": "application/json"})[0], 200)
+        row, = self.get("timeline")["rows"]
+        info, = row["attachments"]
+        self.assertEqual(info["mime"], mime)
+        status, response, body = self.request("GET", self.path + "/" + info["handle"], cookie=self.cookie)
+        self.assertEqual((status, body), (200, data.decode()))
+        self.assertEqual(response["Content-Type"], mime)
+        self.assertEqual(response["Content-Disposition"], "attachment")
+        self.assertEqual(response["X-Content-Type-Options"], "nosniff")
+
     def test_send(self):
         tokens = self.get("attachments")
         meta = self.upload(**{"X-Desk-Nonce": tokens["nonce"], "X-Desk-Token": tokens["token"]})
@@ -210,6 +230,7 @@ class Upload(unittest.TestCase):
     def test_upload_type_hint(self):
         for result in [self.upload(415, b"\xff"), self.upload(415, **{"Content-Type": "image/gif"})]:
             self.assertIn("PNG", result.get("message", ""))
+            self.assertIn("generic", result.get("message", ""))
 
     def test_upload_cap_hint(self):
         from synthetics import desk_stage

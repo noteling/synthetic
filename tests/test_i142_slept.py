@@ -325,8 +325,13 @@ class T10Clocks(unittest.TestCase):
         value = brainmod.default_clocks()
         import time
         if hasattr(time, "CLOCK_UPTIME_RAW"):
-            awake, boot = value
-            self.assertGreaterEqual(boot, awake)
+            # Only the advance between two readings is used (measured_sleep). The totals can't be compared: on
+            # 2026-12-29 the boot clock stood 5.28 s behind the awake one, 80 minutes after a restart.
+            time.sleep(0.05)
+            after = brainmod.default_clocks()
+            for name, start, end in zip(("awake", "boot"), value, after):
+                self.assertGreater(end, start, name)
+            self.assertGreater(brainmod.measured_sleep(value, after), -1.0)
         else:
             self.assertIsNone(value)
 
