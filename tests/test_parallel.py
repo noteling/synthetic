@@ -9,6 +9,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from tests import parallel
 
@@ -181,22 +182,40 @@ class ParallelTests(unittest.TestCase):
         self.assertIn("test_a left processes running", self.go())
         self.assert_gone()
 
-    def test_stopping_the_run_stops_its_tests(self):
-        self.file("test_a", "    def test_slow(self):\n        open(MARK + '.new', 'w').write(str(os.getpid()))\n"
-                            "        os.rename(MARK + '.new', MARK)\n        time.sleep(60)\n")
-        run = subprocess.Popen(self.argv(), cwd=str(self.tests.parent), env=self.env, stdin=subprocess.DEVNULL,
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        self.addCleanup(run.wait)
-        self.addCleanup(run.kill)
-        end = time.monotonic() + 30
-        while not os.path.exists(self.env["MARK"]) and time.monotonic() < end:
-            time.sleep(0.05)
-        run.send_signal(signal.SIGTERM)
-        self.assertEqual(run.wait(timeout=30), 1)
-        self.assert_gone()
+    def test_stopping_the_run_stops_all_its_tests(self):
+        body = ("    def test_slow(self):\n        mark = MARK + __name__[-1]\n"
+                "        open(mark + '.new', 'w').write(str(os.getpid()))\n"
+                "        os.rename(mark + '.new', mark)\n        time.sleep(60)\n")
+        self.file("test_a", body)
+        self.file("test_b", body)
+        marks = [Path(self.env["MARK"] + n) for n in "ab"]
+        for number in parallel.STOPS:
+            with self.subTest(number):
+                for mark in marks:
+                    if mark.exists():
+                        mark.unlink()
+                run = subprocess.Popen(self.argv("-j", "2"), cwd=str(self.tests.parent), env=self.env,
+                                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                self.addCleanup(run.wait)
+                self.addCleanup(run.kill)
+                end = time.monotonic() + 30
+                while not all(m.exists() for m in marks) and time.monotonic() < end:
+                    time.sleep(0.05)
+                run.send_signal(number)
+                self.assertEqual(run.wait(timeout=30), 1)
+                for mark in marks:
+                    self.assert_gone(mark)
 
-    def assert_gone(self):
-        pid = int(Path(self.env["MARK"]).read_text())
+    def test_a_stop_while_a_part_is_starting_still_reaches_that_part(self):
+        run = parallel.Run(self.root, self.root, 1)
+        with mock.patch.object(parallel.signal, "signal"), \
+                mock.patch.object(parallel, "Part", side_effect=lambda *_: run.on_stop() or "the part"):
+            with self.assertRaises(SystemExit):
+                run.start("test_a")
+        self.assertEqual(run.active, ["the part"])
+
+    def assert_gone(self, mark=None):
+        pid = int(Path(mark or self.env["MARK"]).read_text())
         end = time.monotonic() + 10
         while time.monotonic() < end:  # a killed orphan stays visible until launchd has reaped it
             try:

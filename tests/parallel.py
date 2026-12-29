@@ -31,6 +31,7 @@ from tests import launchguard
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 OK, FAILED, LOST = "ok", "failed", "lost"
+STOPS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP, signal.SIGALRM)
 
 
 # --- inside a child process
@@ -154,6 +155,22 @@ class Part:
 class Run:
     def __init__(self, logs, tmp, limit):
         self.logs, self.tmp, self.limit, self.pids, self.active = logs, tmp, limit, [], []
+        self.starting = self.stopped = False
+
+    def on_stop(self, *_):
+        """Signal handler. A part that is just being started isn't in `active` yet, so start() exits after adding it."""
+        for number in STOPS:
+            signal.signal(number, signal.SIG_IGN)  # a second signal must not cut the cleaning up short
+        self.stopped = True
+        if not self.starting:
+            sys.exit("STOPPED")
+
+    def start(self, *args):
+        self.starting = True
+        self.active.append(Part(*args))
+        self.starting = False
+        if self.stopped:
+            sys.exit("STOPPED")
 
     def parts(self, names, found, jobs, tag=""):
         """Run the named files, at most `jobs` at once; yields each part as it finishes."""
@@ -161,7 +178,7 @@ class Run:
         while waiting or self.active:
             while waiting and len(self.active) < jobs:
                 name = waiting.popleft()
-                self.active.append(Part(name, found[name], self, tag))
+                self.start(name, found[name], self, tag)
             for part in [p for p in self.active if p.finished()]:
                 self.active.remove(part)
                 yield part
@@ -240,11 +257,11 @@ def main(argv=None):
     names.sort(key=lambda n: (-times.get(n, 0), -(HERE / (n + ".py")).stat().st_size))
     tmp = Path(tempfile.mkdtemp(prefix="st-", dir="/tmp" if os.path.isdir("/tmp") else None))
     run = Run(logs, tmp, args.limit)
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit("STOPPED"))
+    for number in STOPS:  # the parts have their own sessions, so nothing else would stop them
+        if signal.getsignal(number) != signal.SIG_IGN:  # nohup stays nohup
+            signal.signal(number, run.on_stop)
     try:
         return whole_run(run, names, args.jobs, not args.files)
-    except KeyboardInterrupt:
-        sys.exit("STOPPED")
     finally:
         run.stop()
         shutil.rmtree(str(tmp), ignore_errors=True)
