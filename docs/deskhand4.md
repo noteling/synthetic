@@ -140,6 +140,9 @@ window. That also holds when the fill stopped halfway, for example because someo
 The worker takes all this from two files in the run folder. `go.json` says `"site": "form"` and `"url"`: the exact address, or `ours` for our own page. So the manager's GO names the page. `fields.json` (0600) is the
 employee's list: `[{"label": "First name", "kind": "line", "text": "Cedar"}]`. `window=keep` leaves the window open; without it Chrome is closed at the end. The answer has `fields` (each
 `readBack`, `uncertain` or `untouched`), `by_hand` (the controls the plan leaves alone, without list boxes and file uploads; `null` if no look recorded them), `embedded` (the page's frames; `null` if the report doesn't say), `changed`, `window` (`open`, `closed` or `unknown`) and a `note` for the person. After a kept window the kit is over.
+A row of the kind `choose`, such as `{"label": "Subject", "kind": "choose", "text": "Billing question"}`, says what the person should choose in a drop-down. The helper never gets it. If the window stays open, the `note` asks for it
+in the plan's words, and tells the person to leave the field and tell the employee if the list hasn't got that choice. Nobody compares label or choice with the page. Such rows count among the 12, label and choice may have
+120 characters each, and at least one other row must be there for the helper to fill. A drop-down without such a row is in `by_hand` as before.
 The worker checks the address and `fields.json` by the helper's rules before a try is used: `no_go` or `bad_fields` costs nothing. `tests/deskhand_plans.json` holds both to the same cases.
 
 Seen in real Chrome so far, on 2026-12-29: with release27 a fill of our own page from a plan with scrolling, a kept window that a later session still found, and one fill each of two practice pages (W3C and Selenium);

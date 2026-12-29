@@ -6,8 +6,8 @@ form that the helper knows, or on one https page that the GO names (docs/deskhan
 
 RUN_FOLDER holds go.json, the manager's GO. It is for our own page unless it says "site": "httpbin", or "site": "form"
 with "url": the page's exact address ("ours" for our own page). For a form, fields.json beside it says what to fill in:
-[{"label": ..., "kind": "line|lines|tick", "text": ...}]. A probe needs none and lists what the page has. One GO covers at
-most MAX tries. Each try takes and drops the screen lock,
+[{"label": ..., "kind": "line|lines|tick|choose", "text": ...}]. The helper never sees a "choose": the note asks the person
+to do it. A probe needs no fields.json and lists what the page has. One GO covers at most MAX tries. Each try takes and drops the screen lock,
 keeps its own result file and starts only when the one before it ended cleanly. No retry inside a try, and nothing here
 kills a process; the helper sends its own Chrome at most one SIGTERM (docs/deskhand4.md). With window=keep a filled form
 stays open for a person, and the helper waits for its end after this program has gone.
@@ -47,6 +47,7 @@ SITES = {"ours": dict(labels=LABELS, by_hand=BY_HAND, proof="verified"),
          "httpbin": dict(labels=("Customer name", "Telephone", "E-mail address", "Delivery instructions", "Extra Cheese"),
                          by_hand=["Pizza Size", "Preferred delivery time"], proof="readBack")}
 KINDS = ("line", "lines", "tick")
+CHOOSE = "choose"       # for a person: the helper can't choose in a drop-down
 FORM = "form"           # a page that only the GO and fields.json name
 # The helper checks the address, the labels and the texts for itself, and what it refuses ends the kit. So the same rules stand
 # here, where a refusal costs nothing. tests/deskhand_plans.json holds both to them.
@@ -60,6 +61,7 @@ KEPT = ("Nothing was sent on purpose. The Chrome window belongs to the helper: c
 CLOSED = "Nothing was sent on purpose. The Chrome window is closed and what was filled in is gone."
 FRAMES = (" Embedded parts of the page that we didn't read: %d. Parts from other websites, such as maps or captchas, can't load in this "
           "window, so sending may not work here.")
+WANTED = " Choose by hand: %s. If a choice isn't in its list, leave the field and tell the employee, don't pick a similar one."
 INCOMPLETE = " Part of the form may be in one of them: compare the page with this list."
 HOST = re.compile("[a-z0-9.-]{1,253}")
 SHA = re.compile("[0-9a-f]{64}")
@@ -220,17 +222,25 @@ def fits(row):
     return text == "on" if kind == "tick" else len(text) <= TEXT_MAX and plain(text, kind == "lines") and not card(text)
 
 
+def choice(row):
+    """Whether this names what a person should choose. Nobody has compared it with the page's list."""
+    return (isinstance(row, dict) and row.get("kind") == CHOOSE and fits(dict(row, kind="line")) and
+            len(row["text"]) <= LABEL_MAX)
+
+
 def fields(folder, mode):
-    """What to fill in, as the employee wrote it. A probe without the file only looks."""
+    """What to fill in and what a person should choose, as the employee wrote it. A probe without the file only looks."""
     path = folder / "fields.json"
     if mode == "probe" and not os.path.lexists(path):
-        return []
+        return [], []
     try:
         rows = load(path)
-        if (isinstance(rows, list) and 0 < len(rows) <= FIELDS_MAX and all(map(fits, rows)) and
+        if (isinstance(rows, list) and 0 < len(rows) <= FIELDS_MAX and all(fits(row) or choice(row) for row in rows) and
                 len({unicodedata.normalize("NFC", row["label"]) for row in rows}) == len(rows) and
                 len(encoded(rows)) <= PLAN_MAX):
-            return rows
+            chosen = [row for row in rows if row["kind"] == CHOOSE]
+            if len(chosen) < len(rows):   # the helper needs something to fill
+                return [row for row in rows if row["kind"] != CHOOSE], chosen
     except (OSError, ValueError, TypeError):
         pass
     raise Stop("bad_fields")
@@ -327,6 +337,11 @@ def about(frames):
     return FRAMES % frames["count"] + (INCOMPLETE if frames["form_may_be_incomplete"] else "")
 
 
+def wanted(choices):
+    """What the person should choose, in the plan's words."""
+    return WANTED % "; ".join('%s = "%s"' % (row["label"], row["text"]) for row in choices) if choices else ""
+
+
 def judge(report, mode, site="ours", labels=(), keep=False):
     """(ok, next, reason) from the helper's report. Only a complete, clean report allows another try."""
     code = report.get("exit")
@@ -407,7 +422,7 @@ def attempt(folder, mode, chosen):
         keep = chosen["window"] == "keep"
         if not mine and chosen["form"] != "plain" or keep and (site != FORM or mode != "fill"):
             raise Stop("bad_settings")
-        plan = fields(folder, mode) if site == FORM else []
+        plan, choices = fields(folder, mode) if site == FORM else ([], [])
         labels = [row["label"] for row in plan]
         n = following(folder, mode, site, url)
         placed = t.receipt()
@@ -463,7 +478,7 @@ def attempt(folder, mode, chosen):
                 "setter": report.get("setter"), "fields": told(report, site, labels), "at": at if at in labels else None,
                 "changed": other[:120] if isinstance(other, str) else None, "by_hand": left_alone(report, labels), "embedded": frames,
                 "window": "open" if kept else "closed" if report.get("quit") is True else "unknown",
-                "note": (KEPT if kept else CLOSED if report.get("quit") is True else "Nothing was sent on purpose. Whether the Chrome window is still open is unknown.") + about(frames),
+                "note": (KEPT + wanted(choices) if kept else CLOSED if report.get("quit") is True else "Nothing was sent on purpose. Whether the Chrome window is still open is unknown.") + about(frames),
                 "marks": marks if isinstance(marks, dict) else None, "result": str(result)}
     return {"try": n, "mode": mode, "site": site, "ok": ok, "next": row["next"], "reason": why, "stage": report.get("stage"),
             "setter": report.get("setter"), "fields": told(report, site), "at": at if at in SITES[site]["labels"] else None, "by_hand": SITES[site]["by_hand"], "quit": report.get("quit"), "marks": marks if isinstance(marks, dict) else None,
