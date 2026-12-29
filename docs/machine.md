@@ -22,13 +22,15 @@ A booking gives time, not permission. Reviews, GOs and idle checks stay as they 
 - `--why` is `screen` or `timing`. `--minutes` is the limit; the command is stopped there.
 - Use `--max-seconds 21600`: the job's time includes the waiting.
 - `clear` is for heavy work that isn't booked. It exits 0 when no booking runs and the screen lock and the quiet
-  marker are both absent, else 1. With `--wait` it waits for that. Call it before each step.
+  marker are both absent, else 1. With `--wait` it waits for that. Call it before each step. Inside the booking that
+  runs now it always exits 0; a job that outlives its booking is treated like any other work.
 
 Rules in the code: at most 60 minutes unless the manager allows more, and two open bookings per employee.
 
 Two options for `run`:
 
-- `--quiet-marker` puts up the quiet marker during the run and removes only its own.
+- `--quiet-marker` puts up the quiet marker during the run and removes only its own. Don't use it for a script that
+  itself stops when the marker exists, as many of our test scripts do: it would refuse to run in its own booking.
 - `--own-lock` is for a command that takes the screen lock itself. The line still keeps other bookings out, but
   unbooked work can slip in just before and just after the command holds the lock.
 
@@ -64,7 +66,13 @@ programs, and the owner decides whether it counts. Only the start is checked, no
 
 Only the process group it started, checked by process ID and start time. It can't stop programs that leave that group,
 such as apps started with `open` or a virtual machine; the booked command must close those itself. After a crash it
-does not touch processes it can't prove to be its own. It then holds the line, and `machine list` names them.
+does not touch processes it can't prove to be its own. It then holds the line, and `machine list` names them by
+process ID.
+
+`machine cancel` can't end such a booking; it says so and names the processes. The manager looks at each one with
+`ps -o pid,lstart,command -p PID` and asks the booking's owner whether it is theirs. The owner ends those that are, by
+process ID. The line goes on by itself once none is left. If a process is not the owner's, leave it alone and tell the
+maintainer of this tool.
 
 It clears only a lock or marker with the booking's own tag. Anything else is left alone and shown in the list.
 

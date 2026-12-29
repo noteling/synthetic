@@ -425,6 +425,14 @@ class Line:
                        "WHERE id=?", (time.time(), row["id"]))
         return False, "it is no longer in the line"
 
+    def inside(self):
+        """The booking this process is part of, or "". The variable alone proves nothing: a job started by a booked
+        command inherits it and may outlive the booking."""
+        booking = os.environ.get(BOOKING_ENV, "")
+        with self.open() as db:  # no sweep: from inside a booking it could stop the caller itself
+            return booking if db.execute("SELECT 1 FROM bookings WHERE id=? AND state='running'",
+                                         (booking,)).fetchone() else ""
+
     def find(self, db, booking):
         rows = db.execute("SELECT * FROM bookings WHERE id=?", (booking,)).fetchall()
         if not rows:
@@ -492,6 +500,10 @@ class Line:
             if row["owner"] != who["id"]:
                 self.manager_only(who, "cancel another employee's booking")
             if row["state"] == "running":
+                if gone(row, row["runner_pid"], row["runner_start"]):  # nobody is left to act on the flag
+                    raise MachineError("%s can't be stopped from here. Its job is gone; %s. It holds the line until "
+                                       "that is cleared up (docs/machine.md, \"What it stops\")."
+                                       % (booking, row["detail"] or "its command isn't cleaned up yet"))
                 db.execute("UPDATE bookings SET cancel=1 WHERE id=?", (booking,))
                 return "%s is being stopped" % booking
             db.execute("UPDATE bookings SET state='cancelled', cancel=1, ended_at=?, detail=? WHERE id=?",
@@ -825,7 +837,7 @@ def dispatch(args, home):
         print(json.dumps(view, indent=2) if args.json else show(view))
         return 0
     if command == "clear":
-        if os.environ.get(BOOKING_ENV):
+        if line.inside():
             return 0  # part of the running booking itself
         while True:
             with line.open() as db:
@@ -849,9 +861,9 @@ def dispatch(args, home):
     argv = args.argv[1:] if args.argv[:1] == ["--"] else list(args.argv)
     if not argv:
         raise MachineError("machine run needs a command after --.")
-    if os.environ.get(BOOKING_ENV):
-        raise MachineError("this already runs inside booking %s; a second one would wait for itself."
-                           % os.environ[BOOKING_ENV])
+    inside = line.inside()
+    if inside:
+        raise MachineError("this already runs inside booking %s; a second one would wait for itself." % inside)
     deadline = job_deadline()
     if deadline and args.minutes and time.time() + args.minutes * 60 + line.settings["calm_wait"] + 60 > deadline:
         raise MachineError("this job ends too soon for %d minutes; start it with --max-seconds 21600." % args.minutes)

@@ -159,9 +159,10 @@ class Base(unittest.TestCase):
         self.assertNotEqual(new, True, "ended without a booking")
         return process, new.pop()
 
-    def tool(self, name, *args):
+    def tool(self, name, *args, booking=""):
         return subprocess.run([sys.executable, str(TOOL), "--root", str(self.dir / "mt")] + list(args),
-                              env=self.session(name) if name else dict(os.environ, SYNTHETICS_SESSION_RUN=""),
+                              env=dict(self.session(name) if name else dict(os.environ, SYNTHETICS_SESSION_RUN=""),
+                                       SYNTHETICS_MACHINE_BOOKING=booking),
                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                               universal_newlines=True, timeout=60)
 
@@ -380,6 +381,19 @@ class Rules(Base):
         self.assertEqual(process.wait(timeout=40), 0)
         self.assertEqual((self.text("nested"), self.text("own")), ("2\n", "0\n"))
 
+    def test_an_ended_bookings_id_opens_and_closes_nothing(self):
+        # What a job sees that a booked command started and that outlived the booking.
+        first, a = self.start("ann", "true")
+        self.assertEqual(first.wait(timeout=30), 0)
+        second, b = self.start("ben", "sleep 60")
+        self.until_command(b)
+        self.assertEqual(self.tool(None, "clear", booking=a).returncode, 1)
+        self.assertEqual(self.tool(None, "clear", booking=b).returncode, 0)
+        self.assertEqual(self.tool("ben", "cancel", b).returncode, 0)
+        self.assertEqual(second.wait(timeout=30), 76)
+        done = self.tool("ann", "run", "--minutes", "1", "--why", "timing", "--", "true", booking=a)
+        self.assertEqual(done.returncode, 0, done.stdout)
+
     def test_clear_for_unbooked_work(self):
         self.assertEqual(self.tool(None, "clear").returncode, 0)
         process, booking = self.start("ann", "sleep 1.5")
@@ -490,6 +504,10 @@ class Crashes(Base):
         self.assertTrue(running(inner))
         self.assertEqual((self.row(a)["state"], self.row(b)["state"]), ("running", "waiting"))
         self.assertIn("not proved ours: %d" % inner, self.tool(None, "list").stdout)
+        done = self.tool("ann", "cancel", a)
+        self.assertEqual(done.returncode, 2, done.stdout)
+        self.assertIn("not proved ours: %d" % inner, done.stdout)
+        self.assertTrue(running(inner))
         os.kill(inner, signal.SIGKILL)
         self.assertEqual(second.wait(timeout=40), 0)
         self.assertEqual(self.row(a)["state"], "interrupted")
