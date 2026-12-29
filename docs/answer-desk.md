@@ -384,6 +384,10 @@ Each step comes from a record, never from the HTTP response alone:
 
 A process running as David's OS user can read the desk key and call `channel inbound` directly, as it can with the Telegram or Postern keys. The desk adds no new forgery route, because neither the cookie nor the code is ever on disk. Cookies are scoped to the host, not the port, so other 127.0.0.1 services see the cookie. It's short-lived and only gives access to the desk.
 
+The same goes for approvals in the Desk app. Touch ID or the Mac password stops an employee that only controls the
+screen: it can click Approve but not confirm it. It doesn't stop a program running as the owner's OS user, which can
+send the approval without the app.
+
 Later hardening: WebAuthn/Touch ID presence per answer is the only option that also stops a
 same-user process. It needs JavaScript and the `localhost` host, because WebAuthn refuses IP
 hosts.
@@ -524,7 +528,7 @@ text is at most 8192 UTF-8 bytes; anything longer is refused with 400. 200
 `{"question","receipt":"answered"}` means it is saved and the question closed.
 The same request ID and text returns that again. 409: same ID, other text.
 410: answered elsewhere or withdrawn, nothing saved. 404: not a question to
-this owner. 403: not allowed, or an approval, which Desk never answers.
+this owner. 403: not allowed, or an approval, which has its own route (below).
 The permission, addressee and open state are checked in the transaction that
 saves the answer. A chat message (`/send`) never answers a question.
 
@@ -538,6 +542,43 @@ the old ones in view. No row in `{employee}/threads` names it and it takes no
 replies, though `threads/{thread}` with the row's own id returns just that row.
 It never sets `processing`. Answers given elsewhere, such as Telegram or the
 web desk, aren't shown.
+
+### Approving on a card
+
+On a manifest-pinned server only. Off unless the home's `desk-chat.json` has
+`"owner_approvals": true` as well as `owner_questions` and `compose`. It is a
+separate permission: `owner_answers` doesn't allow approving. `synthetics desk
+setup` turns it on, and `--approvals off` turns it off again.
+
+A card for a [Countersign](countersign.md) request that still waits for this
+owner then has `request`: `{"id","action","answer_by"}`, and its body leaves out
+the lines on how to reply in a message. Without `request`, Desk can't settle it.
+
+1. GET `/api/v1/approval/{employee}/{question}` returns `request`, `prompt`,
+   `nonce` and `token`, and stores nothing. If `request` isn't the card's
+   `request.id`, the card is out of date: show the new one, don't approve.
+2. To approve, the app asks for Touch ID or the Mac password. `prompt` is what
+   the owner reads there, after "Synthetics Desk is trying to": `let Ada press
+   the button "Sign in" on example.com`. The site is always shown whole. A very
+   long name is shortened, and a long plan is given as its number of steps.
+   Declining asks for neither.
+3. POST `{"nonce","token","request","decision"}` to the same path, `decision`
+   being `approve` or `decline`. 200 `{"receipt","text"}`: `approved` or
+   `declined`, stored once. Show `text`: after an approval it says what the
+   owner has to do for the action to start (go back to the page, then leave the
+   mouse and keyboard alone for a minute). The same POST again returns that again.
+
+`request` is a hash over everything the owner was shown and the exact arguments
+the action runs with. It is compared again, with the permission, the addressee,
+the open state and the expiry, in the transaction that stores the decision. 409
+`{"error":"changed","message"}`: answered, taken back, expired or changed since;
+nothing was approved, and `message` says which. 409 without `message`: the same
+nonce with the other decision. 403: not allowed or a bad token. 404: not a
+request to this owner. The decision is stored as the owner's reply (`yes <name>`
+or `no`), so Countersign's own rules decide, as for a reply in a message.
+
+The service can't check that Touch ID was asked for: the app does that. See
+[Honest limit](#honest-limit).
 
 ### Attachments in an enrolled Desk
 

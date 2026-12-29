@@ -463,7 +463,7 @@ def chat_answer(store, credential, human, request, *, binding=None):
         # Say what happened. A bare "Done" would read as words he wrote, or as a yes.
         text = _pressed(human) + (NOTE + text if text else NO_NOTE)
     store.feed(human, text, source="lookout:desk", credential=credential, reply_to=qid,
-               external_id=_answer_id(employee, human, rid), desk_answer=(employee, rid, binding))
+               external_id=_answer_id(employee, human, rid), desk_answer=(employee, rid, binding, None))
     return dict(v=1, error=None, question=qid, receipt="answered")
 
 

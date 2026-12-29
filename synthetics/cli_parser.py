@@ -168,6 +168,8 @@ def parser():
         if name == "setup":
             cmd.add_argument("--human", metavar="ID", help="which owner you are, when the employees have several")
             cmd.add_argument("--port", type=int, help="default: 8766")
+            cmd.add_argument("--approvals", choices=("on", "off"),
+                             help="approve employees' requests in the app (default: on, or what you chose last)")
     from . import floor as floor_cli
     floor_cli.add_parsers(sub)  # MTG F1
     from . import needs

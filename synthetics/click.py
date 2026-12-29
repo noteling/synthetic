@@ -104,6 +104,8 @@ SENTENCES = {
                "human and glance at the page to see what happened.",
     "page_changed": "The page or the control changed since the human approved it, so nothing was pressed.",
     "no_app_window": "Zoom has no focused window. Nothing was pressed.",
+    "browser_behind": "The browser wasn't the frontmost app. Nothing was pressed. Retry this same request when the "
+                      "browser is in front again, before expiry.",
     "not_front": "The target app wasn't the frontmost app, so nothing was pressed.",
     "bad_role": "This request's role is not one Glance accepts any more, so nothing was pressed. Ask again with an "
                 "accepted role, or leave role out.",
@@ -722,7 +724,7 @@ def _screen_click(store, request):
             return _result(record, reason="already_used")
         store._audit("click.firing", record["id"], record)
     started = record["firing_at"]
-    unspent = False
+    unspent, retry = False, "user_active"
     try:
         report = _read(fire_arguments(record))
         code = report.get("exit")
@@ -730,11 +732,17 @@ def _screen_click(store, request):
         if (type(code) is int and code == 6 and report.get("ok") is False
                 and report.get("reason") == "user_active_after_spend" and report.get("pressed") is False):
             reason = "user_active_after_spend"
-        # HeadlessClick.run returns this before spending the token. Never infer it
+        # HeadlessClick.run returns these two before spending the token. Never infer it
         # from exit alone, a post-spend refusal, or a malformed/ambiguous report.
         unspent = (type(code) is int and code == 10 and report.get("ok") is False
                    and report.get("reason") == "user_active" and report.get("pressed") is False
                    and report.get("changed") is None and report.get("error") is None)
+        # Approving in Desk puts Desk in front of the page. Here Noteling leaves "pressed" out of its report.
+        if (not _zoom(app) and type(code) is int and code == 9 and report.get("ok") is False
+                and report.get("reason") == "not_front"
+                and (report.get("pressed") is None or report.get("pressed") is False)
+                and report.get("changed") is None and report.get("error") is None):
+            unspent, retry = True, "browser_behind"
         if (type(code) is int and code == 0 and report.get("pressed") is True
                 and report.get("ok") is True and report.get("reason") is None and report.get("error") is None):
             final, pressed = ("done", None), True
@@ -763,7 +771,7 @@ def _screen_click(store, request):
             # arguments digest and use_by. A crash before this commit stays spent.
             if record.get("approval_id"):
                 countersign.save(store, approved, "approval.unspent")
-            record.update(state="asked", reason="user_active")
+            record.update(state="asked", reason=retry)
             record.pop("firing_at")
             record.pop("firing_run")
             _save(store, record, "click.yielded")
@@ -824,8 +832,8 @@ TOOLS = [{
                    "approval. Approved means the act policy allowed it, the human answered that request's own "
                    "question with \"yes <name>\", or an owner grant approved it. A press the policy allowed waits "
                    "until nobody has used this Mac's keyboard or mouse for a minute (otherwise not_idle; try again). "
-                   "Otherwise it says waiting, declined, expired or not_approved. Only user_active means Noteling yielded before spending the token; "
-                   "retry the same request after idle within the original deadline. Never repeat an uncertain press.",
+                   "Otherwise it says waiting, declined, expired or not_approved. Only user_active and browser_behind mean Noteling yielded before spending the token; "
+                   "retry the same request after idle, with the browser in front, within the original deadline. Never repeat an uncertain press.",
     "inputSchema": {"type": "object", "additionalProperties": False, "required": ["request"], "properties": {
         "request": _text("The click request ID from screen_click_request."),
     }},

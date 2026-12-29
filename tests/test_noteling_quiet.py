@@ -65,6 +65,7 @@ class Launch(unittest.TestCase):
 
 
 ACTIVE = dict(exit=10, ok=False, reason="user_active", pressed=False)
+BEHIND = dict(exit=9, ok=False, reason="not_front", host="shop.example")
 
 
 class Yield(ClickBase):
@@ -114,6 +115,42 @@ class Yield(ClickBase):
                 ask = self.ask()
                 self.answer(ask["question_id"])
                 self.fake.fire = dict(ACTIVE, **change)
+                self.fire(ask["request"])
+                self.assertEqual(self.fire(ask["request"])["reason"], "already_used")
+
+    def test_browser_not_in_front_keeps_the_request(self):
+        # As Noteling prints it: --fire stops before the token is spent, and leaves "pressed" out.
+        ask = self.ask()
+        self.answer(ask["question_id"])
+        before = self.store._get("approvals", self.record(ask["request"])["approval_id"])
+        self.fake.fire = BEHIND
+        got = self.fire(ask["request"])
+        self.assertEqual((got["state"], got["reason"], got["pressed"]), ("asked", "browser_behind", False))
+        self.assertIn("same request", got["explanation"])
+        after = self.store._get("approvals", before["id"])
+        self.assertEqual(dict(before, updated_at=0), dict(after, updated_at=0))
+        self.fake.fire = FIRED
+        self.assertEqual(self.fire(ask["request"])["state"], "done")
+        self.assertEqual(self.fire(ask["request"])["reason"], "already_used")
+        self.assertEqual(len(self.fake.fires()), 2)
+
+    def test_browser_not_in_front_until_the_deadline(self):
+        ask = self.ask()
+        self.answer(ask["question_id"])
+        self.fake.fire = BEHIND
+        self.assertEqual(self.fire(ask["request"])["reason"], "browser_behind")
+        with patch.object(click, "_now", return_value=click._now() + timedelta(minutes=11)):
+            self.assertEqual(self.fire(ask["request"])["state"], "expired")
+        self.assertEqual(len(self.fake.fires()), 1)
+
+    def test_only_a_clear_not_front_is_retryable(self):
+        for change in (dict(exit=6), dict(exit=9.0), dict(reason="other"), dict(reason=None), dict(pressed=0),
+                       dict(pressed=True), dict(ok=True), dict(ok=None), dict(changed=True), dict(changed=False),
+                       dict(error="x")):
+            with self.subTest(change=change):
+                ask = self.ask()
+                self.answer(ask["question_id"])
+                self.fake.fire = dict(BEHIND, **change)
                 self.fire(ask["request"])
                 self.assertEqual(self.fire(ask["request"])["reason"], "already_used")
 

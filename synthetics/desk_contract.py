@@ -19,6 +19,8 @@ def _questions(store, key, human, *, binding, session):
         raise ChannelError("not_routed", "Question read not enabled.")
     rows = []
     answers = chat_history._answers_enabled(policy, channel["id"])
+    from . import desk_approve
+    approvals = desk_approve.enabled(policy, channel["id"])
     with store._tx():
         # Project only addressed open questions. Never load a peer's question,
         # answer history, work, or outbox as a source of owner cards.
@@ -39,10 +41,13 @@ def _questions(store, key, human, *, binding, session):
             approval = q["approval_id"] is not None
             need = needs.of(store, q["need_id"])
             group, title = desk_feed.question_title(q["body"], approval, need)
-            rows.append(dict(id=q["id"], title=title, body=q["body"], group=group, created_at=q["created_at"],
+            request = desk_approve.card(store, store._get("questions", q["id"]), human) if approvals and approval \
+                else None
+            body = desk_approve.card_body(q["body"]) if request else q["body"]
+            rows.append(dict(id=q["id"], title=title, body=body, group=group, created_at=q["created_at"],
                              approval=approval, answer=answers and not approval,
                              do=desk_feed.asks_to_do(q["body"], approval, need),
-                             need=need and dict(id=need["id"], kind=need["kind"])))
+                             need=need and dict(id=need["id"], kind=need["kind"]), request=request))
             store._audit("channel.question_read", q["id"], dict(channel=channel["id"], result="returned"))
     return dict(employee=employee, human=human, rows=rows)
 
@@ -50,6 +55,11 @@ def _questions(store, key, human, *, binding, session):
 def _fix(store, key, human, request, *, binding):
     from . import desk_fix  # not needed by a chat call
     return desk_fix.contract(store, key, human, request, binding=binding)
+
+
+def _approval(store, key, human, request, *, binding):
+    from . import desk_approve
+    return desk_approve.contract(store, key, human, request, binding=binding)
 
 
 def _media(store, key, human, binding, session, action, request, payload):
@@ -105,6 +115,7 @@ def execute(data, payload=None):
             "display": chat_history.chat_display,
             "typing": chat_history.chat_typing,
             "fix": _fix,
+            "approval": _approval,
         }[action]
         if action in ("history", "questions"):
             if request is not None:

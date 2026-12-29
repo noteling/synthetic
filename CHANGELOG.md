@@ -13,6 +13,11 @@
 - Desk service: the question before raising today's limit gives the time as 7:00 PM, like the rest of Desk. A settings
   tab whose file doesn't exist and can't be started from Desk says who to ask and which file is missing.
 
+- The owner can approve or decline an employee's request on its Desk card. The app asks for Touch ID or the Mac
+  password before every approval. `synthetics desk setup` turns this on (`--approvals off` leaves it out), so after an
+  update run setup again and choose Connect. Homes without `owner_approvals` in desk-chat.json are unchanged
+  (docs/answer-desk.md, "Approving on a card").
+
 ## 0.3.0
 
 - `synthetics desk setup` and `synthetics desk remove`: the owner connects the Desk app on this Mac with one command
