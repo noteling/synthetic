@@ -114,6 +114,8 @@ class Together(fixture.EnrolledHTTP):
         def call(*args, **kwargs):
             limits.append(kwargs.get("timeout"))
             time.sleep(.3)
+            if (limits[-1] or 60) < .3:  # as the real one, which ends its process
+                raise desk.Refused(503, "Chat unavailable.")
             return real(*args, **kwargs)
         with patch.object(desk.ChatBinding, "call", call), patch.object(desk.desk_feed, "READERS", 1):
             self.api(self.index)
