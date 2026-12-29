@@ -191,6 +191,31 @@ class TheLine(Base):
         self.assertIn("left the screen lock behind", self.row(booking)["detail"])
         self.assertTrue(self.lock.exists())
 
+    def test_the_line_itself_keeps_a_second_booking_out_when_no_lock_is_held(self):
+        first, a = self.start("ann", "sleep 2; echo a >> log", "--own-lock")  # never takes the lock
+        self.until_command(a)
+        second, b = self.start("ben", "echo b >> log", "--own-lock")
+        self.assertEqual((first.wait(timeout=30), second.wait(timeout=30)), (0, 0))
+        self.assertEqual(self.text("log").split(), ["a", "b"])
+
+    def test_own_lock_still_waits_for_a_lock_from_outside(self):
+        self.lock.mkdir()
+        (self.lock / "info").write_text("kit %d now\n" % os.getpid())
+        process, booking = self.start("ann", "echo ran > ran", "--own-lock")
+        time.sleep(1)
+        self.assertEqual((self.row(booking)["state"], self.text("ran")), ("waiting", ""))
+        self.assertEqual(self.tool(None, "clear").returncode, 1)
+        (self.lock / "info").unlink()
+        self.lock.rmdir()
+        self.assertEqual(process.wait(timeout=30), 0)
+
+    def test_a_marker_someone_else_put_up_during_the_run_stays(self):
+        for options in ((), ("--quiet-marker",)):
+            process, booking = self.start("ann", "echo kit > QUIET", *options)
+            self.assertEqual(process.wait(timeout=30), 0)
+            self.assertEqual((self.row(booking)["state"], self.text("QUIET")), ("done", "kit\n"))
+            self.marker.unlink()
+
     def test_a_busy_computer_is_waited_for_then_marked_not_alone(self):
         self.configure(calm_cpu=-1.0, calm_wait=1)
         process, booking = self.start("ann", "true")
@@ -308,7 +333,7 @@ class Stopping(Base):
         self.assertTrue(self.lock.exists())
         row["minutes"] = 0.03
         inner = self.dir / "inner"
-        script = "trap '' TERM; (trap '' TERM; while :; do sleep 1; done) & echo $! > %s; wait" % inner
+        script = "trap '' TERM; (trap '' TERM; for i in 1 2 3 4 5 6 7 8 9; do sleep 1; done) & echo $! > %s; wait" % inner
         self.assertEqual(machine.Runner(self.line, row, ["/bin/sh", "-c", script]).turn(), 124)
         self.assertFalse(running(int(inner.read_text())))
         self.assertEqual(self.row(row["id"])["state"], "limit")
@@ -398,9 +423,11 @@ class Crashes(Base):
     def test_unknown_process_state_counts_as_alive(self):
         first, a = self.start("ann", "sleep 60")
         pid = self.until_command(a)["child_pid"]
+        second, b = self.start("ben", "true")
         with mock.patch.object(machine, "_ps", return_value=None):
             self.line.settle()
             self.assertEqual(self.row(a)["state"], "running")
+            self.assertEqual(self.row(b)["runner_pid"], second.pid)  # still counts as being there
             self.assertIsNone(machine.start_time(pid))
             self.assertIsNone(machine.group_members(pid))
         with mock.patch.object(machine, "_ps", return_value=""):
