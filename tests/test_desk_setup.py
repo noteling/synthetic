@@ -164,7 +164,9 @@ class Setup(Case):
     def test_says_who_is_missing_until_a_first_start(self):
         with Store(self.ada) as store:
             self.assertTrue(sharedstatus.write(store))
-        self.assertIn("Not in Desk until they have started once: Bo\n", self.setup_desk())
+        said = self.setup_desk()
+        self.assertIn("Not in Desk until they have started once: Bo\n", said)
+        self.assertRegex(said, r"To start one, run .*synthetics --home FOLDER setup .* by itself\.\n")
         with Store(self.bo) as store:
             self.assertTrue(sharedstatus.write(store))
         self.assertNotIn("started once", self.setup_desk())

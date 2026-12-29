@@ -546,7 +546,9 @@ def setup(root, *, human=None, port=None, agent=None, connection=None, ask=_ask,
         # The service lists an employee only once its worker has written this file.
         new = [p.name for p in now.people if (sharedstatus.read(p.home) or {}).get("employee") != p.employee]
         if new:
-            print("Not in Desk until they have started once: %s" % ", ".join(new), file=out)
+            print("Not in Desk until they have started once: %s\nTo start one, run the command you created it with "
+                  "again (%s --home FOLDER setup ...); it then shows up in Desk by itself."
+                  % (", ".join(new), command().rsplit(" ", 1)[0]), file=out)
     return True
 
 
