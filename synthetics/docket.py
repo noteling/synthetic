@@ -52,7 +52,8 @@ def addresses(store, person=None):
     """(person ID, sorted addresses that count as that person). Person defaults to humans.json default_human.
 
     Addresses: the person's ID, the name and aliases from the company roster, and for the default human the
-    humans.json sender IDs. Matching folds case and whitespace like roster aliases."""
+    humans.json sender IDs, except one the company roster knows as somebody else. Matching folds case and
+    whitespace like roster aliases."""
     cfg = capture.humans(store)
     try:
         state = roster.company_state_for_home(store.home)
@@ -69,7 +70,7 @@ def addresses(store, person=None):
         found.add(profile["name"])
     found.update(profile.get("aliases") or [])
     if pid == cfg.get("default_human"):
-        found.update(cfg.get("senders") or [])
+        found.update(s for s in cfg.get("senders") or [] if roster.resolve(state, s)["id"] in (None, pid))
     return pid, sorted(found)
 
 

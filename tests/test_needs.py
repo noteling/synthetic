@@ -9,6 +9,7 @@ from unittest import mock
 
 from synthetics import capture, cli, desk_feed, doctor, needs, satchel
 from synthetics.mcp import METHODS, MUTATIONS, STATUS_TOOLS, Server
+from synthetics.roster import CompanyStore
 from synthetics.store import Store
 
 FULL = dict(kind="decide", title="Which plan should we buy?", recommendation="The small plan.",
@@ -362,7 +363,11 @@ class SurfaceTests(_Base):
             needs.get(self.store, "need-0000000000")
 
     def test_each_person_sees_only_their_own_needs(self):
-        capture.write_humans(self.home, {"default_human": "david", "senders": ["david", "mia"]})
+        capture.write_humans(self.home, {"default_human": "david", "senders": ["david", "telegram:42", "mia"]})
+        with CompanyStore.at_root(self.home.parent) as company:
+            company.append([dict(kind="person", body=dict(id=who, kind="human", name=who.title(), role="sponsor",
+                                                          source="operator statement", certainty="stated"))
+                            for who in ("david", "mia")], author="operator", operator=True)
         mine = dict(david=self.open(), mia=self.open("n2", to="mia", title="Which room do we book?"))
 
         def check(who, items, to_check):
@@ -371,6 +376,7 @@ class SurfaceTests(_Base):
             self.assertEqual([need["id"] for need in view["needs_to_check"]], to_check)
             for other in set(mine) - {who}:
                 self.assertNotIn(mine[other]["title"], view["text"])
+        self.assertIn("telegram:42", self.store.docket()["addresses"])  # an ID the roster doesn't know is still his
         for who in mine:
             with self.subTest(who, state="with_human"):
                 check(who, [mine[who]["id"]], [])
