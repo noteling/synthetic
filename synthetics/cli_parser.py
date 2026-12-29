@@ -59,6 +59,8 @@ def parser():
     add_lantern_parser(sub)
     from .jobs import add_parser as add_jobs_parser
     add_jobs_parser(sub)
+    from .machine import add_arguments as add_machine_arguments
+    add_machine_arguments(sub.add_parser("machine", help="book this computer for work that must run alone"))
     from .companyjoin import add_parser as add_company_parser
     add_company_parser(sub)
     from .upgradecheck import add_parser as add_upgrade_parser
@@ -151,6 +153,8 @@ def parser():
             cmd.add_argument("--port", type=int, default=8766)
     from . import floor as floor_cli
     floor_cli.add_parsers(sub)  # MTG F1
+    from . import needs
+    needs.add_parsers(sub)
     docket_parser = sub.add_parser("docket", help="read-only: this home's open questions to a person, oldest first")
     docket_parser.add_argument("--person", help="person ID, name or alias (default: humans.json default_human)")
     docket_parser.add_argument("--format", choices=["text", "json"], default="text")

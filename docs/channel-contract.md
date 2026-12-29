@@ -532,6 +532,12 @@ provider prefixes or a literal name in the code:
  "limit_bypass": {"senders": ["alex"], "channel_prefixes": ["mail:"], "require_auth": true}}
 ```
 
+**Adding a second human.** List them in `senders`, and also give them a profile in
+the company roster whose ID, name or alias is that sender ID. The docket counts
+every sender ID the roster doesn't know (`telegram:42`, say) as one more address of
+`default_human`, so without a profile the second person's open questions and needs
+also show up in the default human's list.
+
 A home without `humans.json` has no humans. Operators map to secretary, never
 human. The daily-limit bypass needs an authenticated event from a listed sender
 on a listed channel, and the sender must also be allowed by the worker's

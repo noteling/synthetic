@@ -35,12 +35,21 @@ labels or values from outside.
   try stops with every field `untouched`: `noMatch`, `manyMatches`, `sameField`, `wrongKind`, `notEligible`, `notEmpty`.
 - One password field that Chrome exposes on the page, visible or not, stops the try whenever it is seen (`passwordField`). So does a frame inside our
   page that the helper doesn't read (`unreadFrame`).
+- Another web page in this Chrome ends the kit (`otherPage`). A page with an empty address, or one that starts with `about:`,
+  `chrome://` or `chrome-untrusted://`, is skipped without reading it. The helper can't tell which program serves our page.
+- **A failed read is not an answer.** If macOS returns an error for a role, a list of children, an address, a label, a text or a
+  value, the helper doesn't know what is there, so that look can't pass (`unreadable`). While it waits for the page or for a
+  written value it looks again until the time is up. In the look right before a write, one failed read stops the try. An
+  attribute that an element simply doesn't have is an answer; only a missing role counts as failed. A failed read of a field's
+  size, enabled state or whether it can be set refuses that field as `notEligible`. The report names the first five failed
+  reads of the try's last look (`info.unread`), how many looks had any (`info.unreadLooks`), and those of the extra look at
+  the end (`info.unreadAtEnd`), which decides nothing.
 - Before each write the whole form is read and checked again. After it, the field must hold the exact value, the page must show
   that its own `input` event got it, and all other fields must be as they were. The first thing that isn't so within `settle`
   seconds stops the try. Nothing is written twice and nothing is undone.
 - `fields` in the report has a state for each field: `verified`, `uncertain` or `untouched`. When a try stops, a field stays
   `verified` only if the last look before the stop still shows it: the same element, the exact value and the page's own line.
-  If that look couldn't read the fields, none is `verified`. Every other field that a write was tried on is `uncertain`.
+  If any read failed in that look, or it couldn't find the fields, none is `verified`. Every other field that a write was tried on is `uncertain`.
   `at` names the field the failure is about. `setter` sums it up: `untouched`, `partial` (some verified, the rest
   untouched), `uncertain`, `verified`.
 - The nodes and `info.texts` in the report come from one more look, newer than `fields`, and the helper doesn't compare the
@@ -65,7 +74,9 @@ and 4). It never asks for a DevTools port and never falls back to one. Chrome st
 - Chrome is responsible for itself, holds descriptors 0 to 4 only, and has exactly our arguments and the signature found
   on disk.
 
-A refusal kills a program that never ran. The setting that makes Chrome responsible for itself is a private macOS
+A refusal kills a program that never ran. The helper waits up to 5 s for a child it killed to end. If one is still there,
+the try ends without starting anything more, `quit` is false, and `info.left` gives its program name, pid and start time. `end` is
+`childrenLeft` unless something else had already stopped the try. The setting that makes Chrome responsible for itself is a private macOS
 call; if it is missing, nothing starts (`symbolMissing`).
 
 **The end.** `Browser.close`, 10 s; closing the pipe, 10 s; one SIGTERM after checking pid, start time and profile
@@ -85,8 +96,24 @@ same day, on our own page. In all four, macOS gave the two expected answers to t
 - The fill set the field once. macOS took the value (`write 0`), the field held it exactly, and the page's mirror showed it.
   The page got an `input` and a `change` event and counted as visible.
 
-These few runs suggest using `switch`, but don't prove that the setting made the difference. **Not tested live yet:** the form
-with several fields, a real site, or a locked screen. The automated tests use a stand-in app and a stand-in for the
+Release24, which fills four fields, ran three of five planned tries that evening, also with `ax=switch`. The probe left the plain form
+untouched. The form with a password field was refused, and so was the one with two Phone fields, both with nothing written. That last try
+kept Chrome open for 30 s, and then ended with `childrenLeft`. Chrome had started `GoogleUpdater` about 20 s after its own start, and an
+outside look last saw it 6 s after Chrome. The helper waited 5 s, so that is the likely cause.
+The helper now waits up to 20 s. If a process still stays, `info.left` gives its program name, pid and start time; `info.childrenMs` says how long it waited.
+
+Three more kits that day tried the four fields. On the plain form Name was filled, then the helper saw Email empty and stopped with `uncertain`. In the last
+kit the page also reported to our own server: Email held its text at once, in both fills that wrote it, and the helper still read it as empty
+5 s later. In all three fills the page had turned `hidden` about 1 s after it loaded, and where drawing was counted it had stopped. The
+likely cause is that Chrome stops updating a window that another one covers. The helper now starts Chrome with
+`--disable-backgrounding-occluded-windows`.
+
+Release25 has that switch. On 2026-12-29 it ran one probe and one fill of the plain form, with another window covering Chrome's. All four
+fields were filled and read back, and the page reported itself visible and drawing from the first write to the last read-back.
+That is one fill. It doesn't prove that the switch was the reason.
+
+These few runs suggest using `switch`, but don't prove that the setting made the difference. **Not tested live yet:** a real
+site, or a locked screen. The automated tests use a stand-in app and a stand-in for the
 question. The TCP check looks once, just before the end.
 
 The switches keep Chrome from using the Keychain or asking about first run, the default browser, sync or device

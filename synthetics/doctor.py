@@ -16,7 +16,7 @@ import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import access_card, capture, install, readiness, runtime
+from . import access_card, capture, install, needs, readiness, runtime
 from .sqlro import connect_ro
 from .engine import FAILURE_WINDOW, failure_streak, read_limit_override, worker_status
 
@@ -615,7 +615,8 @@ def diagnose(home, label=None, compare=None, key_files=(), launchd=_launchd_pid,
             add("warning", "context_budget_unreadable", "context budget check failed: %s" % type(exc).__name__)
 
         # Docket P1b (Q4): answered relay questions whose carried questions still await my reply
-        owed = Store.relay_owed_from(_all(db, "messages"), _all(db, "questions"), now)
+        owed = Store.relay_owed_from(_all(db, "messages"), _all(db, "questions"), now,
+                                     needs.open_ids(_all(db, needs.TABLE)))
         report["outbox"]["relay_owed"] = len(owed)
         late = [o for o in owed if (o["age_minutes"] or 0) >= Store.RELAY_OWED_WARN_MINUTES]
         if late:

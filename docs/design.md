@@ -112,11 +112,27 @@ fairness guarantee yet.
 - `synthetics docket [--person P] [--format text|json]` and the read-only MCP tool
   `docket(person?)` list this home's own open questions to one person (default
   `default_human`; matched by ID, roster name and aliases, and for the default human the
-  humans.json senders), oldest first. Each item has the first line of the question (60
+  humans.json senders, except one the company roster knows as somebody else; so a second
+  human must be in the roster), oldest first. Each item has the first line of the question (60
   chars), asked time and age, the delivery ack time and age when one exists, otherwise
   `ack: "not acked (route ...)"` with the age taken from the ask (never dropped), outbox
   `stuck`, and the waiting works it blocks; `text` is a paste-ready block. Home-local: it
   never reads another home or private views. JSON fields (v1) are stable: add, never rename.
+- Needs from a human (`synthetics/needs.py`): `need_open` records what only a person can give, with a kind (`decide`,
+  `approve`, `do`, `access`, `information`), a title, a recommendation, what the answer changes and when it is done,
+  and asks it as an ordinary question in the same transaction (`need_id` on the question). An answer closes the
+  question and wakes the work, never the need: the employee closes it with evidence (`need_close`) or sends it again
+  (`need_ask_again`). Colleagues' questions a need carries (`relays`) hear `with-manager` after an answer, move to the
+  next question when it is asked again, and hear `answered-pending-relay` only when the need is met. Closing it after a
+  reply, met or withdrawn, makes the relay owed from that moment. `with_human` and `to_check` are read from the newest question, never stored. Withdrawing a need
+  withdraws its open question; a work left with nothing to wait for becomes ready. `docket` items carry `need`, and
+  `needs_to_check` lists the answered ones apart from what waits on the person; the shared status gets only a need's
+  ID, kind, title, opening time and number of asks. The snapshot has `needs` while one is open. The table is created
+  with the first need, so a home without one is unchanged. In a home that has one, an engine older than this ignores
+  it, with these limits: its `extract` (also with `--move`) refuses the unknown table; its `verify` and `recreate`
+  accept an archive with needs, and that engine then can't extract the restored home; its `question_close` can
+  withdraw a need's question; it tells a carried question's asker "answered" on any reply; and its plain question to
+  the same person takes the need's link off the work. CLI: `synthetics need open|again|close|list`.
 - Docket P1b (relays and hops): `question_ask(relays=[...])` and `question_relays(question_id, add)` link
   questions this home received (the `question-id:` header of an authenticated message, or of a Fieldpost
   event with auth null, stored as `link_auth` null) to the question that carries them onward. In the same

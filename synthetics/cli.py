@@ -847,6 +847,10 @@ def main(argv=None):
             from . import jobs
             output(jobs.cli(args, home))
             return 0
+        if args.command == "machine":
+            # Never opens a Store: bookings are shared by every home on this computer (docs/machine.md).
+            from . import machine
+            return machine.cli(args, home)
         if args.command == "lantern":
             # #177 (2): a company process; it never opens a Store. once/run refuse real homes in a session (F3).
             from . import lantern
@@ -1277,6 +1281,9 @@ def main(argv=None):
                         print(json.dumps(store.feed(credential=credential, **item), ensure_ascii=False), flush=True)
                 elif args.command == "outbox":
                     output(store.outbox_list())
+                elif args.command == "need":
+                    from . import needs
+                    output(needs.run(store, args))
                 elif args.command == "docket":
                     view = store.docket(args.person)
                     if args.format == "json":

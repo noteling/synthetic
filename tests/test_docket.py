@@ -185,11 +185,11 @@ class DocketViewTests(_Base):
         self.store.question_ask("david", "Q?", key="q")
         view = self.store.docket()
         self.assertEqual(set(view), {"v", "person", "addresses", "home", "generated_at", "count", "items", "text",
-                                     "relay_owed"})  # P1b: additive
+                                     "relay_owed", "needs_to_check"})  # P1b, needs: additive
         self.assertEqual(set(view["items"][0]), {
             "question_id", "summary", "to", "to_id", "asked_at", "asked_age_minutes", "delivery", "delivered_at",
             "delivered_age_minutes", "age_from", "age_minutes", "ack", "routes", "stuck", "origin_work_id", "works",
-            "carries", "hop", "hop_since", "hop_via", "approval"})  # P1b, Docket links, #181 s2: additive
+            "carries", "hop", "hop_since", "hop_via", "approval", "need"})  # P1b, Docket links, #181 s2, needs: additive
         self.assertIsNone(view["items"][0]["approval"])  # #181 s2: only an approval question has one
         self.assertEqual(view["home"], self.store.identity()["id"])
         # C5: a sibling home's questions and this home's private views never appear.

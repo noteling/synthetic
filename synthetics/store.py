@@ -19,6 +19,7 @@ from . import board
 from . import capture
 from . import imagefile
 from . import ledgerline
+from . import needs
 from . import requestclaims
 from . import roster
 from .store_meetings import _MeetingStore
@@ -56,9 +57,9 @@ def event_level(event):
     return level if level in ("urgent", "background") else "normal"
 # Backlog 24: a unique prefix (8..31 lowercase hex) of an own-home record ID is accepted at the tool
 # boundary and expanded to the full ID before anything is checked, keyed or stored.
-SHORT_ID = re.compile(r"^(event|run|question|message|memory|work|reminder)-([0-9a-f]{8,31})$")
+SHORT_ID = re.compile(r"^(event|run|question|message|memory|work|reminder|need)-([0-9a-f]{8,31})$")
 ID_TABLES = {"event": "events", "run": "runs", "question": "questions", "message": "messages",
-             "memory": "memories", "work": "works", "reminder": "reminders"}
+             "memory": "memories", "work": "works", "reminder": "reminders", "need": "needs"}
 
 
 def _known_cost(value):
@@ -356,6 +357,8 @@ class Store(_MeetingStore):
         """
         match = SHORT_ID.match(value) if isinstance(value, str) else None
         if not match or (table is not None and ID_TABLES[match.group(1)] != table):
+            return value
+        if match.group(1) == "need" and not needs.has_table(self):
             return value
         rows = [row["id"] for row in self.db.execute(
             "SELECT id FROM %s WHERE id >= ? AND id < ? ORDER BY id LIMIT 3" % ID_TABLES[match.group(1)],
@@ -1581,11 +1584,14 @@ class Store(_MeetingStore):
         return [work for work in self.work_list("ready") if not (work.get("routine") or {}).get("quarantine")]
 
     def _send(self, to, body, work_id, key, question, thread=None, in_reply_to=None, recipient_work_id=None,
-              project=None, work_ids=None, relays=None, marks=None, level=None, image=None, team_pass=None, *, in_tx=False):
+              project=None, work_ids=None, relays=None, marks=None, level=None, image=None, team_pass=None, *, in_tx=False,
+              on_question=None):
         """team_pass (team ask T2): {project, ask} of a leg this home passes; the row becomes kind "team_pass" (body =
         the reason, in_reply_to = the leg event) so the relay client sends a structured pass, never text.
         marks: engine-only fields stored on the question record (never a model tool argument), e.g. the
         click_id and approval_id of an engine-created approval question (synthetics/click.py, countersign.py).
+        on_question(question, now): called in this transaction just before a new question is saved (needs.py records
+        the need it asks for and may add relay links); what it raises rolls everything back. Never called on a keyed replay.
         level (#170): messages only; stored on the outbox row and in the idempotency payload when not normal.
         image (image-send S1): messages only; a PNG/JPEG in this home's workspace, to its default human only. The
         checked bytes are snapshotted (synthetics/imagefile.py) and the row becomes kind "image" with an `image`
@@ -1725,15 +1731,20 @@ class Store(_MeetingStore):
                               created_at=now, status="open", answer_event_id=None)
                 if links:
                     result["relays"] = links
+                if on_question is not None:
+                    on_question(result, now)
                 self._save("questions", result, "question.asked")
                 self._queue_hops(result, "with-person", now)
                 for work in works:
                     # M27 (iii): re-asking the same canonical recipient supersedes that link; questions to other
                     # recipients stay linked, so any of their answers wakes the work. Superseded questions stay open.
+                    # Another need of the same person stays linked too: it is a different thing to wait for.
                     ids = []
                     for qid in self._linked_ids(work):
                         linked = self._find("questions", qid)
-                        if linked and linked["status"] == "open" and self._recipient(linked) != self._recipient(result):
+                        if linked and linked["status"] == "open" and (
+                                self._recipient(linked) != self._recipient(result)
+                                or linked.get("need_id") not in (None, result.get("need_id"))):
                             ids.append(qid)
                     ids.append(question_id)
                     work.update(status="waiting", waiting_for=", ".join(ids), waiting_question_id=question_id,
@@ -1966,8 +1977,10 @@ class Store(_MeetingStore):
         return message
 
     def _queue_hops(self, question, hop, now, links=None):
+        """Tell the askers this question carries, except those whose link is settled: they are owed nothing more."""
         for link in links if links is not None else question.get("relays") or []:
-            self._queue_hop(question, link, hop, now)
+            if not link.get("settled"):
+                self._queue_hop(question, link, hop, now)
 
     RELAY_SETTLE_REASON_MAX = 300  # relay-answer A1: a settle reason is required, non-empty and capped
 
@@ -1998,8 +2011,9 @@ class Store(_MeetingStore):
             asked = self._find("messages", question.get("message_id") or "")
             if asked is not None and asked.get("sender") not in (None, self.identity()["id"]):
                 raise ValueError("Only the asker can add relay links to a question.")
+            question = needs.carrier(self, question)
             if question["status"] == "withdrawn":
-                raise ValueError("Question %s is withdrawn; it carries nothing onward." % question_id)
+                raise ValueError("Question %s is withdrawn; it carries nothing onward." % question["id"])
             links = list(question.get("relays") or [])
             have = {link["question_id"] for link in links}
             new = []
@@ -2012,8 +2026,7 @@ class Store(_MeetingStore):
                 return question
             question["relays"] = links + new
             self._save("questions", question, "question.relays")
-            hop = "with-person" if question["status"] == "open" else "answered-pending-relay"
-            self._queue_hops(question, hop, timestamp(), new)
+            self._queue_hops(question, needs.relay_hop(self, question), timestamp(), new)
             return question
 
     def _question_relays_settle(self, question_id, settle, reason):
@@ -2029,13 +2042,15 @@ class Store(_MeetingStore):
             asked = self._find("messages", question.get("message_id") or "")
             if asked is not None and asked.get("sender") not in (None, self.identity()["id"]):
                 raise ValueError("Only the asker can settle relay links on a question.")
+            wanted = list(dict.fromkeys(_text(item, "settle item") for item in settle))
+            if not {link["question_id"] for link in question.get("relays") or []}.issuperset(wanted):
+                question = needs.carrier(self, question)  # asking again moved the links to the need's newest question
             links = [dict(link) for link in question.get("relays") or []]
             by_id = {link["question_id"]: link for link in links}
-            wanted = list(dict.fromkeys(_text(item, "settle item") for item in settle))
             unknown = [item for item in wanted if item not in by_id]
             if unknown:
                 raise ValueError("unknown_relay: %s not linked to %s; only its own relay links can be settled."
-                                 % (", ".join(unknown), question_id))
+                                 % (", ".join(unknown), question["id"]))
             fresh = [item for item in wanted if not by_id[item].get("settled")]
             if not fresh:
                 return question
@@ -2096,11 +2111,13 @@ class Store(_MeetingStore):
 
     def relay_owed(self, now=None):
         """Relays I still owe: my answered relay questions whose carried questions I have not replied to since."""
-        return self.relay_owed_from(self._all("messages"), self._all("questions"), now)
+        return self.relay_owed_from(self._all("messages"), self._all("questions"), now,
+                                    needs.open_ids(needs.every(self)))
 
     @staticmethod
-    def relay_owed_from(messages, questions, now=None):
-        """relay_owed over plain rows (doctor reads them read-only)."""
+    def relay_owed_from(messages, questions, now=None, open_needs=()):
+        """relay_owed over plain rows (doctor reads them read-only). open_needs: IDs of needs still open; what their
+        questions carry isn't owed yet, whichever engine took the reply."""
         now = now or datetime.now(timezone.utc)
         replies = {}
         for message in messages:
@@ -2108,16 +2125,19 @@ class Store(_MeetingStore):
                 replies.setdefault(message["in_reply_to"], []).append(message["created_at"])
         items = []
         for question in questions:
-            if question["status"] not in ("answered", "answered_by_proxy") or not question.get("relays"):
+            # Needs: owed from relay_due_at, when the need was closed, also if nobody replied to this question.
+            if not question.get("relays") or question.get("need_id") in open_needs or not (
+                    question["status"] in ("answered", "answered_by_proxy") or question.get("relay_due_at")):
                 continue
-            answered = question.get("answered_at") or ""
+            answered = question.get("answered_at") or question.get("relay_due_at") or ""
+            due = question.get("relay_due_at") or answered
             for link in question["relays"]:
                 if link.get("settled"):
                     continue  # relay-answer G1: the carrier settled it with a reason
                 if any(at >= answered for at in replies.get(link["question_id"], [])):
                     continue
                 try:
-                    age = int((now - datetime.fromisoformat(answered.replace("Z", "+00:00"))).total_seconds() // 60)
+                    age = int((now - datetime.fromisoformat(due.replace("Z", "+00:00"))).total_seconds() // 60)
                 except ValueError:
                     age = None
                 items.append(dict(question_id=link["question_id"], asker=link["asker"], via=question["id"],
@@ -2142,11 +2162,13 @@ class Store(_MeetingStore):
     def relay_view(self, now=None):
         """relay-answer G5: every relay owed (as relay_owed) with state "owed", then the newest RELAY_SETTLED_SHOWN
         settled links with state "settled" and settled_at. IDs and times only: never a body or a settle reason."""
-        return self.relay_view_from(self._all("messages"), self._all("questions"), now)
+        return self.relay_view_from(self._all("messages"), self._all("questions"), now,
+                                    needs.open_ids(needs.every(self)))
 
     @classmethod
-    def relay_view_from(cls, messages, questions, now=None):
-        owed = [dict(item, state="owed", settled_at=None) for item in cls.relay_owed_from(messages, questions, now)]
+    def relay_view_from(cls, messages, questions, now=None, open_needs=()):
+        owed = [dict(item, state="owed", settled_at=None)
+                for item in cls.relay_owed_from(messages, questions, now, open_needs)]
         settled = []
         for question in questions:
             for link in question.get("relays") or []:
@@ -3412,7 +3434,8 @@ class Store(_MeetingStore):
                                   "answered by proxy: %s" % extra.get("close_reason"))
         question["outbox"] = self._cancel_question_message(question, why, answered_at)  # #182 flag (a)
         self._save("questions", question, action)
-        self._queue_hops(question, "answered-pending-relay", answered_at)  # Docket P1b: tell each original asker
+        # Docket P1b: tell each original asker; "answered" only when no open need still has to settle it.
+        self._queue_hops(question, needs.relay_hop(self, question), answered_at)
         for work, linked in waiting:
             if question["id"] in linked and self._is_routine(work):
                 # P2-fix (5): a routine that somehow holds a link loses only the link; status and wake_at stay.
@@ -3520,9 +3543,16 @@ class Store(_MeetingStore):
                              secondhand=True, unauthenticated=not auth, close_reason=reason,
                              closed_by_run=self.run_id)
                 return dict(question, work_unlinked=[], unlinked_from=[])
+            if question.get("need_id") and needs.get(self, question["need_id"])["status"] == "open":
+                raise ValueError("Question %s asks for %s; close the need with need_close instead." % (
+                    question_id, question["need_id"]))
             return self._question_withdraw(question, reason, now)
 
-    def _question_withdraw(self, question, reason, now):
+    @staticmethod
+    def _now():
+        return timestamp()
+
+    def _question_withdraw(self, question, reason, now, hop="with-manager"):
         """Withdraw an open question inside the caller's transaction (question_close without event_id, and the
         click engine when a request expires: #73 L1). Unlinks it from waiting works; never wakes them."""
         question_id = question["id"]
@@ -3530,7 +3560,7 @@ class Store(_MeetingStore):
         question["outbox"] = self._cancel_question_message(question, "question %s withdrawn: %s" % (
             question_id, reason), now)  # #182
         self._save("questions", question, "question.withdrawn")
-        self._queue_hops(question, "with-manager", now)  # Docket P1b: back with me, never "answered"
+        self._queue_hops(question, hop, now)  # Docket P1b: back with me, never "answered" (unless a need was met)
         unlinked, unlinked_from = [], []
         for work, linked in self._waiting_links():
             if question_id not in linked:
@@ -5517,7 +5547,12 @@ class Store(_MeetingStore):
                     routines_due=self.routines_due(run, now=as_of),
                     **self._reminder_line(), **self._board_section(run_id), **self._team_ask_section(),
                     **self._background_line(events),
-                    **self._jobs_line(), **self._approvals_line())
+                    **self._jobs_line(), **self._approvals_line(), **self._needs_line())
+
+    def _needs_line(self):
+        """Open needs from a human, those to check first; left out when there are none."""
+        view, more = needs.line(self)
+        return dict({"needs": view} if view else {}, **({"needs_more": more} if more else {}))
 
     def _approvals_line(self):
         """#181 F4: open approval requests (kind, action, state, answer_by); left out when there are none."""
