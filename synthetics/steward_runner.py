@@ -207,8 +207,8 @@ def _receive(child, fd, deadline):
         if child.returncode is None:
             try:
                 os.killpg(child.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+            except (ProcessLookupError, PermissionError):
+                pass  # macOS answers EPERM when the child has just ended and isn't reaped yet; wait() reaps it
             child.wait(timeout=2)
 
 
