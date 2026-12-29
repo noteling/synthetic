@@ -1,6 +1,7 @@
 import hashlib
 import json
 import os
+import unittest
 import uuid
 from unittest.mock import patch
 
@@ -220,6 +221,18 @@ class EnrolledHTTP(DeskBase):
                     self.assertIs(self.api("/api/v1/inbox")["questions_incomplete"], True)
                     (self.home / "kept").rename(path)
                 seal.unlink()
+
+    @unittest.skipIf(os.geteuid() == 0, "root can read any folder")
+    def test_a_folder_that_cannot_be_read_does_not_break_the_inbox(self):
+        self.grant()
+        fern = self.root / "fern"
+        self.addCleanup(fern.chmod, fern.stat().st_mode & 0o777)
+        fern.chmod(0)
+        self.assertEqual(self.request("GET", "/api/v1/inbox", cookie=self.cookie)[0], 200)
+        data = self.api("/api/v1/inbox")
+        self.assertEqual([r["employee"] for r in data["team"]], ["Rowan"])
+        self.assertIs(data["questions_incomplete"], True)
+        self.assertEqual(len(data["needs_you"]), 1)
 
     RID = "de4728a9-7937-4518-8015-be2350338255"
 

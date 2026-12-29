@@ -1,6 +1,7 @@
 """Read-only attention sources. Sources emit (group, row), never actions."""
 import json
 import math
+import os
 import re
 from datetime import datetime, timezone
 
@@ -119,7 +120,7 @@ def together(read, items):
 
 def _moved(home):
     """`home extract --move` sealed it: that employee works elsewhere now, so nothing here is missing."""
-    return (home / SEALED_FILE).exists()
+    return os.path.exists(str(home / SEALED_FILE))  # Path.exists raises on 3.9 if the folder can't be read
 
 
 def owner_inbox(scope):
