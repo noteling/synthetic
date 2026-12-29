@@ -433,7 +433,9 @@ class Remove(Case):
                 self.remove_desk()
             self.assertEqual(self.files(), before)
             self.assertEqual((self.agent.running, self.agent.deleted), (True, 0))
-        for text in ("{broken", "{}", "[]", '{"v": 1}', '{"homes": "ada"}', '{"homes": ["../ada"]}'):
+        for text in ("{broken", "{}", "[]", '{"generation": "a"}', '{"generation": "a", "homes": "ada"}',
+                     '{"generation": "a", "homes": ["../ada"]}', '{"homes": ["ada"]}',
+                     '{"generation": "", "homes": ["ada"]}', '{"generation": 1, "homes": ["ada"]}'):
             with self.subTest(text):
                 record.write_text(text)
                 refused("can't be read")

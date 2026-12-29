@@ -322,7 +322,10 @@ def _record(state):
         return None
     record = None if path.is_symlink() else desk._read_private(path)
     homes = record.get("homes") if record else None
-    if not isinstance(homes, list) or not all(isinstance(name, str) and desk.SLUG.fullmatch(name) for name in homes):
+    # Without the generation no settings file would count as ours, and remove would leave them all behind.
+    generation = record.get("generation") if record else None
+    if (not isinstance(generation, str) or not generation or not isinstance(homes, list)
+            or not all(isinstance(name, str) and desk.SLUG.fullmatch(name) for name in homes)):
         raise SetupError("Desk's own record %s can't be read. Nothing was changed." % path)
     return record
 
