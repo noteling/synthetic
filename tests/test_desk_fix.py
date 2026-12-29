@@ -1,4 +1,4 @@
-"""#392: Restart and Raise today's limit from Desk. Disposable homes; launchd is always fake."""
+"""#392: Restart, Raise today's limit and Start connection from Desk. Disposable homes; launchd is always fake."""
 import json
 import os
 import sqlite3
@@ -14,7 +14,7 @@ from tests import test_desk_upload_http as fixture
 DEAD = 2 ** 22 + 12345  # above macOS and Linux default PID ranges
 
 
-class Fix(unittest.TestCase):
+class Base(unittest.TestCase):
     request = fixture.Upload.request
 
     def setUp(self):
@@ -109,6 +109,8 @@ class Fix(unittest.TestCase):
             return [json.loads(r["data"]) for r in store.db.execute(
                 "SELECT data FROM audit WHERE action=? ORDER BY seq", (action,))]
 
+
+class Fix(Base):
     def test_offered(self):
         self.assertEqual(self.fixes(), ("down", ["restart"]))
         _, _, body = self.request("GET", "/api/v1/inbox", cookie=self.cookie)
@@ -303,6 +305,202 @@ class Fix(unittest.TestCase):
         desk._write_private(policy, dict(json.loads(policy.read_bytes()), human="other"))
         self.api("POST", "restart", 403, good)
         self.assertEqual((self.launchctl, self.log()), ([], []))
+
+
+class Adapter(Base):
+    """Start connection: an adapter installed for this employee alone, stopped. The worker is up throughout."""
+    LABEL = "com.synthetics.adapter.pigeon"
+
+    def setUp(self):
+        super().setUp()
+        self.live()
+        self.jobs = {}  # label: "absent", "running", or the state launchd prints without a process
+        self.asked = []
+        self.after = "running"  # what a start leads to; an exception: launchctl refuses
+        self.pids = iter(lambda: 4242, None)
+        for name, value in (("STEADY", 0.1), ("START_WAIT", 0.6)):
+            mock = patch.object(desk_fix, name, value, create=True)
+            mock.start()
+            self.addCleanup(mock.stop)
+        self.adapter = self.install(self.LABEL, "--home", str(self.home))
+
+    def install(self, label, *argv, state="absent"):
+        self.jobs[label] = state
+        return install.write_adapter(self.home, label, ["/bin/false", *argv])
+
+    def postern(self, label, *homes, **changes):
+        config = self.root / (label + ".json")
+        config.write_text(json.dumps(dict(dict(v=1, key_file="k", homes=[str(h) for h in homes], inbox="i",
+                                               outbox="o"), **changes)))
+        return self.install(label, "-m", "synthetics", "postern", "run", "--config", str(config))
+
+    def run_command(self, args, **kwargs):
+        label = args[-1].rsplit("/", 1)[-1]
+        if label not in getattr(self, "jobs", {}):
+            return super().run_command(args, **kwargs)
+        self.assertEqual(args[:2], ["/bin/launchctl", "print"])
+        self.asked.append(label)
+        state = self.jobs[label]
+        if isinstance(state, Exception):
+            raise state
+        if isinstance(state, int):
+            return subprocess.CompletedProcess(args, state, "", "")
+        if state == "absent":
+            return subprocess.CompletedProcess(args, 113, "", "Could not find service")
+        text = "x = {\n\tstate = %s\n" % state + ("\tpid = %d\n" % next(self.pids) if state == "running" else "")
+        return subprocess.CompletedProcess(args, 0, text + "}\n", "")
+
+    def control(self, args):
+        self.launchctl.append(args)
+        if isinstance(self.after, Exception):
+            raise self.after
+        self.jobs[Path(args[-1]).name.replace(".plist", "")] = self.after
+
+    def start(self, expected=200, shown=None):
+        return self.press("start_adapter", expected, shown)
+
+    def test_offered_only_when_clearly_stopped(self):
+        row = dict(action="start_adapter", label="Start connection", text="Fern’s message connection isn’t running")
+        for state, shown in (("absent", True), ("not running", True), ("running", False), ("spawn scheduled", False),
+                             ("exited", False), ("waiting", False), (1, False), (125, False),
+                             (OSError("no launchctl"), False), (subprocess.TimeoutExpired("launchctl", 2), False)):
+            with self.subTest(state=state):
+                self.jobs[self.LABEL] = state
+                _, _, body = self.request("GET", "/api/v1/inbox", cookie=self.cookie)
+                self.assertEqual(json.loads(body)["team"][0].get("fixes", []), [row] if shown else [])
+                self.api("GET", "start_adapter", 200 if shown else 409)
+        self.jobs[self.LABEL] = "absent"
+        self.adapter.unlink()
+        self.assertEqual(self.fixes()[1], [])
+        self.assertEqual((self.launchctl, self.log()), ([], []))
+
+    def test_beside_the_other_fixes(self):
+        self.down()
+        self.assertEqual(self.fixes(), ("down", ["restart", "start_adapter"]))
+        self.limit()
+        self.assertEqual(self.fixes(), ("limit", ["raise_limit", "start_adapter"]))
+
+    def test_only_this_employees_adapter(self):
+        self.adapter.unlink()
+        other = self.root / "other"
+        name = "com.synthetics.adapter.x%d"
+        self.install(name % 1, "--home", str(other))
+        self.install(name % 2, "--home", str(self.home), "--home", str(other))
+        self.install(name % 3, "--key-file", "/k")
+        self.install(name % 4, "--home")
+        self.postern(name % 5, other)
+        self.postern(name % 6, self.home, other)
+        self.postern(name % 7, self.home, v=2)
+        self.install(name % 8, "--home", str(self.home), "postern", "run", "--config", str(self.root / "missing"))
+        fifo = self.root / "fifo"
+        os.mkfifo(str(fifo))
+        self.install(name % 9, "postern", "run", "--config", str(fifo))
+        # The three adapters on this Mac that have other names, and one this tool didn't write.
+        for label in ("com.synthetics.telegram.x", "com.synthetics.fieldpost.x"):
+            self.jobs[label] = "absent"
+            service.write_launch_agent(label, ["/bin/false", "--home", str(self.home)], self.root,
+                                       self.home / "services")
+        path = self.install(name % 10, "--home", str(self.home))
+        path.write_bytes(path.read_bytes().replace(service.MANAGED_MARKER, b""))
+        self.assertEqual(self.fixes()[1], [])
+        self.api("GET", "start_adapter", 409)
+        self.assertEqual(self.asked, [])
+        self.postern(name % 11, self.home)
+        self.assertEqual(self.fixes()[1], ["start_adapter"])
+        self.assertEqual(self.api("GET", "start_adapter")["seen"], name % 11)
+
+    def test_start(self):
+        for state, command in (("absent", "bootstrap"), ("not running", "kickstart")):
+            with self.subTest(command=command):
+                self.jobs[self.LABEL] = state
+                self.launchctl.clear()
+                shown = self.api("GET", "start_adapter")
+                self.assertEqual((shown["title"], shown["confirm"], shown["seen"]),
+                                 ("Start Fern’s message connection?", "Start connection", self.LABEL))
+                self.assertIn("Someone may have stopped it on purpose.", shown["text"])
+                self.assertIn(self.LABEL, shown["text"])
+                self.assertEqual(self.launchctl, [])
+                for _ in range(2):  # and the same click after a lost reply
+                    self.assertEqual(self.start(shown=shown), dict(
+                        receipt="done", text="Fern’s message connection is running again."))
+                self.assertEqual([c[0] for c in self.launchctl], [command])
+                self.assertNotIn("-k", self.launchctl[0])
+        row = dict(action="start_adapter", by="human", label=self.LABEL)
+        self.assertEqual(self.log(), [dict(row, stage="requested"),
+                                      dict(row, stage="outcome", outcome="confirmed", error=None)] * 2)
+        self.assertEqual([(r["action"], r["label"]) for r in self.log("authority.owner")],
+                         [("adapter.manage", self.LABEL)] * 2)
+
+    def test_state_changed_since_shown(self):
+        shown = self.api("GET", "start_adapter")
+        self.jobs[self.LABEL] = "running"
+        self.assertEqual(self.start(shown=shown), dict(receipt="done", text="Fern’s message connection is running."))
+        self.jobs[self.LABEL] = "spawn scheduled"
+        self.assertEqual(self.start(409, shown)["error"], "changed")
+        self.jobs[self.LABEL] = "absent"
+        self.adapter.unlink()
+        self.assertEqual(self.start(409, shown)["error"], "changed")
+        self.assertEqual((self.launchctl, self.log()), ([], []))
+
+    def test_label_from_the_app_is_checked(self):
+        label = "com.synthetics.adapter.other"
+        self.install(label, "--home", str(self.root / "other"))
+        shown = self.api("GET", "start_adapter")
+        path = "/api/v1/fix/%s/start_adapter" % self.employee
+        for seen in (label, self.label, "", "../x"):
+            token = desk.csrf(self.cookie, path + "\n" + seen, shown["nonce"])
+            self.assertEqual(self.start(409, dict(nonce=shown["nonce"], seen=seen, token=token))["error"], "changed")
+        self.assertEqual((self.launchctl, self.log()), ([], []))
+
+    def test_crashes_at_once(self):
+        shown = self.api("GET", "start_adapter")
+        self.pids = iter(range(5000, 9000))  # a new process at every look
+        for _ in range(2):
+            self.assertEqual(self.start(shown=shown)["receipt"], "unconfirmed")
+        self.assertEqual(len(self.launchctl), 1)
+        self.assertEqual([r.get("outcome") for r in self.log()], [None, "uncertain"])
+
+    def test_gone_after_a_moment(self):
+        self.pids = iter([5000, 5000] + list(range(6000, 9000)))  # seen twice, but not for STEADY seconds
+        with patch.object(desk_fix, "STEADY", 0.5):
+            self.assertEqual(self.start()["receipt"], "unconfirmed")
+
+    def test_refused_by_the_mac(self):
+        shown = self.api("GET", "start_adapter")
+        self.after = subprocess.CalledProcessError(5, "launchctl")
+        for _ in range(2):
+            self.assertEqual(self.start(503, shown)["error"], "failed")
+        self.assertEqual(len(self.launchctl), 1)
+        self.assertEqual([r.get("outcome") for r in self.log()], [None, "failed"])
+
+    def test_not_started_without_its_log(self):
+        shown = self.api("GET", "start_adapter")
+        with patch.object(Store, "audit_note", side_effect=OSError):
+            self.start(500, shown)
+        self.assertEqual(self.launchctl, [])
+
+    def test_two_stopped(self):
+        second = "com.synthetics.adapter.raven"
+        self.install(second, "--home", str(self.home))
+        self.assertEqual(self.fixes()[1], ["start_adapter"])
+        self.start()
+        self.assertEqual(self.api("GET", "start_adapter")["seen"], second)
+        self.start()
+        self.assertEqual(self.fixes()[1], [])
+
+    def test_retired(self):
+        shown = self.api("GET", "start_adapter")
+        with patch("synthetics.desk_feed._health", return_value="retired"):
+            self.assertEqual(self.fixes(), ("retired", []))
+            self.api("GET", "start_adapter", 409)
+            self.start(409, shown)
+        self.assertEqual(self.launchctl, [])
+
+    def test_one_hanging_look_for_the_whole_team(self):
+        self.install("com.synthetics.adapter.raven", "--home", str(self.home))
+        self.jobs[self.LABEL] = subprocess.TimeoutExpired("launchctl", 2)
+        self.assertEqual(self.fixes()[1], [])
+        self.assertEqual(self.asked, [self.LABEL])
 
 
 class Child(unittest.TestCase):

@@ -6,17 +6,23 @@ it. Both look at the home again, so a click on an old light changes nothing.
 """
 import json
 import math
+import os
+import re
+import stat
 import subprocess
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import authority, chat_history, install, lookout, service
+from . import authority, chat_history, install, lookout, postern, service
 from .engine import limit_today, read_limit_override, utc_day, write_limit_override
 
-LABELS = {"restart": "Restart", "raise_limit": "Raise today’s limit"}
-REASONS = {"restart": "%s isn’t running", "raise_limit": "%s has reached today’s limit"}
+LABELS = {"restart": "Restart", "raise_limit": "Raise today’s limit", "start_adapter": "Start connection"}
+REASONS = {"restart": "%s isn’t running", "raise_limit": "%s has reached today’s limit",
+           "start_adapter": "%s’s message connection isn’t running"}
 START_WAIT = 8.0  # the app gives one request 15 seconds
+STEADY = 2.0  # an adapter that crashes at once also has a process for a moment
+LOOK_WAIT = 2.0
 
 
 class Refusal(Exception):
@@ -52,7 +58,69 @@ def _limits(home):
     return float(standing), limit_today(home, standing) or 0.0
 
 
-def offered(home, employee, name, health, status):
+def _only_home(configuration):
+    """The one home this installed adapter serves, or None when that isn't certain."""
+    argv = configuration["ProgramArguments"]
+    if ("postern", "run") in zip(argv, argv[1:]):  # its homes are in its config file, whatever else argv says
+        if argv.count("--config") != 1:
+            return None
+        path = Path(configuration["WorkingDirectory"]) / Path(argv[argv.index("--config") + 1]).expanduser()
+        if not stat.S_ISREG(path.stat().st_mode):
+            return None
+        homes = postern.load_config(path)["homes"]
+        return Path(homes[0]).resolve() if len(homes) == 1 else None
+    if argv.count("--home") != 1:
+        return None
+    return Path(argv[argv.index("--home") + 1]).expanduser().resolve()
+
+
+def _adapters(home):
+    """{label: plist} of the com.synthetics.adapter.* launch agents installed for this home alone."""
+    home, found = Path(home).resolve(), {}
+    try:
+        paths = sorted(service._agents_directory(None).glob(install.ADAPTER_PREFIX + "*.plist"))
+    except OSError:
+        return found
+    for path in paths:
+        try:
+            if _only_home(service._managed_plist(path)) == home:
+                found[path.stem] = path
+        except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError, RuntimeError):
+            continue
+    return found
+
+
+def _adapter_job(label, asked=None):
+    """(state, pid) from macOS. "stopped" only when it clearly says not loaded or not running; a job waiting to be
+    started again after a crash is "unknown". ``asked`` is shared by one read of the team: after one look that
+    hangs, the others don't wait as well."""
+    asked = {} if asked is None else asked
+    if asked.get("hung"):
+        return "unknown", None
+    try:
+        check = subprocess.run(["/bin/launchctl", "print", "gui/%s/%s" % (os.getuid(), label)],
+                               capture_output=True, text=True, errors="replace", timeout=LOOK_WAIT)
+    except subprocess.TimeoutExpired:
+        asked["hung"] = True
+        return "unknown", None
+    except (OSError, subprocess.SubprocessError):
+        return "unknown", None
+    if check.returncode == 113:  # launchd's "could not find service"
+        return "stopped", None
+    if check.returncode == 0:
+        pid = re.search(r"^\s*pid = ([1-9][0-9]*)\s*$", check.stdout, re.M)
+        if pid:
+            return "running", int(pid.group(1))
+        if re.search(r"^\s*state = not running\s*$", check.stdout, re.M):
+            return "stopped", None
+    return "unknown", None
+
+
+def _stopped_adapter(home, asked=None):
+    return next((label for label in _adapters(home) if _adapter_job(label, asked)[0] == "stopped"), None)
+
+
+def offered(home, employee, name, health, status, asked=None):
     """What Desk may show beside this light, and why. The light itself can be hidden by a question."""
     action = None
     if health == "down" and _job(home, employee):
@@ -62,7 +130,10 @@ def offered(home, employee, name, health, status):
         # The light can lag a raise or midnight UTC by a moment. Don't offer a second raise meanwhile.
         if pause.get("day") == utc_day() and 0 < _limits(home)[1] <= pause["cost_usd"]:
             action = "raise_limit"
-    return [dict(action=action, label=LABELS[action], text=REASONS[action] % name)] if action else []
+    actions = [action] if action else []
+    if health != "retired" and _stopped_adapter(home, asked):
+        actions.append("start_adapter")
+    return [dict(action=a, label=LABELS[a], text=REASONS[a] % name) for a in actions]
 
 
 def _usd(value):
@@ -126,6 +197,16 @@ def prepare(store, action):
         _check_restart(store, name)
         return dict(title="Restart %s?" % name, confirm="Restart", seen="",
                     text="%s isn’t running. This starts %s again, and waiting messages get picked up." % (name, name))
+    if action == "start_adapter":
+        label = None
+        if _health(store.home, store.identity()["id"]) != "retired":
+            label = _stopped_adapter(store.home)
+        if label is None:
+            raise _adapter_changed(name)
+        return dict(title="Start %s’s message connection?" % name, confirm="Start connection", seen=label,
+                    text="It isn’t running, so no messages go through it. Someone may have stopped it on purpose. "
+                         "Starting it doesn’t touch %s or any work in progress. On this Mac it’s called %s."
+                         % (name, label))
     day, limit, new, standing, spent = _plan_raise(store, name)
     midnight = datetime.strptime(day, "%Y-%m-%d").replace(tzinfo=timezone.utc) + timedelta(days=1)
     after = "goes back to %s" % _usd(standing) if standing else "ends"
@@ -209,6 +290,62 @@ def _restart(store, human, nonce):
     return dict(receipt="done", text="%s is running again." % name)
 
 
+def _adapter_changed(name):
+    return Refusal("changed", "%s’s message connection has changed, so nothing was started." % name)
+
+
+def _adapter_up(label, wait):
+    """True once one and the same process has been there for STEADY seconds."""
+    pid = since = None
+    deadline = time.monotonic() + wait
+    while True:
+        now = _adapter_job(label)[1]
+        at = time.monotonic()
+        if now is None or now != pid:
+            pid, since = now, at
+        elif at - since >= STEADY:
+            return True
+        if at >= deadline:
+            return False
+        time.sleep(0.25)
+
+
+def _start_adapter(store, human, nonce, label):
+    name, home = store.identity()["name"], store.home
+    path = _adapters(home).get(label)  # the label comes back from the app, so look it up again
+    state = _adapter_job(label)[0] if path else "unknown"
+    before = _click(store, nonce)  # after the look, as in _restart
+    if state == "running" and not before:  # it came back by itself
+        return dict(receipt="done", text="%s’s message connection is running." % name)
+    error = None
+    if before:
+        error = before[-1].get("outcome") == "failed"
+    elif state != "stopped" or _health(home, store.identity()["id"]) == "retired":
+        raise _adapter_changed(name)
+    else:
+        row = dict(action="start_adapter", by=human, label=label)
+        authority.require("adapter.manage", target_home=home, what="adapter start %s" % label,
+                          extra=dict(op="start", label=label, by=human, via="desk"))
+        store.audit_note("desk.fix", nonce, dict(row, stage="requested"))
+        try:
+            install.start_if_needed(path)  # never `kickstart -k`: a running adapter is left alone
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+            error = type(exc).__name__
+    if error:
+        up = path is not None and _adapter_job(label)[0] == "running"
+    else:
+        up = path is not None and _adapter_up(label, START_WAIT)
+    outcome = "confirmed" if up else "failed" if error else "uncertain"
+    if not before:
+        store.audit_note("desk.fix", nonce, dict(row, stage="outcome", outcome=outcome, error=error))
+    if outcome == "failed":
+        raise Refusal("failed", "This Mac couldn’t start %s’s message connection." % name)
+    if outcome == "uncertain":
+        return dict(receipt="unconfirmed", text="%s’s message connection was told to start but isn’t running "
+                                                "steadily yet. Look again in a minute." % name)
+    return dict(receipt="done", text="%s’s message connection is running again." % name)
+
+
 def contract(store, key, human, request, *, binding):
     """One step for the paired owner. The caller has checked the pin, the employee and the slot key."""
     chat_history._grant(store, key, human, store.identity()["id"], binding)
@@ -222,6 +359,8 @@ def contract(store, key, human, request, *, binding):
             raise ValueError("Unknown step.")
         if action == "restart":
             return _restart(store, human, request["nonce"])
+        if action == "start_adapter":
+            return _start_adapter(store, human, request["nonce"], request["seen"])
         return _raise(store, human, request["nonce"], request["seen"])
     except Refusal as exc:
         return dict(error=dict(code=exc.code, text=str(exc)))
