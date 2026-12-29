@@ -4,6 +4,7 @@ import json
 import tempfile
 import unittest
 from contextlib import redirect_stdout
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -321,6 +322,17 @@ class CarriedQuestionTests(_Base):
         with self.assertRaisesRegex(ValueError, "unknown_relay"):
             self.store.question_relays(self.need["question_id"], settle=["question-" + "e" * 32], reason="x")
 
+    def test_settling_by_the_first_question_a_link_added_again_after_an_earlier_settle(self):
+        first = self.need["question_id"]
+        self.store.question_relays(first, settle=[self.asked], reason="Rowan closed it")
+        self.answer(self.need)
+        again = needs.ask_again(self.store, self.need["id"], "The office one.", "n2")
+        self.assertFalse(self.store._get("questions", again["question_id"]).get("relays"))
+        self.assertEqual(self.store.question_relays(first, settle=[self.asked], reason="x")["id"], first)
+        self.store.question_relays(first, add=[self.asked])
+        out = self.store.question_relays(first, settle=[self.asked], reason="Rowan closed it again")
+        self.assertEqual((out["id"], bool(out["relays"][0].get("settled"))), (again["question_id"], True))
+
     def test_the_age_of_an_owed_relay_starts_when_the_need_is_closed(self):
         self.answer(self.need, "The small one.")
         question = self.store._get("questions", self.need["question_id"])
@@ -438,6 +450,217 @@ class SurfaceTests(_Base):
 
     def test_backup_knows_the_table(self):
         self.assertIn(needs.TABLE, satchel.KNOWN_TABLES)
+
+
+FAR = "2999-01-01T00:00:00Z"
+
+
+class WaitingRuleTests(_Base):
+    """Through the tools, a work waits only on something that will end the wait."""
+
+    def setUp(self):
+        super().setUp()
+        self.server = Server(self.store)
+
+    def put(self, **fields):
+        return self.server.call("work_put", dict(dict(id=self.work["id"]), **fields))
+
+    def old_wait(self):
+        """What an older engine, or the owner's command line, leaves behind."""
+        return self.store.work_put(id=self.work["id"], status="waiting", waiting_for="David's plan")
+
+    def job(self):
+        return self.store.job_record("job-1", self.work["id"], "suite", ["x"], "/d", "/l", 1, "p", 60)
+
+    def test_text_alone_is_refused_and_changes_nothing(self):
+        for call in (dict(id=self.work["id"]), dict(id=None, title="A new one")):
+            args = {k: v for k, v in call.items() if v is not None}
+            with self.subTest(args=args), self.assertRaisesRegex(ValueError, "Nothing will end this wait"):
+                self.server.call("work_put", dict(args, status="waiting", waiting_for="via David"))
+        self.assertEqual(([w["id"] for w in self.store.work_list()], self.w()["status"]), ([self.work["id"]], "ready"))
+
+    def test_each_thing_that_ends_a_wait_is_accepted(self):
+        def colleague():
+            return dict(waiting_for=self.store.question_ask("rowan", "Scope?", key="r")["id"])
+
+        def reminder():
+            self.store.reminder_set(FAR, "look again", self.work["id"], key="rem")
+            return dict(waiting_for="the reminder")
+
+        def running():
+            self.job()
+            return dict(waiting_for="the suite")
+
+        for make in (colleague, lambda: dict(wake_at=FAR), reminder, running):
+            with self.subTest(make=make):
+                self.store.work_put(id=self.work["id"], status="ready")
+                self.assertEqual(self.put(status="waiting", **make())["status"], "waiting")
+                job = self.store._find("jobs", "job-1")
+                if job:
+                    self.store._save("jobs", dict(job, status="exited"), "test.job")
+                for row in self.store.reminders_list():
+                    self.store.reminder_cancel(row["id"], "test")
+
+    def test_an_ended_job_or_cancelled_reminder_is_no_reason(self):
+        self.store._save("jobs", dict(self.job(), status="exited"), "test.job")
+        self.store.reminder_cancel(self.store.reminder_set(FAR, "x", self.work["id"], key="rem")["id"], "x")
+        with self.assertRaisesRegex(ValueError, "Nothing will end"):
+            self.put(status="waiting", waiting_for="the suite")
+
+    def test_only_this_works_own_open_links_jobs_and_reminders_count(self):
+        def end(question="open", job="running", fired=None, owner="work-a", linked=("q",)):
+            return needs.ends_wait(dict(id="work-a", waiting_question_ids=list(linked)),
+                                   [dict(id="q", status=question)] if question else [],
+                                   [dict(work_id=owner, status=job)] if job else [],
+                                   [dict(work_id=owner, fired_at=fired)] if fired != "none" else [])
+        self.assertEqual(end(), "question")
+        self.assertEqual(end(question="answered"), "job")
+        self.assertEqual(end(linked=()), "job")
+        self.assertEqual(end(question="answered", job="exited"), "clock")
+        self.assertIsNone(end(question="answered", job="exited", fired="2026-01-01T00:00:00Z"))
+        self.assertIsNone(end(question="answered", owner="work-b"))
+        self.assertIsNone(end(linked=(), owner="work-b"))
+
+    def test_an_answered_need_is_no_reason_until_it_is_asked_again(self):
+        need = self.open()
+        self.answer(need)
+        for text in ("David's plan", need["id"]):
+            with self.subTest(text=text), self.assertRaisesRegex(ValueError, "yours to settle"):
+                self.put(status="waiting", waiting_for=text)
+        needs.ask_again(self.store, need["id"], "The office one.", "n2")
+        self.assertEqual(self.put(note="asked again").get("warning"), None)
+        self.assertEqual(self.w()["status"], "waiting")
+
+    def test_an_answered_need_leaves_other_valid_reasons(self):
+        self.answer(self.open())
+        self.assertEqual(self.put(status="waiting", wake_at=FAR)["status"], "waiting")
+
+    def test_naming_a_need_that_is_not_with_the_human_is_refused_even_with_a_wake_up_time(self):
+        need = self.open()
+        self.answer(need)
+        for closed, why in ((False, "it was answered, so it is yours to settle"), (True, "it is already withdrawn")):
+            if closed:
+                needs.close(self.store, need["id"], "withdrawn", "We keep the old plan")
+            before = self.w()
+            refusal = "Cannot wait for need %s: %s" % (need["id"], why)
+            with self.subTest(why), self.assertRaisesRegex(ValueError, refusal):
+                self.put(status="waiting", waiting_for=need["id"], wake_at=FAR)
+            self.assertEqual(self.w(), before)
+
+    def test_naming_a_need_links_it_and_asking_again_links_it_again(self):
+        need = self.open(work_ids=None)
+        out = self.put(status="waiting", waiting_for=need["id"][:13])
+        self.assertEqual((out["waiting_question_ids"], out["waiting_for"]), ([need["question_id"]], need["id"]))
+        self.answer(need)
+        self.assertEqual(self.w()["status"], "ready")
+        again = needs.ask_again(self.store, need["id"], "The office one.", "n2")
+        self.assertEqual(self.w()["waiting_question_ids"], [again["question_id"]])
+
+    def test_a_note_on_a_wait_that_names_a_settled_need_is_saved(self):
+        need = self.open()
+        asked = self.store.question_ask("rowan", "Scope?", key="r")["id"]
+        self.put(status="waiting", waiting_for="%s and %s" % (need["id"], asked))
+        needs.close(self.store, need["id"], "withdrawn", "We keep the old plan")
+        self.assertNotIn("warning", self.put(note="still waiting for Rowan"))
+        self.assertEqual(self.w()["waiting_question_ids"], [asked])
+
+    def test_an_older_wait_takes_a_note_with_a_warning_but_no_new_reason(self):
+        old = self.old_wait()
+        path = self.store.workspace / "x.log"
+        path.write_text("ok")
+        for change in (dict(note="n"), dict(evidence=[dict(level="observed", ref=str(path))]), dict(priority=4),
+                       dict(status="waiting", waiting_for=old["waiting_for"], note="same words")):
+            with self.subTest(change=change):
+                self.assertIn("Nothing will end this wait", self.put(**change)["warning"])
+        self.assertEqual((self.w()["note"], self.w()["priority"], len(self.w()["evidence"])), ("same words", 4, 1))
+        self.assertNotIn("warning", self.w())
+        with self.assertRaisesRegex(ValueError, "Nothing will end"):
+            self.put(waiting_for="David, still")
+        self.assertNotIn("warning", self.put(wake_at=FAR))
+        self.store.employee_tools = True  # the tool's schema has no null, so ask the store as the tool does
+        with self.assertRaisesRegex(ValueError, "Nothing will end"):
+            self.store.work_put(id=self.work["id"], wake_at=None)
+        self.store.employee_tools = False
+        self.assertNotIn("warning", self.put(status="ready"))
+
+    def test_the_command_line_and_routines_are_not_held_to_it(self):
+        self.put(note="a tool call first")
+        self.assertEqual(self.old_wait()["status"], "waiting")
+        self.store._save("works", dict(self.w(), routine=dict(kind="compact")), "test.routine")
+        self.assertNotIn("warning", self.put(note="dormant"))
+
+    def test_a_repeated_call_returns_what_it_did(self):
+        first = self.put(status="waiting", wake_at=FAR, key="w")
+        self.store.work_put(id=self.work["id"], wake_at=None, waiting_for="x")
+        self.assertEqual(self.put(status="waiting", wake_at=FAR, key="w")["id"], first["id"])
+
+
+class PlainQuestionTests(_Base):
+    def setUp(self):
+        super().setUp()
+        self.server = Server(self.store)
+
+    def ask(self, **change):
+        return self.server.call("question_ask", dict(dict(to="david", body="Which plan?", key="q"), **change))
+
+    def test_a_plain_question_to_a_human_names_the_missing_fields(self):
+        with self.assertRaises(ValueError) as refused:
+            self.ask(work_id=self.work["id"])
+        for word in ("need_open", "kind", "title", "recommendation", "impact", "done_when"):
+            self.assertIn(word, str(refused.exception))
+        self.assertEqual((self.store.question_list(), self.store.outbox_list()), ([], []))
+        need = self.server.call("need_open", dict(FULL, detail="Which plan?", key="q"))  # same text, same key
+        self.assertIn("Which plan?", self.store._get("questions", need["question_id"])["body"])
+
+    def test_colleagues_and_ideas_that_block_nothing_stay_plain(self):
+        self.assertEqual(self.ask(to="rowan", work_id=self.work["id"])["status"], "open")
+        self.assertEqual(self.ask(body="[suggest] A smaller plan", key="s")["status"], "open")
+        for link in (dict(work_id=self.work["id"]), dict(work_ids=[self.work["id"]])):
+            with self.subTest(link=link), self.assertRaisesRegex(ValueError, "can't block a work"):
+                self.ask(body="[suggest] A smaller plan", key="s2", **link)
+
+    def test_an_interrupted_session_can_repeat_an_older_question(self):
+        asked = self.store.question_ask("david", "Which plan?", key="q")
+        self.assertEqual(self.ask()["id"], asked["id"])
+        with self.assertRaisesRegex(ValueError, "different"):
+            self.ask(body="Something else?")
+
+    def test_the_command_line_may_still_ask_plainly(self):
+        self.assertEqual(self.store.question_ask("david", "Which plan?", key="q")["status"], "open")
+
+
+class DoctorTests(_Base):
+    def waits(self):
+        report = doctor.diagnose(self.home, launchd=lambda label: None)
+        return report["waits"], {f["code"]: f for f in report["findings"] if f["code"].startswith("waits_")}
+
+    def test_a_home_without_needs_or_waits(self):
+        self.assertEqual(self.waits(), (dict(no_reason=0, clock_only=0, needs_to_check=0), {}))
+
+    def test_counts(self):
+        need = self.open()
+        self.answer(need)  # to_check; its work is ready
+        self.open("n2", title="Who signs?", work_ids=[self.store.work_put("Has a question")["id"]])
+        text = self.store.work_put("Text only", status="waiting", waiting_for="via David")
+        clock = self.store.work_put("Clock only", status="waiting", wake_at=FAR)
+        routine = self.store.work_put("Routine", status="waiting", wake_at=FAR)
+        self.store._save("works", dict(routine, routine=dict(kind="dream")), "test.routine")
+        self.assertEqual(self.waits()[0]["needs_to_check"], 0)  # just answered: its session comes first
+        question = self.store._get("questions", need["question_ids"][-1])
+        long_ago = datetime.now(timezone.utc) - timedelta(minutes=needs.TO_CHECK_MINUTES + 1)
+        self.store._save("questions", dict(question, answered_at=long_ago.strftime("%Y-%m-%dT%H:%M:%S.%fZ")), "test.old")
+        counts, found = self.waits()
+        self.assertEqual(counts, dict(no_reason=1, clock_only=1, needs_to_check=1))
+        self.assertIn(text["id"], found["waits_no_reason"]["detail"])
+        self.assertIn(clock["id"], found["waits_clock_only"]["detail"])
+        self.assertEqual({f["level"] for f in found.values()}, {"warning", "info"})
+
+    def test_a_wait_from_before_links_were_stored(self):
+        self.store.question_ask("rowan", "Scope?", work_id=self.work["id"], key="r")
+        work = self.store._get("works", self.work["id"])
+        work.pop("waiting_question_id"), work.pop("waiting_question_ids")
+        self.store._save("works", work, "test.legacy")
+        self.assertEqual(self.waits()[0]["no_reason"], 0)
 
 
 if __name__ == "__main__":
