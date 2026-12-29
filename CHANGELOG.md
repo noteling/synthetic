@@ -2,8 +2,9 @@
 
 ## 0.4.0
 
-**After updating:** restart each employee, then run `synthetics desk setup` and choose Connect in the app. The steps are
-in [docs/desk-setup.md](docs/desk-setup.md#update-synthetics). Employees keep their memory and their work.
+**After updating:** restart each employee. If you use Desk, then run `synthetics desk setup` and choose Connect in the
+app. The steps are in [docs/desk-setup.md](docs/desk-setup.md#update-synthetics). Employees keep their memory and their
+work.
 
 New in Desk
 - **Approve or decline on the card.** When an employee needs your yes, for example to press a button on a website, the
@@ -37,7 +38,8 @@ For whoever runs the company
 - Delegated `adapter install --review`: when the reviewed code or its review changes just before the install, the
   refusal comes at once and is recorded in the audit log. It used to block the employee's home and the company log for
   up to 30 seconds, and the record was lost.
-- Exporting a Codex chat no longer fails when the Codex command ends just before it is stopped.
+- Bringing in a saved Codex chat (`handoff-codex`) no longer fails when the Codex command ends just before it is
+  stopped.
 - The trial scripts from November (`scripts/experiment_*.py`) are gone.
 
 Known limits
@@ -46,9 +48,11 @@ Known limits
   hangs doesn't affect the rest.
 - **Approvals:** a program that runs under your own Mac account can approve without the app and without Touch ID. Don't
   use Desk on a Mac account you share with others.
+- **Approved forms:** after approving, go back to the page and leave the mouse and keyboard alone for a minute. If the
+  browser isn't in front when the employee starts, the request ends and it has to ask again.
 
 Not tested
-- The real Touch ID prompt.
+- The real Touch ID prompt, and a real button press after an approval in Desk.
 
 ## 0.3.0
 
