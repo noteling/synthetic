@@ -379,7 +379,7 @@ class RemoteProject:
 
     # P4b2 ruling A (event-edb0b446): grant, revoke and redact stay the owner's relay CLI (D3), for a session too:
     # the host refuses a delegated one before this (authority.company_owner_only); no warrant reaches a server route.
-    grant = revoke = redact = export = view = write_view = grants = _operator
+    grant = revoke = redact = export = rebuild_export = view = write_view = grants = _operator
 
     @property
     def db(self):

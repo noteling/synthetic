@@ -7,8 +7,11 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from synthetics.projects import ProjectError, ProjectStore
+from synthetics.projectservice import _ServerCompany, _ServerProject
+from synthetics.projectstore import SqliteProjectBackend
 
 REPO = Path(__file__).resolve().parent.parent
 WRITER = """
@@ -117,6 +120,61 @@ class ExportOnce(unittest.TestCase):
         with self.assertRaises(ProjectError) as cm:
             ProjectStore.import_jsonl(old, self.root / "copy" / "memory.sqlite3", "p")
         self.assertEqual(cm.exception.code, "conflicting_rows")
+
+    def log(self):
+        return (self.path.parent / "log.jsonl").read_text()
+
+    def test_a_redaction_says_when_the_file_still_holds_the_text_and_the_next_export_removes_it(self):
+        with ProjectStore(self.path, "p") as ps:
+            secret = ps.append([{"kind": "post", "body": {"topic": "t", "body": "SECRET"}}], author="a", run=None,
+                               key="s")["ids"][0]
+            with mock.patch.object(ProjectStore, "_export_lock", side_effect=PermissionError("no lock file")):
+                with self.assertRaises(ProjectError) as cm:
+                    ps.redact(secret, reason="r", by="b")
+            self.assertEqual(cm.exception.code, "redact_rebuild_failed")
+            self.assertIn(secret + " is redacted in the project log", str(cm.exception))
+            self.assertIn("SECRET", self.log())
+            self.post(ps, 1)
+        self.assertNotIn("SECRET", self.log())
+        self.assertEqual(self.seqs(), [1, 2, 3])
+
+    def test_a_rebuild_cut_short_leaves_the_old_file_whole(self):
+        with ProjectStore(self.path, "p") as ps:
+            for n in range(3):
+                self.post(ps, n)
+            before = self.log()
+            child = ("import os, sys\nimport synthetics.projects as projects\n"
+                     "ps = projects.ProjectStore(sys.argv[1], 'p')\ncanon, n = projects._canon, []\n"
+                     "def cut(value):\n    n.append(1)\n    if len(n) == 2:\n        os._exit(9)\n"
+                     "    return canon(value)\n"
+                     "projects._canon = cut\nps.export(rebuild=True)\n")
+            done = subprocess.run([sys.executable, "-c", child, str(self.path)], timeout=60,
+                                  env=dict(os.environ, PYTHONPATH=str(REPO)))
+            self.assertEqual(done.returncode, 9)
+            self.assertEqual(self.log(), before)
+            self.post(ps, 3)
+        self.assertEqual(self.seqs(), [1, 2, 3, 4])
+
+    def test_a_failed_append_export_keeps_the_append_and_an_explicit_rebuild_reports_it(self):
+        with ProjectStore(self.path, "p") as ps:
+            self.post(ps, 1)
+            with mock.patch.object(ProjectStore, "_export_lock", side_effect=PermissionError("no lock file")):
+                self.post(ps, 2)
+                self.assertEqual((ps.head_seq(), ps.export()), (2, 1))
+                with self.assertRaises(ProjectError) as cm:
+                    ps.rebuild_export()
+            self.assertEqual(cm.exception.code, "export_rebuild_failed")
+            self.assertEqual(ps.export(), 2)
+        self.assertEqual(self.seqs(), [1, 2])
+
+    def test_the_company_server_redacts_without_an_export_file(self):
+        ps = _ServerProject(SqliteProjectBackend(self.path), "p")
+        self.addCleanup(ps.close)
+        secret = ps.append([{"kind": "post", "body": {"topic": "t", "body": "SECRET"}}], author="a", run=None,
+                           key="s")["ids"][0]
+        self.assertEqual(ps.redact(secret, reason="r", by="b")["redacted"], secret)
+        self.assertNotIn("SECRET", json.dumps(ps.entries()))
+        self.assertEqual(_ServerCompany(ps.backend).rebuild_export(), 0)
 
 
 if __name__ == "__main__":

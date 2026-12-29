@@ -67,11 +67,11 @@ class Issue3LowsTest(unittest.TestCase):
         def append_fails(*a, **k):
             raise RuntimeError("original append error")
 
-        def export_fails(store, rebuild=False):
+        def export_fails(store, rebuild):
             raise OSError("disk full")
 
         with mock.patch.object(ProjectStore, "append", append_fails), \
-                mock.patch.object(ProjectStore, "export", export_fails):
+                mock.patch.object(ProjectStore, "_write_export", export_fails):
             with self.assertRaises(ProjectError) as cm:
                 self.store.redact(sid, reason="test", by="owner")
         self.assertEqual(cm.exception.code, "redact_rebuild_failed")

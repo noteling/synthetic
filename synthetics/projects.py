@@ -40,6 +40,7 @@ SCOPE_MAX = 300
 MAX_RELATIONS = 16
 AS_OF_CAP = 20000
 OPERATOR_KINDS = ("redact", "binding")
+EXPORT_TMP = ".log.jsonl.tmp"  # a full rewrite of log.jsonl before it takes the name; written under the export lock
 
 GRANT_MODES = ("read", "post", "write")
 GRANT_RANK = {"read": 0, "post": 1, "write": 2}
@@ -816,14 +817,18 @@ class ProjectStore:
             # log.jsonl. A refused append committed nothing, and the rebuild then rewrites the same lines.
             # Low (c): a failing rebuild must not mask the original error; report both.
             try:
-                self.export(rebuild=True)
+                self.rebuild_export()
             except Exception as rebuild_exc:
                 raise ProjectError("redact_rebuild_failed",
                                    f"redact failed ({type(exc).__name__}: {exc}) and the log.jsonl rebuild also "
                                    f"failed ({type(rebuild_exc).__name__}: {rebuild_exc}); log.jsonl may still "
                                    "hold the removed text") from exc
             raise
-        self.export(rebuild=True)
+        try:
+            self.rebuild_export()
+        except ProjectError as exc:
+            raise ProjectError("redact_rebuild_failed",
+                               f"{entry_id} is redacted in the project log, but {exc}") from exc
         out = dict(result, redacted=entry_id, kind=row[0], sha256=body["sha256"], size=body["size"])
         if row[0] == "post":
             readers = [g["employee"] for g in self.grants()] if self.grants_enforced() else None
@@ -842,28 +847,52 @@ class ProjectStore:
     def export(self, rebuild: bool = False) -> int:
         """Append entries after export_through to log.jsonl. Returns the new export_through.
 
-        Reading export_through, writing the rows and storing the new value is one step under a file lock: every
-        employee's process exports the same project, and two at once used to write the same rows twice."""
-        last = 0
+        A file error never fails the append behind it: the next export catches up from export_through."""
+        try:
+            last = self._write_export(rebuild)
+        except OSError:
+            last = int(self.backend.meta_get("export_through") or 0)
+        self.write_view()
+        return last
+
+    def rebuild_export(self) -> int:
+        """export(rebuild=True) for a caller who must know that log.jsonl was really rewritten."""
+        try:
+            last = self._write_export(True)
+        except OSError as exc:
+            raise ProjectError("export_rebuild_failed",
+                               f"log.jsonl was not rebuilt ({type(exc).__name__}: {exc}) and may still hold removed "
+                               "text; fix the file problem, then run the export again with --rebuild") from exc
+        finally:
+            self.write_view()
+        return last
+
+    def _write_export(self, rebuild: bool) -> int:
+        """Reading export_through, writing the rows and storing the new value is one step under a file lock: every
+        employee's process exports the same project, and two at once used to write the same rows twice.
+
+        A full rewrite goes to a temp file first, so one cut short leaves the old log.jsonl whole."""
+        tmp = self.export_path.with_name(EXPORT_TMP)
         try:
             with self._export_lock():
-                row = self.backend.meta_get("export_through")
-                last = through = 0 if (rebuild or row is None) else int(row)
-                mode = "w" if through == 0 else "a"
+                last = through = 0 if rebuild else int(self.backend.meta_get("export_through") or 0)
                 new = [e for e in self.entries() if e["seq"] > through]
-                with open(self.export_path, mode, encoding="utf-8") as fh:
+                with open(self.export_path if through else tmp, "a" if through else "w", encoding="utf-8") as fh:
                     for e in new:
                         line = dict(e)
                         if e["kind"] == "source":
                             line["bytes"] = self.source_bytes(e["id"]).decode("utf-8")
                         fh.write(_canon(line) + "\n")
+                if not through:
+                    os.replace(tmp, self.export_path)
                 if new:
                     last = new[-1]["seq"]
                 self.backend.meta_put("export_through", str(last))
+                return last
         except OSError:
-            pass  # The append stands; the next export catches up from export_through.
-        self.write_view()
-        return last
+            if rebuild:
+                self.backend.meta_put("export_through", "0")  # The next export rewrites the whole file.
+            raise
 
     @contextmanager
     def _export_lock(self):
