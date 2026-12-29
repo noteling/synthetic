@@ -12,9 +12,9 @@ once background fill covers both uses.
 Both bundles are named Deskhand.app, so keep them in different folders. They have different bundle identifiers,
 so macOS grants them permissions separately.
 
-## Background read and fill in Chrome (our own page only)
+## Background read and fill in Chrome (our own page, and one practice form)
 
-`--chrome-try probe|fill URL PROFILE PAGE SETTLE LAUNCH attribute|switch` is one whole try. It works only from the
+`--chrome-try probe|fill URL|httpbin PROFILE PAGE SETTLE LAUNCH attribute|switch` is one whole try. It works only from the
 installed, signed helper. The helper:
 
 1. checks Chrome's signature and starts a **separate** copy in the background with an empty temporary profile. It never
@@ -65,8 +65,27 @@ Send button. The helper fills the four text fields with fixed words and then swi
   on the screen. `info.controls` records what macOS would allow on it, without using it.
 - Send can't be pressed: a button is none of the kinds the helper looks for. The page also reports a press of Send or a change of the
   drop-down, and the fill doesn't pass then (`restChanged`).
-- Pressing a checkbox is for our own page only. On a real site it can mean agreeing to something. Chrome also
+- A checkbox is pressed on our own page and on the practice form below, nowhere else. On a real site it can mean agreeing to something. Chrome also
   treats the press as a real user action, which lets a page do more than usual, such as open a window.
+
+**The practice form.** `httpbin` in place of the address means `https://httpbin.org/forms/post`, a public page for testing forms. The address, the
+labels and the made-up texts are part of the helper (`ChromeSite.httpbin`); no other address is accepted. This Chrome can then look up `httpbin.org` and no
+other name. Everything above holds here too, with these differences:
+
+- The helper fills Customer name, Telephone, E-mail address and Delivery instructions, and presses Extra Cheese once. "Submit order" is
+  no field, so nothing can press it and nothing is sent. The site still sees that this Mac asked for the page.
+- **The page confirms nothing**, because it has no script of ours. A filled field is therefore `readBack` in the report, never `verified`: Chrome's
+  accessibility tree showed the exact value in two looks, a second apart. That isn't proof that the page took it.
+- **Everything else must stay as it was.** The three sizes and the other three toppings must be there, in the page's order, all off. They and the
+  delivery time are compared with the first look that found the form ready, in every later look. A change, a control more or less, or a value of an unknown kind stops
+  the try (`restChanged`). Texts and links on the page aren't compared.
+- The window is 900 points high instead of 600, so that Delivery instructions doesn't lie below its edge. A field that isn't visible still refuses the
+  whole form. macOS may give the window less than that; `info.frames` has the size it got.
+- A redirect, also to the same page without https, ends the kit (`otherPage`).
+- The worker takes the site from the GO: `"site": "httpbin"` in `go.json`. Without it the GO is for our own page. A probe of one site doesn't allow a fill of the other.
+- A person must choose the size and the delivery time (`by_hand`).
+
+Not run live yet.
 
 The worker's `form=password`, `form=twice` and `form=missing` serve the same page with a password field, with two Phone fields and
 without Phone. Each must be refused with all five fields `untouched`.

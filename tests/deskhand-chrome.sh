@@ -41,10 +41,10 @@ func options(_ mode: String = "fill", _ page: String = "5", _ settle: String = "
     ChromeOptions([mode, at, "/p", page, settle, launch, ax], profileOK: { $0 == "/p" })
 }
 final class World: ChromeWorld {
-    let fault: String
+    let fault: String, site: ChromeSite
     var now = 0.0, bound = false, trace = "", checks = 0, views = 0, writes = [Int](), pressed: Double?
     var wrote: Bool { !writes.isEmpty }
-    init(_ fault: String) { self.fault = fault }
+    init(_ fault: String, _ site: ChromeSite = .ours) { (self.fault, self.site) = (fault, site) }
     func seconds() -> Double { now }
     func pause() { now += 0.25 }
     func prepare() { trace += trace.hasSuffix("A") ? "" : "A" }
@@ -71,14 +71,15 @@ final class World: ChromeWorld {
     func view(record: Bool) -> ChromeView {
         views += 1
         if record { trace += "R" }
-        var v = ChromeView()
+        var v = ChromeView(site)
         if fault == "noWindow" { return v }
         v.windows = 1
         if fault == "slow" && now < 2 { return v }
         if fault == "noPage" { return v }
         v.ours = fault == "manyPages" ? 2 : fault == "pageGone" && wrote ? 0 : 1
         if fault == "manyMatches" { (v.why, v.at) = ("manyMatches", 2); return v }
-        v.found = chromePlan.map { ChromeControl(role: $0.role, labels: [$0.label], value: "", usable: true) }
+        v.found = site.fields.map { ChromeControl(role: $0.role, labels: [$0.label], value: "", usable: true) }
+        if !site.echoes { return foreign(v) }
         v.texts = [chromeRest] + chromePlan.map { $0.start }
         for i in writes { v.found[i].value = chromePlan[i].text; v.texts[i + 1] = chromePlan[i].heard; v.found[i].usable = false }
         switch fault {
@@ -145,6 +146,40 @@ final class World: ChromeWorld {
         }
         return v
     }
+    /// A page that isn't ours: it says nothing about its fields, and has boxes, radio buttons and a time that nobody may change.
+    func foreign(_ page: ChromeView) -> ChromeView {
+        var v = page
+        for i in writes { v.found[i].value = site.fields[i].text; v.found[i].usable = false }
+        v.others = site.still.map { ChromeControl(role: $0[0], labels: [$0[1]], value: "") }
+            + [ChromeControl(role: "AXTimeField", labels: ["Preferred delivery time"], value: "nothing")]
+        if writes.count != counted { (counted, since) = (writes.count, now) }
+        let later = now >= since + 0.75   // the look that finds the write is at once, the next one is a second later
+        switch fault {
+        case "ticked": v.others[3].value = "on"
+        case "chosen": v.others[0].value = "on"
+        case "mixed": v.others[4].value = "mixed"
+        case "extra": v.others.append(ChromeControl(role: "AXCheckBox", labels: ["News"], value: ""))
+        case "fewer": v.others.remove(at: 5)
+        case "renamed": v.others[3].labels = ["Ham"]
+        case "otherOrder": v.others.swapAt(0, 1)
+        case "oddTime": v.others[6].value = nil
+        case "tickedBefore1" where views >= 2: v.others[3].value = "on"
+        case "timeBefore1" where views >= 2: v.others[6].value = "text 11:00"
+        case "tickedAfter2" where writes.count == 2: v.others[3].value = "on"
+        case "timeAfter2" where writes.count == 2: v.others[6].value = "text 11:00"
+        case "newAfter2" where writes.count == 2: v.others.append(ChromeControl(role: "AXTextField", labels: ["Coupon"], value: "text "))
+        case "tickedLast" where writes.count == 5: v.others[3].value = "on"
+        case "never" where writes.count == 2: v.found[1].value = ""
+        case "undone2" where writes.count == 2 && later: v.found[1].value = ""
+        case "undone5" where writes.count == 5 && later: v.found[4].value = ""
+        case "firstUndone" where writes.count == 5 && later: v.found[0].value = ""
+        case "unreadSecond" where writes.count == 2 && later: v.unread = 1
+        case "awaySecond" where writes.count == 2 && later: v.stop = .end(.otherPage)
+        default: break
+        }
+        return v
+    }
+    var counted = 0, since = 0.0
     func write(_ i: Int) -> Bool { trace += "\(i)"; writes.append(i); return !(fault == "writeRefused" && i == 1 || fault == "boxRefused" && i == 4) }
     func audit() -> ChromeStop? { trace += "I"; return fault == "listens" ? .end(.listener) : nil }
     func quit() -> [ChromeStop] {
@@ -247,8 +282,69 @@ for (fault, mode, stage, fields, failure, at, end, trace) in rows {
         && r.quit == !["stays", "both ends"].contains(fault)
     expect(good, "\(fault) \(mode): \(r) \(w.trace)")
 }
+// A page that confirms nothing. r: read back, never verified. Each write is seen twice, a second apart, before the next one.
+let real = options("fill", at: "httpbin")!
+let foreign: [(String, String, String, String, String?, Int?, ChromeEnd?, String)] = [
+    ("ok", "probe", "complete", "uuuuu", nil, nil, nil, "LRIQUS"),
+    ("ok", "fill", "complete", "rrrrr", nil, nil, nil, "L01234RIQUS"),
+    // What we leave alone must be there, all of it, off, and of a kind we can compare.
+    ("ticked", "fill", "page", "uuuuu", "restChanged", nil, nil, "LARIQUS"),
+    ("ticked", "probe", "page", "uuuuu", "restChanged", nil, nil, "LARIQUS"),
+    ("chosen", "fill", "page", "uuuuu", "restChanged", nil, nil, "LARIQUS"),
+    ("mixed", "fill", "page", "uuuuu", "restChanged", nil, nil, "LARIQUS"),
+    ("extra", "fill", "page", "uuuuu", "restChanged", nil, nil, "LARIQUS"),
+    ("fewer", "fill", "page", "uuuuu", "restChanged", nil, nil, "LARIQUS"),
+    ("renamed", "fill", "page", "uuuuu", "restChanged", nil, nil, "LARIQUS"),
+    ("otherOrder", "fill", "page", "uuuuu", "restChanged", nil, nil, "LARIQUS"),
+    ("oddTime", "fill", "page", "uuuuu", "restChanged", nil, nil, "LARIQUS"),
+    // And stay so, from the look that found the form ready to the last one.
+    ("tickedBefore1", "fill", "field", "uuuuu", "restChanged", nil, nil, "LRIQUS"),
+    ("timeBefore1", "fill", "field", "uuuuu", "restChanged", nil, nil, "LRIQUS"),
+    ("tickedAfter2", "fill", "readback", "r?uuu", "restChanged", nil, nil, "L01ARIQUS"),
+    ("timeAfter2", "fill", "readback", "r?uuu", "restChanged", nil, nil, "L01ARIQUS"),
+    ("newAfter2", "fill", "readback", "r?uuu", "restChanged", nil, nil, "L01ARIQUS"),
+    ("tickedLast", "fill", "readback", "rrrr?", "restChanged", nil, nil, "L01234ARIQUS"),
+    ("never", "fill", "readback", "r?uuu", "valueMismatch", 1, nil, "L01ARIQUS"),
+    // Seen once and gone a second later.
+    ("undone2", "fill", "readback", "r?uuu", "valueMismatch", 1, nil, "L01RIQUS"),
+    ("undone5", "fill", "readback", "rrrr?", "valueMismatch", 4, nil, "L01234RIQUS"),
+    ("firstUndone", "fill", "readback", "?rrr?", "valueMismatch", 0, nil, "L01234RIQUS"),
+    ("unreadSecond", "fill", "readback", "??uuu", "unreadable", nil, nil, "L01RIQUS"),
+    ("awaySecond", "fill", "readback", "r?uuu", nil, nil, .otherPage, "L01IQUS"),
+]
+for (fault, mode, stage, fields, failure, at, end, trace) in foreign {
+    let w = World(fault, .httpbin)
+    let r = chromeTry(options(mode, at: "httpbin")!, w)
+    let states = r.fields.map { $0 == "uncertain" ? "?" : String($0.prefix(1)) }.joined()
+    expect(r.stage == stage && states == fields && r.failure == failure && r.at == at && r.end == end && w.trace == trace
+           && r.done == (stage == "complete") && r.marks["verified"] == nil && !r.fields.contains("verified") && r.setter != "verified",
+           "httpbin \(fault) \(mode): \(r) \(w.trace)")
+}
+expect(real.url == "https://httpbin.org/forms/post" && real.site == .httpbin && options()!.site == .ours && options()!.url == url, "addresses")
+expect(ChromeSite.httpbin.proof == "readBack" && ChromeSite.ours.proof == "verified", "words")
+for at in ["https://httpbin.org/forms/post", "http://httpbin.org/forms/post", "httpbin.org", "HTTPBIN", "httpbin ", "ours", "", "httpbin\n"] {
+    expect(options(at: at) == nil, "address from outside: \(at)")
+}
+// Each Chrome can look up one name only, and gets no page on its command line.
+for (o, host) in [(options()!, "127.0.0.1"), (real, "httpbin.org")] {
+    expect(o.arguments.filter { $0.contains("resolver") } == ["--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE " + host], "names, " + host)
+    expect(!o.arguments.contains { $0.contains("forms/post") }, "page, " + host)
+}
+expect(real.arguments.count == options()!.arguments.count, "other switches")
+for (o, size) in [(options()!, "900,600"), (real, "900,900")] {
+    expect(o.arguments.filter { $0.hasPrefix("--window-size") } == ["--window-size=" + size], "window " + size)
+}
+for site in [ChromeSite.ours, .httpbin] {
+    let labels = site.fields.map { $0.label } + site.still.map { $0[1] }
+    expect(Set(labels).count == labels.count && site.fields.map { $0.box } == [false, false, false, false, true] && site.fields[4].text == "on", "plan of " + site.name)
+}
+for (role, raw, want) in [("AXCheckBox", 0, ""), ("AXCheckBox", 1, "on"), ("AXRadioButton", 0, ""), ("AXRadioButton", 1, "on"), ("AXRadioButton", nil, nil), ("AXCheckBox", "0", nil),
+                          ("AXTimeField", nil, "nothing"), ("AXTimeField", "", "text "), ("AXTimeField", "nothing", "text nothing"), ("AXIncrementor", 0, "number 0"),
+                          ("AXTimeField", Date(timeIntervalSince1970: 5), "date 5.0"), ("AXTimeField", [1], nil)] as [(String, Any?, String?)] {
+    expect(chromeSeen(role, raw as AnyObject?) == want, "\(role) \(String(describing: raw))")
+}
 for (states, word) in [("uuuu", "untouched"), ("vvvv", "verified"), ("vvuu", "partial"), ("v?uu", "uncertain"), ("???v", "uncertain")] {
-    var r = ChromeReceipt()
+    var r = ChromeReceipt(.ours)
     r.fields = states.map { $0 == "u" ? "untouched" : $0 == "v" ? "verified" : "uncertain" }
     expect(r.setter == word, "\(states) \(r.setter)")
 }
@@ -277,7 +373,7 @@ expect(list.allSatisfy { $0.hasPrefix("--") && !$0.contains("remote-debugging-po
 expect(list.suffix(2) == ["--no-startup-window", "--remote-debugging-pipe"], "pipe")
 expect(!list.contains("--force-renderer-accessibility") &&
        options("fill", "5", "1", "5", "switch")!.arguments.contains("--force-renderer-accessibility"), "ax switch")
-print("policy", rows.count, "bad", bad)
+print("policy", rows.count + foreign.count, "bad", bad)
 exit(bad == 0 ? 0 : 1)
 SWIFT
 } > "$dir/a/main.swift"
@@ -326,7 +422,8 @@ func AXUIElementCopyActionNames(_ el: AXUIElement, _ names: inout CFArray?) -> A
     guard let list = el.a["actions"] as? [String] else { return .failure }
     names = list as CFArray; return .success
 }
-func layer0Windows(pid: Int32) -> [Int] { [1] }
+let kCGWindowBounds = "kCGWindowBounds"
+func layer0Windows(pid: Int32) -> [[String: Any]] { [[kCGWindowBounds: ["X": 60.0, "Y": 60.0, "Width": 900.0, "Height": 820.0]]] }
 func valueSettable(_ el: AXUIElement) -> Bool { el.a["fixed"] == nil }
 func isVisible(_ el: AXUIElement) -> Bool { el.a["hidden"] == nil }
 var setValues = 0
@@ -631,6 +728,60 @@ for (how, axSwitch, writes, on) in [("plain", false, 1, true), ("handedOn", fals
     expect(enables == writes && r.info["enabled"] as? Bool == on, "enable \(how) \(axSwitch): \(enables) \(r.info)")
     expect(r.opener.asked == [String](repeating: url, count: 5), "page asked")
 }
+// The practice form as its own code has it: labels with a colon, boxes and radio buttons beside the one box we press, a time.
+let real = ChromeOptions(["fill", "httpbin", "/p", "5", "1", "5", "switch"], profileOK: { _ in true })!
+func practice(_ at: Any = "https://httpbin.org/forms/post") -> (all: [AXUIElement], body: AXUIElement, r: Reader) {
+    func box(_ role: String, _ name: String) -> AXUIElement { AXUIElement(role, ["AXTitle": name, "AXValue": 0, "AXEnabled": true, "actions": ["AXPress"]]) }
+    func input(_ role: String, _ name: String) -> AXUIElement { AXUIElement(role, ["AXTitle": name + ":", "AXValue": "", "AXEnabled": true, "actions": ["AXPress"]]) }
+    let all = ["Customer name", "Telephone", "E-mail address"].map { input("AXTextField", $0) } + ["Small", "Medium", "Large"].map { box("AXRadioButton", $0) }
+        + ["Bacon", "Extra Cheese", "Onion", "Mushroom"].map { box("AXCheckBox", $0) }
+        + [AXUIElement("AXTimeField", ["AXTitle": "Preferred delivery time:", "AXValue": "", "AXEnabled": true]), input("AXTextArea", "Delivery instructions")]
+        + [AXUIElement("AXPopUpButton", ["AXTitle": "Show time picker Preferred delivery time:", "AXValue": "", "AXEnabled": true])]
+        + ["Hours", "Minutes", "AM/PM"].map { AXUIElement("AXIncrementor", ["AXTitle": $0 + " Preferred delivery time:", "AXPlaceholderValue": "--", "AXValue": 0, "AXEnabled": true]) }
+    let body = AXUIElement("AXGroup", [:], all + [AXUIElement("AXButton", ["AXTitle": "Submit order", "actions": ["AXPress"]])])
+    return (all, body, Reader(real, [AXUIElement("AXWindow", [:], [AXUIElement("AXWebArea", ["AXURL": at], [body])])]))
+}
+do {
+    let g = practice(); presses = []; setValues = 0
+    let ready = g.r.view(record: true)
+    expect(ready.stop == nil && ready.wrong(0) == nil && ready.others.count == 11 && ready.others.allSatisfy { !$0.usable }, "practice form \(ready)")
+    expect((g.r.info["frames"] as? [[String: Double]])?.first?["Height"] == 820 && g.r.info["shown"] as? Int == 1, "the window's real size \(g.r.info)")
+    // The rule stays: one planned field that isn't visible, and nothing is filled.
+    g.all[11].a["hidden"] = true
+    expect(g.r.view(record: false).wrong(0)?.why == "notEligible" && g.r.view(record: false).wrong(0)?.at == 3, "a field below the edge")
+    g.all[11].a["hidden"] = nil
+    let order = [0, 1, 2, 11, 7]   // where the planned ones stand on the page
+    for i in 0..<5 {
+        expect(g.r.write(i) && !g.r.write(i), "practice write \(i)")
+        expect(g.r.view(record: false).wrong(i + 1, ready.others) == nil, "practice filled \(i)")
+    }
+    expect(presses == ["Extra Cheese AXPress"] && setValues == 4, "practice presses \(presses)")
+    expect(order.dropLast().map { g.all[$0].a["AXValue"] as? String } == ["Cedar Test", "555-0100", "cedar@example.invalid", "First line\nSecond line"], "practice texts")
+    // Any other control that changes afterwards, comes or goes.
+    for (name, i, key, value) in [("Small", 3, "AXValue", 1), ("Bacon", 6, "AXValue", 1), ("Mushroom", 9, "AXValue", 2), ("the time", 10, "AXValue", "11:00"),
+                                  ("a time of an unknown kind", 10, "AXValue", [1]), ("Onion's name", 8, "AXTitle", "Leek"), ("the time's kind", 10, "AXRole", "AXSlider"), ("the hours", 13, "AXValue", 11)] as [(String, Int, String, Any)] {
+        let old = g.all[i].a[key]
+        g.all[i].a[key] = value
+        expect(g.r.view(record: false).wrong(5, ready.others)?.why == "restChanged", name)
+        g.all[i].a[key] = old
+    }
+    g.all[6].a["fail AXValue"] = AXError.failure
+    expect(g.r.view(record: false).wrong(5, ready.others)?.why == "unreadable", "Bacon unread")
+    g.all[6].a["fail AXValue"] = nil
+    let hidden = AXUIElement("AXCheckBox", ["AXTitle": "News", "AXValue": 0, "hidden": true])
+    g.body.kids.append(hidden)
+    expect(g.r.view(record: false).wrong(5, ready.others)?.why == "restChanged", "a new hidden box")
+    g.body.kids.removeLast()
+    g.body.kids.append(field(secret))
+    expect(g.r.view(record: false).stop == .fail("passwordField"), "a password on the practice form")
+    g.body.kids.removeLast()
+    expect(g.r.view(record: false).wrong(5, ready.others) == nil, "practice form as before")
+}
+for at in ["http://httpbin.org/forms/post", "https://httpbin.org/post", "https://httpbin.org/forms/post?x", "https://httpbin.org.example.com/forms/post", url, "chrome-error://chromewebdata/"] {
+    expect(practice(at).r.view(record: false).stop == .end(.otherPage), "practice form at \(at)")
+}
+// The site's page is no page for our own plan, and the other way round.
+expect(good().r.options.site == .ours && Reader(options, [AXUIElement("AXWindow", [:], [AXUIElement("AXWebArea", ["AXURL": real.url])])]).view(record: false).stop == .end(.otherPage), "a real page on our own plan")
 print("tree bad", bad)
 exit(bad == 0 ? 0 : 1)
 SWIFT
@@ -881,6 +1032,7 @@ precondition(fcntl(1, F_DUPFD, 40) >= 40)
 signal(SIGPIPE, SIG_IGN)   // and Chrome must not inherit what we ignore
 private let a = ChromeApp(o)
 // Every other case runs under the real limit, so a normal try that takes long must get through.
+// As in the real program, the third argument says which site.
 watchdog.start("probe", limit: fault.hasPrefix("stuck-") ? 12 : CHROME_LIMIT)
 if fault == "stuck-written" { watchdog.at(.write); watchdog.writing(0); watchdog.writing(1); stick() }
 if fault == "stuck-report" { watchdog.at(.report); print("{\"exit\":0}"); fflush(stdout); stick() }
@@ -911,7 +1063,7 @@ expect() {
     name=$1 want=$2; shift 2
     rm -rf "$dir/profile-1"; rm -f "$dir/handed" "$dir/asked" "$dir/signalled" "$dir/pid" "$dir/child"; mkdir -m 700 "$dir/profile-1"
     for f in "$@"; do touch "$dir/$f"; done
-    out=$("$dir/c/run" "$name" "$dir/profile-1" 2>&1) || true
+    out=$("$dir/c/run" "$name" "$dir/profile-1" ${word:+"$word"} 2>&1) || true
     for f in "$@"; do rm -f "$dir/$f"; done
     echo "$out"
     printf '%s' "$out" | grep -q -- "$want" || say "$name"
@@ -1025,8 +1177,9 @@ stuck() {
     took=$(( $(date +%s) - since )); [ $took -ge 11 ] && [ $took -le 20 ] || say "$name: ended after $took s"
     /usr/bin/python3 -I -c 'import json, sys
 row = json.loads(sys.argv[1].strip().splitlines()[-1])
+assert (row["site"], row["fields"][0]["label"]) == (("httpbin", "Customer name") if sys.argv[3] else ("ours", "Name")), row
 assert [f["state"] for f in row["fields"]] == [{"u": "untouched", "?": "uncertain"}[c] for c in sys.argv[2]], row
-assert (row["end"], row["exit"], row["quit"], row["done"], row["mode"]) == ("stuck", 6, False, False, "probe"), row' "$out" "$states" || say "$name: report"
+assert (row["end"], row["exit"], row["quit"], row["done"], row["mode"]) == ("stuck", 6, False, False, "probe"), row' "$out" "$states" "${word:-}" || say "$name: report"
 }
 stuck stuck-before signature uuuuu; unrun stuck-before; none stuck-before
 stuck stuck-suspended identity uuuuu; unrun stuck-suspended
@@ -1043,6 +1196,7 @@ stuck stuck-stays look uuuuu; stays stuck-stays
 stuck stuck-resume resume uuuuu; stays stuck-resume
 rm "$dir/staysOpen"
 stuck stuck-written write '??uuu'; unrun stuck-written
+word=httpbin; stuck stuck-written write '??uuu'; unrun stuck-written; word=
 # A full report that is out already stands: the watchdog adds nothing to it.
 expect stuck-report '^{"exit":0}$'; [ "$out" = '{"exit":0}' ] || say 'stuck-report: something was added'
 # Started before the parent check, and between the longest normal run and the worker's own limit.
