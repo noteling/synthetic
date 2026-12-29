@@ -3,7 +3,7 @@ import math
 import re
 from datetime import datetime, timezone
 
-from . import capture, docket, lookout, projectlog, remoteproject, sharedstatus
+from . import capture, desk_fix, docket, lookout, projectlog, remoteproject, sharedstatus
 
 GROUPS = ("needs_you", "worth_noticing", "blockers", "you_could")
 RECENT_LIMIT = 50
@@ -395,6 +395,12 @@ def team(scope, as_of, closed, *, live=None):
             health = "unknown"  # Incomplete health evidence must not change activity.
         row = dict(employee_id=employee, employee=_name(status, home), state=state, health=health,
                    reason=reason, today=_today(status.get("usage_today"), as_of[:10]))
+        try:
+            fixes = desk_fix.offered(home, employee, row["employee"], health, status)
+        except (KeyError, ValueError, TypeError, AttributeError, OSError):
+            fixes = []  # No button is better than one based on incomplete evidence.
+        if fixes:
+            row["fixes"] = fixes
         if wake:
             row["reason"] = wake.strftime("Next check %H:%M UTC")
             row["next_check"] = wake.isoformat().replace("+00:00", "Z")
