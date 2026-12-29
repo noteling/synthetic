@@ -155,6 +155,39 @@ class ExportOnce(unittest.TestCase):
             self.post(ps, 3)
         self.assertEqual(self.seqs(), [1, 2, 3, 4])
 
+    def test_a_redaction_killed_before_or_during_the_rewrite_is_finished_by_the_next_write(self):
+        cuts = {"before": "ProjectStore._write_export = lambda ps, rebuild: os._exit(9)\n",
+                "during": "write, canon = ProjectStore._write_export, projects._canon\n"
+                          "def spy(ps, rebuild):\n    n = []\n    def cut(value):\n        n.append(1)\n"
+                          "        if len(n) == 2:\n            os._exit(9)\n        return canon(value)\n"
+                          "    projects._canon = cut\n    try:\n        return write(ps, rebuild)\n"
+                          "    finally:\n        projects._canon = canon\n"
+                          "ProjectStore._write_export = spy\n"}
+        for when, cut in cuts.items():
+            with self.subTest(when), ProjectStore(self.root / when / "memory.sqlite3", "p") as ps:
+                log = self.root / when / "log.jsonl"
+                secret = ps.append([{"kind": "post", "body": {"topic": "t", "body": "SECRET"}}], author="a", run=None,
+                                   key="s")["ids"][0]
+                self.post(ps, 1)
+                child = ("import os, sys\nimport synthetics.projects as projects\n"
+                         "from synthetics.projects import ProjectStore\nps = ProjectStore(sys.argv[1], 'p')\n" + cut +
+                         "ps.redact(sys.argv[2], reason='r', by='b')\n")
+                done = subprocess.run([sys.executable, "-c", child, str(self.root / when / "memory.sqlite3"), secret],
+                                      timeout=60, env=dict(os.environ, PYTHONPATH=str(REPO)))
+                self.assertEqual(done.returncode, 9)
+                self.assertIn("SECRET", log.read_text())
+                self.post(ps, 2)
+                self.assertNotIn("SECRET", log.read_text())
+                self.assertEqual([json.loads(line)["seq"] for line in log.read_text().splitlines()], [1, 2, 3, 4])
+
+    def test_a_rewrite_keeps_the_file_private(self):
+        old = os.umask(0o022)
+        self.addCleanup(os.umask, old)
+        with ProjectStore(self.path, "p") as ps:
+            self.post(ps, 1)
+            ps.rebuild_export()
+        self.assertEqual((self.path.parent / "log.jsonl").stat().st_mode & 0o777, 0o600)
+
     def test_a_failed_append_export_keeps_the_append_and_an_explicit_rebuild_reports_it(self):
         with ProjectStore(self.path, "p") as ps:
             self.post(ps, 1)

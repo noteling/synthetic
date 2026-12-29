@@ -871,13 +871,19 @@ class ProjectStore:
         """Reading export_through, writing the rows and storing the new value is one step under a file lock: every
         employee's process exports the same project, and two at once used to write the same rows twice.
 
-        A full rewrite goes to a temp file first, so one cut short leaves the old log.jsonl whole."""
+        A full rewrite goes to a temp file first, so one cut short leaves the old log.jsonl whole. A redaction not
+        yet exported always means a full rewrite: the old file still holds the removed text, and the redact that
+        should have rewritten it may have been killed."""
         tmp = self.export_path.with_name(EXPORT_TMP)
         try:
             with self._export_lock():
                 last = through = 0 if rebuild else int(self.backend.meta_get("export_through") or 0)
-                new = [e for e in self.entries() if e["seq"] > through]
-                with open(self.export_path if through else tmp, "a" if through else "w", encoding="utf-8") as fh:
+                rows = self.entries()
+                if any(e["kind"] == "redact" and e["seq"] > through for e in rows):
+                    last = through = 0
+                new = [e for e in rows if e["seq"] > through]
+                with open(self.export_path if through else tmp, "a" if through else "w", encoding="utf-8",
+                          opener=lambda path, flags: os.open(path, flags, 0o600)) as fh:
                     for e in new:
                         line = dict(e)
                         if e["kind"] == "source":
