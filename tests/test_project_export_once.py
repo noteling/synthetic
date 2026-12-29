@@ -1,0 +1,123 @@
+"""Many processes export one project: every row lands in log.jsonl once, and an older log with repeats still imports."""
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+from synthetics.projects import ProjectError, ProjectStore
+
+REPO = Path(__file__).resolve().parent.parent
+WRITER = """
+import sys, time
+from pathlib import Path
+from synthetics.projects import ProjectStore
+path, who, go = sys.argv[1], sys.argv[2], Path(sys.argv[3])
+with ProjectStore(path, "p") as ps:
+    print("ready", flush=True)
+    while not go.exists():
+        time.sleep(0.005)
+    for n in range(12):
+        ps.append([{"kind": "post", "body": {"topic": who, "body": "note %d" % n}}], author=who, run=None,
+                  key="%s-%d" % (who, n))
+"""
+
+
+class ExportOnce(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.path = self.root / "p" / "memory.sqlite3"
+        self.path.parent.mkdir()
+
+    def post(self, ps, n):
+        ps.append([{"kind": "post", "body": {"topic": "t", "body": "note %d" % n}}], author="a", run=None,
+                  key="k%d" % n)
+
+    def seqs(self):
+        return [json.loads(line)["seq"] for line in (self.path.parent / "log.jsonl").read_text().splitlines()]
+
+    def test_processes_writing_at_once_export_each_row_once_in_order(self):
+        ProjectStore(self.path, "p").close()
+        go = self.root / "go"
+        env = dict(os.environ, PYTHONPATH=str(REPO))
+        procs = [subprocess.Popen([sys.executable, "-c", WRITER, str(self.path), "w%d" % i, str(go)], env=env,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for i in range(4)]
+        try:
+            for p in procs:
+                self.assertEqual(p.stdout.readline(), "ready\n")
+            go.touch()
+            for p in procs:
+                _, err = p.communicate(timeout=60)
+                self.assertEqual(p.returncode, 0, err)
+        finally:
+            for p in procs:
+                if p.poll() is None:
+                    p.kill()
+                    p.communicate()
+        self.assertEqual(self.seqs(), list(range(1, 49)))
+
+    def test_a_second_export_waits_for_the_first(self):
+        """The race, made certain: the second store exports while the first is between its read and its write."""
+        with ProjectStore(self.path, "p") as ps:
+            self.post(ps, 1)
+            ps.backend.meta_put("export_through", "0")
+            (self.path.parent / "log.jsonl").unlink()
+            child = ("import sys\nfrom synthetics.projects import ProjectStore\n"
+                     "with ProjectStore(sys.argv[1], 'p') as ps:\n    print('ready', flush=True)\n    ps.export()\n")
+            entries, procs = ps.entries, []
+
+            def slow(*args, **kwargs):
+                rows = entries(*args, **kwargs)
+                if not procs:
+                    p = subprocess.Popen([sys.executable, "-c", child, str(self.path)], stdout=subprocess.PIPE,
+                                         text=True, env=dict(os.environ, PYTHONPATH=str(REPO)))
+                    procs.append(p)
+                    self.assertEqual(p.stdout.readline(), "ready\n")
+                    try:
+                        p.wait(timeout=1.5)
+                    except subprocess.TimeoutExpired:
+                        pass  # it waits for our lock, as it should
+                    else:
+                        self.fail("the second export did not wait")
+                return rows
+            ps.entries = slow
+            try:
+                ps.export()
+            finally:
+                for p in procs:
+                    try:
+                        p.communicate(timeout=30)
+                    except subprocess.TimeoutExpired:
+                        p.kill()
+                        p.communicate()
+        self.assertEqual(self.seqs(), [1])
+
+    def test_a_log_with_exact_repeats_imports_once(self):
+        with ProjectStore(self.path, "p") as ps:
+            for n in range(3):
+                self.post(ps, n)
+            head, state = ps.head_seq(), ps.state()
+        one, two, three = (self.path.parent / "log.jsonl").read_text().splitlines()
+        old = self.root / "old.jsonl"
+        old.write_text("\n".join([one, two, two, one, three]) + "\n")
+        with ProjectStore.import_jsonl(old, self.root / "copy" / "memory.sqlite3", "p") as cp:
+            self.assertEqual((cp.head_seq(), cp.state()), (head, state))
+
+    def test_two_different_rows_with_one_seq_are_refused(self):
+        with ProjectStore(self.path, "p") as ps:
+            self.post(ps, 1)
+        line = (self.path.parent / "log.jsonl").read_text()
+        old = self.root / "old.jsonl"
+        old.write_text(line + line.replace("note 1", "note 2"))
+        with self.assertRaises(ProjectError) as cm:
+            ProjectStore.import_jsonl(old, self.root / "copy" / "memory.sqlite3", "p")
+        self.assertEqual(cm.exception.code, "conflicting_rows")
+
+
+if __name__ == "__main__":
+    unittest.main()

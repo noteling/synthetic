@@ -163,7 +163,7 @@ fairness guarantee yet.
   `blocked_by` lines `"<question ID> <hop>"` to their backlog row (ID and hop only; queued / with-<to> when
   no notice has arrived); the project log refuses any other shape.
 - Project memory (M21) is a per-project append-only log under `.synthetics/projects/<project>/`
-  (`memory.sqlite3`, exported to `log.jsonl` after each write). Current intents, lessons and their history are a
+  (`memory.sqlite3`, exported to `log.jsonl` after each write, one process at a time). Current intents, lessons and their history are a
   deterministic fold of it. `view.md` next to it is a generated read-only Markdown view (standing direction,
   lessons by status, history, open Board backlog), rewritten after each write; a failed rewrite never fails the
   write. `synthetics project view P [--as-of N] [--out F | --write]` renders it; a session needs read access.
