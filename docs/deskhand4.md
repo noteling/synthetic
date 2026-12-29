@@ -33,8 +33,8 @@ Send button. The helper fills the four text fields with fixed words and then swi
   docs/forms.md. Every control with that label counts, also hidden, disabled and non-text ones.
 - Nothing is filled unless **every** planned label matches exactly one empty, visible, enabled field of the right kind. Else the
   try stops with every field `untouched`: `noMatch`, `manyMatches`, `sameField`, `wrongKind`, `notEligible`, `notEmpty`.
-- One password field that Chrome exposes on the page, visible or not, stops the try whenever it is seen (`passwordField`). So does a frame inside our
-  page that the helper doesn't read (`unreadFrame`).
+- One password field that Chrome exposes on the page, visible or not, stops the try whenever it is seen (`passwordField`). So does any frame inside our
+  page, also one with the page's own address (`unreadFrame`). The helper never reads a frame.
 - Another web page in this Chrome ends the kit (`otherPage`). A page with an empty address, or one that starts with `about:`,
   `chrome://` or `chrome-untrusted://`, is skipped without reading it. The helper can't tell which program serves our page.
 - **A failed read is not an answer.** If macOS returns an error for a role, a list of children, an address, a label, a text or a
@@ -99,7 +99,18 @@ and its text (`on` for a tick). So an employee can fill a page that the helper h
   if it still isn't in view, the try stops (`notShown`). One that is hidden for another reason ends the same way, after the fields before it were filled.
 - **Password fields** don't refuse the page. None is ever written to or read; the report says `secure`. So a change inside one can't be noticed.
 - **Everything the plan leaves alone** may be in any state at first, also ticked, and must stay so. If it doesn't, the try stops (`restChanged`), `other` names the control, and nothing is
-  repaired. A value of an unknown kind refuses the form (`restUnknown`). So does a frame inside the page (`unreadFrame`).
+  repaired. A value of an unknown kind refuses the form (`restUnknown`).
+- **Frames** (maps, captchas, chat boxes, embedded forms) are never read, clicked or typed into, whatever their address. The helper reads only a frame's address, where it is, which elements lie around it, and
+  whether the focus is in it. They no longer refuse the page, but:
+  - A frame that lies over the field being filled stops the try, right before the write or in the looks after it (`frameCovers`). Its own rectangle or that of the element around it is enough, and so is one that can't be read.
+  - The focus in a frame stops the try (`frameFocus`). If nothing has the focus, that is fine.
+  - The report has `frames` (host and size of up to 20; a frame that didn't load has the host `unknown`), `frameCount`, and `framesChanged` if a later look had others. It has no path or query: they can hold private data.
+  - `formMayBeIncomplete`: a frame lies between the first and the last control of the page, buttons included, or the page has no field of its own. Then part of the form may be in a frame, and nobody has seen it.
+  - The worker's answer has the same in `embedded`, and the `note` tells the person.
+  - **Not to be used for a fill yet.** How Chrome shows real frames hasn't been seen. Until a read-only look at real ones has been reviewed, no GO may allow a fill of a page with frames. The helper itself doesn't enforce that.
+- **Look for a captcha before you write a plan.** This Chrome reaches only the form's own host, so a person can't be expected to solve a captcha in this window, nor to send a form that needs one. Read the page's
+  source first. If a `<script>` or `<iframe>` loads from an address that contains `recaptcha`, `hcaptcha` or `turnstile` (also in a `data-src`), don't fill the page here. Give the person the page's address and the texts,
+  ready to paste into their own browser. The helper never solves or clicks a captcha. This check can miss one that a script adds later, so a captcha can go unnoticed until the person tries to send.
 - **One site per run.** This Chrome finds only the host in the address. A page that needs scripts from elsewhere may not work, and a form that is sent to another host fails.
 - **"Nothing was sent" means: not by us.** A page's own scripts can send what is typed while it is typed. So the site and the texts must come from the task, and nothing confidential goes in.
 - **Boxes that agree to something stay with the person:** terms, consent, a signature, "I confirm this is true", signing up for mail. The employee leaves them out of `fields.json` and names them
@@ -120,17 +131,22 @@ window. That also holds when the fill stopped halfway, for example because someo
   and the watchdog is off.
 - macOS's own window list isn't asked: it goes on listing a closed window, off the screen, exactly like a minimized one. Up to release27 the helper counted that window and waited for ever (seen
   live on 2026-12-29, when our own page closed itself).
+- When it closes Chrome it writes `profile-N-closed.json` into the run folder: whether Chrome still ran (`running`), and the last three `looks`, each as [Accessibility's windows, Chrome's pages] (`null`: no answer,
+  or not asked). So a Chrome that ended by itself can be told from one that the helper closed.
 - Then it deletes the profile folder, unless a process that might use it is still there.
 - The worker starts the helper through macOS and goes as soon as the report is there. So the screen lock and a booking are free again, and the window outlives the employee's session (seen live on 2026-12-29).
 - The entries are lost if the helper stops, Chrome crashes or the Mac restarts.
 
 The worker takes all this from two files in the run folder. `go.json` says `"site": "form"` and `"url"`: the exact address, or `ours` for our own page. So the manager's GO names the page. `fields.json` (0600) is the
 employee's list: `[{"label": "First name", "kind": "line", "text": "Cedar"}]`. `window=keep` leaves the window open; without it Chrome is closed at the end. The answer has `fields` (each
-`readBack`, `uncertain` or `untouched`), `by_hand` (the controls the plan leaves alone, without list boxes and file uploads; `null` if no look recorded them), `changed`, `window` (`open`, `closed` or `unknown`) and a `note` for the person. After a kept window the kit is over.
+`readBack`, `uncertain` or `untouched`), `by_hand` (the controls the plan leaves alone, without list boxes and file uploads; `null` if no look recorded them), `embedded` (the page's frames; `null` if the report doesn't say), `changed`, `window` (`open`, `closed` or `unknown`) and a `note` for the person. After a kept window the kit is over.
+A row of the kind `choose`, such as `{"label": "Subject", "kind": "choose", "text": "Billing question"}`, says what the person should choose in a drop-down. The helper never gets it. If the window stays open, the `note` asks for it
+in the plan's words, and tells the person, if the list hasn't got that choice, not to pick a similar one, not to send the form, and to tell the employee. Nobody compares label or choice with the page. Such rows count among the 12, label and choice may have
+120 characters each, and at least one other row must be there for the helper to fill. A drop-down without such a row is in `by_hand` as before.
 The worker checks the address and `fields.json` by the helper's rules before a try is used: `no_go` or `bad_fields` costs nothing. `tests/deskhand_plans.json` holds both to the same cases.
 
-Seen in real Chrome so far, on 2026-12-29 with release27 and our own page: a fill from a plan with scrolling, and a kept window that a later session still found. **Not seen yet:** the helper
-closing a kept window by itself, after the page has closed itself or after a person has used the red button. The last of these is untested in every version.
+Seen in real Chrome so far, on 2026-12-29: with release27 a fill of our own page from a plan with scrolling, a kept window that a later session still found, and one fill each of two practice pages (W3C and Selenium);
+with release28 a kept window whose page closed itself: helper, Chrome and profile were gone 7 s later. **Not seen yet:** a kept window that a person closes, with the red button or otherwise, and a page with frames.
 
 The worker's `form=password`, `form=twice` and `form=missing` serve the same page with a password field, with two Phone fields and
 without Phone. Each must be refused with all five fields `untouched`.
