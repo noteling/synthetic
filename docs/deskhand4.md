@@ -318,9 +318,12 @@ but is inconclusive. The job stops nonzero.
 Both IOHIDSystem HIDIdleTime and CG HID any-input age must reach
 60 seconds. In this Safari worker any nonzero HID or combined flags stop,
 even non-modifier bits. The agenda worker and the helper's value gate ignore
-only 0x100 (kCGEventFlagMaskNonCoalesced: movement events not coalesced, not
-a held key; seen in both sources after 7.9 h idle, 2026-12-27). Every other
-bit still refuses. No attribution or exception for synthetic events.
+only two bits that are no held key: 0x100 (kCGEventFlagMaskNonCoalesced:
+movement events not coalesced; seen in both sources after 7.9 h idle,
+2026-12-27) and 0x20000000 (undocumented; it is on events that a program made,
+and stayed in both sources after a test's synthetic input, 2026-12-29). Every
+other bit still refuses, also together with these. Synthetic input gets no
+other exception: it resets both ages like a real key.
 Fill records both raw flag words and HID seconds before its launcher
 call and immediately on return (null for unknown). On failure field=0
 and done=[] are the only valid single-field stop values; null means

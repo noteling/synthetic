@@ -853,12 +853,13 @@ func valueQuiet() -> Bool {
     guard let anyEvent = CGEventType(rawValue: UInt32.max) else { return false }
     let age = hardwareIdle()
     let hid = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: anyEvent)
-    // Ignore only non-coalesced (0x100): it describes movement events, not a held key.
+    // Ignore only two bits that are no held key: non-coalesced (0x100) describes movement events, and 0x20000000 is on every event
+    // that a program made and can stay set long after it. Input itself, real or made, still counts through the ages.
     let flags = CGEventSource.flagsState(.hidSystemState).rawValue |
         CGEventSource.flagsState(.combinedSessionState).rawValue
     // Also nothing since this program started: 60 s alone would let input between two checks pass once it is old enough.
     let wanted = max(60, Double(ticks() - nativeStart) / 1e9)
-    return age.isFinite && age >= wanted && hid.isFinite && hid >= wanted && flags & ~0x100 == 0
+    return age.isFinite && age >= wanted && hid.isFinite && hid >= wanted && flags & ~0x20000100 == 0
 }
 
 func valueSettable(_ target: AXUIElement) -> Bool {

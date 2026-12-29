@@ -478,8 +478,9 @@ def agenda_idle():
     age = d._idle()
     value = reading()
     if value is not None:
-        # Ignore only non-coalesced (0x100): it describes movement events, not a held key.
-        value.update(hid=value["hid"] & ~0x100, combined=value["combined"] & ~0x100)
+        # Ignore only two bits that are no held key: non-coalesced (0x100) describes movement
+        # events, and 0x20000000 is on every event that a program made.
+        value.update(hid=value["hid"] & ~0x20000100, combined=value["combined"] & ~0x20000100)
     return age is not None and math.isfinite(age) and age >= 60 and quiet(value)
 
 
