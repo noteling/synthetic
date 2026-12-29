@@ -1,5 +1,8 @@
 """Disposable owner root only. No launcher or real employee data."""
 import os
+import subprocess
+import sys
+import time
 from unittest.mock import patch
 
 from tests import test_steward_live as fixtures
@@ -269,6 +272,24 @@ return digest
             self.assertIsNone(self.launch(pins))
             kill.assert_called_once()
             self.assertEqual(kill.call_args.args[1], signal.SIGKILL)
+
+    def ended(self, pid):
+        """Ended, but not reaped yet."""
+        return subprocess.run(["/bin/ps", "-o", "stat=", "-p", str(pid)], stdout=subprocess.PIPE).stdout.startswith(b"Z")
+
+    def test_a_child_that_ends_just_before_the_kill_is_reaped(self):
+        # It sends too much and ends. Until it is reaped, macOS answers killpg with EPERM.
+        r, w = os.pipe()
+        self.addCleanup(os.close, r)
+        child = subprocess.Popen([sys.executable, "-c", "import os, sys; os.write(int(sys.argv[1]), b'x' * 200)", str(w)],
+                                 pass_fds=(w,), start_new_session=True)
+        os.close(w)
+        end = time.monotonic() + 10
+        while not self.ended(child.pid) and time.monotonic() < end:
+            time.sleep(0.02)
+        self.assertTrue(self.ended(child.pid))
+        self.assertIsNone(self.runner._receive(child, r, time.monotonic() + 5))
+        self.assertEqual(child.returncode, 0)
 
     def test_late_ready_proof(self):
         from unittest.mock import Mock
