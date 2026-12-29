@@ -178,6 +178,17 @@ is `enforce`.
 Cost limits: `--budget` (per session, USD) stops only Claude sessions. The Codex executor has no per-session cost
 cap yet (it reports tokens, not USD); a home on `--brain codex` is bounded only by its timeout and daily limits.
 
+## 0.2.1 -> 0.3.0: idle skip
+
+One step, at the owner's terminal, after installing 0.3.0 and restarting the employees. It lets an hourly review skip
+a due time when nothing changed (docs/routines.md "Idle skip"). Employees set up with the v0.2.1 release don't have
+it on. Until then everything works, but every hourly review starts a session, which costs more.
+
+It is the same command as above. The first line only shows what would change; the second changes it:
+
+    synthetics --home H upgrade cost-defaults --all-homes --by NAME
+    synthetics --home H upgrade cost-defaults --all-homes --by NAME --confirm
+
 ## One engine per laptop, one per relay
 
 The relay checks the engine installed beside it file by file (`relay/PROJECTS_PIN`) and a laptop checks its own

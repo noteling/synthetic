@@ -6,11 +6,26 @@ It works for one person, on their own Mac account, with their own employees.
 ## What you need
 
 - macOS 14 or later.
-- Synthetics on this Mac, with at least one employee.
+- Synthetics on this Mac, with at least one employee. None yet? See [Your first employee](#your-first-employee).
 - A Synthetics version that has Desk. Check in Terminal: `synthetics desk --help`.
-  If that's an unknown command, update Synthetics and restart your employees first.
+  If that's an unknown command, [update Synthetics](#update-synthetics) first.
 
 If Terminal can't find `synthetics`, use `python3 -m synthetics` instead, here and below.
+
+## Your first employee
+
+You need the Claude command-line app on this Mac, signed in. In Terminal, with your own ID, and a name and
+role for the employee:
+
+```
+synthetics --home ~/.synthetics/ada setup --owner david --name Ada --role "Research assistant"
+```
+
+- `~/.synthetics/ada` is the employee's folder. Give each employee its own.
+- `--owner` is you. Use the same ID for all your employees.
+
+The employee starts right away, and again whenever you log in. If a step fails, fix what it names and run the
+same command again. More options are in [setup.md](setup.md).
 
 ## Install
 
@@ -42,10 +57,31 @@ Restart and the limit ask you to confirm first. Nothing in Settings changes unti
 ## Update
 
 - **The app:** quit Desk, replace it in Applications with the new one, and open it.
-- **Synthetics:** update it, restart your employees, then run `synthetics desk setup` again.
+- **Synthetics:** see [Update Synthetics](#update-synthetics) below.
 - **Employees added or removed:** run `synthetics desk setup` again, then choose **Connect**.
 
 Setup is safe to run as often as you like. If nothing changed, it asks nothing and you stay connected.
+
+### Update Synthetics
+
+1. Install the new version:
+
+   ```
+   python3 -m pip install --user --upgrade pip
+   python3 -m pip install --user --force-reinstall "git+https://github.com/noteling/synthetic@v0.3.0"
+   ```
+
+   Keep `--force-reinstall`: without it, pip can keep the old copy when both have the same version number.
+   If pip says `externally-managed-environment`, use `/usr/bin/python3` in both commands.
+2. Restart each employee, once per folder. It keeps its memory and its work:
+
+   ```
+   synthetics --home ~/.synthetics/ada worker restart
+   ```
+
+3. Coming from 0.2.1? There's one more setting to turn on, once: see
+   [0.2.1 -> 0.3.0](corp-upgrade.md#021---030-idle-skip).
+4. Run `synthetics desk setup` again.
 
 ## Disconnect or remove
 

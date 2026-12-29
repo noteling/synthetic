@@ -1,7 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.3.0
 
+- `synthetics desk setup` and `synthetics desk remove`: the owner connects the Desk app on this Mac with one command
+  and one click, no code to type ([docs/desk-setup.md](docs/desk-setup.md)).
 - `synthetics machine`: employees book this computer for work that must run alone, as a waiting line without clock
   times ([docs/machine.md](docs/machine.md)). Off until the manager runs `machine setup`.
 - Owners can use [managed credentials](docs/secrets.md) for model gateways and
