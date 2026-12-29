@@ -15,6 +15,7 @@ from tests.test_noteling_audio import BASE, NUMBER, READ, DIALOG, joined, receip
 class CalendarAudio(IsolatedAsyncioTestCase):
     asyncSetUp = ipc.Bridge.asyncSetUp
     start = ipc.Bridge.start
+    acknowledged = ipc.Bridge.acknowledged
     caller = ipc.Bridge.caller
     feed = ipc.Bridge.feed
 
