@@ -10,6 +10,7 @@ import subprocess
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from synthetics import answer_desk, click, countersign, docket, lookout, sharedstatus
 from synthetics.capture import write_humans
@@ -152,6 +153,28 @@ class DeskPageTests(ApprovalDeskBase):
         self.assertIn("already sent as approve", text)
         self.assertEqual(len(self.desk_events()), 1)
         self.assertEqual(self.approval()["state"], "approved")
+
+    def logout_all_before_the_store(self, kind):
+        """The desk rechecks the session after its last own step (the journal claim), right before the store."""
+        _, cookie = self.paired()
+        _, nonce, token = self.approval_form(cookie)
+        before, ran, real = self.approval()["state"], [], answer_desk.journal_claim
+
+        def claim(*args, **kwargs):
+            entry = real(*args, **kwargs)
+            ran.append(True)
+            answer_desk.logout_all(self.root)
+            return entry
+        with mock.patch.object(answer_desk, "journal_claim", claim):
+            status = self.press(cookie, kind, nonce, token)[0]
+        self.assertTrue(ran)
+        self.assertEqual((status, self.desk_events(), self.approval()["state"]), (401, [], before))
+
+    def test_d7b_logout_all_before_the_store_approves_nothing(self):
+        self.logout_all_before_the_store("approve")
+
+    def test_d7c_logout_all_before_the_store_declines_nothing(self):
+        self.logout_all_before_the_store("decline")
 
     def test_d8_context_keeps_the_approval_open(self):
         _, cookie = self.paired()
