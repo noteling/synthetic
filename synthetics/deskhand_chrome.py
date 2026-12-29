@@ -27,6 +27,7 @@ from . import deskhand_trial as t
 MAX = 5
 WINDOW_MAX = 24 * 3600
 # The helper stops looking at 90 to 100 s and waits at most about 45 s more: 10 + 10 + 5 for Chrome, 20 for its children.
+# One that is stuck ends itself at 165 s (CHROME_LIMIT in Deskhand.swift).
 TIMEOUT = 180
 SETTINGS = {"page": (20, 5, 40), "settle": (5, 1, 15), "launch": (20, 5, 30)}
 AX = ("attribute", "switch")

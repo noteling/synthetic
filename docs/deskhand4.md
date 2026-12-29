@@ -85,13 +85,19 @@ and 4). It never asks for a DevTools port and never falls back to one. Chrome st
   on disk.
 
 A refusal kills a program that never ran. The helper waits up to 5 s for a child it killed to end. If one is still there,
-the try ends without starting anything more, `quit` is false, and `info.left` gives its program name, pid and start time. `end` is
+the try ends without starting Chrome, `quit` is false, and `info.left` gives its program name, pid and start time. `end` is
 `childrenLeft` unless something else had already stopped the try. The setting that makes Chrome responsible for itself is a private macOS
 call; if it is missing, nothing starts (`symbolMissing`).
 
 **The end.** `Browser.close`, 10 s; closing the pipe, 10 s; one SIGTERM after checking pid, start time and profile
 again. Only the first counts as clean (`quitForced`, `notQuit`). Never SIGKILL to a Chrome that has run. If the helper
 dies, the pipe closes with it, and Chrome should end by itself.
+
+**A helper that gets stuck.** A second thread ends the helper 165 s after its start, before the worker stops waiting at 180 s. A normal
+try takes at most about 146 s. The report then has `end` `stuck` and `stage` with the step it was at. A field whose write had begun is `uncertain`,
+even if it had been checked, and `quit` is false because nobody saw Chrome end. A Chrome that is still suspended is killed first. One that has
+run is never killed: the pipe closes, and it should end by itself. If the helper gets stuck inside the call that starts or resumes Chrome, nobody can tell
+whether it has run, so it is left alone and may stay. If it gets stuck while it writes its report, a complete report stands and half of one counts as `no_answer`.
 
 **Tested live (2026-12-28, Chrome 159):** the same start from an unsigned program, twice. Chrome never came to the front.
 It ended once by `Browser.close`, and once by itself after that program was killed.

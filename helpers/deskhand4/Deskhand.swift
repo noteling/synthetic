@@ -2368,6 +2368,100 @@ func chromeTry(_ options: ChromeOptions, _ world: ChromeWorld) -> ChromeReceipt 
 }
 // END chrome policy
 
+// MARK: a limit for the whole Chrome try
+
+/// Longer than the longest normal run (up to 100 s, then about 46 s of closing), shorter than the worker's 180 s.
+let CHROME_LIMIT = 165.0
+
+/// Ends this program if its main thread is stuck: one report line with the step it was at, then an immediate exit. That closes
+/// Chrome's pipe, so a Chrome that has run should end by itself. Only a child that never ran is killed.
+/// It runs on its own thread and shares three words with the main thread. It takes no lock, and the lines are made beforehand,
+/// because the main thread may be stuck while it holds one.
+final class Watchdog: @unchecked Sendable {
+    enum Step: Int32, CaseIterable {
+        case parent, permission, signature, control, question, check, start, identity, resume, appear, ask, look, write, audit, quit, after, report
+    }
+    // The third word: no child that never ran, or its pid, or one of these.
+    static let none: Int32 = 0
+    static let between: Int32 = -1   // being started or resumed: nobody can say yet whether it has run
+    static let taken: Int32 = -2     // the watchdog has fired
+    private let step = UnsafeMutablePointer<Int32>.allocate(capacity: 3)
+    private let begun: UnsafeMutablePointer<Int32>, child: UnsafeMutablePointer<Int32>
+
+    init() {
+        step.initialize(repeating: 0, count: 3)
+        begun = step + 1
+        child = step + 2
+    }
+
+    /// The main thread does nothing more once the watchdog has fired.
+    private func park() -> Never { while true { sleep(1) } }
+
+    private func put(_ word: UnsafeMutablePointer<Int32>, _ value: Int32) {
+        word.pointee = value
+        OSMemoryBarrier()   // seen by the watchdog before we read whether it has fired
+        if child.pointee == Watchdog.taken { park() }
+    }
+
+    func at(_ now: Step) { put(step, now.rawValue) }
+    /// Called right before planned field `i` is written.
+    func writing(_ i: Int) { put(begun, Int32(i) + 1) }
+
+    private func change(_ old: Int32, _ new: Int32) {
+        if !OSAtomicCompareAndSwap32Barrier(old, new, child) { park() }
+    }
+    func starting() { change(Watchdog.none, Watchdog.between) }
+    func started(_ pid: pid_t?) { change(Watchdog.between, pid ?? Watchdog.none) }
+    /// Resume a child that never ran. From here on the watchdog leaves it alone.
+    func resume(_ pid: pid_t) -> Bool {
+        change(pid, Watchdog.between)
+        let ok = kill(pid, SIGCONT) == 0
+        change(Watchdog.between, ok ? Watchdog.none : pid)
+        return ok
+    }
+    /// Called after the kill and before the wait: once the child is reaped, its pid can belong to somebody else.
+    func killed(_ pid: pid_t) { if child.pointee != Watchdog.none { change(pid, Watchdog.none) } }
+
+    /// The whole report of a try that got stuck. A field whose write had begun may be filled.
+    static func line(_ mode: String, _ step: Step, _ begun: Int) -> String {
+        let row: [String: Any] = ["schema": "chrome3", "mode": mode, "stage": "\(step)", "end": "stuck", "reason": "stuck", "exit": 6,
+            "quit": false, "done": false, "setter": begun == 0 ? "untouched" : "uncertain",
+            "fields": chromePlan.enumerated().map { ["label": $1.label, "state": $0 < begun ? "uncertain" : "untouched"] }]
+        // A new line first: the main thread may have written half a line.
+        return "\n" + String(decoding: try! JSONSerialization.data(withJSONObject: row, options: [.sortedKeys]), as: UTF8.self) + "\n"
+    }
+
+    /// `limit` counts from the start of this program.
+    func start(_ mode: String, limit: Double = CHROME_LIMIT) {
+        let wide = chromePlan.count + 1
+        let lines = UnsafeMutablePointer<UnsafeMutablePointer<CChar>>.allocate(capacity: Step.allCases.count * wide)
+        for step in Step.allCases {
+            for n in 0..<wide { (lines + Int(step.rawValue) * wide + n).initialize(to: strdup(Watchdog.line(mode, step, n))) }
+        }
+        let until = nativeStart + UInt64(limit * 1e9), last = Step.report.rawValue
+        let step = self.step, begun = self.begun, child = self.child
+        Thread.detachNewThread {
+            while ticks() < until { usleep(50_000) }
+            // A child is between two states for a moment only, unless the call itself is stuck. Then it may have run, and it stays.
+            var held = child.pointee
+            while true {
+                OSMemoryBarrier()
+                held = child.pointee
+                if held == Watchdog.between && ticks() < until + 1_000_000_000 { usleep(1000); continue }
+                if OSAtomicCompareAndSwap32Barrier(held, Watchdog.taken, child) { break }
+            }
+            if held > 1 { _ = kill(held, SIGKILL) }
+            // At the last step the full report may be out already. It stands; half of one counts as no answer.
+            if step.pointee != last {
+                let text = lines[Int(step.pointee) * wide + Int(begun.pointee)]
+                _ = Darwin.write(1, text, strlen(text))
+            }
+            _exit(6)
+        }
+    }
+}
+let watchdog = Watchdog()
+
 private let chromeID = "com.google.Chrome"
 private let chromeTeam = "EQHXZ8M8AV"
 private let chromePath = "/Applications/Google Chrome.app"
@@ -2464,7 +2558,10 @@ func spawnSuspended(_ path: String, _ arguments: [String], ends: (Int32, Int32)?
     var argv = ([path] + arguments).map { strdup($0) } + [nil], envp = env.map { strdup($0) } + [nil]
     defer { argv.forEach { free($0) }; envp.forEach { free($0) } }
     var pid: pid_t = 0
-    return posix_spawn(&pid, path, &files, &attr, &argv, &envp) == 0 ? pid : nil
+    watchdog.starting()
+    let child = posix_spawn(&pid, path, &files, &attr, &argv, &envp) == 0 ? pid : nil
+    watchdog.started(child)
+    return child
 }
 
 /// Only for a child that never ran, or for our own question. Waits up to 5 s for it to end; one that is still there
@@ -2473,6 +2570,7 @@ func discard(_ pid: pid_t, _ left: inout [String]) {
     // Read first: a process on its way out may not tell any more.
     let mark = ProcessMark(pid), name = mark?.program ?? "?"
     kill(pid, SIGKILL)
+    watchdog.killed(pid)
     let until = ticks() + 5_000_000_000
     var status: Int32 = 0
     while true {
@@ -2505,7 +2603,7 @@ private let trustArguments = ["-l", "JavaScript", "-e", "ObjC.import('stdlib'); 
 /// "notStarted", "notContinued", "lost" (it could not be waited for).
 private func askTrust(_ own: Responsibility?, _ left: inout [String]) -> String {
     guard let pid = spawnSuspended(trustProgram, trustArguments, ends: nil, own: own) else { return "notStarted" }
-    guard kill(pid, SIGCONT) == 0 else { discard(pid, &left); return "notContinued" }
+    guard watchdog.resume(pid) else { discard(pid, &left); return "notContinued" }
     let until = ticks() + 5_000_000_000
     var status: Int32 = 0
     while ticks() < until {
@@ -2764,6 +2862,7 @@ private final class ChromeApp: ChromeWorld {
     }
 
     func settled() -> ChromeStop? {
+        watchdog.at(.check)
         pump(0.05)
         moves.look()
         if front.same() != true { return .end(.foreground) }
@@ -2782,6 +2881,7 @@ private final class ChromeApp: ChromeWorld {
     /// refusal ends a program that never ran. From SIGCONT on, `mark` is ours to quit even if macOS never lists it as an app.
     func launch() -> ChromeStop? {
         let program = chromePath + "/Contents/MacOS/Google Chrome"
+        watchdog.at(.signature)
         guard let disk = verifiedHash(chromePath, chromeID, 0, team: chromeTeam) else { return .fail("chromeSignature") }
         info["others"] = others.count
         // The key is missing while the screen is unlocked.
@@ -2789,7 +2889,9 @@ private final class ChromeApp: ChromeWorld {
         // Children we killed that didn't end. quit() reports them too: without `mark` it has nothing else to look at.
         var left = [String]()
         defer { if !left.isEmpty { info["left"] = left } }
+        watchdog.at(.control)
         if let why = controlStop(&left) { return .end(why) }
+        watchdog.at(.question)
         let trust = trustStop(&left)
         info["trust"] = trust.said
         if let why = trust.why { return .end(why) }
@@ -2801,6 +2903,7 @@ private final class ChromeApp: ChromeWorld {
         (a + b).forEach { close($0) }
         guard high.allSatisfy({ $0 >= 20 }) else { return .fail("noPipe") }
         if let stop = check() { return stop }
+        watchdog.at(.start)
         guard let pid = spawnSuspended(program, options.arguments, ends: (high[0], high[1]), own: own) else { return .end(.launchRefused) }
         // Close our copies of Chrome's two ends, or neither side would see the other one go.
         close(high[0]); close(high[1])
@@ -2812,14 +2915,17 @@ private final class ChromeApp: ChromeWorld {
             guard verifiedHash(program, chromeID, pid, team: chromeTeam) == disk else { return .end(.identity) }
             return check()
         }
+        watchdog.at(.identity)
         guard let started = ProcessMark(pid) else { discard(pid, &left); return .end(.launchUnknown) }
         if let stop = refusal() { discard(pid, &left); return stop }
         opener.attach(write: high[2], read: high[3])
-        guard kill(pid, SIGCONT) == 0 else { discard(pid, &left); return .end(.launchUnknown) }
+        watchdog.at(.resume)
+        guard watchdog.resume(pid) else { discard(pid, &left); return .end(.launchUnknown) }
         asked = true
         mark = started
         let limit = seconds() + Double(options.launch)
         while app == nil {
+            watchdog.at(.appear)
             app = NSRunningApplication(processIdentifier: pid)
             if let stop = check() { return stop }
             guard seconds() < limit else { return .end(.launchUnknown) }
@@ -2833,6 +2939,7 @@ private final class ChromeApp: ChromeWorld {
     }
 
     func prepare() {
+        watchdog.at(.ask)
         opener.ask(options.url)
         // Chrome builds page contents for accessibility clients only after this.
         guard !options.axSwitch, let root = root, info["enabled"] as? Bool != true else { return }
@@ -2867,6 +2974,7 @@ private final class ChromeApp: ChromeWorld {
     }
 
     func view(record: Bool) -> ChromeView {
+        watchdog.at(.look)
         var out = ChromeView()
         guard let root = root else { return out }
         let look = ChromeLook()
@@ -2985,6 +3093,8 @@ private final class ChromeApp: ChromeWorld {
         guard fields.indices.contains(i), !written.contains(i), mine(fields[i]) else { return false }
         if chosen == nil { chosen = fields }
         written.insert(i)
+        watchdog.at(.write)
+        watchdog.writing(i)
         if chromePlan[i].box {
             // Chrome changes the state it reports before the page has answered. The looks after this need the page's own line as well.
             info["press"] = "notPressed"
@@ -3021,6 +3131,7 @@ private final class ChromeApp: ChromeWorld {
     }
 
     func audit() -> ChromeStop? {
+        watchdog.at(.audit)
         guard mark?.alive == true else { return nil }   // quit() reports that
         let all = family(), open = listeners(all)
         info["family"] = all.count
@@ -3030,6 +3141,7 @@ private final class ChromeApp: ChromeWorld {
 
     /// Browser.close, then closing the pipe, then one SIGTERM. Only the first is a clean end; never SIGKILL.
     func quit() -> [ChromeStop] {
+        watchdog.at(.quit)
         guard let mark = mark else { return info["left"] == nil ? [] : [.end(.childrenLeft)] }
         var left = [ChromeStop]()
         func within(_ limit: Double, _ done: () -> Bool) -> Bool {   // by the clock: pump(0.1) takes about 0.2 s
@@ -3078,6 +3190,7 @@ private final class ChromeApp: ChromeWorld {
     }
 
     func untouched() -> ChromeStop? {
+        watchdog.at(.after)
         if mark != nil { pump(1) }   // one that goes because of ours may take a moment longer
         return others.allSatisfy { $0.alive } ? nil : .end(.othersChanged)
     }
@@ -3085,6 +3198,7 @@ private final class ChromeApp: ChromeWorld {
 
 func runChrome(_ arguments: [String]) -> Never {
     guard let options = ChromeOptions(arguments, profileOK: chromeProfile) else { refuse(.usage, "bad_arguments") }
+    watchdog.at(.permission)
     requireTrust()
     let app = ChromeApp(options)
     let r = chromeTry(options, app)
@@ -3094,6 +3208,7 @@ func runChrome(_ arguments: [String]) -> Never {
     if let why = r.failure { row["failure"] = why }
     if let at = r.at { row["at"] = chromePlan[at].label }
     if let why = r.end { row["end"] = why.rawValue }
+    watchdog.at(.report)
     emit(r.done ? .ok : .failed, row)
 }
 
@@ -3107,6 +3222,8 @@ case "--passive18":
     guard parentVerified() else { refuse(.refused, "parent_identity") }
     runViewer(args[1], args[2])
 case "--chrome-try":
+    // First of all: asking who started us can get stuck as well.
+    watchdog.start(args.dropFirst().first.map { ["probe", "fill"].contains($0) ? $0 : "unknown" } ?? "unknown")
     guard parentVerified() else { refuse(.refused, "parent_identity") }
     runChrome(Array(args.dropFirst()))
 case "--fill", "--type": refuse(.refused, "typing_disabled")

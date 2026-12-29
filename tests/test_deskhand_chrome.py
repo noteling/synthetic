@@ -174,6 +174,11 @@ class Worker(unittest.TestCase):
         row = self.run_try("fill")
         self.assertEqual((row["ok"], row["reason"], row["at"]), (False, "mirrorMismatch", "Send me a copy"))
         self.assertEqual(row["fields"], dict(zip(NAMES, ["verified"] * 4 + ["uncertain"])))
+        # The helper's watchdog ended it during the second write. Nobody saw Chrome end, so the kit ends as well.
+        report = dict(schema="chrome3", mode="fill", stage="write", end="stuck", reason="stuck", exit=6, quit=False, done=False,
+                      setter="uncertain", fields=rows("uncertain", "uncertain", *["untouched"] * 3))
+        self.assertEqual(c.judge(report, "fill"), (False, False, "stuck"))
+        self.assertEqual(c.told(report), dict(zip(NAMES, ["uncertain"] * 2 + ["untouched"] * 3)))
         self.report = lambda a: good("fill", exit=6, done=False, failure="noMatch", at="Private label", fields=[dict(label="Private")])
         row = self.run_try("fill")
         self.assertEqual((row["fields"], row["at"]), (None, None))

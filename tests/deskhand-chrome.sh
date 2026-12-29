@@ -343,6 +343,14 @@ func AXUIElementSetAttributeValue(_ el: AXUIElement, _ key: CFString, _ value: C
 }
 final class Opener { var asked = [String](); func ask(_ page: String) { asked.append(page) } }
 struct App { let processIdentifier: Int32 = 7 }
+// What the watchdog is told. The real one runs in the third part.
+final class Told {
+    enum Step { case ask, look, write }
+    var steps = [String]()
+    func at(_ s: Step) { steps.append("\(s)") }
+    func writing(_ i: Int) { steps.append("\(i) after \(setValues) values, \(presses.count) presses") }
+}
+let watchdog = Told()
 SWIFT
 policy
 echo 'let FORM_LABEL_MAX = 120'
@@ -433,7 +441,9 @@ for fault in Array(form.keys) + Array(stops.keys) {
     expect(kinds[5]["actions"] as? [String] == ["AXPress", "AXShowMenu"] && kinds[5]["settable"] as? Bool == true, "what the drop-down allows")
     expect(presses.isEmpty, "a look pressed")
     for i in 0..<4 {
+        watchdog.steps = []
         expect(r.write(i) && setValues == i + 1 && inputs[i].a["AXValue"] as? String == chromePlan[i].text, "write \(i)")
+        expect(watchdog.steps == ["write", "\(i) after \(i) values, 0 presses"], "the watchdog wasn't told before write \(i): \(watchdog.steps)")
         expect(!r.write(i) && setValues == i + 1, "second write \(i)")
         // Chrome may give a text area's line ends back as CR LF.
         if fault == "crlf" && i == 3 { inputs[i].a["AXValue"] = "First line\r\nSecond line" }
@@ -442,7 +452,9 @@ for fault in Array(form.keys) + Array(stops.keys) {
         expect(r.view(record: false).wrong(i + 1) == nil, "filled \(i)")
     }
     expect(presses.isEmpty, "a text field was pressed")
+    watchdog.steps = []
     expect(r.write(4) && presses == ["Send me a copy AXPress"] && r.info["press"] as? String == "pressed" && r.info["pressAnswer"] as? Int == 0, "press \(presses)")
+    expect(watchdog.steps == ["write", "4 after 4 values, 0 presses"], "the watchdog wasn't told before the press: \(watchdog.steps)")
     expect(!r.write(4) && presses.count == 1 && inputs[4].a["AXValue"] as? Int == 1 && setValues == 4, "second press")
     expect(r.view(record: false).wrong(5)?.why == "mirrorMismatch", "a state the page didn't confirm")
     lines[4].a["AXValue"] = chromePlan[4].heard
@@ -781,7 +793,11 @@ func ticks() -> UInt64 { DispatchTime.now().uptimeNanoseconds }
 let nativeStart = ticks()
 func valueQuiet() -> Bool { true }
 var team = ""
+// The main thread stops here, holding the lock that every print needs.
+func stick() -> Never { flockfile(stdout); while true { sleep(1) } }
+var conts = 0
 func verifiedHash(_ path: String, _ id: String, _ pid: pid_t, team: String) -> Data? {
+    if CommandLine.arguments[1] == (pid == 0 ? "stuck-before" : "stuck-suspended") { stick() }
     if ["wrongCode", "spare-chrome"].contains(CommandLine.arguments[1]) && pid != 0 { return Data([2]) }
     return CommandLine.arguments[1] == "badDisk" ? nil : Data([1])
 }
@@ -810,6 +826,10 @@ func kill(_ pid: pid_t, _ sig: Int32) -> Int32 {
         }
     }
     if CommandLine.arguments[1] == "trust-stuck" && sig == SIGCONT { errno = EPERM; return -1 }
+    if sig == SIGCONT {
+        conts += 1   // two questions, then Chrome
+        if CommandLine.arguments[1] == "stuck-resume" && conts == 3 { _ = Darwin.kill(pid, sig); stick() }
+    }
     return Darwin.kill(pid, sig)
 }
 func waitpid(_ pid: pid_t, _ status: UnsafeMutablePointer<Int32>?, _ options: Int32) -> pid_t {
@@ -822,7 +842,10 @@ func AXUIElementGetPid(_ el: AXUIElement, _ pid: inout pid_t) -> AXError { .fail
 func AXUIElementCopyActionNames(_ el: AXUIElement, _ names: inout CFArray?) -> AXError { .failure }
 let kAXPressAction = "AXPress"
 func AXUIElementPerformAction(_ el: AXUIElement, _ action: CFString) -> AXError { .failure }
-func fixtureRead(_ el: AXUIElement, _ key: String) -> (AXError, Any?) { (.noValue, nil) }
+func fixtureRead(_ el: AXUIElement, _ key: String) -> (AXError, Any?) {
+    if ["stuck-running", "stuck-stays"].contains(CommandLine.arguments[1]) { stick() }
+    return (.noValue, nil)
+}
 func attr(_ el: AXUIElement, _ key: String) -> AnyObject? { nil }
 func valueSettable(_ el: AXUIElement) -> Bool { false }
 SWIFT
@@ -857,6 +880,10 @@ guard let o = ChromeOptions(["probe", "http://127.0.0.1:8123/deskhand/" + String
 precondition(fcntl(1, F_DUPFD, 40) >= 40)
 signal(SIGPIPE, SIG_IGN)   // and Chrome must not inherit what we ignore
 private let a = ChromeApp(o)
+// Every other case runs under the real limit, so a normal try that takes long must get through.
+watchdog.start("probe", limit: fault.hasPrefix("stuck-") ? 12 : CHROME_LIMIT)
+if fault == "stuck-written" { watchdog.at(.write); watchdog.writing(0); watchdog.writing(1); stick() }
+if fault == "stuck-report" { watchdog.at(.report); print("{\"exit\":0}"); fflush(stdout); stick() }
 if fault == "gone" {
     // It dies after the last check, so its children can't be listed any more.
     let stop = a.launch()
@@ -929,7 +956,7 @@ chmod -x "$dir/who"; expect trust-none 'end trustUnclear bound false quit true .
 chmod +x "$dir/who"
 rm "$dir/who-says"
 [ -z "$(pgrep -f "^$dir/who")" ] || say 'trust question left running'
-# A killed child that doesn't end: the try still ends, names it, starts nothing more and never says all is gone.
+# A killed child that doesn't end: the try still ends, names it, never starts Chrome and never says all is gone.
 end_spared() {   # NAME PROGRAM COUNT, after its expect
     [ "$(wc -l < "$dir/spared" | tr -d ' ')" = "$3" ] || say "$1: not $3 spared"
     for pid in $(cat "$dir/spared" 2>/dev/null); do
@@ -990,6 +1017,39 @@ orphaned killed 50; none killed
 touch "$dir/staysOpen"; orphaned killedStays 20; rm "$dir/staysOpen"
 if kill -KILL "$(cat "$dir/pid")"; then end_child killedStays; else say 'killedStays: gone too'; fi
 echo "killed checked"
+# The main thread is stuck. The watchdog says where, kills a Chrome that never ran and leaves one that has run alone.
+# stuck NAME STEP FIELDS [FILE...]: FIELDS as u and ?, in the plan's order
+stuck() {
+    name=$1 step=$2 states=$3; shift 3; since=$(date +%s)
+    expect "$name" "\"stage\":\"$step\"" "$@"
+    took=$(( $(date +%s) - since )); [ $took -ge 11 ] && [ $took -le 20 ] || say "$name: ended after $took s"
+    /usr/bin/python3 -I -c 'import json, sys
+row = json.loads(sys.argv[1].strip().splitlines()[-1])
+assert [f["state"] for f in row["fields"]] == [{"u": "untouched", "?": "uncertain"}[c] for c in sys.argv[2]], row
+assert (row["end"], row["exit"], row["quit"], row["done"], row["mode"]) == ("stuck", 6, False, False, "probe"), row' "$out" "$states" || say "$name: report"
+}
+stuck stuck-before signature uuuuu; unrun stuck-before; none stuck-before
+stuck stuck-suspended identity uuuuu; unrun stuck-suspended
+i=0; while [ "$(count)" != 0 ] && [ $i -lt 20 ]; do sleep 0.1; i=$((i + 1)); done; none stuck-suspended
+# These have run. The closed pipe ends one; one that ignores the pipe is still there, so nobody killed it.
+ends() { i=0; while kill -0 "$(cat "$dir/pid")" 2>/dev/null && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done; none "$1"; [ ! -e "$dir/signalled" ] || say "$1: signalled"; }
+stays() {
+    sleep 2; [ ! -e "$dir/signalled" ] || say "$1: signalled"
+    if kill -KILL "$(cat "$dir/pid")"; then end_child "$1"; else say "$1: a Chrome that had run is gone"; fi
+}
+stuck stuck-running ask uuuuu; ends stuck-running
+touch "$dir/staysOpen"
+stuck stuck-stays ask uuuuu; stays stuck-stays
+stuck stuck-resume resume uuuuu; stays stuck-resume
+rm "$dir/staysOpen"
+stuck stuck-written write '??uuu'; unrun stuck-written
+# A full report that is out already stands: the watchdog adds nothing to it.
+expect stuck-report '^{"exit":0}$'; [ "$out" = '{"exit":0}' ] || say 'stuck-report: something was added'
+# Started before the parent check, and between the longest normal run and the worker's own limit.
+grep -A 3 '^case "--chrome-try":' "$src" | grep -n . | grep -q '^3:    watchdog.start(' || say 'watchdog not started first'
+limit=$(sed -n 's/^let CHROME_LIMIT = \([0-9]*\)\.0$/\1/p' "$src") worker=$(sed -n 's/^TIMEOUT = \([0-9]*\)$/\1/p' synthetics/deskhand_chrome.py)
+[ "$limit" -ge 150 ] && [ "$limit" -le $((worker - 10)) ] || say "watchdog limit $limit, worker $worker"
+echo "stuck checked"
 expect promptFirst 'stage launch failure promptOpen end - bound false quit true'; unrun promptFirst
 expect nolistFirst 'stage launch failure promptUnreadable end - bound false quit true'
 expect promptLater "end prompt .*quit true"
