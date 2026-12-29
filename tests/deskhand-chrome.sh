@@ -1224,11 +1224,17 @@ cat <<'SWIFT'
 func number(_ name: String) -> Int? {
     (try? String(contentsOfFile: (CommandLine.arguments[2] as NSString).deletingLastPathComponent + "/" + name, encoding: .utf8)).flatMap { Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
 }
-/// All windows, as the window server would list them: always one of somebody else's and a small one of ours.
+/// All windows, as the window server would list them: always one of somebody else's, a small one of ours and one that ours never showed.
+/// The others are on the screen unless there is a file "away".
 func standAll() -> [[String: Any]]? {
     guard let n = number("drawn"), let pid = number("pid") else { return nil }
-    func one(_ pid: Int, _ wide: Double, _ layer: Int = 0) -> [String: Any] { ["kCGWindowOwnerPID": pid, "kCGWindowLayer": layer, "kCGWindowBounds": ["Width": wide, "Height": wide]] }
-    return [one(1, 500), one(pid, 20), one(pid, 500, 25)] + (0..<n).map { _ in one(pid, 500) }
+    func one(_ id: Int, _ pid: Int, _ wide: Double, _ layer: Int = 0, on: Bool = true) -> [String: Any] {
+        var row: [String: Any] = ["kCGWindowNumber": id, "kCGWindowOwnerPID": pid, "kCGWindowLayer": layer, "kCGWindowBounds": ["Width": wide, "Height": wide]]
+        if on { row["kCGWindowIsOnscreen"] = true }   // as in the real list: left out if it isn't
+        return row
+    }
+    let first = number("first") ?? 100, on = number("away") == nil
+    return [one(1, 1, 500), one(2, pid, 20), one(3, pid, 500, 25), one(4, pid, 500, on: false)] + (0..<n).map { one(first + $0, pid, 500, on: on) }
 }
 // Never the real window list: a real question may be open while tests run.
 func standWindows() -> [[String: Any]]? {
@@ -1453,12 +1459,17 @@ over() {    # WHAT LINE
     none "kept, $1"; [ ! -e "$dir/signalled" ] || say "kept, $1: signalled"
 }
 keeps 1 1; stays_kept 'there is a window' 16   # past the watchdog's limit
-now 0 1; stays_kept 'a window is on another desktop' 9
+echo 1 > "$dir/away"; now 0 1; stays_kept 'a window is on another desktop' 9; rm "$dir/away"
+# A second window that was on the screen at some look counts like the first.
+now 1 2; sleep 5; echo 1 > "$dir/away"; echo 101 > "$dir/first"; now 0 1; stays_kept 'a later window is on another desktop' 9; rm "$dir/away" "$dir/first"
 now 1 0; stays_kept 'only one list is empty' 9
 now 0 -; stays_kept "the window server doesn't answer" 9
 now - 0; stays_kept "Accessibility doesn't answer" 9
 now 0 0; over 'last window closed' 'over browserClose - false'
-keeps 1 1; kill -KILL "$(cat "$dir/child")"; kill -KILL "$(cat "$dir/pid")"; over 'Chrome quit by the person' 'over - - false'
+# Ours wasn't on the screen when the person got it. Then a hidden window can't be told from ours, also not later.
+echo 1 > "$dir/away"; keeps 0 1; stays_kept 'ours was on another desktop from the start' 9; rm "$dir/away"
+now 1 1; sleep 5; now 0 0; stays_kept 'a hidden window could be ours' 9
+kill -KILL "$(cat "$dir/child")"; kill -KILL "$(cat "$dir/pid")"; over 'Chrome quit by the person' 'over - - false'
 # A process of ours that stays may still use the profile.
 touch "$dir/orphan"; keeps 1 1; now 0 0; i=0; while kill -0 $helper 2>/dev/null && [ $i -lt 500 ]; do sleep 0.1; i=$((i + 1)); done; rm "$dir/orphan"
 grep -q '^over browserClose .*sleep pid [0-9]* started 1[0-9]*.* true$' "$dir/kept" || say "kept, something stays: $(cat "$dir/kept")"; end_child 'kept orphan'

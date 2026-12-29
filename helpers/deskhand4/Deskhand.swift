@@ -3429,22 +3429,37 @@ private final class ChromeApp: ChromeWorld {
         return left
     }
 
+    private var shown = Set<Int>(), everyWindow = true   // for a kept window: which ones were on the screen, and whether that is no help
     /// What is left of this try once a person has the window.
-    func kept() -> ChromeKept { ChromeLeft(alive: { self.mark?.alive == true }, count: { self.openWindows() }, end: { self.leave() }) }
+    func kept() -> ChromeKept {
+        // If ours isn't on the screen right now, nobody can tell it from a hidden one, and all of them count.
+        if let now = listed() { shown = Set(now.filter { $0.1 }.map { $0.0 }) }
+        everyWindow = shown.isEmpty
+        return ChromeLeft(alive: { self.mark?.alive == true }, count: { self.openWindows() }, end: { self.leave() })
+    }
+
+    /// The windows of our Chrome that the window server lists: number, and whether it is on the screen now. nil: no clear answer.
+    private func listed() -> [(Int, Bool)]? {
+        guard let mark = mark, let list = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]], !list.isEmpty else { return nil }
+        var out = [(Int, Bool)]()
+        for row in list where (row[kCGWindowOwnerPID as String] as? Int) == Int(mark.pid) && (row[kCGWindowLayer as String] as? Int) == 0 {
+            let size = row[kCGWindowBounds as String] as? [String: Double] ?? [:]
+            guard size["Width"] ?? 100 >= 100 && size["Height"] ?? 100 >= 100 else { continue }
+            guard let number = row[kCGWindowNumber as String] as? Int else { return nil }
+            out.append((number, row[kCGWindowIsOnscreen as String] as? Bool == true))
+        }
+        return out
+    }
 
     /// Two answers must agree that there is none: Accessibility leaves out windows on another desktop, and the window server says
-    /// nothing if it can't be asked. Only their number is looked at.
+    /// nothing if it can't be asked. It also lists windows that an app made but never showed, so only one that was on the screen
+    /// at some look counts. Nothing about a window is looked at but its number, size and place in the list.
     private func openWindows() -> Int? {
-        guard let root = root, let mark = mark else { return nil }
+        guard let root = root else { return nil }
         let (status, raw) = fixtureRead(root, kAXWindowsAttribute)
-        guard status == .success, let seen = raw as? [AXUIElement],
-              let list = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]], !list.isEmpty else { return nil }
-        let drawn = list.filter { row in
-            let size = row[kCGWindowBounds as String] as? [String: Double] ?? [:]
-            return (row[kCGWindowOwnerPID as String] as? Int) == Int(mark.pid) && (row[kCGWindowLayer as String] as? Int) == 0
-                && size["Width"] ?? 100 >= 100 && size["Height"] ?? 100 >= 100
-        }
-        return max(seen.count, drawn.count)
+        guard status == .success, let seen = raw as? [AXUIElement], let drawn = listed() else { return nil }
+        shown.formUnion(drawn.filter { $0.1 }.map { $0.0 })
+        return max(seen.count, drawn.filter { everyWindow || shown.contains($0.0) }.count)
     }
 
     /// Chrome has no window or is gone. Its profile holds what the person's visit left, so it goes too, but only when nothing uses it.

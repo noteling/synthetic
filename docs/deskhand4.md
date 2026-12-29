@@ -111,7 +111,8 @@ window. That also holds when the fill stopped halfway, for example because someo
 - The report says `kept` true and `quit` false. After it the helper only waits. It asks two things: whether Chrome still runs, and **how many windows it has**. It reads nothing from the page, and
   the code it runs then (`chromeKeep`) has no way to read, write, press or scroll.
 - It closes Chrome when both macOS lists, Accessibility's and the window server's, say three times in a row that no window is left. One list alone isn't enough: a window on another desktop can be missing
-  from the first. If it can't tell, it keeps waiting. There is no time limit, and the watchdog is off.
+  from the first, and the second also lists windows that Chrome never showed. So there only a window that was on the screen at some look counts. If ours wasn't on the screen when the
+  person got it, all of them count, and a hidden one can make the helper wait until Chrome is quit. If it can't tell, it keeps waiting. There is no time limit, and the watchdog is off.
 - Then it deletes the profile folder, unless a process that might use it is still there.
 - The worker starts the helper through macOS and goes as soon as the report is there. So the screen lock and a booking are free again, and the window should outlive the employee's session. That is from reading the code, not yet seen live.
 - The entries are lost if the helper stops, Chrome crashes or the Mac restarts.
