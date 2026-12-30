@@ -175,12 +175,16 @@ boundary against malicious processes running as that user. Lookout remains keyle
   `text` is the reason, because an open question can hide the light. The service chooses them from the health
   state; an app shows one button for each, and none when the field is absent.
   `restart` appears when health is `down` and this Mac has a launch agent for that home. `raise_limit` appears when
-  health is `limit` and today's limit is still used up.
+  health is `limit` and today's limit is still used up. `start_adapter` ("Start connection") doesn't depend on the
+  light: it appears when a `com.synthetics.adapter.*` launch agent installed for this employee alone (its one
+  `--home`, or the one home in Postern's config file) is stopped, and only when macOS clearly says it isn't loaded or
+  isn't running. An adapter that serves several employees, or is waiting to start again after a crash, gets no
+  button. A row can carry `start_adapter` together with one of the others.
   - GET `/api/v1/fix/<employee_id>/<action>` changes nothing and returns `{title,text,confirm,seen,nonce,token}`:
     the confirmation to show, the word for its button, and what the click will be held to.
   - POST to the same URL with Origin, cookie, `application/json` and exactly `{nonce,token,seen}` does it. 200 is
     `{receipt,text}`. `done` means it was checked afterwards; `unconfirmed` means the Mac accepted the start but the
-    worker was not up within 8 seconds. After a lost reply send **the identical body** again: it can't count twice, and
+    worker or adapter was not up within 8 seconds. After a lost reply send **the identical body** again: it can't count twice, and
     a click that already acted is never answered with "nothing was changed".
   - 409 `{error,message}`: nothing was changed, because the state or amount is no longer the one shown (`changed`) or
     work is still running (`busy`). 503 with a `message` (`failed`): the Mac refused the start.
@@ -188,9 +192,13 @@ boundary against malicious processes running as that user. Lookout remains keyle
     processes outlive their worker, or while something else holds the home (an install, a meeting).
   - Raise today's limit sets today's override, as `limit raise` does: what is spent plus half the usual daily limit,
     rounded up to a whole dollar. It ends at midnight UTC. It is never permanent.
-  - Both run as the owner through the authority path (`authority.owner` with `worker.manage` or `limit.raise`), and
-    each click that acts is recorded as `desk.fix` in the employee's audit first. If that record can't be written,
-    nothing is done.
+  - Start connection starts that one adapter and never replaces a running one; the employee isn't touched. macOS can't
+    say whether an adapter crashed or was stopped on purpose, so the confirmation says so and names the launch agent.
+    `done` means the same process was there for 2 seconds after the start, or that the adapter was already running
+    when the click arrived (then nothing is started and nobody waits). With several stopped adapters, each click starts one.
+  - All run as the owner through the authority path (`authority.owner` with `worker.manage`, `limit.raise` or
+    `adapter.manage`), and each click that acts is recorded as `desk.fix` in the employee's audit first. If that
+    record can't be written, nothing is done.
 * GET `/api/v1/q/<home>/<question-id>` checks the contract and returns
   `{question_id,body,nonce,token}`. Use the row's home and ref.id, not the row id.
   Approval requests return 409 `approval_required`; use the existing web page instead.

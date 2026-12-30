@@ -406,7 +406,7 @@ def _health(home, employee, view, now, rosters):
 def team(scope, as_of, closed, *, live=None):
     """Enrolled owner only. A failed identity check is not an unknown-state employee. Moved homes are left out."""
     rows = []
-    rosters = {}
+    rosters, asked = {}, {}
     now = lookout._parse(as_of)
     for home in scope.homes():
         if _moved(home):
@@ -430,7 +430,7 @@ def team(scope, as_of, closed, *, live=None):
         row = dict(employee_id=employee, employee=_name(status, home), state=state, health=health,
                    reason=reason, today=_today(status.get("usage_today"), as_of[:10]))
         try:
-            fixes = desk_fix.offered(home, employee, row["employee"], health, status)
+            fixes = desk_fix.offered(home, employee, row["employee"], health, status, asked)
         except (KeyError, ValueError, TypeError, AttributeError, OSError):
             fixes = []  # No button is better than one based on incomplete evidence.
         if fixes:
