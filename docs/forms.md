@@ -22,7 +22,7 @@ No tool here sends a form. Each is off until a home's settings switch it on, and
 
 `fields` is `[{"label": "Name", "value": "Cedar"}]`, with labels from the look (a star or colon at the end doesn't matter). A checkbox takes the
 value `on`. For a drop-down, the value is the choice that the person should make: the tool puts it in the note and never chooses. Up to 12 fields.
-The result has a `note` for the person. Code: `synthetics/formprepare.py`; the browser part and its limits are in [deskhand4.md](deskhand4.md).
+The result has a `note` for the person. **The helper isn't available for download yet, so this works only on our own Mac.** Code: `synthetics/formprepare.py`; the browser part and its limits are in [deskhand4.md](deskhand4.md).
 
 **Nobody may touch the Mac** for a minute before each call, nor during it. The person has often just typed their request, so tell them. The tool
 refuses with `not_idle` if it can't start. Nothing is used up then, and the same request works again.
