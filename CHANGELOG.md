@@ -2,6 +2,8 @@
 
 ## 0.4.0
 
+**If you use Desk:** Synthetics 0.4.0 goes with version 0.5.0 of the Desk app. The two have their own version numbers.
+
 **After updating:** restart each employee. If you use Desk, then run `synthetics desk setup` and choose Connect in the
 app. The steps are in [docs/desk-setup.md](docs/desk-setup.md#update-synthetics). Employees keep their memory and their
 work.
@@ -10,10 +12,10 @@ New in Desk
 - **Approve or decline on the card.** When an employee needs your yes, for example to press a button on a website, the
   card in its chat has Approve and Decline. The app asks for Touch ID or your Mac password before every approval.
   `synthetics desk setup` turns this on, also when you update, and says so before you confirm. `--approvals off` leaves
-  it out (docs/answer-desk.md, "Approving on a card"). It needs a Desk app with these buttons.
-- **Set Desk up in the app, without Terminal.** This is the Synthetics half, for a Desk app that has the Set Up button:
-  `synthetics desk plan` returns the setup plan as data and changes nothing, and `desk apply` does exactly that plan or
-  refuses (docs/answer-desk.md, "Setting Desk up from the app"). `synthetics desk setup` still works.
+  it out (docs/answer-desk.md, "Approving on a card"). The buttons need Desk 0.5.0 or later.
+- **Set Desk up in the app, without Terminal.** The Set Up button needs Desk 0.5.0 or later. This is the Synthetics
+  half: `synthetics desk plan` returns the setup plan as data and changes nothing, and `desk apply` does exactly that
+  plan or refuses (docs/answer-desk.md, "Setting Desk up from the app"). `synthetics desk setup` still works.
 
 Fixed in Desk
 - One employee who was moved to another computer or can't be read no longer hides the others (#429, #434). A moved
