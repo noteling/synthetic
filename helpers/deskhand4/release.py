@@ -20,7 +20,7 @@ ARCHS = 'arm64', 'x86_64'
 VIEWER = 'Contents/Helpers/AgendaViewer.app'
 EXEC = 'Contents/MacOS/AgendaViewer'
 ID = 'local.synthetics.deskhand4.viewer'
-UNSIGNED = '0f3abfff3e03604ac0ea3c1a93e4e56fa7811b4e1f5be5b9f3f2d2d9ead046d8'
+UNSIGNED = 'fa56aa9c5e1b6cb46ec550ef1b83b41a2eab5d0a2d15528d64390c498bc833d5'
 DEFAULT = 'Developer ID Application: Yang Lu (99DTFK53X4)'
 sys.path.insert(0, str(HERE))
 import check_dr as dr
