@@ -27,6 +27,29 @@ The result has a `note` for the person. **The helper isn't available for downloa
 **Nobody may touch the Mac** for a minute before each call, nor during it. The person has often just typed their request, so tell them. The tool
 refuses with `not_idle` if it can't start. Nothing is used up then, and the same request works again.
 
+### Setting it up on a Mac
+
+Five steps, once for each Mac. Only step 5 is repeated for each employee.
+
+1. **Google Chrome** must be in the Applications folder (`/Applications/Google Chrome.app`). The tool never uses the person's own Chrome window or profile.
+2. **Get the helper app, Deskhand 4.** It will be a file of a Synthetics release (`Deskhand-4.zip`), with the SHA-256 of its program in the release notes. It isn't there yet.
+   Unpack it and drag **Deskhand 4** into the Applications folder in Finder. It works only from `/Applications/Deskhand 4.app`, and only as we signed it: a copy that you build yourself is refused.
+3. **Open it once** in Finder and confirm macOS's question about an app from the internet. No window appears: it only answers macOS and ends.
+4. **Give it one permission.** In System Settings > Privacy & Security > Accessibility, press +, choose Deskhand 4 in the Applications folder and switch it on. The app never asks for this itself.
+   From its code it needs no Screen Recording for forms, but that hasn't been tried without it.
+5. **Switch the tool on for an employee.** Write `form-prepare.json` in the employee's home (see Settings). `sha256` is what this prints. Compare it with the release notes first:
+
+        shasum -a 256 "/Applications/Deskhand 4.app/Contents/MacOS/Deskhand"
+
+The home's path may have only letters without accents, digits and `. _ - /`, so no blanks.
+
+If something here is missing, the tool says what, before any Chrome opens. That uses nothing up, and the same request works once it is there:
+`no_chrome`, `helper_missing`, `helper_unsigned` (damaged or not ours), `helper_changed` (another version than in the settings), `helper_moved` (macOS starts it from another
+place), `helper_silent` (it didn't answer), `no_accessibility`, `folder_name`.
+
+**Which Macs.** The app is built for macOS 14 and later, on Apple silicon and Intel. It has filled forms only on one Mac: Apple silicon, macOS 26, and an earlier version of the app at another
+place. macOS 14, 15 and Intel Macs are untested.
+
 ### Whose request counts
 
 `request` is the event ID of the message that names the page. The engine checks that
@@ -56,12 +79,20 @@ The fill counts as used from just before the helper starts. After that, another 
 | Refused before the helper started, or a known stop with nothing typed (the report says that every field is untouched) | The fill is given back. The same request works again |
 | A known stop after some typing: someone used the Mac, `deadline`, `notShown` and the like (`KNOWN` in the code) | A new message is needed |
 | The fill's report shows frames that the settings don't allow, or a password field, which the look didn't show (a map can load late, and a look is good for 24 hours) | If anything was typed, the page is blocked. A finished fill is still `filled` and the person keeps the window; the result has `block` and `why` (`newFrames`, `newPassword`, or `unclear` if the report doesn't say). If nothing was typed, a new look comes first |
-| Anything else: `frameCovers`, `restChanged`, an `uncertain` field, a crash, a missing or unclear report, or a reason that isn't listed | The page is blocked (`blocked`) for every request, until the manager has had the result looked at |
+| Anything else: `frameCovers`, `restChanged`, an `uncertain` field, a crash, a missing or unclear report, or a reason that isn't listed | The page is blocked (`blocked`) for every request, until someone has looked at the result (next section) |
 
-The helper can give two reasons: why the try stopped, and what then ended it. A stop counts as known only if both are. The helper itself reports just the first thing that ended
-a try: after `foreground`, for example, it doesn't say that a listener was found or that another Chrome has gone.
+The helper can give several reasons: why the try stopped (the first cause), and everything that then ended it. A stop counts as known only if all of them are.
 
 One message is good for at most six tries on a page, whatever other messages do in between.
+
+### Lifting a block
+
+The answer has the block's ID (`block`), the reason (`why`), the result file (`result`) and what to do (`lift`). The employee passes them on: to its manager, or to its person if the home has no manager. That person
+
+1. looks at the page, if its window is still open, and at the result file: `fields` says what was filled in, and `end`, `ends`, `failure` and `other` say what happened;
+2. adds the ID to `reviewed` in the home's `form-prepare.json`, for example `"reviewed": ["block-0123456789ab"]`. The file is read on every call, so nothing needs a restart.
+
+The next request for that page works again. A fill that had typed something still needs a new message. The employee never lifts a block itself.
 
 ### What it refuses
 
@@ -82,7 +113,7 @@ One message is good for at most six tries on a page, whatever other messages do 
 - `sha256`: a new helper release needs a new value, else `helper_changed`.
 - `frames` (optional): `true`, or a list of page addresses. Stays `false` until one public page with frames has been filled under the manager's own GO and the result was read.
   For that first run, list its address.
-- `reviewed` (optional): the block IDs that the manager has lifted. The employee never edits this file.
+- `reviewed` (optional): the block IDs that the manager or the person has lifted. The employee never edits this file.
 - `trial_page` (optional): the address of our own test page on this Mac, for a trial only.
 
 The run folders in `<home>/form-prepare/` hold the texts and the reports, readable by this account only. They aren't deleted. The database record has no texts.

@@ -37,7 +37,7 @@ class Base(DeskBase):
         (self.home / "runtime.json").write_text(json.dumps({"limit_notify": "manager-1"}))
         self.store.channel_register("fieldpost", hashlib.sha256(POST).hexdigest(), ["fieldpost:"], "test")
         self.calls, self.source, self.controls, self.change = [], "<form></form>", CONTROLS, {}
-        self.idle, self.frames, self.reads = True, 0, []
+        self.idle, self.frames, self.reads, self.access = True, 0, [], {"exit": 0, "accessibility": True}
         test = self
 
         class Launcher:
@@ -45,7 +45,7 @@ class Base(DeskBase):
                 pass
 
             def __call__(self, args):
-                return test.helper(args)
+                return test.access if args[0] == "--preflight" else test.helper(args)
 
         def read(url, rules, bypass):
             self.reads.append(url)
@@ -55,7 +55,7 @@ class Base(DeskBase):
 
         for target, name, value in (
                 (worker.d, "Launcher", Launcher), (worker, "keeper", self.helper), (worker.d, "helper_check", lambda cfg: None),
-                (worker.t, "signed", lambda: True), (worker.t, "receipt", lambda: (SHA, "b" * 64)),
+                (worker.t, "signed", lambda: True), (worker, "CHROME", str(self.home)),
                 (worker.t, "agenda_idle", lambda: self.idle), (spyglass, "reader", read),
                 (spyglass, "resolve", lambda host, port: ["127.0.0.1" if host == "127.0.0.1" else "93.184.216.34"])):
             patch = mock.patch.object(target, name, value)
@@ -364,6 +364,62 @@ class Once(Base):
             self.refused("not_idle", request, fields=FIELDS)
         self.assertEqual(self.prepare(request, fields=FIELDS)["state"], "filled")
 
+    def test_what_the_mac_lacks_uses_nothing(self):
+        """Told before any Chrome opens, also the one that reads the source. No block, no try used, the look stays."""
+        def row():
+            return self.store.db.execute("SELECT data FROM app_acts").fetchone()
+        missing = [("no_chrome", mock.patch.object(worker, "CHROME", "/none"), "Applications"),
+                   ("helper_missing", mock.patch.object(worker.d, "helper_check", lambda cfg: "helper_missing"), "docs/forms.md"),
+                   ("helper_changed", mock.patch.object(worker.d, "helper_check", lambda cfg: "helper_changed"), "sha256"),
+                   ("helper_unsigned", mock.patch.object(worker.t, "signed", lambda: False), "download"),
+                   ("no_accessibility", mock.patch.object(self, "access", dict(exit=0, accessibility=False)), "Accessibility"),
+                   ("helper_moved", mock.patch.object(self, "access", dict(exit=5, reason="parent_identity")), "Finder"),
+                   ("helper_silent", mock.patch.object(self, "access", dict(exit=-1, reason="timeout")), "Finder"),
+                   ("folder_name", mock.patch.object(f, "FOLDER", "form prepare"), "blank")]
+        request = self.says()
+        for fields in (None, FIELDS):
+            before, read = row(), len(self.reads)
+            for why, patch, word in missing * 2:      # more often than a message has tries
+                with self.subTest(why=why, fill=bool(fields)), patch:
+                    said = self.refused(why, request, fields=fields)
+                    self.assertIn(word, said["explanation"])
+                    self.assertIn("still stands", said["explanation"])
+                    self.assertNotIn("block", said)
+            self.assertEqual((row(), len(self.reads)), (before, read))
+            self.assertEqual(self.prepare(request, fields=fields)["state"], "filled" if fields else "looked")
+
+    def test_a_permission_taken_away_in_between(self):
+        """Gone between our check and the worker's: the record is as it was."""
+        request = self.looked()
+        answers = iter((dict(exit=0, accessibility=True), dict(exit=0, accessibility=False)))
+        with mock.patch.object(worker.d, "Launcher", lambda app, **kw: lambda args: next(answers)):
+            self.refused("no_accessibility", request, fields=FIELDS)
+        self.assertEqual(self.prepare(request, fields=FIELDS)["state"], "filled")
+
+    def test_a_block_says_who_lifts_it_and_how(self):
+        for config, sender, who in (({"limit_notify": "manager-1"}, "your manager", "your person"), ({}, "your person", "your manager")):
+            with self.subTest(config=config):
+                (self.home / "runtime.json").write_text(json.dumps(config))
+                self.change = dict(failure="restChanged", done=False)
+                out = self.prepare(self.says())
+                self.change = {}
+                again = self.refused("blocked", self.says())
+                for said in (out, again):
+                    self.assertIn(sender, said["explanation"])
+                    self.assertNotIn(who, said["explanation"])
+                    self.assertNotIn("{", said["explanation"])
+                    self.assertIn('"%s"' % out["block"], said["lift"])
+                    self.assertIn(str(self.home / f.OPT_IN), said["lift"])
+                self.allow(reviewed=[out["block"]])         # what `lift` says is enough
+                request = self.looked(self.says())
+                self.change = dict(framesChanged=True)
+                out = self.prepare(request, fields=FIELDS)      # filled, and blocked
+                self.assertEqual((out["state"], sender in out["explanation"], out["block"] in out["lift"]), ("filled", True, True), out)
+                self.change = {}
+                self.allow(reviewed=[out["block"]])
+        for text in f.SENTENCES.values():
+            self.assertNotIn("{", text.replace("{who}", ""))
+
     def test_a_known_stop_with_nothing_typed_gives_the_fill_back(self):
         request = self.looked()
         for reason, change in (("notIdle", dict(failure="notIdle")), ("noMatch", dict(failure="noMatch"))):
@@ -428,6 +484,13 @@ class Once(Base):
                     self.change = {}
                     self.refused("blocked", self.says())
                     self.allow(reviewed=[out["block"]])
+        # Everything that ended the kit counts, not only the first.
+        request = self.looked(self.says())
+        self.change = dict(end="foreground", ends=["foreground", "listener"], done=False, quit=True, kept=False, setter="untouched", states=clean)
+        out = self.prepare(request, fields=FIELDS)
+        self.assertEqual((out["reason"], out["why"]), ("blocked", "foreground + listener"), out)
+        self.change = {}
+        self.allow(reviewed=[out["block"]])
         # Two known ones stay known.
         request = self.looked(self.says())
         self.change = dict(failure="notIdle", end="foreground", done=False, quit=True, kept=False, setter="untouched", states=clean)

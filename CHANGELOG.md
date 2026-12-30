@@ -6,6 +6,9 @@
   stays open for the person to check and send. Off unless a home has `form-prepare.json`; tried live once,
   on our own page. The helper isn't available for download yet, so this works only on our own Mac.
   ([docs/forms.md](docs/forms.md))
+- `form_prepare` is ready for other Macs, once the helper app Deskhand 4 can be downloaded: the app belongs in the Applications
+  folder and is built for macOS 14 and later, Apple silicon and Intel (so far used only on Apple silicon with macOS 26).
+  If Chrome, the app or its permission is missing, the tool says so and nothing is used up. A block says who can lift it and how.
 - `inbox_take`: a session can take in colleagues' messages that arrive while it runs, so a message it has already
   dealt with no longer starts another session. Messages from people always start their own
   ([docs/inbox-take.md](docs/inbox-take.md)).

@@ -77,7 +77,7 @@ final class PassiveActions {
 }
 
 // BEGIN GUI
-private let home = "/Users/david/projects/synthetics/.synthetics/management/screen-guard/deskhand/Deskhand.app/Contents"
+private let home = "/Applications/Deskhand 4.app/Contents"
 private func trustedParent(_ pid: pid_t) -> Bool {
     var path = [CChar](repeating: 0, count: 4096)
     var code: SecCode?

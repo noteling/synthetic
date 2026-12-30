@@ -9,8 +9,9 @@ typing and web form filling, and `synthetics/deskhand.py` and `synthetics/formha
 `--type` and `--fill` with `typing_disabled`, so never name it in a home's `deskhand.json`. The older helper can go
 once background fill covers both uses.
 
-Both bundles are named Deskhand.app, so keep them in different folders. They have different bundle identifiers,
-so macOS grants them permissions separately.
+This one is installed as `/Applications/Deskhand 4.app` and works only there: the path is compiled into the helper and its viewer, and the
+workers name it too (`APP`). The older one is `Deskhand.app`. They have different bundle identifiers, so macOS grants them permissions separately.
+Up to release29 this one was `Deskhand.app` in our own release folder.
 
 ## Background read and fill in Chrome (our own page, one practice form, and a page from a plan)
 
@@ -100,11 +101,9 @@ and its text (`on` for a tick). So an employee can fill a page that the helper h
 - **Password fields** don't refuse the page. None is ever written to or read; the report says `secure`. So a change inside one can't be noticed.
 - **Everything the plan leaves alone** may be in any state at first, also ticked, and must stay so. If it doesn't, the try stops (`restChanged`), `other` names the control, and nothing is
   repaired. A value of an unknown kind refuses the form (`restUnknown`).
-- **Frames** (maps, captchas, chat boxes, embedded forms) are never read, clicked or typed into, whatever their address. The helper reads only a frame's address, where it is, which elements lie around it, and
-  whether the focus is in it. They no longer refuse the page, but:
+- **Frames** (maps, captchas, chat boxes, embedded forms) are never read, clicked or typed into, whatever their address. The helper reads only a frame's address, where it is and which elements lie around it. They no longer refuse the page, but:
   - A frame that lies over the field being filled stops the try, right before the write or in the looks after it (`frameCovers`). Its own rectangle or that of the element around it is enough, and so is one that can't be read.
-  - The focus in a frame was meant to stop the try (`frameFocus`), but the helper didn't notice it in a background Chrome window. Don't rely on it. A fill doesn't need it: the helper sets each field's value directly and sends no keys. The
-    check goes with a later release.
+  - Whether the focus is in a frame doesn't matter: the helper sets each field's value directly and sends no keys. Release29 still looked for it (`frameFocus`), but never noticed it in a background window.
   - The report has `frames` (host and size of up to 20; a frame that didn't load has the host `unknown`), `frameCount`, and `framesChanged` if a later look had others. It has no path or query: they can hold private data.
   - `formMayBeIncomplete`: a frame lies between the first and the last control of the page, buttons included, or the page has no field of its own. Then part of the form may be in a frame, and nobody has seen it.
   - The worker's answer has the same in `embedded`, and the `note` tells the person.
@@ -245,9 +244,11 @@ job: once the session that started a job has ended, the helper refuses to start 
 
 - At most five tries per GO. `fill` needs an earlier successful `probe`. A verified fill ends the kit.
 - Each try takes and drops the screen lock and writes `try-N.json`. A refusal before the try starts uses none.
+- Before the try is on record, the worker checks that Chrome is there, that the helper is whole, signed by our team and the approved one (SHA-256), and asks it whether it has
+  Accessibility (`--preflight`). What is missing has its own reason (docs/forms.md, "Setting it up on a Mac") and uses no try.
 - Only `page`, `settle`, `launch` (seconds), `ax`, `form` and `window` can change between tries, within fixed limits.
 - After an ordinary failure (`failure`) another try is allowed if our Chrome is confirmed gone.
-- The kit ends on any `end` reason (`ChromeEnd` in `Deskhand.swift`), a missing or unclear answer, or a crash. Nothing is
+- The kit ends on any `end` reason (`ChromeEnd` in `Deskhand.swift`; `ends` lists all of them, the first one is also `end`), a missing or unclear answer, or a crash. Nothing is
   retried; the profile stays for inspection.
 - `setter: uncertain` means the value may have been set. It is only our page, and the next try starts fresh.
 
@@ -406,16 +407,16 @@ Missing diagnostic fields, including from v4b, are not evidence of success.
 
 ## Which release the worker accepts
 
-The worker holds no release hashes. The caller names the approved helper SHA-256,
-and the worker reads the installed pair (helper and viewer) from the last line of
-`release.log`, which `release.py` writes beside the app. It runs only when the two
-agree and both installed binaries hash to that pair. A new release needs no source
-change here. The team identity requirement (`DR_SHA`) stays fixed in the source.
+The workers hold no release hashes and read no log. Whoever starts one names the approved helper's SHA-256: the GO, `form-prepare.json`, or the argument of the viewer
+trial. The worker compares it with the installed program, and `codesign` checks the whole app against our team's requirement (`DR_SHA`, fixed in the source). `--deep` makes that read
+the inner viewer too: without it, a changed byte there passes.
 
-The worker refuses if the log is missing, not private, linked, cut short or for
-another identity, or if `in-progress` exists. It never falls back to an earlier
-line. The same user can write this log, so it shows which release is installed; it
-is not a defence against that user. Agreement is not approval to run.
+The app's signature doesn't say *which* viewer is inside. Any that our team signed under the same name would pass. The Chrome part never starts the viewer. The viewer trial does, so
+its caller also names the viewer's SHA-256 (`viewer` in `release.log`):
+
+    -m synthetics.deskhand_trial "/Applications/Deskhand 4.app" HELPER_SHA passive18 VIEWER_SHA
+
+`release.log` stays the record of our own releases (`helpers/deskhand4/release.py`). Nothing on another Mac needs it. A matching SHA-256 is not approval to run.
 
 The used marker is `/private/tmp/deskhand-viewer-r1`. macOS can clear `/private/tmp`,
 for example at a restart, and the source no longer carries an empty hash as a second

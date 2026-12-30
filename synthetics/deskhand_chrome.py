@@ -37,6 +37,8 @@ WINDOW_MAX = 24 * 3600
 # The helper stops looking at 90 to 100 s and waits at most about 45 s more: 10 + 10 + 5 for Chrome, 20 for its children.
 # One that is stuck ends itself at 165 s (CHROME_LIMIT in Deskhand.swift).
 TIMEOUT = 180
+CHROME = "/Applications/Google Chrome.app"      # the only place where the helper looks
+HOME = re.compile("/[A-Za-z0-9._/-]{1,230}")    # a run folder that the helper takes. No blanks
 SETTINGS = {"page": (20, 5, 40), "settle": (5, 1, 15), "launch": (20, 5, 30)}
 AX = ("attribute", "switch")
 LABELS = ("Name", "Email", "Phone", "Message", "Send me a copy")
@@ -346,8 +348,14 @@ def wanted(choices):
 
 
 def reasons(report):
-    """Every reason the report gives. It can have two: the try stopped (`failure`), and then something ended the kit (`end`)."""
-    out = [report[key] for key in ("end", "failure") if report.get(key) is not None]
+    """Every reason the report gives: what ended the kit (`ends`, the first one also as `end`), and why the try stopped
+    (`failure`). A helper that got stuck gives only `end`."""
+    end, ends = report.get("end"), report.get("ends")
+    if ends is None:
+        ends = [] if end is None else [end]
+    elif not isinstance(ends, list) or ends[:1] != [end]:
+        ends = [end, "unknown"]
+    out = ends + [report[key] for key in ("failure",) if report.get(key) is not None]
     return [why if isinstance(why, str) and WORD.fullmatch(why) else "unknown" for why in out]
 
 
@@ -368,7 +376,7 @@ def judge(report, mode, site="ours", labels=(), keep=False):
     end, failure = report.get("end"), report.get("failure")
     why = next(iter(reasons(report)), None)
     kept = keep and mode == "fill" and report.get("kept") is True
-    clean = end is None and report.get("quit") is (not kept)
+    clean = end is None and report.get("ends") is None and report.get("quit") is (not kept)
     setter = {"probe": "untouched", "fill": proof(site)}[mode]
     states = told(report, site, labels)
     ok = (type(code) is int and code == 0 and clean and failure is None and report.get("done") is True
@@ -420,12 +428,51 @@ def keeper(args):
         shutil.rmtree(folder, ignore_errors=True)
 
 
+def ready(helper):
+    """Raise Stop unless the installed helper is the approved one and can work on this Mac. Chrome isn't started, and nothing
+    is on record yet, so whatever is missing here can be put right and the same request works."""
+    if not os.path.isdir(CHROME):
+        raise Stop("no_chrome")
+    cfg = dict(helper=t.APP, sha256=helper)
+    why = d.helper_check(cfg)
+    if why == "helper_missing":
+        raise Stop(why)
+    try:
+        whole = t.signed()
+    except (OSError, ValueError, subprocess.SubprocessError):
+        whole = False
+    if not whole:
+        raise Stop("helper_unsigned")
+    if why is not None:
+        raise Stop(why)
+    # It answers for itself: macOS gives the permission to the app, not to this program.
+    report = d.Launcher(t.APP, timeout=30, opener="/usr/bin/open", processes=lambda: ())(["--preflight", "--passive18"])
+    if report.get("reason") == "parent_identity":
+        raise Stop("helper_moved")
+    if report.get("exit") != 0 or type(report.get("accessibility")) is not bool:
+        raise Stop("helper_silent")
+    if not report["accessibility"]:
+        raise Stop("no_accessibility")
+
+
+def check(helper):
+    """The same for a caller that wants to know before it does anything else."""
+    try:
+        lock = d._lock()
+    except d.Refused as exc:
+        raise Stop(exc.reason)
+    with closing(lock):
+        ready(helper)
+
+
 def attempt(folder, mode, chosen):
     if mode not in ("probe", "fill"):
         raise Stop("bad_mode")
     chosen = settings(chosen)
     if not folder.is_absolute() or os.path.realpath(folder) != str(folder) or not private(folder, 0o700, stat.S_ISDIR):
         raise Stop("bad_folder")
+    if not HOME.fullmatch(str(folder)):
+        raise Stop("folder_name")
     go(folder, time.time())
     try:
         lock = d._lock()
@@ -440,10 +487,7 @@ def attempt(folder, mode, chosen):
         plan, choices = fields(folder, mode) if site == FORM else ([], [])
         labels = [row["label"] for row in plan]
         n = following(folder, mode, site, url)
-        placed = t.receipt()
-        cfg = dict(helper=t.APP, sha256=helper)
-        if placed is None or placed[0] != helper or d.helper_check(cfg) is not None or not t.signed():
-            raise Stop("helper_changed")
+        ready(helper)
         if not t.agenda_idle():
             raise Stop("not_idle")
         result = folder / ("try-%d.json" % n)

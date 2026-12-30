@@ -23,7 +23,7 @@ class Signing(unittest.TestCase):
         temp = tempfile.TemporaryDirectory(dir=os.getcwd())
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
-        self.app = self.root / "out dir/Deskhand.app"
+        self.app = self.root / "out dir/Deskhand 4.app"
         self.pin = self.app.parent / "first.dr"
         self.log = self.root / "log"
         for name in ("build.sh", "check_dr.py"):
@@ -33,9 +33,10 @@ class Signing(unittest.TestCase):
         (self.root / "Info.plist").touch()
         (self.root / "Viewer.plist").touch()
         for name, script in {
-            "swiftc": '''while [ "$1" != -o ]; do shift; done
+            "swiftc": '''printf '%s ' "$@" >> "$LOG"; while [ "$1" != -o ]; do shift; done
 printf '#!/bin/sh\\necho selftest >> "$LOG"\\n' > "$2"
 chmod +x "$2"''',
+            "lipo": '''printf 'lipo ' >> "$LOG"; cp "$2" "$5"''',
             "codesign": '''printf '<%s>' "$@" >> "$LOG"; echo >> "$LOG"
 if [ "$1" = -dr- ]; then printf 'Executable=fake\\ndesignated => %s\\n' "$DR" >&2; fi
 if [ "$3" = -R ]; then exit "$RESULT"; fi''',
@@ -56,6 +57,15 @@ if [ "$3" = -R ]; then exit "$RESULT"; fi''',
         self.assertIn("<--sign><->", self.log.read_text())
         self.assertFalse(self.pin.exists())
 
+    def test_both_kinds_of_mac(self):
+        p = self.build()
+        self.assertEqual(p.returncode, 0, p.stderr)
+        log = self.log.read_text()
+        for arch in ("arm64", "x86_64"):
+            self.assertEqual(log.count("-target %s-apple-macos14.0 " % arch), 2)
+        self.assertEqual(log.count("lipo "), 2)
+        self.assertEqual([x.name for x in (self.app / "Contents/MacOS").iterdir()], ["Deskhand"])
+
     def test_inside_out(self):
         p = self.build(NAME)
         self.assertEqual(p.returncode, 0, p.stderr)
@@ -63,7 +73,7 @@ if [ "$3" = -R ]; then exit "$RESULT"; fi''',
         self.assertEqual(len(signs), 2)
         self.assertIn('local.synthetics.deskhand4.viewer', signs[0])
         self.assertTrue(signs[0].endswith('/Contents/Helpers/AgendaViewer.app>'))
-        self.assertTrue(signs[1].endswith('/Deskhand.app>'))
+        self.assertTrue(signs[1].endswith('/Deskhand 4.app>'))
 
     def test_first(self):
         p = self.build(NAME)
