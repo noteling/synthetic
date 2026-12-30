@@ -319,8 +319,9 @@ replaces its own pinned list when someone came or left. Nobody runs a command, a
   ability that the current employees' settings don't all have. Two new folders with the same employee: neither;
   one of them already on the list: that one stays. The service's log names who was left out.
 - **Dropped:** retired, moved away, folder or database gone, or now another employee's or another owner's; seen in
-  two looks in a row. A home that can't be read stays. If the folder itself or the company log can't be read, nothing
-  changes. The last one is never dropped.
+  two looks in a row. A home that can't be read stays. If the folder itself or any line of the company log can't be
+  read, nothing changes. The last one is never dropped, and with nobody left there are no settings to go by, so
+  the next new employee needs `desk setup` once.
 - **Sessions:** still tied to the exact bytes of `enrollment.json`. Only the service moves a session, only to a list it
   just made from the one it has pinned: same owner, same generation, kept rows unchanged. If anything else edits the
   file the pin fails, as before. `desk setup` ends every session when it changes something.

@@ -221,16 +221,21 @@ class Follow(Case):
         self.assertEqual(self.listed(), ["ada", "bo", "cy"])
         self.assertEqual(self.get("chat/employees", cookie)[0], 401)
 
+    def retire(self, employee):
+        """A real company log. Returns its path and its two lines."""
+        log = self.root / roster.COMPANY / "log.jsonl"
+        log.parent.mkdir(exist_ok=True)
+        lines = [json.dumps(dict(id="co-%032x" % n, seq=n, kind=kind, author="operator:x", at="2026-12-30T00:00:00Z",
+                                 created_at="2026-12-30T00:00:00Z", source="x", body=dict(body, id=employee))) + "\n"
+                 for n, (kind, body) in enumerate((("person", dict(kind="employee", name="Bo")),
+                                                   ("retire", dict(reason="left"))), 1)]
+        log.write_text("".join(lines))
+        return log, lines
+
     def leave(self, how):
         bo = self.rows()[1]
         if how == "retired":
-            log = self.root / roster.COMPANY / "log.jsonl"
-            log.parent.mkdir(exist_ok=True)
-            log.write_text("")
-            company = dict(people={bo["employee"]: dict(retired=True)})
-            retired = patch.object(desk_follow.lookout, "company", return_value=company)
-            retired.start()
-            self.addCleanup(retired.stop)
+            self.retire(bo["employee"])
         elif how == "deleted":
             shutil.rmtree(self.bo)
         elif how == "moved, with a link in its place":
@@ -259,6 +264,27 @@ class Follow(Case):
                     self.until(lambda: not key.exists())
                     self.assertFalse((self.bo / "desk-chat.json").is_file() and not self.bo.is_symlink())
                     self.assertEqual(self.names(cookie or self.login()), ["Ada"])
+
+    def test_a_damaged_company_log_brings_nobody_back(self):
+        """Any line of it that can't be read: nobody comes and nobody goes until it is whole again."""
+        self.serve()
+        self.login()
+        log, (person, retire) = self.retire(self.rows()[1]["employee"])
+        self.until(lambda: self.listed() == ["ada"])
+        self.new()
+        self.until(lambda: self.listed() == ["ada", "cy"])
+        good = (person + retire).encode()
+        for name, raw in (("half a line", good + b'{"seq":3,"ki'), ("not UTF-8", good + b"\xff\xfe\n"),
+                          ("no body", good + b'{"seq":3,"kind":"person","id":"co-3"}\n'),
+                          ("the line itself", good.replace(b'"retire"', b'"retire'))):
+            with self.subTest(name):
+                self.said.clear()
+                log.write_bytes(raw)
+                self.until(lambda: self.said.count((None, "DamagedCompanyLog")) > 4)
+                self.assertEqual(self.listed(), ["ada", "cy"])
+                log.write_bytes(good)
+                self.looks()
+                self.assertEqual(self.listed(), ["ada", "cy"])
 
     def test_a_deleted_folder_never_hides_the_others(self):
         cookie = self.login()
@@ -309,7 +335,7 @@ class Follow(Case):
         self.new()
         self.looks()
         self.assertEqual(self.listed(), ["ada", "bo", "di"])
-        self.assertIn((None, "IsADirectoryError"), self.said)
+        self.assertIn((None, "DamagedCompanyLog"), self.said)
         log.rmdir()
         self.assertEqual({k: v for k, v in self.files().items() if k in before}, before)
         self.assertEqual(self.names(cookie)[:2], ["Ada", "Bo"])

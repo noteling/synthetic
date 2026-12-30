@@ -129,6 +129,7 @@ your employees.
 | "Your Desk session ended" | Choose **Connect**. This happens after 30 days without Desk, or when setup changed something. |
 | A new employee doesn't show up | Desk must be connected, and the employee must have started once, in the same folder as the others and with the same `--owner`. If it still doesn't after two minutes, run `synthetics desk setup`: it says who is left out and why. |
 | Setup says an employee isn't in Desk until it has started once | Run the command you created it with again (`synthetics --home FOLDER setup ...`). It then shows up in Desk by itself. |
+| You deleted your only employee and created a new one, and it doesn't show up | Run `synthetics desk setup`, then choose **Connect**. This is only needed when nobody from the old list is left. |
 | "This needs your approval, which Desk can't give yet" | Update Synthetics and the app, then run `synthetics desk setup`. Or, if you turned approvals off, turn them on (see [Approvals](#approvals)). If this employee also messages you in another app, such as Telegram, reply there. Otherwise it won't be done: the request expires and the employee doesn't take that action. |
 | An employee you moved to another computer isn't in Desk | That is expected. |
 | You changed the port with `--port` | Choose **Disconnect** in Desk, then **Connect**. |

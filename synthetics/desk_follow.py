@@ -17,7 +17,7 @@ import re
 import secrets
 import time
 
-from . import answer_desk as desk, desk_enrollment, desk_setup, lookout, roster
+from . import answer_desk as desk, desk_enrollment, desk_feed, desk_setup
 from .store import Store
 
 EVERY = 10.0  # seconds between two looks at the employees' folder
@@ -26,14 +26,17 @@ HOLD = 2.0    # after that, new requests wait this long at most for the running 
 ABILITIES = ("compose", "owner_questions", "owner_answers", "owner_approvals")
 
 
+class DamagedCompanyLog(ValueError):
+    """Some of it can't be read, so nobody knows who is retired."""
+
+
 def _company(root):
-    """Who is retired. Unlike lookout.company, a log that can't be read raises: else everyone retired comes back."""
-    try:
-        with open(root / roster.COMPANY / "log.jsonl", encoding="utf-8"):
-            pass
-    except FileNotFoundError:
-        pass
-    return lookout.company(root)
+    """Who is retired. Unlike lookout.company, a log that can't be read in full raises: else everyone retired comes
+    back."""
+    people, whole = desk_feed._roster(root)
+    if not whole:
+        raise DamagedCompanyLog
+    return dict(people=people)
 
 
 def _pairing_open(state):
