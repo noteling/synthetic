@@ -28,6 +28,8 @@ if printf '%s\n' "$chrome" | grep -n 'fixtureStep(\|[^a-zA-Z]finish(\|CGEvent\|S
     { echo 'FAIL the Chrome part presses more than its one checkbox, or does more than scroll'; exit 1; }
 # The three outside it are in press(), fixtureStep() and finish(). A new one must be ruled out above first.
 [ "$(grep -c 'PerformAction(' "$src")" = 5 ] || { echo 'FAIL another function presses'; exit 1; }
+# The worker takes a report without `ends` as one that has a single reason, so nothing else would notice that it is gone.
+printf '%s\n' "$chrome" | grep -qF '(row["end"], row["ends"]) = (why.rawValue, r.ends.map { $0.rawValue })' || { echo 'FAIL the report leaves out what else ended the try'; exit 1; }
 policy() {
     sed -n '/^func normalizeReadBack(/,/^}/p; /^func normalizeLabel(/,/^}/p' "$src"
     sed -n '/^func fixtureURL(/,/^}/p' "$src"
