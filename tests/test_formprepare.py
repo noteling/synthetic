@@ -188,6 +188,16 @@ class Look_and_fill(Base):
         self.controls = [control("AXCheckBox", "Pay now")]
         self.refused("policy_refuse", self.looked(), fields=[{"label": "Pay now", "value": "on"}])
 
+    def test_every_label_of_a_control_counts(self):
+        self.controls = [control("AXTextField", "Code", "Password"), control("AXCheckBox", "Yes", "Pay now"), control("AXTextField", "Name"),
+                         control("AXCheckBox", "Fine", "x" * 200 + " pay now")]
+        request = self.looked()
+        for why, name, value in (("policy_ask", "Code", "x"), ("policy_refuse", "Yes", "on"), ("policy_refuse", "Fine", "on")):
+            with self.subTest(name=name):
+                out = self.refused(why, request, fields=[{"label": "Name", "value": "Cedar"}, {"label": name, "value": value}])
+                self.assertEqual(out["label"], name)
+        self.assertEqual(self.prepare(request, fields=[{"label": "Name", "value": "Cedar"}])["state"], "filled")
+
     def test_a_password_page(self):
         self.controls = CONTROLS + [control("AXTextField", "Secret", secure=True)]
         request = self.says()
@@ -251,6 +261,22 @@ class Whose_request(Base):
         self.assertEqual(out["relied_on"]["text"], "yes")
         self.assertIn(URL, out["relied_on"]["question_text"])
         self.refused("no_address", self.says("yes", reply=self.asks("This one? %s-sales" % URL)))
+
+    def test_an_answer_to_a_need(self):
+        self.assertIn("need_open", self.refused("no_address", self.says("yes"))["explanation"])
+        need = self.server.call("need_open", dict(kind="decide", title="Fill in the form at %s?" % URL, recommendation="Yes.", impact="I fill it in.",
+                                                  done_when="You say yes or no.", key="form-1"))
+        out = self.prepare(self.says("yes", reply=need["question_id"]))
+        self.assertEqual((out["state"], out["relied_on"]["question"]), ("looked", need["question_id"]), out)
+        self.assertIn(URL, out["relied_on"]["question_text"])
+
+    def test_a_cut_text_says_so(self):
+        out = self.prepare(self.says(URL + " " + "x" * 600 + " but don't fill it in yet"))["relied_on"]
+        self.assertEqual(len(out["text"]), 500)
+        self.assertIn("event_get", out.get("text_cut", ""))
+        out = self.prepare(self.says("yes", reply=self.asks("%s? %s" % (URL, "x" * 600))))["relied_on"]
+        self.assertIn("outbox_list", out.get("question_text_cut", ""))
+        self.assertNotIn("text_cut", out)
 
     def test_an_answer_linked_by_hand(self):
         question = self.asks("This one? %s" % URL)
@@ -386,6 +412,33 @@ class Once(Base):
                 self.allow(reviewed=[out["block"]])
         self.looked(self.says())
 
+    def test_a_known_reason_hides_no_other(self):
+        """The helper can report why the try stopped and, after it, why the kit ended."""
+        touched, clean = ["readBack", "untouched", "untouched"], ["untouched"] * 3
+        for hidden in ("frameCovers", "restChanged", 7):
+            for setter, states in (("partial", touched), ("untouched", clean), (None, None)):
+                with self.subTest(hidden=hidden, setter=setter):
+                    self.change = {}
+                    request = self.says() if setter is None else self.looked(self.says())
+                    self.change = dict(failure=hidden, end="foreground", done=False, quit=True, kept=False)
+                    if setter:
+                        self.change.update(setter=setter, states=states)
+                    out = self.prepare(request, fields=FIELDS if setter else None)
+                    self.assertEqual((out["reason"], out.get("why")), ("blocked", "foreground + %s" % ("unknown" if hidden == 7 else hidden)), out)
+                    self.change = {}
+                    self.refused("blocked", self.says())
+                    self.allow(reviewed=[out["block"]])
+        # Two known ones stay known.
+        request = self.looked(self.says())
+        self.change = dict(failure="notIdle", end="foreground", done=False, quit=True, kept=False, setter="untouched", states=clean)
+        self.assertEqual(self.prepare(request, fields=FIELDS)["reason"], "foreground")
+
+    def test_a_profile_that_stays_blocks(self):
+        self.change = dict(failure="noPage", done=False)
+        with mock.patch.object(worker.shutil, "rmtree"):
+            out = self.prepare(self.says())
+        self.assertEqual((out["reason"], out["why"]), ("blocked", "noPage + profile_left"), out)
+
     def test_a_look_that_goes_elsewhere(self):
         self.change = dict(end="otherPage", done=False)
         request = self.says()
@@ -400,6 +453,9 @@ class Once(Base):
         for _ in range(f.TRIES):
             self.assertEqual(self.prepare(request)["reason"], "noPage")
         self.refused("too_many_tries", request)
+        other = self.says()
+        self.assertEqual(self.prepare(other)["reason"], "noPage")
+        self.refused("too_many_tries", request)     # another message's try doesn't start the count again
         self.change = {}
         self.looked(self.says())
 
@@ -437,6 +493,47 @@ class Page(Base):
         self.assertIn("Part of the form may be", out["note"])
         self.allow(frames=True)
         self.assertEqual(self.prepare(self.looked(), fields=FIELDS)["state"], "filled")
+
+    def later(self, change, why, **kw):
+        """A fill whose report shows what the look didn't: the person keeps the window, the page is blocked."""
+        request = self.looked(self.says())
+        self.change = change
+        out = self.prepare(request, fields=FIELDS)
+        self.change = {}
+        self.assertEqual((out["state"], out["window"], out.get("why")), ("filled", "open", why), out)
+        self.assertIn("is blocked until", out["explanation"])
+        self.assertIn("The page changed after", out["note"])
+        self.assertEqual(self.refused("blocked", self.says())["block"], out["block"])
+        self.allow(reviewed=[out["block"]], **kw)
+        self.refused("request_used", request)
+
+    def test_what_appears_after_the_look(self):
+        frame = dict(frameCount=1, frames=[dict(host="maps.example.org")])
+        secret = dict(info=dict(controls=CONTROLS + [control("AXTextField", "Secret", secure=True)]))
+        planned = dict(info=dict(controls=[control("AXTextField", "Name", secure=True)] + CONTROLS[1:]))     # the helper drops the star
+        for change, why in ((frame, "newFrames"), (dict(framesChanged=True), "newFrames"), (secret, "newPassword"), (planned, "newPassword"),
+                            (dict(frame, **secret), "newFrames + newPassword"), (dict(info={}), "unclear"), (dict(frameCount=None), "unclear")):
+            with self.subTest(why=why, change=list(change)):
+                self.later(change, why)
+        request = self.looked(self.says())
+        self.allow(frames=True)
+        self.change = frame
+        self.assertNotIn("block", self.prepare(request, fields=FIELDS))
+        self.change = {}
+        self.later(secret, "newPassword", frames=True)
+
+    def test_what_appears_before_a_stop(self):
+        frame = dict(failure="notIdle", done=False, frameCount=1, frames=[dict(host="maps.example.org")])
+        request = self.looked()
+        self.change = dict(frame, quit=True, kept=False, setter="untouched", states=["untouched"] * 3)
+        self.assertIn("look again", self.prepare(request, fields=FIELDS)["explanation"])
+        self.change = {}
+        self.refused("look_first", request, fields=FIELDS)      # the old look would have let it through again
+        self.looked(request)
+        self.change = dict(frame, setter="partial", states=["readBack", "untouched", "untouched"])
+        out = self.prepare(request, fields=FIELDS)
+        self.assertEqual((out["reason"], out["why"], out["window"]), ("blocked", "notIdle + newFrames", "open"), out)
+        self.assertIn("The page changed after", out["note"])
 
 
 if __name__ == "__main__":

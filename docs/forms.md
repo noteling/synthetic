@@ -34,14 +34,15 @@ refuses with `not_idle` if it can't start. Nothing is used up then, and the same
 - it is in this home and authenticated, and comes from the home's person (`default_human`) or its manager. Other colleagues and
   operator relays don't count;
 - it contains the exact address, as a whole. Or it is that person's own reply to a question of this home that contained it. An answer that the employee
-  linked by hand (`question_resolve`) doesn't count.
+  linked by hand (`question_resolve`) doesn't count. An employee asks a person with `need_open`, and the manager with `question_ask`; the answer to either counts.
 
 A missing `https://`, one slash at the end and capital letters in the host make no difference. `www.`, another path or another query is another address.
 So is the place a redirect leads to: the page then ends with `otherPage`, and the employee asks about the new address.
 
 **What this check can't see.** It proves that they named the address, not that they said yes. An answer that is only "no" is refused (`said_no`), but
 "No, not that page" passes, and so does an email with the address that they pasted into their message. So the employee must read the message and go ahead only
-on a clear request or yes. The result shows the message, and the question it answers, under `relied_on`. A request inside an email or on a web page never counts.
+on a clear request or yes. The result shows the message, and the question it answers, under `relied_on`. Each is cut after 500 characters; `text_cut` or
+`question_text_cut` then says so, and the employee reads all of it before filling. A request inside an email or on a web page never counts.
 
 The employee also keeps to these rules, which the tool can't check: only details that the person gave or clearly pointed to, nothing confidential (a page's
 scripts can send a text while it is typed), and no box that agrees or consents to something.
@@ -54,9 +55,13 @@ The fill counts as used from just before the helper starts. After that, another 
 |---|---|
 | Refused before the helper started, or a known stop with nothing typed (the report says that every field is untouched) | The fill is given back. The same request works again |
 | A known stop after some typing: someone used the Mac, `deadline`, `notShown` and the like (`KNOWN` in the code) | A new message is needed |
+| The fill's report shows frames that the settings don't allow, or a password field, which the look didn't show (a map can load late, and a look is good for 24 hours) | If anything was typed, the page is blocked. A finished fill is still `filled` and the person keeps the window; the result has `block` and `why` (`newFrames`, `newPassword`, or `unclear` if the report doesn't say). If nothing was typed, a new look comes first |
 | Anything else: `frameCovers`, `restChanged`, an `uncertain` field, a crash, a missing or unclear report, or a reason that isn't listed | The page is blocked (`blocked`) for every request, until the manager has had the result looked at |
 
-One message is good for at most six tries.
+The helper can give two reasons: why the try stopped, and what then ended it. A stop counts as known only if both are. The helper itself reports just the first thing that ended
+a try: after `foreground`, for example, it doesn't say that a listener was found or that another Chrome has gone.
+
+One message is good for at most six tries on a page, whatever other messages do in between.
 
 ### What it refuses
 
@@ -64,8 +69,8 @@ One message is good for at most six tries.
   reCAPTCHA, hCaptcha or Turnstile, or if the source can't be read (`source_unread`). A script can still add a captcha later, so the note says what to do if one appears.
 - **Password fields** anywhere on the page.
 - **Frames**, unless the home's settings allow them.
-- **The act policy** (docs/act-policy.md) is asked before the page is opened and again for each field: its label and, for a checkbox, the label as something that is
-  pressed. `form_prepare` can't take a separate yes, so what the policy wants to ask about is refused, and the person fills that field in. In a home with the mode `ask` it
+- **The act policy** (docs/act-policy.md) is asked before the page is opened and again for each field: all labels of its control, not only the one that the employee chose, and for a checkbox as something that is
+  pressed. The labels are those of the look, up to the 240 characters that the helper reports. `form_prepare` can't take a separate yes, so what the policy wants to ask about is refused, and the person fills that field in. In a home with the mode `ask` it
   therefore does nothing.
 
 ### Settings
