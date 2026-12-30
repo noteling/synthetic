@@ -376,7 +376,7 @@ def judge(report, mode, site="ours", labels=(), keep=False):
     end, failure = report.get("end"), report.get("failure")
     why = next(iter(reasons(report)), None)
     kept = keep and mode == "fill" and report.get("kept") is True
-    clean = end is None and report.get("quit") is (not kept)
+    clean = end is None and report.get("ends") is None and report.get("quit") is (not kept)
     setter = {"probe": "untouched", "fill": proof(site)}[mode]
     states = told(report, site, labels)
     ok = (type(code) is int and code == 0 and clean and failure is None and report.get("done") is True

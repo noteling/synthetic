@@ -460,6 +460,7 @@ class Worker(unittest.TestCase):
                   (good("probe", exit=6, done=False, quit=False, failure="noPage"), "noPage"),
                   (good("probe", quit="true"), "unclear"), (good("probe", exit=False), "unclear"),
                   (good("probe", setter="uncertain"), "unclear"), (good("probe", bound=False), "unclear"),
+                  (good("probe", ends=["listener"]), "unknown"), (good("probe", ends=[]), "unknown"),   # `ends` never comes without `end`
                   (good("fill"), "no_answer"), (good("probe", schema="chrome2"), "no_answer"),
                   (dict(exit=-1, reason="timeout"), "timeout"), (dict(exit=5, reason="parent_identity"), "parent_identity"),
                   (dict(exit=4, reason="Some private text"), "no_answer"), ({}, "no_answer"),

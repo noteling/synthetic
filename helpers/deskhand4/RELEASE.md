@@ -57,7 +57,9 @@ incoming app. This is not protection against a malicious same-user process.
    Keychain activity and notarization records can persist outside the stage.
    Keep the notarization archive private.
 6. The file for other people is `archive` in the log, Deskhand-4.zip, with its SHA-256 (`archive_sha`).
-   It was packed after stapling, unpacked again and compared. Installing on our own Mac goes the same way as anywhere else
+   It was packed after stapling, unpacked again and compared. Take the program's SHA-256 for `form-prepare.json` only from
+   `binary` in the finished line of release.log, never from a `.stage-` folder: an app that isn't notarized yet has the
+   same SHA-256, and nothing later would notice. Installing on our own Mac goes the same way as anywhere else
    (docs/forms.md, "Setting it up on a Mac"): unpack this file and put the app into /Applications. Installing it,
    attaching it to a public release and any permission are separate decisions of the manager.
 
@@ -68,7 +70,7 @@ the log and publication are **not** one transaction. Inspect in-progress,
 app may already be installed. A lock or incomplete history requires manual
 resolution before another release. Never launch a staging copy.
 
-### Nested AgendaViewer (Deskhand 1.4/5)
+### Nested AgendaViewer
 
 Use release.py only, not build.sh (local development). The release builds
 both executables from the pinned blobs, each for arm64 and x86_64 and macOS 14 (MACOS in release.py). Check the unsigned child against
