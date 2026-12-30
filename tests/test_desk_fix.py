@@ -436,6 +436,7 @@ class Adapter(Base):
                 self.assertEqual((shown["title"], shown["confirm"], shown["seen"]),
                                  ("Start Fern’s message connection?", "Start connection", self.LABEL))
                 self.assertIn("Someone may have stopped it on purpose.", shown["text"])
+                self.assertIn("Messages still waiting, even old ones, may be sent once it runs.", shown["text"])
                 self.assertIn(self.LABEL, shown["text"])
                 self.assertEqual(self.launchctl, [])
                 for _ in range(2):  # and the same click after a lost reply

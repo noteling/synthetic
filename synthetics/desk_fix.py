@@ -213,6 +213,7 @@ def prepare(store, action):
             raise _adapter_changed(name)
         return dict(title="Start %s’s message connection?" % name, confirm="Start connection", seen=label,
                     text="It isn’t running, so no messages go through it. Someone may have stopped it on purpose. "
+                         "Messages still waiting, even old ones, may be sent once it runs. "
                          "Starting it doesn’t touch %s or any work in progress. On this Mac it’s called %s."
                          % (name, label))
     day, limit, new, standing, spent = _plan_raise(store, name)
