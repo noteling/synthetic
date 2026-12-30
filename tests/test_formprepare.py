@@ -488,12 +488,14 @@ class Once(Base):
                 self.change = {}
                 self.allow(reviewed=[out["block"]])
                 self.looked(self.says())
-        self.change = dict(end="trustUnclear", ends=["trustUnclear"], stage="launch", bound=False, done=False)
-        self.allow(reviewed=[out["block"]])
-        out = self.prepare(self.says("Please fill in %s?other for me" % URL), url=URL + "?other")
-        self.assertEqual((out["reason"], out["why"]), ("blocked", "trustUnclear"), out)
-        self.assertIn("unexpected", out["explanation"])
-        self.assertNotIn("osascript", out["explanation"])
+        for n, ends in enumerate((["trustUnclear"], ["trustShared", "restChanged"], ["restChanged", "trustShared"])):
+            with self.subTest(ends=ends):       # another reason needs a person's look, so it is never hidden
+                self.change = dict(end=ends[0], ends=ends, stage="launch", bound=False, done=False)
+                page = "%s?other%d" % (URL, n)
+                out = self.prepare(self.says("Please fill in %s for me" % page), url=page)
+                self.assertEqual((out["reason"], out["why"]), ("blocked", " + ".join(ends)), out)
+                self.assertIn("unexpected", out["explanation"])
+                self.assertNotIn("osascript", out["explanation"])
 
     def test_a_known_reason_hides_no_other(self):
         """The helper can report why the try stopped and, after it, why the kit ended."""

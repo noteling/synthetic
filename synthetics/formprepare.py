@@ -546,8 +546,7 @@ def form_prepare(store, request, url, fields=None):
         result = dict(dict(state="refused", reason=exc.reason, explanation=SENTENCES.get(
             exc.reason, "It couldn't start (%s). Nothing was opened. Tell {who}." % exc.reason)), **exc.extra)
         if exc.reason == "blocked":
-            known = [BLOCKED[why] for why in (result.get("why") or "").split(" + ") if why in BLOCKED]
-            result["explanation"] = known[0] if known else result["explanation"]
+            result["explanation"] = BLOCKED.get(result.get("why"), result["explanation"])      # only as the one reason
     who = "your manager" if manager_of(store) else "your person"
     result["explanation"] = result["explanation"].replace("{who}", who)
     if result.get("block"):
