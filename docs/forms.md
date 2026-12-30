@@ -2,10 +2,137 @@
 
 An employee may fill the text fields of a web page the human already opened and signed into (an internal ticket
 form, say) by each field's visible label, read every value back, optionally press Submit, and capture the window.
-Design: P0 r0 (Codex GO 12-09, rulings Q1-Q5). Built in slices: **f1** the helper modes and a localhost fixture
+For a public page without a sign-in, use `form_prepare` instead (next section). Design: P0 r0 (Codex GO 12-09, rulings Q1-Q5). Built in slices: **f1** the helper modes and a localhost fixture
 (this page), **f2** the engine tools `form_fill_request` / `form_fill` with the act policy, f3 the live kit.
 
-## What it never does
+## Which tool to use
+
+| The page | Tool |
+|---|---|
+| Public, no sign-in | `form_prepare`: opens the page in its own Chrome window and leaves it open for the person. Anything they already typed in their own window isn't there. |
+| Needs the person's sign-in, and is open in front | `form_fill_request`, then `form_fill`: types into their window |
+| Has a captcha or a password field, or neither tool fits | None. Give the person the page's address and the texts, ready to paste |
+
+No tool here sends a form. Each is off until a home's settings switch it on, and an employee sees only the ones that are on.
+
+## `form_prepare`: a public page, on request
+
+**Not in 0.3.0 or 0.4.0.** `form_prepare` comes with a later version.
+
+    form_prepare {request, url}            looks: opens the page once, lists its fields, closes it
+    form_prepare {request, url, fields}    fills them once and leaves the window open
+
+`fields` is `[{"label": "Name", "value": "Cedar"}]`, with labels from the look (a star or colon at the end doesn't matter). A checkbox takes the
+value `on`. For a drop-down, the value is the choice that the person should make: the tool puts it in the note and never chooses. Up to 12 fields.
+The result has a `note` for the person. **The helper isn't available for download yet, so this works only on our own Mac.** Code: `synthetics/formprepare.py`; the browser part and its limits are in [deskhand4.md](deskhand4.md).
+
+**Nobody may touch the Mac** for a minute before each call, nor during it. The person has often just typed their request, so tell them. The tool
+refuses with `not_idle` if it can't start. Nothing is used up then, and the same request works again.
+
+### Setting it up on a Mac
+
+Five steps, once for each Mac. Only step 5 is repeated for each employee.
+
+1. **Google Chrome** must be in the Applications folder (`/Applications/Google Chrome.app`). The tool never uses the person's own Chrome window or profile.
+2. **Get the helper app, Deskhand 4.** It will be a file of a Synthetics release (`Deskhand-4.zip`), with the SHA-256 of its program in the release notes. It isn't there yet.
+   Unpack it and drag **Deskhand 4** into the Applications folder in Finder. It works only from `/Applications/Deskhand 4.app`, and only as we signed it: a copy that you build yourself is refused.
+3. **Open it once** in Finder and confirm macOS's question about an app from the internet. No window appears: it only answers macOS and ends.
+4. **Give it one permission.** In System Settings > Privacy & Security > Accessibility, switch **Deskhand 4** on. On macOS 14 it was in the list once it had been opened (step 3).
+   If it isn't there, press + and choose it in the Applications folder. macOS asks for the Mac's password. The app never asks for this permission itself. It needs no Screen Recording for forms.
+   If the list also has an entry **osascript**, leave it off: it would let any script control the Mac. An earlier version of Deskhand 4 could add that entry, and a newer one doesn't remove it.
+5. **Switch the tool on for an employee.** Write `form-prepare.json` in the employee's home (see Settings). `sha256` is what this prints. Compare it with the release notes first:
+
+        shasum -a 256 "/Applications/Deskhand 4.app/Contents/MacOS/Deskhand"
+
+The home's path may have only letters without accents, digits and `. _ - /`, so no blanks.
+
+If something here is missing, the tool says what, before any Chrome opens. That uses nothing up, and the same request works once it is there:
+`no_chrome`, `helper_missing`, `helper_unsigned` (damaged or not ours), `helper_changed` (another version than in the settings), `helper_moved` (macOS starts it from another
+place), `helper_silent` (it didn't answer), `no_accessibility`, `folder_name`.
+
+**Which Macs.** The app is built for macOS 14 and later, on Apple silicon and Intel. It has filled forms on two: a Mac with Apple silicon and macOS 26, and a virtual machine with
+macOS 14.6.1 on Apple silicon. macOS 15 and Intel Macs are untested.
+
+### Whose request counts
+
+`request` is the event ID of the message that names the page. The engine checks that
+
+- it is in this home and authenticated, and comes from the home's person (`default_human`) or its manager. Other colleagues and
+  operator relays don't count;
+- it contains the exact address, as a whole. Or it is that person's own reply to a question of this home that contained it. An answer that the employee
+  linked by hand (`question_resolve`) doesn't count. An employee asks a person with `need_open`, and the manager with `question_ask`; the answer to either counts.
+
+A missing `https://`, one slash at the end and capital letters in the host make no difference. `www.`, another path or another query is another address.
+So is the place a redirect leads to: the page then ends with `otherPage`, and the employee asks about the new address.
+
+**What this check can't see.** It proves that they named the address, not that they said yes. An answer that is only "no" is refused (`said_no`), but
+"No, not that page" passes, and so does an email with the address that they pasted into their message. So the employee must read the message and go ahead only
+on a clear request or yes. The result shows the message, and the question it answers, under `relied_on`. Each is cut after 500 characters; `text_cut` or
+`question_text_cut` then says so, and the employee reads all of it before filling. A request inside an email or on a web page never counts.
+
+The employee also keeps to these rules, which the tool can't check: only details that the person gave or clearly pointed to, nothing confidential (a page's
+scripts can send a text while it is typed), and no box that agrees or consents to something.
+
+### One fill for each request
+
+The fill counts as used from just before the helper starts. After that, another look or fill of the page needs a message that arrived later.
+
+| What happened | Then |
+|---|---|
+| Refused before the helper started, or a known stop with nothing typed (the report says that every field is untouched) | The fill is given back. The same request works again |
+| A known stop after some typing: someone used the Mac, `deadline`, `notShown` and the like (`KNOWN` in the code) | A new message is needed |
+| The fill's report shows frames that the settings don't allow, or a password field, which the look didn't show (a map can load late, and a look is good for 24 hours) | If anything was typed, the page is blocked. A finished fill is still `filled` and the person keeps the window; the result has `block` and `why` (`newFrames`, `newPassword`, or `unclear` if the report doesn't say). If nothing was typed, a new look comes first |
+| `trustShared` and no other reason: **osascript** is switched on in the Mac's Accessibility list, so any script could control the Mac | No Chrome opens and the page is blocked. Someone switches **osascript** off in System Settings > Privacy & Security > Accessibility, then lifts the block (next section) |
+| Anything else: `frameCovers`, `restChanged`, an `uncertain` field, a crash, a missing or unclear report, or a reason that isn't listed | The page is blocked (`blocked`) for every request, until someone has looked at the result (next section) |
+
+The helper can give several reasons: why the try stopped (the first cause), and everything that then ended it. A stop counts as known only if all of them are.
+
+One message is good for at most six tries on a page, whatever other messages do in between.
+
+### Lifting a block
+
+The answer has the block's ID (`block`), the reason (`why`), the result file (`result`) and what to do (`lift`). The employee passes them on: to its manager, or to its person if the home has no manager. That person
+
+1. looks at the page, if its window is still open, and at the result file: `fields` says what was filled in, and `end`, `ends`, `failure` and `other` say what happened;
+2. adds the ID to `reviewed` in the home's `form-prepare.json`, for example `"reviewed": ["block-0123456789ab"]`. The file is read on every call, so nothing needs a restart.
+
+The next request for that page works again. A fill that had typed something still needs a new message. The employee never lifts a block itself.
+
+### What it refuses
+
+- **Captcha.** Before each look and each fill, the tool reads the page's source in a headless Chrome (as `page_read` does). It refuses if a script or an embedded part comes from
+  reCAPTCHA, hCaptcha or Turnstile, or if the source can't be read (`source_unread`). A script can still add a captcha later, so the note says what to do if one appears.
+- **Password fields** anywhere on the page.
+- **Frames**, unless the home's settings allow them.
+- **The act policy** (docs/act-policy.md) is asked before the page is opened and again for each field: all labels of its control, not only the one that the employee chose, and for a checkbox as something that is
+  pressed. The labels are those of the look, up to the 240 characters that the helper reports; if the page changes a label after the look, the policy isn't asked again. `form_prepare` can't take a separate yes, so what the policy wants to ask about is refused, and the person fills that field in. In a home with the mode `ask` it
+  therefore does nothing.
+
+### Settings
+
+`<home>/form-prepare.json`. Without a valid file the tool isn't offered.
+
+    {"enabled": true, "sha256": "<the installed Deskhand 4 binary>", "frames": false, "reviewed": []}
+
+- `sha256`: a new helper release needs a new value, else `helper_changed`.
+- `frames` (optional): `true`, or a list of page addresses. Stays `false` until one public page with frames has been filled under the manager's own GO and the result was read.
+  For that first run, list its address.
+- `reviewed` (optional): the block IDs that the manager or the person has lifted. The employee never edits this file.
+- `trial_page` (optional): the address of our own test page on this Mac, for a trial only.
+
+The run folders in `<home>/form-prepare/` hold the texts and the reports, readable by this account only. They aren't deleted. The database record has no texts.
+
+**Seen live twice (2026-12-30), on this Mac.** First on our own page: a newly hired employee was asked to fill in a contact form and wasn't told
+about the tool. She found it, looked once and filled once. The three texts were exact, nothing was sent, and the window was still open 76 s after her session. She
+told her person what was left: the drop-down, the empty phone field and the privacy box.
+
+Then on a public practice page (httpbin.org), with another new employee and made-up details: one look, one fill of four texts and a checkbox, all read back, nothing sent. She told her person
+to choose the size and enter the time. The window was still open 76 s after her session, and the profile folder was gone once Chrome had ended.
+
+**Not seen yet:** a person finishing and sending the form, a window open for longer than that, any other public page, a page with frames, and any stop or refusal in a live run. The tests use a stand-in
+for the helper.
+
+## What `form_fill` never does
 
 - Type into a password (secure) field. The helper refuses any target that is one, and checks again before every
   key that the focused element is not one.

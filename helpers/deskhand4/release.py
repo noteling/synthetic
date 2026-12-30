@@ -14,10 +14,13 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 MANAGEMENT = '/Users/david/projects/synthetics/.synthetics/management'
+NAME = 'Deskhand 4.app'
+MACOS = '14.0'                  # the oldest one it is built for. Info.plist and Viewer.plist say the same
+ARCHS = 'arm64', 'x86_64'
 VIEWER = 'Contents/Helpers/AgendaViewer.app'
 EXEC = 'Contents/MacOS/AgendaViewer'
 ID = 'local.synthetics.deskhand4.viewer'
-UNSIGNED = '8837344ddb6f1a3827795f5022af497d6c75580068db1b9bb390a38772c974e3'
+UNSIGNED = 'fa56aa9c5e1b6cb46ec550ef1b83b41a2eab5d0a2d15528d64390c498bc833d5'
 DEFAULT = 'Developer ID Application: Yang Lu (99DTFK53X4)'
 sys.path.insert(0, str(HERE))
 import check_dr as dr
@@ -96,26 +99,38 @@ def verify_viewer(app, identity, digest):
     run(dr.CODESIGN, '--verify', '--strict', '-R', '=' + rule, child)
 
 
+def compile(stage, out, source, *extra):
+    """One program for both kinds of Mac. Without -target, swiftc takes the macOS of the Mac that builds."""
+    parts = []
+    for arch in ARCHS:
+        parts.append(stage / f'{out.name}-{arch}')
+        run('/usr/bin/xcrun', 'swiftc', '-O', '-swift-version', '5', '-target', f'{arch}-apple-macos{MACOS}', *extra,
+            '-o', parts[-1], source, '-module-cache-path', stage / 'modules', env=dict(os.environ, TMPDIR=str(stage)))
+    run('/usr/bin/xcrun', 'lipo', '-create', *parts, '-output', out)
+
+
+def readable(app):
+    """Every account of the Mac may start it, not only the one that unpacks it. Signatures don't cover modes."""
+    for path in (app, *app.rglob('*')):
+        program = path.is_dir() or path.parent.name == 'MacOS'
+        path.chmod(0o755 if program else 0o644)
+
+
 def build(stage, identity, profile, saved, plist, swift, viewer_info, viewer_src):
-    app = stage / 'Deskhand.app'
+    app = stage / NAME
     binary = app / 'Contents/MacOS/Deskhand'
     binary.parent.mkdir(parents=True)
     (app / 'Contents/Info.plist').write_bytes(plist)
     source = stage / 'Deskhand.swift'
     source.write_bytes(swift)
-    run('/usr/bin/xcrun', 'swiftc', '-O', '-swift-version', '5', '-o', binary, source,
-        '-module-cache-path', stage / 'modules',
-        '-framework', 'AppKit', '-framework', 'ApplicationServices', '-framework', 'CoreGraphics',
-        env=dict(os.environ, TMPDIR=str(stage)))
+    compile(stage, binary, source, '-framework', 'AppKit', '-framework', 'ApplicationServices', '-framework', 'CoreGraphics')
     child = app / VIEWER
     executable = child / EXEC
     executable.parent.mkdir(parents=True)
     (child / 'Contents/Info.plist').write_bytes(viewer_info)
     viewer = stage / 'AgendaViewer.swift'
     viewer.write_bytes(viewer_src)
-    run('/usr/bin/xcrun', 'swiftc', '-O', '-swift-version', '5', '-Xlinker',
-        '-no_adhoc_codesign', '-o', executable, viewer,
-        '-module-cache-path', stage / 'modules', env=dict(os.environ, TMPDIR=str(stage)))
+    compile(stage, executable, viewer, '-Xlinker', '-no_adhoc_codesign')
     require(sha(executable.read_bytes()) == UNSIGNED, 'unsigned viewer mismatch')
     run(dr.CODESIGN, '--force', '--options', 'runtime', '--timestamp', '--sign', identity,
         '--identifier', ID, child)
@@ -132,11 +147,22 @@ def build(stage, identity, profile, saved, plist, swift, viewer_info, viewer_src
     require(json.loads(result).get('status') == 'Accepted', 'notary result not Accepted')
     run('/usr/bin/xcrun', 'stapler', 'staple', app)
     run('/usr/bin/xcrun', 'stapler', 'validate', app)
+    readable(app)
     dr.check(team, str(app), str(saved), identity=identity)
     verify_viewer(app, identity, digest)
     report = json.loads(run(binary, '--selftest'))
     require(report.get('selftest') == 'ok' and report.get('exit') == 0, 'selftest failed')
     return app, sha(binary.read_bytes()), digest
+
+
+def pack(stage, app):
+    """The file for other people: the finished app with its ticket. What comes out of it must be what went in."""
+    archive, out = stage / 'Deskhand-4.zip', stage / 'unpacked'
+    run('/usr/bin/ditto', '-c', '-k', '--keepParent', app, archive)
+    run('/usr/bin/ditto', '-x', '-k', archive, out)
+    require(os.listdir(out) == [NAME] and bundle(out / NAME) == bundle(app), 'archive differs from the app')
+    run(dr.CODESIGN, '--verify', '--strict', '--deep', out / NAME)
+    return archive
 
 
 def bundle(app):
@@ -190,7 +216,7 @@ def previous(dest, history, rule):
     require(raw.endswith(b'\n') and dest.is_dir(), 'previous release missing')
     last = json.loads(raw.splitlines()[-1])
     require(isinstance(last, dict) and
-            set(last) - {'viewer'} == {'time', 'commit', 'tree', 'sums', 'binary', 'bundle',
+            set(last) - {'viewer', 'archive', 'archive_sha'} == {'time', 'commit', 'tree', 'sums', 'binary', 'bundle',
                           'dr', 'signer', 'notarized', 'previous'} and
             all(re.fullmatch('[0-9a-f]{40}', last[k]) for k in ('commit', 'tree')) and
             re.fullmatch('[0-9a-f]{64}', last['sums']) and
@@ -218,7 +244,7 @@ def release(sums, digest, saved, dr_digest, dry=False):
             'set NOTARY_PROFILE to an existing notarytool Keychain profile name')
     commit, tree, plist, swift, info, src = frozen(sums, digest)
     root = Path(MANAGEMENT)
-    out = root / 'screen-guard/deskhand'
+    out = root / 'screen-guard/deskhand4'     # not the installed place: /Applications gets a copy, as on any other Mac
     private(root, shared_root=True)
     for folder in (out.parent, out):
         private(folder)
@@ -229,7 +255,7 @@ def release(sums, digest, saved, dr_digest, dry=False):
     rule = saved.read_text().removesuffix('\n')
     dr.validate(rule, team)
     lock = out / 'in-progress'
-    dest = out / 'Deskhand.app'
+    dest = out / NAME
     history = out / 'release.log'
     require(not os.path.lexists(lock), 'release pending; manual review required')
     replace = previous(dest, history, rule)
@@ -249,6 +275,7 @@ def release(sums, digest, saved, dr_digest, dry=False):
         require(frozen(sums, digest)[0] == commit and sha(saved.read_bytes()) == dr_digest,
                 'inputs changed')
         digest_app = bundle(app)
+        archive = pack(stage, app)
         if replace:
             require(previous(dest, history, rule), 'previous release changed')
         publish(app, dest, replace)
@@ -260,6 +287,7 @@ def release(sums, digest, saved, dr_digest, dry=False):
         now = datetime.now(timezone.utc).isoformat()
         record = dict(time=now, commit=commit, tree=tree, sums=digest, binary=binary,
                       bundle=digest_app, viewer=viewer, dr=rule, signer=identity, notarized='yes',
+                      archive=str(archive), archive_sha=sha(archive.read_bytes()),
                       previous=str(app) if replace else None)
         line = (json.dumps(record, sort_keys=True) + '\n').encode()
         require(log.write(line) == len(line), 'short release log write')

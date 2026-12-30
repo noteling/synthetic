@@ -28,6 +28,8 @@ if printf '%s\n' "$chrome" | grep -n 'fixtureStep(\|[^a-zA-Z]finish(\|CGEvent\|S
     { echo 'FAIL the Chrome part presses more than its one checkbox, or does more than scroll'; exit 1; }
 # The three outside it are in press(), fixtureStep() and finish(). A new one must be ruled out above first.
 [ "$(grep -c 'PerformAction(' "$src")" = 5 ] || { echo 'FAIL another function presses'; exit 1; }
+# The worker takes a report without `ends` as one that has a single reason, so nothing else would notice that it is gone.
+printf '%s\n' "$chrome" | grep -qF '(row["end"], row["ends"]) = (why.rawValue, r.ends.map { $0.rawValue })' || { echo 'FAIL the report leaves out what else ended the try'; exit 1; }
 policy() {
     sed -n '/^func normalizeReadBack(/,/^}/p; /^func normalizeLabel(/,/^}/p' "$src"
     sed -n '/^func fixtureURL(/,/^}/p' "$src"
@@ -54,7 +56,7 @@ final class World: ChromeWorld {
         switch fault {
         case "idleFirst": return .fail("notIdle")
         case "idleLater" where bound: return .fail("notIdle")
-        case "front" where bound: return .end(.foreground)
+        case "front", "four ends": if bound { return .end(.foreground) }; return nil
         case "idleAfterWrite" where wrote: return .fail("notIdle")
         case "idleAfterWrite2" where writes.count == 2: return .fail("notIdle")
         default: return nil
@@ -238,13 +240,13 @@ final class World: ChromeWorld {
     var scrolled = Set<Int>()
     func show(_ i: Int) -> Bool { trace += "s\(i)"; if fault != "scrollIgnored" { scrolled = [i] }; return fault != "scrollRefused" }
     func write(_ i: Int) -> Bool { trace += "\(i)"; writes.append(i); written = now; return !(fault == "writeRefused" && i == 1 || fault == "boxRefused" && i == 4) }
-    func audit() -> ChromeStop? { trace += "I"; return fault == "listens" ? .end(.listener) : nil }
+    func audit() -> ChromeStop? { trace += "I"; return ["listens", "four ends"].contains(fault) ? .end(.listener) : nil }
     func quit() -> [ChromeStop] {
         trace += "Q"
-        return fault == "stays" ? [.end(.notQuit)] : fault == "both ends" ? [.end(.childrenLeft), .end(.quitForced)] : []
+        return fault == "stays" ? [.end(.notQuit)] : fault == "four ends" ? [.end(.childrenLeft)] : fault == "both ends" ? [.end(.childrenLeft), .end(.quitForced)] : []
     }
-    func untouched() -> ChromeStop? { trace += "U"; return fault == "othersLater" ? .end(.othersChanged) : nil }
-    func settled() -> ChromeStop? { trace += "S"; return fault == "lateFront" ? .end(.foreground) : fault == "latePrompt" ? .end(.prompt) : nil }
+    func untouched() -> ChromeStop? { trace += "U"; return ["othersLater", "four ends"].contains(fault) ? .end(.othersChanged) : nil }
+    func settled() -> ChromeStop? { trace += "S"; return ["lateFront", "four ends"].contains(fault) ? .end(.foreground) : fault == "latePrompt" ? .end(.prompt) : nil }
 }
 var bad = 0
 func expect(_ ok: Bool, _ what: String) { if !ok { bad += 1; print("FAIL", what) } }
@@ -338,6 +340,11 @@ for (fault, mode, stage, fields, failure, at, end, trace) in rows {
         && r.done == (stage == "complete" && failure == nil && end == nil) && Set(w.writes).count == w.writes.count
         && r.quit == !["stays", "both ends"].contains(fault)
     expect(good, "\(fault) \(mode): \(r) \(w.trace)")
+}
+// The first one names the stop; the others aren't lost, and none is said twice.
+for (fault, ends) in [("four ends", [.foreground, .listener, .childrenLeft, .othersChanged]), ("both ends", [.childrenLeft, .quitForced]), ("ok", [])] as [(String, [ChromeEnd])] {
+    let r = chromeTry(options("probe")!, World(fault))
+    expect(r.ends == ends && r.end == ends.first, "\(fault), every end: \(r.ends)")
 }
 // A page that confirms nothing. r: read back, never verified. Each write is seen twice, a second apart, before the next one.
 let real = options("fill", at: "httpbin")!
@@ -651,7 +658,7 @@ let kAXWindowsAttribute = "AXWindows", kAXChildrenAttribute = "AXChildren", kAXR
     kAXValueAttribute = "AXValue", kAXEnabledAttribute = "AXEnabled", kAXSubroleAttribute = "AXSubrole",
     kAXTitleAttribute = "AXTitle", kAXDescriptionAttribute = "AXDescription", kAXPlaceholderValueAttribute = "AXPlaceholderValue",
     kAXTitleUIElementAttribute = "AXTitleUIElement", kAXSecureTextFieldSubrole = "AXSecureTextField", kAXStaticTextRole = "AXStaticText"
-let WEB_DEPTH = 40, nativeStart: UInt64 = 0, kAXPressAction = "AXPress", kAXFocusedUIElementAttribute = "AXFocusedUIElement", kAXParentAttribute = "AXParent",
+let WEB_DEPTH = 40, nativeStart: UInt64 = 0, kAXPressAction = "AXPress", kAXFocusedUIElementAttribute = "AXFocusedUIElement",
     kAXPositionAttribute = "AXPosition", kAXSizeAttribute = "AXSize"
 var readsInsideOther = 0
 setvbuf(stdout, nil, _IONBF, 0)   // a crash must not swallow what failed before it
@@ -672,8 +679,8 @@ func planned(_ f: ChromeField) -> AXUIElement {
 }
 func fixtureRead(_ el: AXUIElement, _ key: String) -> (AXError, Any?) {
     if el.a["trap"] != nil { readsInsideOther += 1 }
-    // Of a frame itself only the kind and the address may be asked, and the element above it.
-    if el.a["shut"] != nil && !["AXRole", "AXURL", kAXParentAttribute, kAXPositionAttribute, kAXSizeAttribute].contains(key) { readsInsideOther += 1 }
+    // Of a frame itself only the kind and the address may be asked, and where it is.
+    if el.a["shut"] != nil && !["AXRole", "AXURL", kAXPositionAttribute, kAXSizeAttribute].contains(key) { readsInsideOther += 1 }
     if let status = el.a["fail " + key] as? AXError { return (status, nil) }
     if key == kAXWindowsAttribute || (key == kAXChildrenAttribute && el.a[key] == nil) { return (.success, el.kids) }
     if key == enhanced, el.a["enable"] as? String == "unreadable" { return (.failure, nil) }
@@ -1133,7 +1140,7 @@ do {
         let covers = r.info["covers"] as? [[String: Any]] ?? []
         expect(covers.map { $0["label"] as? String } == ["First name", "Notes", "I agree"] && covers.allSatisfy { $0["stops"] as? Bool == false && $0["frames"] as? [[String: Bool]] == [["box": false, "around": false]] }, "what the rule says \(covers)")
     }
-    expect({ let r = reader("probe", kids); _ = r.view(record: true); return r.info["focus"] == nil && (r.info["controls"] as! [[String: Any]])[0]["box"] == nil }(), "more is asked although there is no frame")
+    expect({ let r = reader("probe", kids); _ = r.view(record: true); return (r.info["controls"] as! [[String: Any]])[0]["box"] == nil }(), "more is asked although there is no frame")
     // A label that only a frame has isn't on the page.
     expect(reader("fill", kids.filter { $0 !== notes } + [frame().around]).view(record: false).wrong(0)?.why == "noMatch", "a field in a frame")
     // Either box counts, and one that can't be read.
@@ -1157,23 +1164,13 @@ do {
         expect(v.covered(0) && !v.covered(1), "a field without a box")
         first.a["box"] = spot
     }
-    // The focus: in a frame it stops the try, anywhere else or nowhere it doesn't, and unread the look doesn't pass.
-    for (name, how, said, stop, why) in [("in a frame", { $0.a[kAXFocusedUIElementAttribute] = $1.trap }, "frame", .fail("frameFocus"), nil), ("on the frame itself", { $0.a[kAXFocusedUIElementAttribute] = $1.el }, "frame", .fail("frameFocus"), nil),
-                                         ("nowhere", { _, _ in }, "nothing", nil, nil), ("no value", { r, _ in r.a["fail AXFocusedUIElement"] = AXError.noValue }, "nothing", nil, nil),
-                                         ("on a field", { r, _ in first.a[kAXParentAttribute] = r.kids[0].kids[0]; r.a[kAXFocusedUIElementAttribute] = first }, "page", nil, nil), ("on the page", { r, _ in r.a[kAXFocusedUIElementAttribute] = r.kids[0].kids[0] }, "page", nil, nil),
-                                         ("on the window", { r, _ in r.kids[0].a[kAXParentAttribute] = r; r.a[kAXFocusedUIElementAttribute] = r.kids[0] }, "outside", nil, nil), ("on something loose", { r, _ in r.a[kAXFocusedUIElementAttribute] = AXUIElement("AXGroup") }, "outside", nil, nil),
-                                         ("unread", { r, _ in r.a["fail AXFocusedUIElement"] = AXError.cannotComplete }, "unread", nil, "unreadable"),
-                                         ("on something with an unread parent", { r, _ in let el = AXUIElement("AXGroup", ["fail AXParent": AXError.failure]); r.a[kAXFocusedUIElementAttribute] = el }, "unread", nil, "unreadable"),
-                                         ("in a ring", { r, _ in let el = AXUIElement("AXGroup"); el.a[kAXParentAttribute] = el; r.a[kAXFocusedUIElementAttribute] = el }, "unread", nil, "unreadable")]
-            as [(String, (AXUIElement, (el: AXUIElement, trap: AXUIElement, around: AXUIElement)) -> Void, String, ChromeStop?, String?)] {
-        let f = frame(), r = reader("probe", kids + [f.around])
-        f.trap.a[kAXParentAttribute] = AXUIElement("AXGroup", ["trap": true, kAXParentAttribute: f.el])
-        how(r.root!, f)
-        let v = r.view(record: false)
-        let code = ["nowhere": -25205, "no value": -25212, "unread": -25204][name] ?? 0
-        expect(r.info["focusAnswer"] as? Int == code && r.info["focusFrame"] as? Int == (said == "frame" ? 0 : nil), "focus \(name), said: \(r.info)")
-        expect(v.stop == stop && v.wrong(0)?.why == why && r.info["focus"] as? String == said && !"\(r.info)".contains("private"), "focus \(name): \(r.info) \(v)")
-        if case .some(let el as AXUIElement) = r.root!.a[kAXFocusedUIElementAttribute], el !== first { el.a[kAXParentAttribute] = nil }   // no ring is left behind
+    // Where the focus is doesn't matter, because no keys are sent. So nobody asks for it, least of all in a frame.
+    do {
+        let f = frame(), r = reader("fill", kids + [f.around]), before = readsInsideOther
+        r.root!.a[kAXFocusedUIElementAttribute] = f.trap
+        r.root!.a["fail AXFocusedUIElement"] = AXError.cannotComplete
+        let v = r.view(record: true)
+        expect(v.stop == nil && v.wrong(0) == nil && v.unread == 0 && readsInsideOther == before, "the focus in a frame: \(v)")
     }
     // Where a frame lies in the form is told by the page's order. The search finds it later than the fields: it is deeper down.
     let send = AXUIElement("AXButton", ["AXTitle": "Send"])
@@ -1499,7 +1496,9 @@ SWIFT
 swiftc -swift-version 5 -suppress-warnings -o "$dir/c/run" "$dir/c/main.swift"
 offline "$dir/c/run"
 # What the helper really runs: the name of the call and its two answers.
-grep -q "ObjC.bindFunction('AXIsProcessTrusted', \['bool', \[\]\]); \$.exit(\$.AXIsProcessTrusted() ? 10 : 11)" "$src" || { echo 'FAIL trust question'; exit 1; }
+grep -q "ObjC.bindFunction('CGPreflightPostEventAccess', \['bool', \[\]\]); \$.exit(\$.CGPreflightPostEventAccess() ? 10 : 11)" "$src" || { echo 'FAIL trust question'; exit 1; }
+# Asked by osascript, this one would put "osascript" into the person's Accessibility list.
+! grep -v '^ *//' "$src" | grep -q "[$]\.AXIsProcessTrusted\|'AXIsProcessTrusted'" || { echo 'FAIL the trust question adds an entry to the Accessibility list'; exit 1; }
 bad=0; mine="^$app/Contents/MacOS/Standin"
 say() { echo "FAIL $1"; bad=1; }
 # expect NAME PATTERN [FILE...]: the files exist only for this run.

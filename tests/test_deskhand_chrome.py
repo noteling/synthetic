@@ -42,7 +42,7 @@ class Worker(unittest.TestCase):
         self.folder.mkdir(mode=0o700)
         os.chmod(self.folder, 0o700)
         self.go()
-        self.calls, self.held, self.report, self.idle, self.placed = [], [], None, True, (SHA, "b" * 64)
+        self.calls, self.held, self.report, self.idle, self.asked, self.access = [], [], None, True, 0, {"exit": 0, "accessibility": True}
         test = self
 
         class Lock:
@@ -55,9 +55,14 @@ class Worker(unittest.TestCase):
         class Launcher:
             def __init__(self, app, **kw):
                 test.assertEqual(list(kw["processes"]()), [])
-                test.assertGreaterEqual(kw["timeout"], 150)
+                self.limit = kw["timeout"]
 
             def __call__(self, args):
+                if args[0] == "--preflight":
+                    test.asked += 1
+                    test.assertEqual((args[1:], test.held[-1]), (["--passive18"], "take"))
+                    return test.access
+                test.assertGreaterEqual(self.limit, 150)
                 test.calls.append(args)
                 test.assertEqual(test.held[-1], "take")
                 test.seen(args)
@@ -66,7 +71,7 @@ class Worker(unittest.TestCase):
 
         for target, name, value in (
                 (c.d, "_lock", Lock), (c.d, "Launcher", Launcher), (c.d, "helper_check", lambda cfg: None),
-                (c.t, "signed", lambda: True), (c.t, "receipt", lambda: self.placed), (c.t, "agenda_idle", lambda: self.idle)):
+                (c.t, "signed", lambda: True), (c, "CHROME", tmp.name), (c.t, "agenda_idle", lambda: self.idle)):
             patch = mock.patch.object(target, name, value)
             patch.start()
             self.addCleanup(patch.stop)
@@ -217,6 +222,20 @@ class Worker(unittest.TestCase):
         self.write(self.PLAN)
         self.go(site="form", url=self.AT + "2")
         self.refused("kit_ended", "fill")   # that probe was of another page
+
+    def test_a_trials_own_page(self):
+        page = "http://127.0.0.1:50123/deskhand/" + "a" * 32
+        for change in (dict(url=page), dict(url=page, trial=1), dict(url=page + "1", trial=True), dict(url=self.AT, trial=True),
+                       dict(url=page.replace("127.0.0.1", "127.0.0.2"), trial=True), dict(url="ours", trial=True)):
+            self.go(site="form", **change)
+            self.refused("no_go")
+        self.go(site="ours", trial=True)
+        self.refused("no_go")
+        self.go(site="form", url=page, trial=True)
+        self.report = lambda a: self.form(a[1], [])
+        with mock.patch.object(c, "Server", side_effect=AssertionError("the trial serves it")):
+            self.assertTrue(self.run_try()["ok"])
+        self.assertEqual(json.loads((self.folder / "plan-1.json").read_text())["url"], page)
 
     def test_nobody_knows_what_is_left_without_a_last_look(self):
         for info in ({}, None, {"controls": None}):
@@ -441,6 +460,7 @@ class Worker(unittest.TestCase):
                   (good("probe", exit=6, done=False, quit=False, failure="noPage"), "noPage"),
                   (good("probe", quit="true"), "unclear"), (good("probe", exit=False), "unclear"),
                   (good("probe", setter="uncertain"), "unclear"), (good("probe", bound=False), "unclear"),
+                  (good("probe", ends=["listener"]), "unknown"), (good("probe", ends=[]), "unknown"),   # `ends` never comes without `end`
                   (good("fill"), "no_answer"), (good("probe", schema="chrome2"), "no_answer"),
                   (dict(exit=-1, reason="timeout"), "timeout"), (dict(exit=5, reason="parent_identity"), "parent_identity"),
                   (dict(exit=4, reason="Some private text"), "no_answer"), ({}, "no_answer"),
@@ -523,21 +543,72 @@ class Worker(unittest.TestCase):
         self.refused("bad_mode", "click")
         self.idle = False
         self.refused("not_idle")
-        self.idle, self.placed = True, None
-        self.refused("helper_changed")
-        self.placed = ("c" * 64, "b" * 64)
-        self.refused("helper_changed")
-        self.placed = (SHA, "b" * 64)
-        with mock.patch.object(c.t, "signed", lambda: False):
-            self.refused("helper_changed")
-        with mock.patch.object(c.d, "helper_check", lambda cfg: "helper_changed"):
-            self.refused("helper_changed")
+        self.idle = True
         with mock.patch.object(c.d, "_lock", side_effect=c.d.Refused("busy")):
             self.refused("busy")
         os.chmod(self.folder, 0o755)
         self.refused("bad_folder")
         os.chmod(self.folder, 0o700)
         self.assertTrue(self.run_try()["ok"])
+
+    def test_what_the_helper_needs(self):
+        """Asked before the try is on record and before Chrome starts. Once it is there, the same call works."""
+        def raises(exc):
+            def signed():
+                raise exc
+            return signed
+        failed = c.subprocess.CalledProcessError(1, "codesign")
+        for why, target, name, value in (
+                ("no_chrome", c, "CHROME", str(self.folder / "none")),
+                ("helper_missing", c.d, "helper_check", lambda cfg: "helper_missing"),
+                ("helper_changed", c.d, "helper_check", lambda cfg: "helper_changed"),
+                ("helper_unsigned", c.t, "signed", lambda: False), ("helper_unsigned", c.t, "signed", raises(failed)),
+                ("helper_unsigned", c.t, "signed", raises(OSError())), ("helper_unsigned", c.t, "signed", raises(c.subprocess.TimeoutExpired("codesign", 10)))):
+            with self.subTest(why=why), mock.patch.object(target, name, value):
+                self.refused(why)
+        # One that isn't there has no signature either. It is missing, not damaged.
+        with mock.patch.object(c.d, "helper_check", lambda cfg: "helper_missing"), mock.patch.object(c.t, "signed", raises(failed)):
+            self.refused("helper_missing")
+        self.assertEqual(self.asked, 0)     # a helper that isn't the approved one is never started
+        for why, answer in (("no_accessibility", dict(exit=0, accessibility=False)), ("helper_moved", dict(exit=5, reason="parent_identity")),
+                            ("helper_silent", dict(exit=-1, reason="timeout")), ("helper_silent", dict(exit=0)),
+                            ("helper_silent", dict(exit=0, accessibility="yes")), ("helper_silent", dict(exit=6, accessibility=True))):
+            with self.subTest(why=why, answer=answer):
+                self.access = answer
+                self.refused(why)
+        self.access = dict(exit=0, accessibility=True, screen_recording=False)      # this part needs no Screen Recording
+        self.assertTrue(self.run_try()["ok"])
+
+    def test_the_helper_that_is_compared_is_the_approved_one(self):
+        seen = []
+        with mock.patch.object(c.d, "helper_check", lambda cfg: seen.append(cfg)):
+            self.assertTrue(self.run_try()["ok"])
+            c.check("c" * 64)
+        self.assertEqual(seen, [dict(helper="/Applications/Deskhand 4.app", sha256=x) for x in (SHA, "c" * 64)])
+        self.assertEqual(self.held, ["take", "drop"] * 2)
+        with mock.patch.object(c.d, "_lock", side_effect=c.d.Refused("busy")), self.assertRaisesRegex(c.Stop, "busy"):
+            c.check(SHA)
+
+    def test_a_folder_that_the_helper_does_not_take(self):
+        plain = self.folder
+        for name in ("my run", "r\u00fcn", "r" * 240):
+            self.folder = plain.parent / name
+            self.folder.mkdir(mode=0o700)
+            self.go()
+            with self.subTest(name=name):
+                self.refused("folder_name")
+        source = (Path(c.__file__).resolve().parents[1] / "helpers/deskhand4/Deskhand.swift").read_text()
+        for end in ("profile-[1-5]", r"plan-[1-5]\.json"):     # the helper's own rules
+            self.assertIn(r'#"\A/[A-Za-z0-9._/-]{1,240}/%s\z"#' % end, source)
+
+    def test_every_reason_counts(self):
+        for report, want in (({}, []), (dict(failure="notIdle"), ["notIdle"]), (dict(end="stuck"), ["stuck"]),
+                             (dict(end="foreground", ends=["foreground", "listener"], failure="notIdle"), ["foreground", "listener", "notIdle"]),
+                             (dict(end="foreground", ends=["listener"]), ["foreground", "unknown"]), (dict(end="foreground", ends="x"), ["foreground", "unknown"]),
+                             (dict(end="foreground", ends=[]), ["foreground", "unknown"]), (dict(ends=["listener"]), ["unknown", "unknown"]),
+                             (dict(end="foreground", ends=["foreground", 7]), ["foreground", "unknown"])):
+            with self.subTest(report=report):
+                self.assertEqual(c.reasons(report), want)
 
     def test_window_is_checked_again_after_the_lock(self):
         real = c.d._lock

@@ -9,8 +9,9 @@ typing and web form filling, and `synthetics/deskhand.py` and `synthetics/formha
 `--type` and `--fill` with `typing_disabled`, so never name it in a home's `deskhand.json`. The older helper can go
 once background fill covers both uses.
 
-Both bundles are named Deskhand.app, so keep them in different folders. They have different bundle identifiers,
-so macOS grants them permissions separately.
+This one is installed as `/Applications/Deskhand 4.app` and works only there: the path is compiled into the helper and its viewer, and the
+workers name it too (`APP`). The older one is `Deskhand.app`. They have different bundle identifiers, so macOS grants them permissions separately.
+Up to release29 this one was `Deskhand.app` in our own release folder.
 
 ## Background read and fill in Chrome (our own page, one practice form, and a page from a plan)
 
@@ -100,14 +101,18 @@ and its text (`on` for a tick). So an employee can fill a page that the helper h
 - **Password fields** don't refuse the page. None is ever written to or read; the report says `secure`. So a change inside one can't be noticed.
 - **Everything the plan leaves alone** may be in any state at first, also ticked, and must stay so. If it doesn't, the try stops (`restChanged`), `other` names the control, and nothing is
   repaired. A value of an unknown kind refuses the form (`restUnknown`).
-- **Frames** (maps, captchas, chat boxes, embedded forms) are never read, clicked or typed into, whatever their address. The helper reads only a frame's address, where it is, which elements lie around it, and
-  whether the focus is in it. They no longer refuse the page, but:
+- **Frames** (maps, captchas, chat boxes, embedded forms) are never read, clicked or typed into, whatever their address. The helper reads only a frame's address, where it is and which elements lie around it. They no longer refuse the page, but:
   - A frame that lies over the field being filled stops the try, right before the write or in the looks after it (`frameCovers`). Its own rectangle or that of the element around it is enough, and so is one that can't be read.
-  - The focus in a frame stops the try (`frameFocus`). If nothing has the focus, that is fine.
+  - Whether the focus is in a frame doesn't matter: the helper sets each field's value directly and sends no keys. Release29 still looked for it (`frameFocus`), but never noticed it in a background window.
   - The report has `frames` (host and size of up to 20; a frame that didn't load has the host `unknown`), `frameCount`, and `framesChanged` if a later look had others. It has no path or query: they can hold private data.
   - `formMayBeIncomplete`: a frame lies between the first and the last control of the page, buttons included, or the page has no field of its own. Then part of the form may be in a frame, and nobody has seen it.
   - The worker's answer has the same in `embedded`, and the `note` tells the person.
-  - **Not to be used for a fill yet.** How Chrome shows real frames hasn't been seen. Until a read-only look at real ones has been reviewed, no GO may allow a fill of a page with frames. The helper itself doesn't enforce that.
+  - **A public page with frames may be filled from release29 on, under these conditions.** The helper itself doesn't enforce them.
+    1. The number of frames, their hosts and `form_may_be_incomplete` come from a clean probe of that page. The first public page with frames needs the manager's own GO, and the result is read by the
+       reviewer. If that is clean, the person's own request is the GO, as for a page without frames ("Whose request counts" in forms.md). `form_prepare` gives the employee these facts.
+    2. If `form_may_be_incomplete` is true, the person is told that part of the form may be in a frame and not filled in.
+    3. If the page's source shows a captcha, the page isn't filled here (next point).
+    4. After `frameCovers` or anything unexpected, that page isn't tried again until the result has been looked at.
 - **Look for a captcha before you write a plan.** This Chrome reaches only the form's own host, so a person can't be expected to solve a captcha in this window, nor to send a form that needs one. Read the page's
   source first. If a `<script>` or `<iframe>` loads from an address that contains `recaptcha`, `hcaptcha` or `turnstile` (also in a `data-src`), don't fill the page here. Give the person the page's address and the texts,
   ready to paste into their own browser. The helper never solves or clicks a captcha. This check can miss one that a script adds later, so a captcha can go unnoticed until the person tries to send.
@@ -137,16 +142,20 @@ window. That also holds when the fill stopped halfway, for example because someo
 - The worker starts the helper through macOS and goes as soon as the report is there. So the screen lock and a booking are free again, and the window outlives the employee's session (seen live on 2026-12-29).
 - The entries are lost if the helper stops, Chrome crashes or the Mac restarts.
 
-The worker takes all this from two files in the run folder. `go.json` says `"site": "form"` and `"url"`: the exact address, or `ours` for our own page. So the manager's GO names the page. `fields.json` (0600) is the
-employee's list: `[{"label": "First name", "kind": "line", "text": "Cedar"}]`. `window=keep` leaves the window open; without it Chrome is closed at the end. The answer has `fields` (each
-`readBack`, `uncertain` or `untouched`), `by_hand` (the controls the plan leaves alone, without list boxes and file uploads; `null` if no look recorded them), `embedded` (the page's frames; `null` if the report doesn't say), `changed`, `window` (`open`, `closed` or `unknown`) and a `note` for the person. After a kept window the kit is over.
+The worker takes all this from two files in the run folder. `go.json` says `"site": "form"` and `"url"`: the exact address, or `ours` for our own page. So the GO names the page. It is the manager's message, or with `form_prepare` the person's request, which that tool checks; the worker itself checks only the ID's format.
+`"trial": true` allows the address of a trial's own test page on this Mac instead. `fields.json` (0600) is the
+employee's list (`form_prepare` writes both files): `[{"label": "First name", "kind": "line", "text": "Cedar"}]`. `window=keep` leaves the window open; without it Chrome is closed at the end. The answer has `fields` (each
+`readBack`, `uncertain` or `untouched`), `by_hand` (the controls the plan leaves alone, without list boxes and file uploads; `null` if no look recorded them), `embedded` (the page's frames; `null` if the report doesn't say), `password` (whether the page has a password field; `null` if no look recorded it), `reason` (the first of `reasons`, which has every reason the worker knows), `changed`, `window` (`open`, `closed` or `unknown`) and a `note` for the person. After a kept window the kit is over.
 A row of the kind `choose`, such as `{"label": "Subject", "kind": "choose", "text": "Billing question"}`, says what the person should choose in a drop-down. The helper never gets it. If the window stays open, the `note` asks for it
 in the plan's words, and tells the person, if the list hasn't got that choice, not to pick a similar one, not to send the form, and to tell the employee. Nobody compares label or choice with the page. Such rows count among the 12, label and choice may have
 120 characters each, and at least one other row must be there for the helper to fill. A drop-down without such a row is in `by_hand` as before.
 The worker checks the address and `fields.json` by the helper's rules before a try is used: `no_go` or `bad_fields` costs nothing. `tests/deskhand_plans.json` holds both to the same cases.
 
 Seen in real Chrome so far, on 2026-12-29: with release27 a fill of our own page from a plan with scrolling, a kept window that a later session still found, and one fill each of two practice pages (W3C and Selenium);
-with release28 a kept window whose page closed itself: helper, Chrome and profile were gone 7 s later. **Not seen yet:** a kept window that a person closes, with the red button or otherwise, and a page with frames.
+with release28 a kept window whose page closed itself: helper, Chrome and profile were gone 7 s later. With release29, on
+2026-12-30, two fills of our own pages with frames: one stopped at the field that a frame covered (`frameCovers`), after filling the one before it; the other filled every field while the focus was in a frame, and that frame's fields
+stayed empty. A third fill that day was complete although a frame lay inside the form: our own page, with a frame from another origin on the same site. **Not seen yet:** a kept window that a person closes, with the red button or otherwise,
+a public page with frames, and a frame from another website inside the form. The first GO request for such a page must say so.
 
 The worker's `form=password`, `form=twice` and `form=missing` serve the same page with a password field, with two Phone fields and
 without Phone. Each must be refused with all five fields `untouched`.
@@ -156,11 +165,13 @@ and 4). It never asks for a DevTools port and never falls back to one. Chrome st
 
 - a plain child belongs to the same responsible process as the helper (`controlInvalid`), otherwise the next checks
   would prove nothing;
-- macOS says yes when a plain `osascript` asks whether it may use Accessibility, and no when one started like Chrome
-  asks. Anything else stops the kit (`trustUnclear`, `trustShared`): Chrome must not be able to use the helper's
-  permission. Both are always asked, and the report keeps both results under `info.trust`, the plain one first:
-  `exit 10` is yes, `exit 11` no, else `exit N`, `signal N`, `timeout`, `notStarted`, `notContinued` or `lost`. The
-  question should show nothing on screen;
+- macOS says yes when a plain `osascript` asks whether it may post key presses and clicks (`CGPreflightPostEventAccess`), and no when one started
+  like Chrome asks. Accessibility includes that permission. Anything else stops the kit (`trustUnclear`, `trustShared`): Chrome must not be able to
+  use the helper's permission. Both are always asked, and the report keeps both results under `info.trust`, the plain one first:
+  `exit 10` is yes, `exit 11` no, else `exit N` (1: the call is missing), `signal N`, `timeout`, `notStarted`, `notContinued` or `lost`. The
+  question should show nothing on screen.
+  Up to release30 it was `AXIsProcessTrusted`, which left an "osascript" entry, switched off, in the Accessibility list. On macOS 14.6.1 a small
+  test app with the same start code got the same answers to both questions with that entry missing, off and on, and with its own permission off. The new one added no entry;
 - Chrome is responsible for itself, holds descriptors 0 to 4 only, and has exactly our arguments and the signature found
   on disk.
 
@@ -225,15 +236,21 @@ that is already open stops it before Chrome starts. So does a page tree too larg
 40 levels. The result records whether the screen was locked and which app was in front (bundle IDs only).
 
 `synthetics/deskhand_chrome.py` is the worker. Its run folder (0700) holds `go.json` (0600): the manager's GO event,
-the approved helper SHA-256 and a time window. Run each try as a job:
+the approved helper SHA-256 and a time window. An employee uses `form_prepare` (docs/forms.md), which calls this worker. By hand, run each try inside an open session, not as a
+job: once the session that started a job has ended, the helper refuses to start (`controlInvalid`).
 
-    synthetics job start --work WORK -- /absolute/python3 -m synthetics.deskhand_chrome RUN_FOLDER probe page=30
+    /absolute/python3 -m synthetics.deskhand_chrome RUN_FOLDER probe page=30 ax=switch
+    /absolute/python3 -m synthetics.deskhand_chrome RUN_FOLDER fill page=30 ax=switch window=keep
+
+`window=keep` works only for a page from a plan.
 
 - At most five tries per GO. `fill` needs an earlier successful `probe`. A verified fill ends the kit.
 - Each try takes and drops the screen lock and writes `try-N.json`. A refusal before the try starts uses none.
+- Before the try is on record, the worker checks that Chrome is there, that the helper is whole, signed by our team and the approved one (SHA-256), and asks it whether it has
+  Accessibility (`--preflight`). What is missing has its own reason (docs/forms.md, "Setting it up on a Mac") and uses no try.
 - Only `page`, `settle`, `launch` (seconds), `ax`, `form` and `window` can change between tries, within fixed limits.
 - After an ordinary failure (`failure`) another try is allowed if our Chrome is confirmed gone.
-- The kit ends on any `end` reason (`ChromeEnd` in `Deskhand.swift`), a missing or unclear answer, or a crash. Nothing is
+- The kit ends on any `end` reason (`ChromeEnd` in `Deskhand.swift`; `ends` lists all of them, the first one is also `end`), a missing or unclear answer, or a crash. Nothing is
   retried; the profile stays for inspection.
 - `setter: uncertain` means the value may have been set. It is only our page, and the next try starts fresh.
 
@@ -392,16 +409,16 @@ Missing diagnostic fields, including from v4b, are not evidence of success.
 
 ## Which release the worker accepts
 
-The worker holds no release hashes. The caller names the approved helper SHA-256,
-and the worker reads the installed pair (helper and viewer) from the last line of
-`release.log`, which `release.py` writes beside the app. It runs only when the two
-agree and both installed binaries hash to that pair. A new release needs no source
-change here. The team identity requirement (`DR_SHA`) stays fixed in the source.
+The workers hold no release hashes and read no log. Whoever starts one names the approved helper's SHA-256: the GO, `form-prepare.json`, or the argument of the viewer
+trial. The worker compares it with the installed program, and `codesign` checks the whole app against our team's requirement (`DR_SHA`, fixed in the source). `--deep` makes that read
+the inner viewer too: without it, a changed byte there passes.
 
-The worker refuses if the log is missing, not private, linked, cut short or for
-another identity, or if `in-progress` exists. It never falls back to an earlier
-line. The same user can write this log, so it shows which release is installed; it
-is not a defence against that user. Agreement is not approval to run.
+The app's signature doesn't say *which* viewer is inside. Any that our team signed under the same name would pass. The Chrome part never starts the viewer. The viewer trial does, so
+its caller also names the viewer's SHA-256 (`viewer` in `release.log`):
+
+    -m synthetics.deskhand_trial "/Applications/Deskhand 4.app" HELPER_SHA passive18 VIEWER_SHA
+
+`release.log` stays the record of our own releases (`helpers/deskhand4/release.py`). Nothing on another Mac needs it. A matching SHA-256 is not approval to run.
 
 The used marker is `/private/tmp/deskhand-viewer-r1`. macOS can clear `/private/tmp`,
 for example at a restart, and the source no longer carries an empty hash as a second

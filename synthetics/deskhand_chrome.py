@@ -37,6 +37,8 @@ WINDOW_MAX = 24 * 3600
 # The helper stops looking at 90 to 100 s and waits at most about 45 s more: 10 + 10 + 5 for Chrome, 20 for its children.
 # One that is stuck ends itself at 165 s (CHROME_LIMIT in Deskhand.swift).
 TIMEOUT = 180
+CHROME = "/Applications/Google Chrome.app"      # the only place where the helper looks
+HOME = re.compile("/[A-Za-z0-9._/-]{1,230}")    # a run folder that the helper takes. No blanks
 SETTINGS = {"page": (20, 5, 40), "settle": (5, 1, 15), "launch": (20, 5, 30)}
 AX = ("attribute", "switch")
 LABELS = ("Name", "Email", "Phone", "Message", "Send me a copy")
@@ -52,8 +54,11 @@ FORM = "form"           # a page that only the GO and fields.json name
 # The helper checks the address, the labels and the texts for itself, and what it refuses ends the kit. So the same rules stand
 # here, where a refusal costs nothing. tests/deskhand_plans.json holds both to them.
 HTTPS = re.compile(r"https://((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9])/[A-Za-z0-9._~!$&'()*+,;=:@%/?-]*")
+# form_prepare's trial page: ours, but served by the trial and not by this worker. Only a GO that says "trial": true may name it.
+TRIAL = re.compile(r"http://127\.0\.0\.1:[1-9][0-9]{3,4}/deskhand/[0-9a-f]{32}")
 OWN_NET = (".local", ".internal", ".localhost", ".lan", ".arpa")
 FIELDS_MAX, LABEL_MAX, TEXT_MAX = 12, 120, 2000
+LABEL_SEEN = 240        # how much of a label the helper reports. Longer than one we can fill by, so that nothing it reports is hidden
 PLAN_MAX = 64000        # bytes of the fields as we store them. The helper takes 65536 with the address
 KEPT = ("Nothing was sent on purpose. The Chrome window belongs to the helper: check it, send it and close it by hand. "
         "What is filled in is lost if the helper stops or the Mac restarts. Lists and file uploads aren't in by_hand: look for "
@@ -143,11 +148,11 @@ def go(folder, now):
     """The approved helper SHA-256, the site and a form's address, while the GO's window is open."""
     try:
         value = load(folder / "go.json")
-        site, url = value.pop("site", "ours"), None
+        site, url, trial = value.pop("site", "ours"), None, False
         if site == FORM:
-            url = value.pop("url")
+            url, trial = value.pop("url"), value.pop("trial", False)
         good = (type(site) is str and (site in SITES or site == FORM and type(url) is str and
-                                       (url == "ours" or address(url))) and set(value) == {"event", "helper", "from", "until"} and
+                                       (TRIAL.fullmatch(url) if trial is True else trial is False and (url == "ours" or address(url)))) and set(value) == {"event", "helper", "from", "until"} and
                 re.fullmatch("event-[0-9a-f]{32}", value["event"]) and SHA.fullmatch(value["helper"]) and
                 number(value["from"]) and number(value["until"]) and
                 0 < value["until"] - value["from"] <= WINDOW_MAX)
@@ -312,7 +317,7 @@ def left_alone(report, labels):
     out = []
     for row in rows:
         names = row.get("labels") if isinstance(row, dict) else None
-        names = sorted(str(v)[:120] for v in names.values()) if isinstance(names, dict) else []
+        names = sorted(str(v)[:LABEL_SEEN] for v in names.values()) if isinstance(names, dict) else []
         if not set(names) & set(labels):
             out.append(dict(kind=str(row.get("role"))[:40] if isinstance(row, dict) else None, labels=names,
                             password=isinstance(row, dict) and row.get("secure") is True))
@@ -342,6 +347,25 @@ def wanted(choices):
     return WANTED % "; ".join('%s = "%s"' % (row["label"], row["text"]) for row in choices) if choices else ""
 
 
+def reasons(report):
+    """Every reason the report gives: what ended the kit (`ends`, the first one also as `end`), and why the try stopped
+    (`failure`). A helper that got stuck gives only `end`."""
+    end, ends = report.get("end"), report.get("ends")
+    if ends is None:
+        ends = [] if end is None else [end]
+    elif not isinstance(ends, list) or ends[:1] != [end]:
+        ends = [end, "unknown"]
+    out = ends + [report[key] for key in ("failure",) if report.get(key) is not None]
+    return [why if isinstance(why, str) and WORD.fullmatch(why) else "unknown" for why in out]
+
+
+def password(report):
+    """Whether the page has a password field, a planned one included. None: no look recorded the controls."""
+    info = report.get("info")
+    rows = info.get("controls") if isinstance(info, dict) else None
+    return any(isinstance(row, dict) and row.get("secure") is True for row in rows) if isinstance(rows, list) else None
+
+
 def judge(report, mode, site="ours", labels=(), keep=False):
     """(ok, next, reason) from the helper's report. Only a complete, clean report allows another try."""
     code = report.get("exit")
@@ -350,10 +374,9 @@ def judge(report, mode, site="ours", labels=(), keep=False):
         why = report.get("reason")
         return False, False, why if isinstance(why, str) and d.REASON.match(why) else "no_answer"
     end, failure = report.get("end"), report.get("failure")
-    why = end or failure
-    why = why if isinstance(why, str) and WORD.fullmatch(why) else None if why is None else "unknown"
+    why = next(iter(reasons(report)), None)
     kept = keep and mode == "fill" and report.get("kept") is True
-    clean = end is None and report.get("quit") is (not kept)
+    clean = end is None and report.get("ends") is None and report.get("quit") is (not kept)
     setter = {"probe": "untouched", "fill": proof(site)}[mode]
     states = told(report, site, labels)
     ok = (type(code) is int and code == 0 and clean and failure is None and report.get("done") is True
@@ -405,12 +428,51 @@ def keeper(args):
         shutil.rmtree(folder, ignore_errors=True)
 
 
+def ready(helper):
+    """Raise Stop unless the installed helper is the approved one and can work on this Mac. Chrome isn't started, and nothing
+    is on record yet, so whatever is missing here can be put right and the same request works."""
+    if not os.path.isdir(CHROME):
+        raise Stop("no_chrome")
+    cfg = dict(helper=t.APP, sha256=helper)
+    why = d.helper_check(cfg)
+    if why == "helper_missing":
+        raise Stop(why)
+    try:
+        whole = t.signed()
+    except (OSError, ValueError, subprocess.SubprocessError):
+        whole = False
+    if not whole:
+        raise Stop("helper_unsigned")
+    if why is not None:
+        raise Stop(why)
+    # It answers for itself: macOS gives the permission to the app, not to this program.
+    report = d.Launcher(t.APP, timeout=30, opener="/usr/bin/open", processes=lambda: ())(["--preflight", "--passive18"])
+    if report.get("reason") == "parent_identity":
+        raise Stop("helper_moved")
+    if report.get("exit") != 0 or type(report.get("accessibility")) is not bool:
+        raise Stop("helper_silent")
+    if not report["accessibility"]:
+        raise Stop("no_accessibility")
+
+
+def check(helper):
+    """The same for a caller that wants to know before it does anything else."""
+    try:
+        lock = d._lock()
+    except d.Refused as exc:
+        raise Stop(exc.reason)
+    with closing(lock):
+        ready(helper)
+
+
 def attempt(folder, mode, chosen):
     if mode not in ("probe", "fill"):
         raise Stop("bad_mode")
     chosen = settings(chosen)
     if not folder.is_absolute() or os.path.realpath(folder) != str(folder) or not private(folder, 0o700, stat.S_ISDIR):
         raise Stop("bad_folder")
+    if not HOME.fullmatch(str(folder)):
+        raise Stop("folder_name")
     go(folder, time.time())
     try:
         lock = d._lock()
@@ -425,10 +487,7 @@ def attempt(folder, mode, chosen):
         plan, choices = fields(folder, mode) if site == FORM else ([], [])
         labels = [row["label"] for row in plan]
         n = following(folder, mode, site, url)
-        placed = t.receipt()
-        cfg = dict(helper=t.APP, sha256=helper)
-        if placed is None or placed[0] != helper or d.helper_check(cfg) is not None or not t.signed():
-            raise Stop("helper_changed")
+        ready(helper)
         if not t.agenda_idle():
             raise Stop("not_idle")
         result = folder / ("try-%d.json" % n)
@@ -462,6 +521,7 @@ def attempt(folder, mode, chosen):
                 server.shutdown()
                 server.server_close()
         ok, again, why = judge(report, mode, site, labels, keep)
+        every = [why] * (why is not None) + [x for x in reasons(report) if x != why]
         kept = keep and report.get("kept") is True
         idle = t.agenda_idle()
         if (again or ok) and not kept:
@@ -469,14 +529,15 @@ def attempt(folder, mode, chosen):
             shutil.rmtree(profile, ignore_errors=True)
             if os.path.lexists(profile):
                 again, why = False, why or "profile_left"
+                every.append("profile_left")
         row.update(ok=ok, next=again and n < MAX, reason=why, idle_after=idle, ended=time.time(), report=report)
         store(result, row)
     marks, at = report.get("marks"), report.get("at")
     if site == FORM:
         other, frames = report.get("other"), embedded(report)
-        return {"try": n, "mode": mode, "site": site, "url": url, "ok": ok, "next": row["next"], "reason": why, "stage": report.get("stage"),
+        return {"try": n, "mode": mode, "site": site, "url": url, "ok": ok, "next": row["next"], "reason": why, "reasons": every, "stage": report.get("stage"),
                 "setter": report.get("setter"), "fields": told(report, site, labels), "at": at if at in labels else None,
-                "changed": other[:120] if isinstance(other, str) else None, "by_hand": left_alone(report, labels), "embedded": frames,
+                "changed": other[:120] if isinstance(other, str) else None, "by_hand": left_alone(report, labels), "embedded": frames, "password": password(report),
                 "window": "open" if kept else "closed" if report.get("quit") is True else "unknown",
                 "note": (KEPT + wanted(choices) if kept else CLOSED if report.get("quit") is True else "Nothing was sent on purpose. Whether the Chrome window is still open is unknown.") + about(frames),
                 "marks": marks if isinstance(marks, dict) else None, "result": str(result)}
