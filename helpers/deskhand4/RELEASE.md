@@ -19,16 +19,17 @@ incoming app. This is not protection against a malicious same-user process.
    and check_dr.py against those blobs **before** executing either. Never
    generate a replacement pin or digest locally to make checks pass.
 2. DESKHAND_ROOT defaults to /Users/david/projects/synthetics/.synthetics/management.
-   Only the exact reviewed
-   /Users/david/projects/synthetics/.synthetics/management/screen-guard/deskhand/Deskhand.app
-   is approved. An override must match the root exactly, even with copied
+   The release goes to the exact reviewed
+   /Users/david/projects/synthetics/.synthetics/management/screen-guard/deskhand4/Deskhand 4.app
+   and is **not** installed there: the helper works only from /Applications/Deskhand 4.app (step 6).
+   Release29 and earlier stay untouched in screen-guard/deskhand. An override must match the root exactly, even with copied
    history. Changing the pin requires owner clearance and fresh review,
-   separate from AX and Screen Recording. Root, screen-guard and its deskhand
+   separate from AX and Screen Recording. Root, screen-guard and its deskhand4
    subdirectory must already exist, canonical absolute directories owned by
    the releasing user. Root must not be group- or other-writable (0755 OK).
-   Both screen-guard and deskhand must be exactly 0700. Do not chmod
+   Both screen-guard and deskhand4 must be exactly 0700. Do not chmod
    existing shared directories. Leave
-   Deskhand.app absent on first install. Keep the original verified first.dr
+   Deskhand 4.app absent on the first release there. Keep the original verified first.dr
    outside the install directory, with its separately saved SHA256.
 3. Export NOTARY_PROFILE (existing notarytool Keychain **profile name only**)
    and optionally DESKHAND_SIGNER (full Developer ID Application identity,
@@ -47,15 +48,18 @@ incoming app. This is not protection against a malicious same-user process.
    A missing certificate fails codesign; a configured but invalid profile can
    fail after signing. A successful release requires Accepted, staple and
    validate, exact signer, strict DR checks and a successful JSON selftest.
-5. Require exit 0 and compare release.log (JSON lines in screen-guard/deskhand)
-   with the reported hashes and installed Contents/MacOS/Deskhand. Bundle SHA
+5. Require exit 0 and compare release.log (JSON lines in screen-guard/deskhand4)
+   with the reported hashes and the released Contents/MacOS/Deskhand. Bundle SHA
    uses the diag6 placement definition (sorted paths, modes, regular file hashes;
    excludes xattrs and timestamps). Preserve the private stage: on swap the
    previous path in the log points to the old app for manual rollback review.
    swiftc TMPDIR and module cache are staged; Apple-managed caches, logs,
    Keychain activity and notarization records can persist outside the stage.
-   Keep archives private. Arrange separate owner AX and Screen Recording
-   approval at the fixed path before any separately reviewed worker trial.
+   Keep the notarization archive private.
+6. The file for other people is `archive` in the log, Deskhand-4.zip, with its SHA-256 (`archive_sha`).
+   It was packed after stapling, unpacked again and compared. Installing on our own Mac goes the same way as anywhere else
+   (docs/forms.md, "Setting it up on a Mac"): unpack this file and put the app into /Applications. Installing it,
+   attaching it to a public release and any permission are separate decisions of the manager.
 
 Any error, interruption, unexpected prompt or uncertain result: STOP. No
 automatic retries, cleanup, rollback or rebaseline. Publication is atomic;
@@ -67,7 +71,7 @@ resolution before another release. Never launch a staging copy.
 ### Nested AgendaViewer (Deskhand 1.4/5)
 
 Use release.py only, not build.sh (local development). The release builds
-both executables from the pinned blobs. Check the unsigned child against
+both executables from the pinned blobs, each for arm64 and x86_64 and macOS 14 (MACOS in release.py). Check the unsigned child against
 UNSIGNED in release.py; any rebuild drift requires new review. Sign
 Contents/Helpers/AgendaViewer.app first (local.synthetics.deskhand4.viewer,
 same Developer ID Application identity as parent, hardened runtime,
@@ -78,5 +82,5 @@ signature and signed digest after staple and at destination. No deep signing.
 Compare the new viewer field in the release log against the installed
 Contents/Helpers/AgendaViewer.app/Contents/MacOS/AgendaViewer SHA256.
 Preserve previous stages including legacy single-bundle releases. Report
-both signed binary digests. The worker reads them from release.log, so no source
+both signed binary digests. Whoever starts a worker names them, so no source
 repin is needed; approval to run a new release is still separate. No launch of the viewer during release.

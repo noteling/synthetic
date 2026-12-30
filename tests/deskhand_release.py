@@ -1,8 +1,10 @@
-"""Offline only: allow git in a private fixture, fake every Apple tool."""
+"""Offline only: allow git and ditto in a private fixture, fake every other Apple tool."""
 import hashlib
 import json
 import os
+import shutil
 from pathlib import Path
+import plistlib
 import subprocess
 import sys
 import tempfile
@@ -35,9 +37,9 @@ class Release(unittest.TestCase):
         self.management = self.root / 'management'
         self.management.mkdir(mode=0o700)
         (self.management / 'screen-guard').mkdir(mode=0o700)
-        self.out = self.management / 'screen-guard/deskhand'
+        self.out = self.management / 'screen-guard/deskhand4'
         self.out.mkdir(mode=0o700)
-        self.app = self.out / 'Deskhand.app'
+        self.app = self.out / 'Deskhand 4.app'
         repo = self.root / 'repo'
         folder = repo / 'helpers/deskhand4'
         folder.mkdir(parents=True)
@@ -60,7 +62,7 @@ class Release(unittest.TestCase):
         saved = self.root / 'first.dr'
         saved.write_text(RULE + '\n')
         self.args = [sums, sha(sums.read_bytes()), saved, sha(saved.read_bytes())]
-        self.calls = []
+        self.calls, self.compilers = [], []
         self.failure = None
         self.status = 'Accepted'
         self.rule = RULE
@@ -85,9 +87,19 @@ class Release(unittest.TestCase):
         output = ''
         if 'swiftc' in args:
             self.compiler = args, kw.get('env') or {}
+            self.compilers.append(args)
             target = Path(args[args.index('-o') + 1])
-            target.write_bytes(b'viewer' if target.name == 'AgendaViewer' and
+            target.write_bytes(b'viewer' if target.name.startswith('AgendaViewer') and
                                self.damage != 'compile' else self.payload)
+        if 'lipo' in args:
+            parts = args[args.index('-create') + 1:args.index('-output')]
+            self.assertEqual([p.rsplit('-', 1)[1] for p in parts], ['arm64', 'x86_64'])
+            Path(args[-1]).write_bytes(Path(parts[0]).read_bytes())
+        if '/usr/bin/ditto' in args:
+            done = real(args, **kw)
+            if '-x' in args and self.damage == 'zip':
+                (Path(args[-1]) / 'Deskhand 4.app/Contents/Info.plist').write_bytes(b'other')
+            return done
         if args[-1].endswith('AgendaViewer.app') and '--verify' in args and self.damage == 'unsigned':
             return subprocess.CompletedProcess(args, 1, b'')
         if 'staple' in args and self.damage in ('missing', 'swap'):
@@ -180,7 +192,6 @@ class Release(unittest.TestCase):
         self.assertFalse(any('stapler' in c for c in self.calls))
 
     def test_destination(self):
-        import shutil
         self.assertEqual(PRODUCTION, '/Users/david/projects/synthetics/.synthetics/management')
         for copied in (False, True):
             with self.subTest(copied=copied):
@@ -278,7 +289,7 @@ class Release(unittest.TestCase):
     def test_order(self):
         r.release(*self.args)
         signs = [c for c in self.calls if '--sign' in c]
-        self.assertEqual([Path(c[-1]).name for c in signs], ['AgendaViewer.app', 'Deskhand.app'])
+        self.assertEqual([Path(c[-1]).name for c in signs], ['AgendaViewer.app', 'Deskhand 4.app'])
         self.assertIn('local.synthetics.deskhand4.viewer', signs[0])
         checks = [c for c in self.calls if '--verify' in c and c[-1].endswith('AgendaViewer.app')]
         self.assertEqual(len(checks), 3)
@@ -288,6 +299,30 @@ class Release(unittest.TestCase):
                 self.assertIn(token, ' '.join(check))
         self.assertLess(self.calls.index(checks[0]), self.calls.index(signs[1]))
         self.assertEqual(json.loads((self.out / 'release.log').read_text()).get('viewer'), sha(b'viewer'))
+
+    def test_other_macs(self):
+        r.release(*self.args)
+        targets = [c[c.index('-target') + 1] for c in self.compilers]
+        self.assertEqual(targets, ['arm64-apple-macos14.0', 'x86_64-apple-macos14.0'] * 2)
+        for name in ('Info.plist', 'Viewer.plist'):
+            self.assertEqual(plistlib.loads((HERE / name).read_bytes())['LSMinimumSystemVersion'], r.MACOS)
+        for path in (self.app, *self.app.rglob('*')):       # built under umask 077
+            want = 0o755 if path.is_dir() or path.parent.name == 'MacOS' else 0o644
+            self.assertEqual(path.stat().st_mode & 0o777, want, path)
+
+    def test_archive(self):
+        r.release(*self.args)
+        row = json.loads((self.out / 'release.log').read_text())
+        archive, out = Path(row['archive']), self.root / 'other Mac'
+        self.assertEqual(row['archive_sha'], sha(archive.read_bytes()))
+        real(['/usr/bin/ditto', '-x', '-k', archive, out], check=True)
+        self.assertEqual(r.bundle(out / 'Deskhand 4.app'), row['bundle'])
+        self.assertEqual((out / 'Deskhand 4.app/Contents/CodeResources').read_bytes(), b'ticket')
+
+    def test_archive_differs(self):
+        self.damage = 'zip'
+        self.refuse('archive differs')
+        self.assertFalse((self.out / 'release.log').read_text())
 
     def test_unsigned(self):
         self.damage = 'unsigned'
@@ -308,7 +343,6 @@ class Release(unittest.TestCase):
         self.refuse('viewer changed')
 
     def test_legacy(self):
-        import shutil
         r.release(*self.args)
         history = self.out / 'release.log'
         row = json.loads(history.read_text())
@@ -336,7 +370,7 @@ class Release(unittest.TestCase):
         self.status = 'Accepted'
         r.release(*self.args)
         self.assertEqual(binary.read_bytes(), b'two')
-        previous = list(self.out.glob('.stage-*/Deskhand.app/Contents/MacOS/Deskhand'))
+        previous = list(self.out.glob('.stage-*/Deskhand 4.app/Contents/MacOS/Deskhand'))
         self.assertIn(b'one', [p.read_bytes() for p in previous])
         lines = (self.out / 'release.log').read_text().splitlines()
         self.assertEqual(len(lines), 2)

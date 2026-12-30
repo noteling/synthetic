@@ -6,7 +6,6 @@ import fcntl
 import json
 import os
 import re
-import stat
 import subprocess
 import sys
 import time
@@ -39,42 +38,17 @@ PAGE = b"""<!doctype html><title>Deskhand</title>
 <input hidden type="text" aria-label="Sample note" placeholder="Sample note" autocomplete="off">"""
 
 
-APP = "/Users/david/projects/synthetics/.synthetics/management/screen-guard/deskhand/Deskhand.app"
+APP = "/Applications/Deskhand 4.app"     # compiled into the helper as well (parentPath in Deskhand.swift)
 DR_SHA = "102b7f2bf78ce4102bf69d0f25a03eb7bd523298a6e92f88b07ff2a3d6243ea3"
 
 
-def receipt():
-    """(helper, viewer) SHA-256 from the last completed release, or None. The log is release.py's own record.
-
-    A private, complete receipt for our team identity only. An unfinished release, a shared or replaced
-    log, or any unexpected record means None: never fall back to an earlier line.
-    """
-    folder = os.path.dirname(APP)
-    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
-    try:
-        if os.path.realpath(folder) != folder or stat.S_IMODE(os.lstat(folder).st_mode) != 0o700:
-            return None
-        with os.fdopen(os.open(os.path.join(folder, "release.log"), flags), "rb") as log:
-            info = os.fstat(log.fileno())
-            if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid()
-                    or info.st_mode & 0o077):
-                return None
-            raw = log.read()
-        # After the read: release.py removes this only once its record is written.
-        if os.path.lexists(os.path.join(folder, "in-progress")) or not raw.endswith(b"\n"):
-            return None
-        last = json.loads(raw.splitlines()[-1])
-        if last["notarized"] != "yes" or hashlib.sha256(last["dr"].encode() + b"\n").hexdigest() != DR_SHA:
-            return None
-        pair = last["binary"], last["viewer"]
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        return None
-    return pair if all(type(x) is str and re.fullmatch("[0-9a-f]{64}", x) for x in pair) else None
+VIEWER = APP + "/Contents/Helpers/AgendaViewer.app"
 
 
 def child_signed(child):
-    app = APP + "/Contents/Helpers/AgendaViewer.app"
-    binary = app + "/Contents/MacOS/AgendaViewer"
+    """Whether the installed viewer is exactly the approved one and signed by our team. The app's own signature doesn't say which
+    viewer it is: any that our team signed under this name would pass there."""
+    binary = VIEWER + "/Contents/MacOS/AgendaViewer"
     if (not child or os.path.realpath(binary) != binary or
             hashlib.sha256(Path(binary).read_bytes()).hexdigest() != child):
         return False
@@ -82,13 +56,15 @@ def child_signed(child):
             'certificate 1[field.1.2.840.113635.100.6.2.6] exists and '
             'certificate leaf[field.1.2.840.113635.100.6.1.13] exists and '
             'certificate leaf[subject.OU] = "99DTFK53X4"')
-    subprocess.run(["/usr/bin/codesign", "--verify", "--strict", "-R", "=" + rule, app],
+    subprocess.run(["/usr/bin/codesign", "--verify", "--strict", "-R", "=" + rule, VIEWER],
                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                    check=True, timeout=10)
     return True
 
 
 def signed():
+    """Whether the installed app is whole and signed by our Apple team. --deep also reads the viewer inside it: without that, a
+    changed byte there passes."""
     binary = os.path.join(APP, d.BINARY)
     if os.path.realpath(binary) != binary:
         return False
@@ -102,7 +78,7 @@ def signed():
     dr = lines[1][len(prefix):]
     if hashlib.sha256(dr + b"\n").hexdigest() != DR_SHA:
         return False
-    subprocess.run([tool, "--verify", "--strict", "-R", "=" + dr.decode("ascii"), APP], **opts)
+    subprocess.run([tool, "--verify", "--strict", "--deep", "-R", "=" + dr.decode("ascii"), APP], **opts)
     return True
 
 
@@ -484,7 +460,7 @@ def agenda_idle():
     return age is not None and math.isfinite(age) and age >= 60 and quiet(value)
 
 
-def main(app, sha, mode=None):
+def main(app, sha, mode=None, child=None):
     # jobrun passes no job ID. Locate its already-open log, not the caller's cwd.
     raw = fcntl.fcntl(1, fcntl.F_GETPATH, bytes(1024))
     log = Path(os.fsdecode(raw.split(b"\0", 1)[0])).resolve(strict=True)
@@ -493,11 +469,8 @@ def main(app, sha, mode=None):
             root.parent.name != "jobs" or root.stat().st_mode & 0o077 or
             app != APP or mode != "passive18"):
         return False
-    # The caller names the approved release; the receipt says what is installed. Both must agree.
-    placed = receipt()
-    if placed is None or sha != placed[0]:
-        return False
-    return agenda(dict(helper=app, sha256=sha, child=placed[1], job=str(root)))
+    # The caller names both programs of the approved release. agenda() compares them with what is installed before every step.
+    return agenda(dict(helper=app, sha256=sha, child=child, job=str(root)))
 
 
 if __name__ == "__main__":

@@ -2,6 +2,8 @@ import hashlib
 import io
 import json
 import os
+import shutil
+import subprocess
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -12,7 +14,7 @@ from synthetics import deskhand as d
 from synthetics import deskhand_trial as t
 
 
-APP = "/Users/david/projects/synthetics/.synthetics/management/screen-guard/deskhand/Deskhand.app"
+APP = "/Applications/Deskhand 4.app"
 SHA = "e"*64
 CHILD = "f"*64
 DR = "102b7f2bf78ce4102bf69d0f25a03eb7bd523298a6e92f88b07ff2a3d6243ea3"
@@ -297,79 +299,84 @@ class Trial(unittest.TestCase):
         log.touch()
         with patch.object(t.fcntl, "fcntl", return_value=bytes(log)), \
                 patch.object(t.os, "fstat", return_value=log.stat()), \
-                patch.object(t, "receipt", return_value=(SHA, CHILD)) as receipt, \
                 patch.object(t, "run") as run, patch.object(t, "agenda") as viewer:
             for app, sha, mode in ((str(self.root / "deskhand-v4b/Deskhand.app"), SHA, "passive18"),
-                                   (APP + "/", SHA, "passive18"), (APP, "a"*64, "passive18"),
-                                   (APP, "", "passive18"), (APP, CHILD, "passive18"),
-                                   (APP, SHA, None), (APP, SHA, "agenda"), (APP, SHA, "viewer"),
-                                   (APP, SHA, "safari")):
-                self.assertFalse(t.main(app, sha, mode))
-            receipt.return_value = None
-            for sha in (SHA, "", None):
-                self.assertFalse(t.main(APP, sha, "passive18"))
+                                   (APP + "/", SHA, "passive18"), (APP, SHA, None), (APP, SHA, "agenda"),
+                                   (APP, SHA, "viewer"), (APP, SHA, "safari")):
+                self.assertFalse(t.main(app, sha, mode, CHILD))
             viewer.assert_not_called()
-            receipt.return_value = SHA, CHILD
-            self.assertIs(t.main(APP, SHA, "passive18"), viewer.return_value)
+            self.assertIs(t.main(APP, SHA, "passive18", CHILD), viewer.return_value)
             viewer.assert_called_once_with(dict(self.cfg, child=CHILD, job=str(job.resolve())))
             run.assert_not_called()
 
-    def test_receipt(self):
-        place = self.root / "place"
-        place.mkdir()
-        place.chmod(0o700)
-        log = place / "release.log"
-        rule = "rule"
-        good = dict(notarized="yes", dr=rule, binary=SHA, viewer=CHILD)
+    def test_one_installed_place(self):
+        """The helper and its viewer refuse to run anywhere else, so all three must name the same place."""
+        src = Path(t.__file__).resolve().parents[1] / "helpers" / "deskhand4"
+        self.assertEqual(t.APP, APP)
+        self.assertIn('private let parentPath = "%s"' % APP, (src / "Deskhand.swift").read_text())
+        self.assertIn('private let home = "%s/Contents"' % APP, (src / "AgendaViewer.swift").read_text())
 
-        def write(*rows, end="\n"):
-            log.write_text("\n".join(r if type(r) is str else json.dumps(r) for r in rows) + end)
-            log.chmod(0o600)
+    def test_another_release_or_another_viewer(self):
+        """What the caller names is compared with the installed program itself, not with a log."""
+        app = self.root / "Deskhand 4.app"
+        binary, viewer = app / d.BINARY, app / "Contents/Helpers/AgendaViewer.app"
+        for path in (binary, viewer / "Contents/MacOS/AgendaViewer"):
+            path.parent.mkdir(parents=True)
+            path.write_bytes(path.name.encode())
+        good, child = (hashlib.sha256(x).hexdigest() for x in (b"Deskhand", b"AgendaViewer"))
+        with patch.object(t, "APP", str(app)), patch.object(t, "VIEWER", str(viewer)), patch.object(d, "_lock"), \
+                patch.object(t, "signed", return_value=True), patch.object(t.subprocess, "run"), \
+                patch.object(t, "agenda_idle", return_value=True), patch.object(d, "Launcher") as launch, redirect_stdout(io.StringIO()):
+            launch.return_value.return_value = {"exit": 1}
+            for sha, inner in ((SHA, child), ("", child), (None, child), (good, CHILD), (good, ""), (good, None)):
+                self.assertFalse(t.agenda(dict(helper=str(app), sha256=sha, child=inner, job="j")))
+            launch.assert_not_called()
+            self.assertFalse(t.agenda(dict(helper=str(app), sha256=good, child=child, job="j")))
+            launch.return_value.assert_called_once()
+            launch.reset_mock()
+            (viewer / "Contents/MacOS/AgendaViewer").unlink()
+            self.assertFalse(t.agenda(dict(helper=str(app), sha256=good, child=child, job="j")))
+            launch.assert_not_called()
 
-        with patch.object(t, "APP", str(place / "Deskhand.app")), \
-                patch.object(t, "DR_SHA", hashlib.sha256(b"rule\n").hexdigest()):
-            self.assertIsNone(t.receipt())
-            old = dict(good, binary="1"*64, viewer="2"*64)
-            write(old, good)
-            self.assertEqual(t.receipt(), (SHA, CHILD))
-            legacy = dict(good)
-            del legacy["viewer"]
-            # A bad last line never falls back to the good one before it.
-            for name, bad in (("legacy", legacy), ("notary", dict(good, notarized="no")),
-                              ("team", dict(good, dr="other")), ("dr", dict(good, dr=None)),
-                              ("short", dict(good, binary="e"*63)), ("upper", dict(good, viewer="F"*64)),
-                              ("type", dict(good, viewer=7)), ("list", []), ("json", "{")):
-                with self.subTest(bad=name):
-                    write(good, bad)
-                    self.assertIsNone(t.receipt())
-            write(old, good, end="")
-            self.assertIsNone(t.receipt())
-            write(good)
-            pending = place / "in-progress"
-            pending.touch()
-            self.assertIsNone(t.receipt())
-            pending.unlink()
-            for target, mode in ((log, 0o640), (place, 0o755)):
-                before = target.stat().st_mode
-                target.chmod(mode)
-                self.assertIsNone(t.receipt())
-                target.chmod(before)
-            with patch.object(t.os, "getuid", return_value=os.getuid() + 1):
-                self.assertIsNone(t.receipt())
-            twin = place / "twin"
-            os.link(log, twin)
-            self.assertIsNone(t.receipt())
-            twin.unlink()
-            self.assertEqual(t.receipt(), (SHA, CHILD))
-            moved = log.rename(place / "moved")
-            log.symlink_to(moved)
-            self.assertIsNone(t.receipt())
-            log.unlink()
-            moved.rename(log)
-            alias = self.root / "alias"
-            alias.symlink_to(place)
-            with patch.object(t, "APP", str(alias / "Deskhand.app")):
-                self.assertIsNone(t.receipt())
+    @unittest.skipUnless(os.path.exists("/usr/bin/codesign") and shutil.which("clang"), "macOS tools required")
+    def test_what_the_signature_says_of_the_viewer(self):
+        """Real signatures, ad hoc but with a rule that names the identifier, as our team's have. A damaged viewer fails. Another
+        one that is signed under the same name passes, so the viewer needs its own pin (child_signed)."""
+        def make(name, code):
+            app = self.root / name / "Deskhand 4.app"
+            inner = app / "Contents/Helpers/AgendaViewer.app"
+            for place, exe, text, info in ((app, "Deskhand", "return 0;", "Info.plist"), (inner, "AgendaViewer", code, "Viewer.plist")):
+                (place / "Contents/MacOS").mkdir(parents=True)
+                shutil.copy(src / info, place / "Contents/Info.plist")
+                c = self.root / "x.c"
+                c.write_text("int main(void){%s}" % text)
+                subprocess.run(["clang", "-o", str(place / "Contents/MacOS" / exe), str(c)], check=True)
+            for place, ident in ((inner, ".viewer"), (app, "")):
+                subprocess.run(["codesign", "-f", "-s", "-", "--identifier", "local.synthetics.deskhand4" + ident,
+                                '-r=designated => identifier "local.synthetics.deskhand4%s"' % ident, str(place)],
+                               check=True, capture_output=True)
+            return app
+        src = Path(t.__file__).resolve().parents[1] / "helpers" / "deskhand4"
+        one, again, two = make("1", "return 1;"), make("2", "return 1;"), make("3", "return 2;")
+
+        def whole(app):
+            line = subprocess.run(["codesign", "-dr-", str(app)], capture_output=True, text=True).stdout.splitlines()[-1]
+            rule = line.split("designated => ")[1]
+            with patch.object(t, "APP", str(app)), patch.object(t, "DR_SHA", hashlib.sha256(rule.encode() + b"\n").hexdigest()):
+                try:
+                    return t.signed()
+                except subprocess.CalledProcessError:
+                    return False
+        self.assertTrue(whole(one))
+        viewer = again / "Contents/Helpers/AgendaViewer.app"
+        shutil.rmtree(viewer)
+        shutil.copytree(two / "Contents/Helpers/AgendaViewer.app", viewer)
+        self.assertTrue(whole(again), "another viewer under the same name")
+        exe = one / "Contents/Helpers/AgendaViewer.app/Contents/MacOS/AgendaViewer"
+        data = bytearray(exe.read_bytes())
+        data[1000] ^= 1
+        exe.write_bytes(data)
+        self.assertFalse(whole(one), "one byte of the viewer")
 
     def test_viewer_pins(self):
         # Only the exact pair and original DR may reach even mocked preflight.
@@ -428,7 +435,7 @@ class Trial(unittest.TestCase):
             run.return_value.stdout = ("Executable=x\ndesignated => "+dr+"\n").encode()
             signed = getattr(t, "signed", lambda: False)
             self.assertTrue(signed())
-            self.assertEqual(run.call_args.args[0], ["/usr/bin/codesign", "--verify", "--strict", "-R", "="+dr, APP])
+            self.assertEqual(run.call_args.args[0], ["/usr/bin/codesign", "--verify", "--strict", "--deep", "-R", "="+dr, APP])
             run.return_value.stdout = run.return_value.stdout.replace(b"99D", b"88D")
             self.assertFalse(signed())
 
