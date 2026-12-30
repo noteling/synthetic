@@ -17,6 +17,8 @@ No tool here sends a form. Each is off until a home's settings switch it on, and
 
 ## `form_prepare`: a public page, on request
 
+**Not in 0.3.0 or 0.4.0.** `form_prepare` comes with a later version.
+
     form_prepare {request, url}            looks: opens the page once, lists its fields, closes it
     form_prepare {request, url, fields}    fills them once and leaves the window open
 
@@ -103,7 +105,7 @@ The next request for that page works again. A fill that had typed something stil
 - **Password fields** anywhere on the page.
 - **Frames**, unless the home's settings allow them.
 - **The act policy** (docs/act-policy.md) is asked before the page is opened and again for each field: all labels of its control, not only the one that the employee chose, and for a checkbox as something that is
-  pressed. The labels are those of the look, up to the 240 characters that the helper reports. `form_prepare` can't take a separate yes, so what the policy wants to ask about is refused, and the person fills that field in. In a home with the mode `ask` it
+  pressed. The labels are those of the look, up to the 240 characters that the helper reports; if the page changes a label after the look, the policy isn't asked again. `form_prepare` can't take a separate yes, so what the policy wants to ask about is refused, and the person fills that field in. In a home with the mode `ask` it
   therefore does nothing.
 
 ### Settings
@@ -120,12 +122,15 @@ The next request for that page works again. A fill that had typed something stil
 
 The run folders in `<home>/form-prepare/` hold the texts and the reports, readable by this account only. They aren't deleted. The database record has no texts.
 
-**Seen live once (2026-12-30):** one employee, one try, on our own page on this Mac. A newly hired employee was asked to fill in a contact form and wasn't told
+**Seen live twice (2026-12-30), on this Mac.** First on our own page: a newly hired employee was asked to fill in a contact form and wasn't told
 about the tool. She found it, looked once and filled once. The three texts were exact, nothing was sent, and the window was still open 76 s after her session. She
 told her person what was left: the drop-down, the empty phone field and the privacy box.
 
-**Not seen yet:** a public page through this tool, a page with frames, a checkbox, and any stop or refusal in a live run. That run also doesn't show that the profile folder is deleted
-when the window closes: its check for that was faulty. The tests use a stand-in for the helper.
+Then on a public practice page (httpbin.org), with another new employee and made-up details: one look, one fill of four texts and a checkbox, all read back, nothing sent. She told her person
+to choose the size and enter the time. The window was still open 76 s after her session, and the profile folder was gone once Chrome had ended.
+
+**Not seen yet:** a person finishing and sending the form, a window open for longer than that, any other public page, a page with frames, and any stop or refusal in a live run. The tests use a stand-in
+for the helper.
 
 ## What `form_fill` never does
 
