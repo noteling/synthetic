@@ -35,8 +35,9 @@ Five steps, once for each Mac. Only step 5 is repeated for each employee.
 2. **Get the helper app, Deskhand 4.** It will be a file of a Synthetics release (`Deskhand-4.zip`), with the SHA-256 of its program in the release notes. It isn't there yet.
    Unpack it and drag **Deskhand 4** into the Applications folder in Finder. It works only from `/Applications/Deskhand 4.app`, and only as we signed it: a copy that you build yourself is refused.
 3. **Open it once** in Finder and confirm macOS's question about an app from the internet. No window appears: it only answers macOS and ends.
-4. **Give it one permission.** In System Settings > Privacy & Security > Accessibility, press +, choose Deskhand 4 in the Applications folder and switch it on. The app never asks for this itself.
-   From its code it needs no Screen Recording for forms, but that hasn't been tried without it.
+4. **Give it one permission.** In System Settings > Privacy & Security > Accessibility, switch **Deskhand 4** on. On macOS 14 it was in the list once it had been opened (step 3).
+   If it isn't there, press + and choose it in the Applications folder. macOS asks for the Mac's password. The app never asks for this permission itself. It needs no Screen Recording for forms.
+   If the list also has an entry **osascript**, leave it off: it would let any script control the Mac. An earlier version of Deskhand 4 could add that entry, and a newer one doesn't remove it.
 5. **Switch the tool on for an employee.** Write `form-prepare.json` in the employee's home (see Settings). `sha256` is what this prints. Compare it with the release notes first:
 
         shasum -a 256 "/Applications/Deskhand 4.app/Contents/MacOS/Deskhand"
@@ -47,8 +48,8 @@ If something here is missing, the tool says what, before any Chrome opens. That 
 `no_chrome`, `helper_missing`, `helper_unsigned` (damaged or not ours), `helper_changed` (another version than in the settings), `helper_moved` (macOS starts it from another
 place), `helper_silent` (it didn't answer), `no_accessibility`, `folder_name`.
 
-**Which Macs.** The app is built for macOS 14 and later, on Apple silicon and Intel. It has filled forms only on one Mac: Apple silicon, macOS 26, and an earlier version of the app at another
-place. macOS 14, 15 and Intel Macs are untested.
+**Which Macs.** The app is built for macOS 14 and later, on Apple silicon and Intel. It has filled forms on two: a Mac with Apple silicon and macOS 26, and a virtual machine with
+macOS 14.6.1 on Apple silicon. macOS 15 and Intel Macs are untested.
 
 ### Whose request counts
 
@@ -79,6 +80,7 @@ The fill counts as used from just before the helper starts. After that, another 
 | Refused before the helper started, or a known stop with nothing typed (the report says that every field is untouched) | The fill is given back. The same request works again |
 | A known stop after some typing: someone used the Mac, `deadline`, `notShown` and the like (`KNOWN` in the code) | A new message is needed |
 | The fill's report shows frames that the settings don't allow, or a password field, which the look didn't show (a map can load late, and a look is good for 24 hours) | If anything was typed, the page is blocked. A finished fill is still `filled` and the person keeps the window; the result has `block` and `why` (`newFrames`, `newPassword`, or `unclear` if the report doesn't say). If nothing was typed, a new look comes first |
+| `trustShared` and no other reason: **osascript** is switched on in the Mac's Accessibility list, so any script could control the Mac | No Chrome opens and the page is blocked. Someone switches **osascript** off in System Settings > Privacy & Security > Accessibility, then lifts the block (next section) |
 | Anything else: `frameCovers`, `restChanged`, an `uncertain` field, a crash, a missing or unclear report, or a reason that isn't listed | The page is blocked (`blocked`) for every request, until someone has looked at the result (next section) |
 
 The helper can give several reasons: why the try stopped (the first cause), and everything that then ended it. A stop counts as known only if all of them are.

@@ -165,11 +165,13 @@ and 4). It never asks for a DevTools port and never falls back to one. Chrome st
 
 - a plain child belongs to the same responsible process as the helper (`controlInvalid`), otherwise the next checks
   would prove nothing;
-- macOS says yes when a plain `osascript` asks whether it may use Accessibility, and no when one started like Chrome
-  asks. Anything else stops the kit (`trustUnclear`, `trustShared`): Chrome must not be able to use the helper's
-  permission. Both are always asked, and the report keeps both results under `info.trust`, the plain one first:
-  `exit 10` is yes, `exit 11` no, else `exit N`, `signal N`, `timeout`, `notStarted`, `notContinued` or `lost`. The
-  question should show nothing on screen;
+- macOS says yes when a plain `osascript` asks whether it may post key presses and clicks (`CGPreflightPostEventAccess`), and no when one started
+  like Chrome asks. Accessibility includes that permission. Anything else stops the kit (`trustUnclear`, `trustShared`): Chrome must not be able to
+  use the helper's permission. Both are always asked, and the report keeps both results under `info.trust`, the plain one first:
+  `exit 10` is yes, `exit 11` no, else `exit N` (1: the call is missing), `signal N`, `timeout`, `notStarted`, `notContinued` or `lost`. The
+  question should show nothing on screen.
+  Up to release30 it was `AXIsProcessTrusted`, which left an "osascript" entry, switched off, in the Accessibility list. On macOS 14.6.1 a small
+  test app with the same start code got the same answers to both questions with that entry missing, off and on, and with its own permission off. The new one added no entry;
 - Chrome is responsible for itself, holds descriptors 0 to 4 only, and has exactly our arguments and the signature found
   on disk.
 

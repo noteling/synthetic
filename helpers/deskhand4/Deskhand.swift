@@ -2917,10 +2917,12 @@ func controlStop(_ left: inout [String]) -> ChromeEnd? {
     return left.isEmpty ? nil : .childrenLeft
 }
 
-// Asks macOS whether it may use Accessibility, without a question on screen. Exit status 10 is yes, 11 is no.
+// Asks macOS whether it may post key presses and clicks, without a question on screen. Exit status 10 is yes, 11 is no; a missing call ends with 1.
+// Accessibility includes that permission, so a no also means no Accessibility. AXIsProcessTrusted would ask about Accessibility itself,
+// but it puts the program that asks into the Accessibility list, and a person could switch "osascript" on there (seen on macOS 14.6.1).
 private let trustProgram = "/usr/bin/osascript"
-private let trustArguments = ["-l", "JavaScript", "-e", "ObjC.import('stdlib'); "
-    + "ObjC.bindFunction('AXIsProcessTrusted', ['bool', []]); $.exit($.AXIsProcessTrusted() ? 10 : 11)"]
+private let trustArguments = ["-l", "JavaScript", "-e", "ObjC.import('stdlib'); ObjC.import('CoreGraphics'); "
+    + "ObjC.bindFunction('CGPreflightPostEventAccess', ['bool', []]); $.exit($.CGPreflightPostEventAccess() ? 10 : 11)"]
 
 /// How one question ended, in plain words for the report: "exit 10", "signal 9", "timeout", or
 /// "notStarted", "notContinued", "lost" (it could not be waited for).

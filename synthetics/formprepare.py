@@ -119,6 +119,14 @@ SENTENCES = {
                    "without accents, digits, . _ - and /), or the path is too long. Tell {who}." + SETUP,
     "too_many_tries": "This request has had %d tries. Another one needs a new message from the person." % TRIES,
 }
+# Blocks that someone can put right, by the helper's reason. The page stays blocked until the block is lifted.
+BLOCKED = {
+    "trustShared": "No Chrome was opened and nothing was typed: \"osascript\" is switched on in this Mac's Accessibility list, and "
+                   "with that any script could control the Mac. The page is blocked until {who} has done two things. First, "
+                   "switch \"osascript\" off in System Settings > Privacy & Security > Accessibility. Then lift the block. Give "
+                   "them the block ID, the result file and what `lift` says. Don't change either yourself, and don't try "
+                   "another way.",
+}
 UNSPENT = " Nothing was typed." + STANDS
 UNSPENT_LOOK = " Nothing was typed. The request still stands: look again without fields first."
 SPENT = " Some fields had been filled in. Another try needs a new message from the person."
@@ -537,6 +545,8 @@ def form_prepare(store, request, url, fields=None):
     except Refused as exc:
         result = dict(dict(state="refused", reason=exc.reason, explanation=SENTENCES.get(
             exc.reason, "It couldn't start (%s). Nothing was opened. Tell {who}." % exc.reason)), **exc.extra)
+        if exc.reason == "blocked":
+            result["explanation"] = BLOCKED.get(result.get("why"), result["explanation"])      # only as the one reason
     who = "your manager" if manager_of(store) else "your person"
     result["explanation"] = result["explanation"].replace("{who}", who)
     if result.get("block"):

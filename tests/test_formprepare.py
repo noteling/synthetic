@@ -468,6 +468,35 @@ class Once(Base):
                 self.allow(reviewed=[out["block"]])
         self.looked(self.says())
 
+    def test_osascript_switched_on(self):
+        """The helper refuses to start Chrome. The person learns which switch to turn off, then lifts the block."""
+        for fill in (False, True):
+            with self.subTest(fill=fill):
+                self.change = {}
+                request = self.looked(self.says()) if fill else self.says()
+                self.change = dict(end="trustShared", ends=["trustShared"], stage="launch", bound=False, done=False, quit=True, kept=False,
+                                   setter="untouched", **(dict(states=["untouched"] * 3) if fill else {}))
+                out = self.prepare(request, fields=FIELDS if fill else None)
+                for row in (out, self.refused("blocked", self.says())):     # also each later request
+                    self.assertEqual((row["reason"], row["why"]), ("blocked", "trustShared"), row)
+                    text = row["explanation"]
+                    self.assertIn("switch \"osascript\" off in System Settings > Privacy & Security > Accessibility", text)
+                    self.assertLess(text.index("osascript"), text.index("Then lift the block"))
+                    self.assertNotIn("unexpected", text)
+                    self.assertNotIn("{who}", text)
+                    self.assertIn(out["block"], row["lift"])
+                self.change = {}
+                self.allow(reviewed=[out["block"]])
+                self.looked(self.says())
+        for n, ends in enumerate((["trustUnclear"], ["trustShared", "restChanged"], ["restChanged", "trustShared"])):
+            with self.subTest(ends=ends):       # another reason needs a person's look, so it is never hidden
+                self.change = dict(end=ends[0], ends=ends, stage="launch", bound=False, done=False)
+                page = "%s?other%d" % (URL, n)
+                out = self.prepare(self.says("Please fill in %s for me" % page), url=page)
+                self.assertEqual((out["reason"], out["why"]), ("blocked", " + ".join(ends)), out)
+                self.assertIn("unexpected", out["explanation"])
+                self.assertNotIn("osascript", out["explanation"])
+
     def test_a_known_reason_hides_no_other(self):
         """The helper can report why the try stopped and, after it, why the kit ended."""
         touched, clean = ["readBack", "untouched", "untouched"], ["untouched"] * 3
