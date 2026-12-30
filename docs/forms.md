@@ -35,8 +35,8 @@ Five steps, once for each Mac. Only step 5 is repeated for each employee.
 2. **Get the helper app, Deskhand 4.** It will be a file of a Synthetics release (`Deskhand-4.zip`), with the SHA-256 of its program in the release notes. It isn't there yet.
    Unpack it and drag **Deskhand 4** into the Applications folder in Finder. It works only from `/Applications/Deskhand 4.app`, and only as we signed it: a copy that you build yourself is refused.
 3. **Open it once** in Finder and confirm macOS's question about an app from the internet. No window appears: it only answers macOS and ends.
-4. **Give it one permission.** In System Settings > Privacy & Security > Accessibility, switch **Deskhand 4** on. It is in the list once it has been opened (step 3). macOS asks for
-   the Mac's password. The app never asks for this permission itself. It needs no Screen Recording for forms.
+4. **Give it one permission.** In System Settings > Privacy & Security > Accessibility, switch **Deskhand 4** on. On macOS 14 it was in the list once it had been opened (step 3).
+   If it isn't there, press + and choose it in the Applications folder. macOS asks for the Mac's password. The app never asks for this permission itself. It needs no Screen Recording for forms.
    If the list also has an entry **osascript**, leave it off: it would let any script control the Mac. An earlier version of Deskhand 4 could add that entry, and a newer one doesn't remove it.
 5. **Switch the tool on for an employee.** Write `form-prepare.json` in the employee's home (see Settings). `sha256` is what this prints. Compare it with the release notes first:
 
