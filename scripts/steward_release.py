@@ -84,6 +84,7 @@ synthetics/floorsession.py
 synthetics/floortools.py
 synthetics/floorzoom.py
 synthetics/formhand.py
+synthetics/formprepare.py
 synthetics/glance.py
 synthetics/group_contract.py
 synthetics/group_gate.py

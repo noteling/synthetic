@@ -228,6 +228,9 @@ TOOLS.extend(deskhand.TOOLS)
 from . import formhand  # noqa: E402  (browser forms f2: fill a signed-in page's fields by label; deskhand.json opt-in)
 
 TOOLS.extend(formhand.TOOLS)
+from . import formprepare  # noqa: E402  (fill a public page's form in our own Chrome window; form-prepare.json opt-in)
+
+TOOLS.extend(formprepare.TOOLS)
 from . import spyglass  # noqa: E402  (P100 see: page_read, opt-in page.json)
 
 TOOLS.extend(spyglass.TOOLS)
@@ -259,7 +262,7 @@ TOOLS.extend(browser_tools.schemas(tool, text_property))
 METHODS = {entry["name"]: entry for entry in TOOLS + floortools.TOOLS}
 MUTATIONS = {"entity_put", "memory_put", "work_put", "floor_accept", "question_ask", "question_resolve", "question_close", "question_relays", "message_send", "reminder_set", "reminder_cancel", "routine_rearm",
              "runtime_restart"} | projecttools.MUTATIONS | rostertools.MUTATIONS | glance.MUTATIONS \
-    | click.MUTATIONS | deskhand.MUTATIONS | formhand.MUTATIONS | floortools.MUTATIONS | requestclaims.MUTATIONS | needs.MUTATIONS | inboxtake.MUTATIONS | {"page_read"} | BROWSER_TOOLS
+    | click.MUTATIONS | deskhand.MUTATIONS | formhand.MUTATIONS | formprepare.MUTATIONS | floortools.MUTATIONS | requestclaims.MUTATIONS | needs.MUTATIONS | inboxtake.MUTATIONS | {"page_read"} | BROWSER_TOOLS
 
 
 def validate_arguments(specification, arguments):
@@ -320,7 +323,8 @@ def offered(home):
     tools only when it opts in to clicks (click.json)."""
     hidden = (set() if glance.enabled(home) else glance.NAMES) | (set() if click.enabled(home) else click.NAMES) \
         | (set() if spyglass.enabled(home) else spyglass.NAMES) \
-        | (set() if deskhand.enabled(home) else deskhand.NAMES | formhand.NAMES)
+        | (set() if deskhand.enabled(home) else deskhand.NAMES | formhand.NAMES) \
+        | (set() if formprepare.enabled(home) else formprepare.NAMES)
     if not browser_host.browser_available():
         hidden = hidden | BROWSER_TOOLS
     return [entry for entry in TOOLS if entry["name"] not in hidden]
@@ -426,6 +430,7 @@ class Server:
                     or (name in glance.NAMES and not glance.enabled(self.store.home))
                     or (name in click.NAMES and not click.enabled(self.store.home))
                     or (name in spyglass.NAMES and not spyglass.enabled(self.store.home))
+                    or (name in formprepare.NAMES and not formprepare.enabled(self.store.home))
                     or (name in (deskhand.NAMES | formhand.NAMES) and not deskhand.enabled(self.store.home))):
                 raise ValueError("Unknown tool: %s" % name)
             if (self.meeting and name not in floortools.MEETING_TOOLS) or (
@@ -465,6 +470,8 @@ class Server:
                 value = deskhand.call(self.store, name, arguments)
             elif name in formhand.NAMES:
                 value = formhand.call(self.store, name, arguments)
+            elif name in formprepare.NAMES:
+                value = formprepare.call(self.store, name, arguments)
             elif name in spyglass.NAMES:
                 value = spyglass.call(self.store, name, arguments)
             elif name in meetingread.NAMES:

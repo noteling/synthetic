@@ -52,8 +52,11 @@ FORM = "form"           # a page that only the GO and fields.json name
 # The helper checks the address, the labels and the texts for itself, and what it refuses ends the kit. So the same rules stand
 # here, where a refusal costs nothing. tests/deskhand_plans.json holds both to them.
 HTTPS = re.compile(r"https://((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9])/[A-Za-z0-9._~!$&'()*+,;=:@%/?-]*")
+# form_prepare's trial page: ours, but served by the trial and not by this worker. Only a GO that says "trial": true may name it.
+TRIAL = re.compile(r"http://127\.0\.0\.1:[1-9][0-9]{3,4}/deskhand/[0-9a-f]{32}")
 OWN_NET = (".local", ".internal", ".localhost", ".lan", ".arpa")
 FIELDS_MAX, LABEL_MAX, TEXT_MAX = 12, 120, 2000
+LABEL_SEEN = 240        # how much of a label the helper reports. Longer than one we can fill by, so that nothing it reports is hidden
 PLAN_MAX = 64000        # bytes of the fields as we store them. The helper takes 65536 with the address
 KEPT = ("Nothing was sent on purpose. The Chrome window belongs to the helper: check it, send it and close it by hand. "
         "What is filled in is lost if the helper stops or the Mac restarts. Lists and file uploads aren't in by_hand: look for "
@@ -143,11 +146,11 @@ def go(folder, now):
     """The approved helper SHA-256, the site and a form's address, while the GO's window is open."""
     try:
         value = load(folder / "go.json")
-        site, url = value.pop("site", "ours"), None
+        site, url, trial = value.pop("site", "ours"), None, False
         if site == FORM:
-            url = value.pop("url")
+            url, trial = value.pop("url"), value.pop("trial", False)
         good = (type(site) is str and (site in SITES or site == FORM and type(url) is str and
-                                       (url == "ours" or address(url))) and set(value) == {"event", "helper", "from", "until"} and
+                                       (TRIAL.fullmatch(url) if trial is True else trial is False and (url == "ours" or address(url)))) and set(value) == {"event", "helper", "from", "until"} and
                 re.fullmatch("event-[0-9a-f]{32}", value["event"]) and SHA.fullmatch(value["helper"]) and
                 number(value["from"]) and number(value["until"]) and
                 0 < value["until"] - value["from"] <= WINDOW_MAX)
@@ -312,7 +315,7 @@ def left_alone(report, labels):
     out = []
     for row in rows:
         names = row.get("labels") if isinstance(row, dict) else None
-        names = sorted(str(v)[:120] for v in names.values()) if isinstance(names, dict) else []
+        names = sorted(str(v)[:LABEL_SEEN] for v in names.values()) if isinstance(names, dict) else []
         if not set(names) & set(labels):
             out.append(dict(kind=str(row.get("role"))[:40] if isinstance(row, dict) else None, labels=names,
                             password=isinstance(row, dict) and row.get("secure") is True))
@@ -342,6 +345,19 @@ def wanted(choices):
     return WANTED % "; ".join('%s = "%s"' % (row["label"], row["text"]) for row in choices) if choices else ""
 
 
+def reasons(report):
+    """Every reason the report gives. It can have two: the try stopped (`failure`), and then something ended the kit (`end`)."""
+    out = [report[key] for key in ("end", "failure") if report.get(key) is not None]
+    return [why if isinstance(why, str) and WORD.fullmatch(why) else "unknown" for why in out]
+
+
+def password(report):
+    """Whether the page has a password field, a planned one included. None: no look recorded the controls."""
+    info = report.get("info")
+    rows = info.get("controls") if isinstance(info, dict) else None
+    return any(isinstance(row, dict) and row.get("secure") is True for row in rows) if isinstance(rows, list) else None
+
+
 def judge(report, mode, site="ours", labels=(), keep=False):
     """(ok, next, reason) from the helper's report. Only a complete, clean report allows another try."""
     code = report.get("exit")
@@ -350,8 +366,7 @@ def judge(report, mode, site="ours", labels=(), keep=False):
         why = report.get("reason")
         return False, False, why if isinstance(why, str) and d.REASON.match(why) else "no_answer"
     end, failure = report.get("end"), report.get("failure")
-    why = end or failure
-    why = why if isinstance(why, str) and WORD.fullmatch(why) else None if why is None else "unknown"
+    why = next(iter(reasons(report)), None)
     kept = keep and mode == "fill" and report.get("kept") is True
     clean = end is None and report.get("quit") is (not kept)
     setter = {"probe": "untouched", "fill": proof(site)}[mode]
@@ -462,6 +477,7 @@ def attempt(folder, mode, chosen):
                 server.shutdown()
                 server.server_close()
         ok, again, why = judge(report, mode, site, labels, keep)
+        every = [why] * (why is not None) + [x for x in reasons(report) if x != why]
         kept = keep and report.get("kept") is True
         idle = t.agenda_idle()
         if (again or ok) and not kept:
@@ -469,14 +485,15 @@ def attempt(folder, mode, chosen):
             shutil.rmtree(profile, ignore_errors=True)
             if os.path.lexists(profile):
                 again, why = False, why or "profile_left"
+                every.append("profile_left")
         row.update(ok=ok, next=again and n < MAX, reason=why, idle_after=idle, ended=time.time(), report=report)
         store(result, row)
     marks, at = report.get("marks"), report.get("at")
     if site == FORM:
         other, frames = report.get("other"), embedded(report)
-        return {"try": n, "mode": mode, "site": site, "url": url, "ok": ok, "next": row["next"], "reason": why, "stage": report.get("stage"),
+        return {"try": n, "mode": mode, "site": site, "url": url, "ok": ok, "next": row["next"], "reason": why, "reasons": every, "stage": report.get("stage"),
                 "setter": report.get("setter"), "fields": told(report, site, labels), "at": at if at in labels else None,
-                "changed": other[:120] if isinstance(other, str) else None, "by_hand": left_alone(report, labels), "embedded": frames,
+                "changed": other[:120] if isinstance(other, str) else None, "by_hand": left_alone(report, labels), "embedded": frames, "password": password(report),
                 "window": "open" if kept else "closed" if report.get("quit") is True else "unknown",
                 "note": (KEPT + wanted(choices) if kept else CLOSED if report.get("quit") is True else "Nothing was sent on purpose. Whether the Chrome window is still open is unknown.") + about(frames),
                 "marks": marks if isinstance(marks, dict) else None, "result": str(result)}

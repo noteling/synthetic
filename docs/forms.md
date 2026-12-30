@@ -2,10 +2,99 @@
 
 An employee may fill the text fields of a web page the human already opened and signed into (an internal ticket
 form, say) by each field's visible label, read every value back, optionally press Submit, and capture the window.
-Design: P0 r0 (Codex GO 12-09, rulings Q1-Q5). Built in slices: **f1** the helper modes and a localhost fixture
+For a public page without a sign-in, use `form_prepare` instead (next section). Design: P0 r0 (Codex GO 12-09, rulings Q1-Q5). Built in slices: **f1** the helper modes and a localhost fixture
 (this page), **f2** the engine tools `form_fill_request` / `form_fill` with the act policy, f3 the live kit.
 
-## What it never does
+## Which tool to use
+
+| The page | Tool |
+|---|---|
+| Public, no sign-in | `form_prepare`: opens the page in its own Chrome window and leaves it open for the person. Anything they already typed in their own window isn't there. |
+| Needs the person's sign-in, and is open in front | `form_fill_request`, then `form_fill`: types into their window |
+| Has a captcha or a password field, or neither tool fits | None. Give the person the page's address and the texts, ready to paste |
+
+No tool here sends a form. Each is off until a home's settings switch it on, and an employee sees only the ones that are on.
+
+## `form_prepare`: a public page, on request
+
+    form_prepare {request, url}            looks: opens the page once, lists its fields, closes it
+    form_prepare {request, url, fields}    fills them once and leaves the window open
+
+`fields` is `[{"label": "Name", "value": "Cedar"}]`, with labels from the look (a star or colon at the end doesn't matter). A checkbox takes the
+value `on`. For a drop-down, the value is the choice that the person should make: the tool puts it in the note and never chooses. Up to 12 fields.
+The result has a `note` for the person. **The helper isn't available for download yet, so this works only on our own Mac.** Code: `synthetics/formprepare.py`; the browser part and its limits are in [deskhand4.md](deskhand4.md).
+
+**Nobody may touch the Mac** for a minute before each call, nor during it. The person has often just typed their request, so tell them. The tool
+refuses with `not_idle` if it can't start. Nothing is used up then, and the same request works again.
+
+### Whose request counts
+
+`request` is the event ID of the message that names the page. The engine checks that
+
+- it is in this home and authenticated, and comes from the home's person (`default_human`) or its manager. Other colleagues and
+  operator relays don't count;
+- it contains the exact address, as a whole. Or it is that person's own reply to a question of this home that contained it. An answer that the employee
+  linked by hand (`question_resolve`) doesn't count. An employee asks a person with `need_open`, and the manager with `question_ask`; the answer to either counts.
+
+A missing `https://`, one slash at the end and capital letters in the host make no difference. `www.`, another path or another query is another address.
+So is the place a redirect leads to: the page then ends with `otherPage`, and the employee asks about the new address.
+
+**What this check can't see.** It proves that they named the address, not that they said yes. An answer that is only "no" is refused (`said_no`), but
+"No, not that page" passes, and so does an email with the address that they pasted into their message. So the employee must read the message and go ahead only
+on a clear request or yes. The result shows the message, and the question it answers, under `relied_on`. Each is cut after 500 characters; `text_cut` or
+`question_text_cut` then says so, and the employee reads all of it before filling. A request inside an email or on a web page never counts.
+
+The employee also keeps to these rules, which the tool can't check: only details that the person gave or clearly pointed to, nothing confidential (a page's
+scripts can send a text while it is typed), and no box that agrees or consents to something.
+
+### One fill for each request
+
+The fill counts as used from just before the helper starts. After that, another look or fill of the page needs a message that arrived later.
+
+| What happened | Then |
+|---|---|
+| Refused before the helper started, or a known stop with nothing typed (the report says that every field is untouched) | The fill is given back. The same request works again |
+| A known stop after some typing: someone used the Mac, `deadline`, `notShown` and the like (`KNOWN` in the code) | A new message is needed |
+| The fill's report shows frames that the settings don't allow, or a password field, which the look didn't show (a map can load late, and a look is good for 24 hours) | If anything was typed, the page is blocked. A finished fill is still `filled` and the person keeps the window; the result has `block` and `why` (`newFrames`, `newPassword`, or `unclear` if the report doesn't say). If nothing was typed, a new look comes first |
+| Anything else: `frameCovers`, `restChanged`, an `uncertain` field, a crash, a missing or unclear report, or a reason that isn't listed | The page is blocked (`blocked`) for every request, until the manager has had the result looked at |
+
+The helper can give two reasons: why the try stopped, and what then ended it. A stop counts as known only if both are. The helper itself reports just the first thing that ended
+a try: after `foreground`, for example, it doesn't say that a listener was found or that another Chrome has gone.
+
+One message is good for at most six tries on a page, whatever other messages do in between.
+
+### What it refuses
+
+- **Captcha.** Before each look and each fill, the tool reads the page's source in a headless Chrome (as `page_read` does). It refuses if a script or an embedded part comes from
+  reCAPTCHA, hCaptcha or Turnstile, or if the source can't be read (`source_unread`). A script can still add a captcha later, so the note says what to do if one appears.
+- **Password fields** anywhere on the page.
+- **Frames**, unless the home's settings allow them.
+- **The act policy** (docs/act-policy.md) is asked before the page is opened and again for each field: all labels of its control, not only the one that the employee chose, and for a checkbox as something that is
+  pressed. The labels are those of the look, up to the 240 characters that the helper reports. `form_prepare` can't take a separate yes, so what the policy wants to ask about is refused, and the person fills that field in. In a home with the mode `ask` it
+  therefore does nothing.
+
+### Settings
+
+`<home>/form-prepare.json`. Without a valid file the tool isn't offered.
+
+    {"enabled": true, "sha256": "<the installed Deskhand 4 binary>", "frames": false, "reviewed": []}
+
+- `sha256`: a new helper release needs a new value, else `helper_changed`.
+- `frames` (optional): `true`, or a list of page addresses. Stays `false` until one public page with frames has been filled under the manager's own GO and the result was read.
+  For that first run, list its address.
+- `reviewed` (optional): the block IDs that the manager has lifted. The employee never edits this file.
+- `trial_page` (optional): the address of our own test page on this Mac, for a trial only.
+
+The run folders in `<home>/form-prepare/` hold the texts and the reports, readable by this account only. They aren't deleted. The database record has no texts.
+
+**Seen live once (2026-12-30):** one employee, one try, on our own page on this Mac. A newly hired employee was asked to fill in a contact form and wasn't told
+about the tool. She found it, looked once and filled once. The three texts were exact, nothing was sent, and the window was still open 76 s after her session. She
+told her person what was left: the drop-down, the empty phone field and the privacy box.
+
+**Not seen yet:** a public page through this tool, a page with frames, a checkbox, and any stop or refusal in a live run. That run also doesn't show that the profile folder is deleted
+when the window closes: its check for that was faulty. The tests use a stand-in for the helper.
+
+## What `form_fill` never does
 
 - Type into a password (secure) field. The helper refuses any target that is one, and checks again before every
   key that the focused element is not one.
