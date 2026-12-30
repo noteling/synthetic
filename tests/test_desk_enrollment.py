@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from synthetics import answer_desk as desk
+from synthetics import answer_desk as desk, desk_enrollment as enrollment
 
 
 class Enrollment(unittest.TestCase):
@@ -87,9 +87,34 @@ class Enrollment(unittest.TestCase):
                 desk.pair(self.root, human='david', manifest=self.publish())
             self.rows[1][k] = old
         (self.root / 'extra').mkdir()
-        for name in ('../' + self.root.name + '/extra', 'link'):
-            if name == 'link':
-                (self.root / name).symlink_to('extra')
+        for name in ('../' + self.root.name + '/extra', 'file'):
+            (self.root / 'file').touch()
             self.rows[1]['home'] = name
             with self.subTest(name=name), self.assertRaises(SystemExit):
                 desk.pair(self.root, human='david', manifest=self.publish())
+
+    def test_a_folder_that_is_gone_or_a_link_is_left_out(self):
+        (self.root / 'extra').mkdir()
+        (self.root / 'link').symlink_to('extra')
+        for name in ('gone', 'link'):
+            self.rows[1]['home'] = name
+            with self.subTest(name=name):
+                pin = self.publish()
+                self.assertEqual([m.home.name for m in enrollment.load(self.root, pin).members],
+                                 ['home%d' % n for n in range(7) if n != 1])
+        for row in self.rows:
+            row['home'] = 'gone-' + row['employee'][-1]
+        pin = self.publish()
+        with self.assertRaises(ValueError):  # nobody left
+            enrollment.load(self.root, pin)
+
+    def test_folders_that_cannot_be_looked_at_refuse_the_list(self):
+        pin = self.publish()
+        real = Path.lstat
+
+        def lstat(path):
+            if path.name == 'home1':
+                raise PermissionError(13, 'Permission denied')
+            return real(path)
+        with patch.object(Path, 'lstat', lstat), self.assertRaises(OSError):
+            enrollment.load(self.root, pin)

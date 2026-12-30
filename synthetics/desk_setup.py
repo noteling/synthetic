@@ -234,10 +234,15 @@ def _identity(home):
     return key, str(value.get("name") or home.name)
 
 
-def people(root):
+UNREADABLE = "its files couldn't be read"
+NO_OWNER = "its humans.json doesn't name an owner"
+
+
+def people(root, company=None):
     """(employees with an owner, {folder: why it is left out}). Reads only."""
     found, skipped = [], {}
-    retired = {key for key, person in lookout.company(root)["people"].items() if person.get("retired")}
+    company = lookout.company(root) if company is None else company
+    retired = {key for key, person in company["people"].items() if person.get("retired")}
     try:
         children = sorted(Path(root).iterdir())
     except OSError:
@@ -249,7 +254,7 @@ def people(root):
             employee, name = _identity(home)
             humans = capture.humans(home)
         except Exception:  # noqa: BLE001 - one unreadable home must not hide the others
-            skipped[home.name] = "its files couldn't be read"
+            skipped[home.name] = UNREADABLE
             continue
         owner = humans["default_human"]
         if (home / SEALED_FILE).exists():
@@ -259,7 +264,7 @@ def people(root):
         elif not desk.SLUG.fullmatch(home.name):
             skipped[home.name] = "Desk can't use this folder name"
         elif not owner or owner not in humans["senders"]:
-            skipped[home.name] = "its humans.json doesn't name an owner"
+            skipped[home.name] = NO_OWNER
         else:
             found.append(Person(home, employee, name, owner))
     return found, skipped
@@ -506,13 +511,19 @@ def pin(root):
 
 
 @contextmanager
-def _one_at_a_time(root):
+def _one_at_a_time(root, wait=3.0):
+    """The running service holds this for a moment when it follows a change, so a command waits a little."""
+    deadline = time.monotonic() + wait
     fd = os.open(desk.state_dir(root) / "setup.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     try:
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise SetupError("Another Desk setup is running. Wait for it to finish.", "busy") from None
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise SetupError("Another Desk setup is running. Wait for it to finish.", "busy") from None
+            time.sleep(.1)
         yield
     finally:
         os.close(fd)
@@ -531,6 +542,7 @@ def abilities(plan):
     can = ["read your direct chats with these employees and send messages as you",
            "show the questions they have open for you, with their full text",
            "send your answers to those questions",
+           "show each new employee of yours in this folder by itself, with the same permissions",
            "start an employee that has stopped, and raise an employee's daily limit until midnight UTC, when you "
            "choose it and confirm"]
     if plan.approvals:
@@ -722,7 +734,14 @@ def connect(root, *, stdout=1):
     if not answering(record["port"]):
         raise SetupError("The Desk service isn't running. Run: %s setup" % command())
     # pair() checks the pinned list, the owner and the marker again under the desk's own lock.
-    code = desk.pair(root, human=manifest["human"], manifest=pin(root), seconds=CONNECT_SECONDS)
+    pinned = pin(root)
+    try:
+        code = desk.pair(root, human=manifest["human"], manifest=pinned, seconds=CONNECT_SECONDS)
+    except SystemExit:
+        if pin(root) == pinned:
+            raise
+        # The service just followed a change (desk_follow.py). It doesn't change the list while a code is open.
+        code = desk.pair(root, human=manifest["human"], manifest=pin(root), seconds=CONNECT_SECONDS)
     os.write(stdout, (json.dumps(dict(v=1, port=record["port"], code=code)) + "\n").encode("ascii"))
     return True
 
@@ -787,7 +806,8 @@ def _quiet_log():
 
 
 def _trouble(log):
-    """For the people list: one line naming the home it couldn't read and the error code, never any content."""
+    """For the people list: one line naming the home it couldn't read and the error code, never any content. Without a
+    home it is about the list itself."""
     told, lock = {}, threading.Lock()
 
     def report(home, code):
@@ -796,9 +816,11 @@ def _trouble(log):
             if now - told.get((home, code), -LOG_AGAIN) < LOG_AGAIN:
                 return
             told[home, code] = now
-        shown = "left out of" if code in ("sealed", "not_routed", "no_status", "wrong_identity") else "unavailable in"
+        shown = "left out of" if code in ("sealed", "not_routed", "no_status", "wrong_identity", "other_settings",
+                                          "same_employee_twice") else "unavailable in"
+        text = "%s is %s the people list" % (home, shown) if home else "The people list couldn't follow a change"
         try:
-            os.write(log, ("%s %s is %s the people list: %s\n" % (_utc(), home, shown, code)).encode())
+            os.write(log, ("%s %s: %s\n" % (_utc(), text, code)).encode())
         except OSError:
             pass  # a full disk must not take the list away
     return report
@@ -809,6 +831,7 @@ def _utc():
 
 
 def serve(root):
+    from . import desk_follow
     log = _quiet_log()
     try:
         refuse_in_session("serve")
@@ -818,11 +841,13 @@ def serve(root):
         if record is None:
             raise SetupError
 
+        report = _trouble(log)
+
         def ready(server):
             # serve() then finishes the requests it has: a chat message is never cut by an update.
             signal.signal(signal.SIGTERM, lambda *_: threading.Thread(target=server.shutdown).start())
         desk.serve(root, state / NO_KEY, port=record["port"], ready=ready, manifest=pin(root),
-                   report=_trouble(log))
+                   report=report, follow=desk_follow.Follower(root, report).run)
         return 0
     except (Exception, SystemExit) as error:  # noqa: BLE001 - one line, without paths, IDs or content
         reason = os.strerror(error.errno) if isinstance(error, OSError) and error.errno else type(error).__name__

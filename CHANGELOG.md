@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- A new employee shows up in Desk by itself, within about a minute of its first start, and the app stays connected. No
+  setup run, no click. It must have the same owner and be in the folder Desk already uses, and it gets the approvals
+  choice you made in setup, never more than your other employees have. Someone who is retired, moved or deleted leaves
+  Desk by itself too, and a deleted folder no longer hides everyone else. Nothing is added while Desk is disconnected,
+  and `desk setup` still ends the login when it changes something (docs/answer-desk.md, "How the list of employees
+  follows the folder").
 - `inbox_take`: a session can take in colleagues' messages that arrive while it runs, so a message it has already
   dealt with no longer starts another session. Messages from people always start their own
   ([docs/inbox-take.md](docs/inbox-take.md)).

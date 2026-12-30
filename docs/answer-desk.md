@@ -59,7 +59,9 @@ is set, so an employee session can't pair or serve. The desk binds to `127.0.0.1
 - A browser session ends after 12 hours. The native app adds the form field `keep=1` when it
   pairs: that session ends after 30 days without use, and using it moves the end out again
   (written at most once a day). There is no fixed last day, so a session in regular use lasts
-  until Disconnect, `logout-all`, or a setup step that clears sessions or changes enrollment.
+  until Disconnect, `logout-all`, or a setup step that clears sessions or changes enrollment. When
+  the service itself follows a new or leaving employee, the session goes along (see
+  "How the list of employees follows the folder").
   Whoever holds the cookie has the session, so use `logout-all` if this Mac account may be compromised.
 - 401 means the session is over or was never valid for this setup. If `sessions.json` or the
   enrollment can't be read (for example during maintenance) the answer is 503 instead: the session
@@ -306,6 +308,31 @@ Each prints one line of JSON and nothing else on stdout. Readers ignore fields t
 * Exit 2 with nothing on stdout: this Synthetics is too old for these commands.
 * No line of JSON although it started (`apply` was killed, or the app stopped waiting): the result is unknown. Make a
   new plan; it shows what is still to do. `apply` can take about 110 seconds, so wait longer than that before giving up.
+
+## How the list of employees follows the folder
+
+A service that `desk setup` installed looks at the employees' folder every 10 seconds (`desk_follow.py`) and
+replaces its own pinned list when someone came or left. Nobody runs a command, and the app stays connected.
+
+- **Added:** a home with the list's owner that has started once, isn't retired or moved away, and has no
+  `desk-chat.json` from elsewhere. Only while someone is connected. It gets the saved approvals choice, and no
+  ability that the current employees' settings don't all have. Two new folders with the same employee: neither;
+  one of them already on the list: that one stays. The service's log names who was left out.
+- **Dropped:** retired, moved away, folder or database gone, or now another employee's or another owner's; seen in
+  two looks in a row. A home that can't be read stays. If the folder itself or the company log can't be read, nothing
+  changes. The last one is never dropped.
+- **Sessions:** still tied to the exact bytes of `enrollment.json`. Only the service moves a session, only to a list it
+  just made from the one it has pinned: same owner, same generation, kept rows unchanged. If anything else edits the
+  file the pin fails, as before. `desk setup` ends every session when it changes something.
+- **Requests** never see two lists. The service waits up to 10 seconds for a moment without requests, then holds new
+  ones for up to 2 seconds. If it is still busy, it tries again after the next look.
+- **Stopped halfway:** the session first names both lists, then the list is replaced, then the session names the new
+  one. After a restart the service finishes what is left.
+- **Never** during setup or remove, while a pairing code is open, with a `maintenance` marker, or with
+  `groups.json`: owner groups pin the exact list, so a Desk with groups needs `desk setup` for every change.
+
+A member whose folder is missing or a link is left out when the list is loaded. Any other problem still refuses the
+whole list.
 
 ## Pages
 

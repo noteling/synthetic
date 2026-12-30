@@ -40,7 +40,9 @@ def _exists(path):
 
 
 def load(root, pin):
-    """None means explicitly legacy; invalid, missing or drifting state raises."""
+    """None means explicitly legacy; invalid, missing or drifting state raises.
+
+    A member whose folder is gone is left out: one deleted folder must not hide the others."""
     root = Path(root).resolve(strict=True)
     state = root / "answer-desk"
     path = state / "enrollment.json"
@@ -57,6 +59,20 @@ def load(root, pin):
     raw = path.read_bytes()
     if hashlib.sha256(raw).hexdigest() != pin:
         raise ValueError
+    return parse(root, raw)
+
+
+def absent(home):
+    """True only when nothing, or a link, has this name. A folder we can't look at isn't absent."""
+    try:
+        return stat.S_ISLNK(home.lstat().st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+
+
+def parse(root, raw):
+    """The list these exact bytes describe, for a resolved root. Raises on anything invalid."""
+    state = root / "answer-desk"
     doc = json.loads(raw.decode("utf8"), object_pairs_hook=_unique)
     if (not isinstance(doc, dict) or set(doc) != {"v", "human", "generation", "homes"}
             or type(doc["v"]) is not int or doc["v"] not in (1, 2)
@@ -82,8 +98,12 @@ def load(root, pin):
                 raise ValueError
             seen[key].add(value)
         home = root / row["home"]
-        if not home.is_dir() or home.is_symlink() or home.samefile(state) or any(
+        if absent(home):
+            continue
+        if not home.is_dir() or home.samefile(state) or any(
                 home.samefile(m.home) for m in members):
             raise ValueError
         members.append(Member(home, row["employee"], row["slot"], row["digest"], row.get("owner_questions")))
+    if not members:
+        raise ValueError
     return Enrollment(doc["human"], doc["generation"], tuple(members))
