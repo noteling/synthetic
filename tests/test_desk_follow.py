@@ -115,9 +115,10 @@ class Follow(Case):
     def test_no_request_fails_while_the_list_changes(self):
         """Three readers without a pause: there is never an idle moment, so new requests have to wait for a while."""
         self.serve()
-        busy = patch.object(desk_follow, "IDLE", .1)
-        busy.start()
-        self.addCleanup(busy.stop)
+        for name, value in (("IDLE", .1), ("HOLD", 30)):  # on a Mac this busy one request can take more than 2 seconds
+            busy = patch.object(desk_follow, name, value)
+            busy.start()
+            self.addCleanup(busy.stop)
         cookie, stop, seen = self.login(), threading.Event(), []
 
         def poll():
@@ -129,9 +130,9 @@ class Follow(Case):
         try:
             for name in ("cy", "di", "ed"):
                 self.new(name, name.title())
-                self.until(lambda: name in self.listed())
+                self.until(lambda: name in self.listed(), 60)
             shutil.rmtree(self.root / "di")
-            self.until(lambda: "di" not in self.listed())
+            self.until(lambda: "di" not in self.listed(), 60)
         finally:
             stop.set()
             for thread in polls:
@@ -410,6 +411,18 @@ class Follow(Case):
                 self.assertGreater(at, 7)
                 return
         self.fail("it never ran to its end")
+
+    def test_a_login_that_names_two_lists_is_settled_after_a_restart(self):
+        cookie = self.login()
+        self.new()
+        follower = desk_follow.Follower(self.root)
+        self.assertTrue(follower.look())
+        with patch.object(desk, "settle_logins", side_effect=OSError):
+            follower.change(desk_setup.pin(self.root))
+        self.assertIn("next", (self.state / "sessions.json").read_text())
+        self.serve()
+        self.until(lambda: "next" not in (self.state / "sessions.json").read_text())
+        self.assertEqual(self.names(cookie), ["Ada", "Bo", "Cy"])
 
     def test_a_failed_write_leaves_the_list_as_it_was(self):
         self.serve()
