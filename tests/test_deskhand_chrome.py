@@ -218,6 +218,20 @@ class Worker(unittest.TestCase):
         self.go(site="form", url=self.AT + "2")
         self.refused("kit_ended", "fill")   # that probe was of another page
 
+    def test_a_trials_own_page(self):
+        page = "http://127.0.0.1:50123/deskhand/" + "a" * 32
+        for change in (dict(url=page), dict(url=page, trial=1), dict(url=page + "1", trial=True), dict(url=self.AT, trial=True),
+                       dict(url=page.replace("127.0.0.1", "127.0.0.2"), trial=True), dict(url="ours", trial=True)):
+            self.go(site="form", **change)
+            self.refused("no_go")
+        self.go(site="ours", trial=True)
+        self.refused("no_go")
+        self.go(site="form", url=page, trial=True)
+        self.report = lambda a: self.form(a[1], [])
+        with mock.patch.object(c, "Server", side_effect=AssertionError("the trial serves it")):
+            self.assertTrue(self.run_try()["ok"])
+        self.assertEqual(json.loads((self.folder / "plan-1.json").read_text())["url"], page)
+
     def test_nobody_knows_what_is_left_without_a_last_look(self):
         for info in ({}, None, {"controls": None}):
             self.assertIsNone(c.left_alone(dict(info=info), []))

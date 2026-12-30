@@ -52,6 +52,8 @@ FORM = "form"           # a page that only the GO and fields.json name
 # The helper checks the address, the labels and the texts for itself, and what it refuses ends the kit. So the same rules stand
 # here, where a refusal costs nothing. tests/deskhand_plans.json holds both to them.
 HTTPS = re.compile(r"https://((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9])/[A-Za-z0-9._~!$&'()*+,;=:@%/?-]*")
+# form_prepare's trial page: ours, but served by the trial and not by this worker. Only a GO that says "trial": true may name it.
+TRIAL = re.compile(r"http://127\.0\.0\.1:[1-9][0-9]{3,4}/deskhand/[0-9a-f]{32}")
 OWN_NET = (".local", ".internal", ".localhost", ".lan", ".arpa")
 FIELDS_MAX, LABEL_MAX, TEXT_MAX = 12, 120, 2000
 PLAN_MAX = 64000        # bytes of the fields as we store them. The helper takes 65536 with the address
@@ -143,11 +145,11 @@ def go(folder, now):
     """The approved helper SHA-256, the site and a form's address, while the GO's window is open."""
     try:
         value = load(folder / "go.json")
-        site, url = value.pop("site", "ours"), None
+        site, url, trial = value.pop("site", "ours"), None, False
         if site == FORM:
-            url = value.pop("url")
+            url, trial = value.pop("url"), value.pop("trial", False)
         good = (type(site) is str and (site in SITES or site == FORM and type(url) is str and
-                                       (url == "ours" or address(url))) and set(value) == {"event", "helper", "from", "until"} and
+                                       (TRIAL.fullmatch(url) if trial is True else trial is False and (url == "ours" or address(url)))) and set(value) == {"event", "helper", "from", "until"} and
                 re.fullmatch("event-[0-9a-f]{32}", value["event"]) and SHA.fullmatch(value["helper"]) and
                 number(value["from"]) and number(value["until"]) and
                 0 < value["until"] - value["from"] <= WINDOW_MAX)

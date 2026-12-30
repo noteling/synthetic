@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `form_prepare`: when their person asks, an employee can fill in a public web page's form in a separate Chrome window, which
+  stays open for the person to check and send. Off unless a home has `form-prepare.json`; not yet used live
+  ([docs/forms.md](docs/forms.md)).
 - `inbox_take`: a session can take in colleagues' messages that arrive while it runs, so a message it has already
   dealt with no longer starts another session. Messages from people always start their own
   ([docs/inbox-take.md](docs/inbox-take.md)).

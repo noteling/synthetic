@@ -109,7 +109,8 @@ and its text (`on` for a tick). So an employee can fill a page that the helper h
   - `formMayBeIncomplete`: a frame lies between the first and the last control of the page, buttons included, or the page has no field of its own. Then part of the form may be in a frame, and nobody has seen it.
   - The worker's answer has the same in `embedded`, and the `note` tells the person.
   - **A public page with frames may be filled from release29 on, under these conditions.** The helper itself doesn't enforce them.
-    1. Each page needs its own GO. The request for it gives the number of frames, their hosts and `form_may_be_incomplete`, all from a clean probe of that page.
+    1. The number of frames, their hosts and `form_may_be_incomplete` come from a clean probe of that page. The first public page with frames needs the manager's own GO, and the result is read by the
+       reviewer. If that is clean, the person's own request is the GO, as for a page without frames ("Whose request counts" in forms.md). `form_prepare` gives the employee these facts.
     2. If `form_may_be_incomplete` is true, the person is told that part of the form may be in a frame and not filled in.
     3. If the page's source shows a captcha, the page isn't filled here (next point).
     4. After `frameCovers` or anything unexpected, that page isn't tried again until the result has been looked at.
@@ -142,8 +143,9 @@ window. That also holds when the fill stopped halfway, for example because someo
 - The worker starts the helper through macOS and goes as soon as the report is there. So the screen lock and a booking are free again, and the window outlives the employee's session (seen live on 2026-12-29).
 - The entries are lost if the helper stops, Chrome crashes or the Mac restarts.
 
-The worker takes all this from two files in the run folder. `go.json` says `"site": "form"` and `"url"`: the exact address, or `ours` for our own page. So the manager's GO names the page. `fields.json` (0600) is the
-employee's list: `[{"label": "First name", "kind": "line", "text": "Cedar"}]`. `window=keep` leaves the window open; without it Chrome is closed at the end. The answer has `fields` (each
+The worker takes all this from two files in the run folder. `go.json` says `"site": "form"` and `"url"`: the exact address, or `ours` for our own page. So the GO names the page. It is the manager's message, or with `form_prepare` the person's request, which that tool checks; the worker itself checks only the ID's format.
+`"trial": true` allows the address of a trial's own test page on this Mac instead. `fields.json` (0600) is the
+employee's list (`form_prepare` writes both files): `[{"label": "First name", "kind": "line", "text": "Cedar"}]`. `window=keep` leaves the window open; without it Chrome is closed at the end. The answer has `fields` (each
 `readBack`, `uncertain` or `untouched`), `by_hand` (the controls the plan leaves alone, without list boxes and file uploads; `null` if no look recorded them), `embedded` (the page's frames; `null` if the report doesn't say), `changed`, `window` (`open`, `closed` or `unknown`) and a `note` for the person. After a kept window the kit is over.
 A row of the kind `choose`, such as `{"label": "Subject", "kind": "choose", "text": "Billing question"}`, says what the person should choose in a drop-down. The helper never gets it. If the window stays open, the `note` asks for it
 in the plan's words, and tells the person, if the list hasn't got that choice, not to pick a similar one, not to send the form, and to tell the employee. Nobody compares label or choice with the page. Such rows count among the 12, label and choice may have
@@ -153,7 +155,8 @@ The worker checks the address and `fields.json` by the helper's rules before a t
 Seen in real Chrome so far, on 2026-12-29: with release27 a fill of our own page from a plan with scrolling, a kept window that a later session still found, and one fill each of two practice pages (W3C and Selenium);
 with release28 a kept window whose page closed itself: helper, Chrome and profile were gone 7 s later. With release29, on
 2026-12-30, two fills of our own pages with frames: one stopped at the field that a frame covered (`frameCovers`), after filling the one before it; the other filled every field while the focus was in a frame, and that frame's fields
-stayed empty. **Not seen yet:** a kept window that a person closes, with the red button or otherwise, a public page with frames, and a complete fill of a form that has a frame inside it. The first GO request for such a form must say so.
+stayed empty. A third fill that day was complete although a frame lay inside the form: our own page, with a frame from another origin on the same site. **Not seen yet:** a kept window that a person closes, with the red button or otherwise,
+a public page with frames, and a frame from another website inside the form. The first GO request for such a page must say so.
 
 The worker's `form=password`, `form=twice` and `form=missing` serve the same page with a password field, with two Phone fields and
 without Phone. Each must be refused with all five fields `untouched`.
@@ -232,9 +235,13 @@ that is already open stops it before Chrome starts. So does a page tree too larg
 40 levels. The result records whether the screen was locked and which app was in front (bundle IDs only).
 
 `synthetics/deskhand_chrome.py` is the worker. Its run folder (0700) holds `go.json` (0600): the manager's GO event,
-the approved helper SHA-256 and a time window. Run each try as a job:
+the approved helper SHA-256 and a time window. An employee uses `form_prepare` (docs/forms.md), which calls this worker. By hand, run each try inside an open session, not as a
+job: once the session that started a job has ended, the helper refuses to start (`controlInvalid`).
 
-    synthetics job start --work WORK -- /absolute/python3 -m synthetics.deskhand_chrome RUN_FOLDER probe page=30
+    /absolute/python3 -m synthetics.deskhand_chrome RUN_FOLDER probe page=30 ax=switch
+    /absolute/python3 -m synthetics.deskhand_chrome RUN_FOLDER fill page=30 ax=switch window=keep
+
+`window=keep` works only for a page from a plan.
 
 - At most five tries per GO. `fill` needs an earlier successful `probe`. A verified fill ends the kit.
 - Each try takes and drops the screen lock and writes `try-N.json`. A refusal before the try starts uses none.
