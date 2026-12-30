@@ -1496,7 +1496,9 @@ SWIFT
 swiftc -swift-version 5 -suppress-warnings -o "$dir/c/run" "$dir/c/main.swift"
 offline "$dir/c/run"
 # What the helper really runs: the name of the call and its two answers.
-grep -q "ObjC.bindFunction('AXIsProcessTrusted', \['bool', \[\]\]); \$.exit(\$.AXIsProcessTrusted() ? 10 : 11)" "$src" || { echo 'FAIL trust question'; exit 1; }
+grep -q "ObjC.bindFunction('CGPreflightPostEventAccess', \['bool', \[\]\]); \$.exit(\$.CGPreflightPostEventAccess() ? 10 : 11)" "$src" || { echo 'FAIL trust question'; exit 1; }
+# Asked by osascript, this one would put "osascript" into the person's Accessibility list.
+! grep -v '^ *//' "$src" | grep -q "[$]\.AXIsProcessTrusted\|'AXIsProcessTrusted'" || { echo 'FAIL the trust question adds an entry to the Accessibility list'; exit 1; }
 bad=0; mine="^$app/Contents/MacOS/Standin"
 say() { echo "FAIL $1"; bad=1; }
 # expect NAME PATTERN [FILE...]: the files exist only for this run.
