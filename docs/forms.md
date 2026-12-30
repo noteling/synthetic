@@ -87,7 +87,12 @@ One message is good for at most six tries on a page, whatever other messages do 
 
 The run folders in `<home>/form-prepare/` hold the texts and the reports, readable by this account only. They aren't deleted. The database record has no texts.
 
-**Not seen yet:** a live run of this tool. Its tests use a stand-in for the helper.
+**Seen live once (2026-12-30):** one employee, one try, on our own page on this Mac. A newly hired employee was asked to fill in a contact form and wasn't told
+about the tool. She found it, looked once and filled once. The three texts were exact, nothing was sent, and the window was still open 76 s after her session. She
+told her person what was left: the drop-down, the empty phone field and the privacy box.
+
+**Not seen yet:** a public page through this tool, a page with frames, a checkbox, and any stop or refusal in a live run. That run also doesn't show that the profile folder is deleted
+when the window closes: its check for that was faulty. The tests use a stand-in for the helper.
 
 ## What `form_fill` never does
 
