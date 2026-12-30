@@ -280,6 +280,38 @@ def _sessions(root, now):
     return active
 
 
+def _pinned_to(record, manifest):
+    """A login belongs to one exact list. While the service replaces its own list the login names both, so that a stop
+    at any point in between doesn't end it (`move_logins`)."""
+    record = record if isinstance(record, dict) else {}
+    return record.get("manifest") == manifest or manifest is not None and record.get("next") == manifest
+
+
+def move_logins(root, old, new, replace):
+    """`replace()` puts the list `new` in the place of `old`; the logins of `old` go with it. Only for the service that
+    made `new` from the list it has pinned (desk_follow.py). The caller holds `_locked`."""
+    path = state_dir(root) / "sessions.json"
+    sessions = _sessions(root, time.time())
+    mine = [record for record in sessions.values() if isinstance(record, dict) and _pinned_to(record, old)]
+    if mine:
+        for record in mine:
+            record.update(manifest=old, next=new)
+        _write_private(path, dict(sessions=sessions))
+    replace()  # settle_logins follows, now or after a restart
+
+
+def settle_logins(root, pin):
+    """Each login that names two lists names only `pin`, the one in place, or stays with one that no longer counts."""
+    sessions = _sessions(root, time.time())
+    moving = [record for record in sessions.values() if isinstance(record, dict) and "next" in record]
+    for record in moving:
+        following = record.pop("next")
+        if following == pin:
+            record["manifest"] = pin
+    if moving:
+        _write_private(state_dir(root) / "sessions.json", dict(sessions=sessions))
+
+
 def _principal(root, cookie, now=None, *, manifest=None):
     """Return None for absent/expired, empty string for a live but unbound legacy session.
     Raise Unavailable when the session file or the enrollment can't be read."""
@@ -291,8 +323,7 @@ def _principal(root, cookie, now=None, *, manifest=None):
         for known, record in _sessions(root, now).items():
             if hmac.compare_digest(digest, known):
                 human = record.get("human") if isinstance(record, dict) else None
-                pinned = record.get("manifest") if isinstance(record, dict) else None
-                if pinned != manifest:
+                if not _pinned_to(record, manifest):
                     return None
                 try:
                     scope = desk_enrollment.load(root, manifest)
@@ -974,6 +1005,40 @@ def status_page(root, slug, event_id, event_status, replies=None):
 # ---------------------------------------------------------------- HTTP
 
 
+class Gate:
+    """Lets the service change its list between two requests, so that no request ever sees two lists."""
+
+    def __init__(self):
+        self._changed, self._running, self._closed = threading.Condition(), 0, False
+
+    @contextmanager
+    def request(self):
+        with self._changed:
+            self._changed.wait_for(lambda: not self._closed)
+            self._running += 1
+        try:
+            yield
+        finally:
+            with self._changed:
+                self._running -= 1
+                self._changed.notify_all()
+
+    @contextmanager
+    def alone(self, idle, hold):
+        """Yields whether no request runs; new ones wait until the caller is done. First it looks out for a moment
+        without requests for `idle` seconds, then it makes new ones wait up to `hold` seconds for the running ones."""
+        try:
+            with self._changed:
+                quiet = self._changed.wait_for(lambda: not self._running, idle)
+                self._closed = True
+                quiet = quiet or self._changed.wait_for(lambda: not self._running, hold)
+            yield quiet
+        finally:
+            with self._changed:
+                self._closed = False
+                self._changed.notify_all()
+
+
 def make_handler(root, key_file, *, manifest=None, sources=(desk_feed.local,), report=None):
     """`report(folder, code)`: called for every home the people list couldn't read, on every read of the list."""
     root = str(root)
@@ -983,6 +1048,16 @@ def make_handler(root, key_file, *, manifest=None, sources=(desk_feed.local,), r
         sources = (desk_feed.questions,)
     pages = chat_pages.Pages()
     transfers = threading.BoundedSemaphore(2)
+    gate = Gate()
+
+    def change_list(build, idle, hold):
+        """`build(pin)` may put a new list in place; it returns the pin from then on. False: requests kept the service
+        busy and nothing was tried."""
+        nonlocal manifest
+        with gate.alone(idle, hold) as quiet:
+            if quiet:
+                manifest = build(manifest)
+            return quiet
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "AnswerDesk/1"
@@ -1715,13 +1790,16 @@ def make_handler(root, key_file, *, manifest=None, sources=(desk_feed.local,), r
                 self._send(500, page("Error", "<p>%s</p>" % E(type(exc).__name__)))
 
         def do_GET(self):
-            self._guard(self._get)
+            with gate.request():
+                self._guard(self._get)
 
         def do_HEAD(self):
-            self._guard(self._get, True)
+            with gate.request():
+                self._guard(self._get, True)
 
         def do_POST(self):
-            self._guard(self._post)
+            with gate.request():
+                self._guard(self._post)
 
         def _refuse(self):
             self._send(405, page("Method not allowed", "<p>GET and form POST only.</p>"))
@@ -1730,6 +1808,7 @@ def make_handler(root, key_file, *, manifest=None, sources=(desk_feed.local,), r
 
         def log_message(self, fmt, *args):  # never log paths, forms or headers
             pass
+    Handler.change_list = staticmethod(change_list)
     return Handler
 
 
@@ -1751,7 +1830,9 @@ def _drain_groups(root, manifest, stop):
         stop.wait(2)
 
 
-def serve(root, key_file, port=DEFAULT_PORT, ready=None, *, manifest=None, sources=(desk_feed.local,), report=None):
+def serve(root, key_file, port=DEFAULT_PORT, ready=None, *, manifest=None, sources=(desk_feed.local,), report=None,
+          follow=None):
+    """`follow(change_list, stop)` runs beside the requests and may replace the pinned list (desk_follow.py)."""
     desk_policy.require_legacy()
     key_file = Path(key_file).expanduser().resolve()
     mode = key_file.stat().st_mode
@@ -1766,12 +1847,16 @@ def serve(root, key_file, port=DEFAULT_PORT, ready=None, *, manifest=None, sourc
     # return: server_close() joins non-daemon workers, including keyed calls.
     server.daemon_threads = False
     stop = threading.Event()
-    drain = None
+    drain = follower = None
     try:
         if manifest and (root / "answer-desk" / "groups.json").is_file():
             thread = threading.Thread(target=_drain_groups, args=(root, manifest, stop))
             thread.start()
             drain = thread
+        if follow is not None:
+            thread = threading.Thread(target=follow, args=(server.RequestHandlerClass.change_list, stop))
+            thread.start()
+            follower = thread
         if ready is not None:
             ready(server)
         server.serve_forever()
@@ -1779,4 +1864,6 @@ def serve(root, key_file, port=DEFAULT_PORT, ready=None, *, manifest=None, sourc
         stop.set()
         if drain is not None:
             drain.join()
+        if follower is not None:
+            follower.join()
         server.server_close()

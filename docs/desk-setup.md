@@ -78,7 +78,10 @@ Restart and the limit ask you to confirm first. Nothing in Settings changes unti
 
 - **The app:** quit Desk, replace it in Applications with the new one, and open it.
 - **Synthetics:** see [Update Synthetics](#update-synthetics) below.
-- **Employees added or removed:** run `synthetics desk setup` again, then choose **Connect**.
+- **Employees added or removed:** nothing to do. A new employee in the same folder, with you as its owner, shows up in
+  Desk within about a minute of its first start, and you stay connected. It follows your choice about approvals. One you
+  retired, moved away or deleted leaves Desk by itself. While Desk is disconnected nobody is added; they appear after
+  you choose **Connect**.
 
 Setup is safe to run as often as you like. If nothing changed, it asks nothing and you stay connected.
 
@@ -123,11 +126,11 @@ your employees.
 |---|---|
 | Desk asks you to run setup | Run `synthetics desk setup`, then choose **Connect**. |
 | "Waiting for your desk on this Mac" | Wait a minute after logging in. If it stays, run setup again. |
-| "Your Desk session ended" | Choose **Connect**. This happens after 30 days without Desk, or when employees were added or removed. |
+| "Your Desk session ended" | Choose **Connect**. This happens after 30 days without Desk, or when setup changed something. |
+| A new employee doesn't show up | Desk must be connected, and the employee must have started once, in the same folder as the others and with the same `--owner`. If it still doesn't after two minutes, run `synthetics desk setup`: it says who is left out and why. |
 | Setup says an employee isn't in Desk until it has started once | Run the command you created it with again (`synthetics --home FOLDER setup ...`). It then shows up in Desk by itself. |
 | "This needs your approval, which Desk can't give yet" | Update Synthetics and the app, then run `synthetics desk setup`. Or, if you turned approvals off, turn them on (see [Approvals](#approvals)). If this employee also messages you in another app, such as Telegram, reply there. Otherwise it won't be done: the request expires and the employee doesn't take that action. |
-| An employee you moved to another computer isn't in Desk | That is expected. To take them off Desk's list for good, run setup again, then choose **Connect**. |
-| Nobody is in Desk after you deleted an employee's folder | Run setup again, then choose **Connect**. |
+| An employee you moved to another computer isn't in Desk | That is expected. |
 | You changed the port with `--port` | Choose **Disconnect** in Desk, then **Connect**. |
 | Setup or remove says Desk's own record can't be read or is missing | Nothing was changed. Ask whoever gave you Desk. |
 | Setup says a port is in use | Close the program that uses it, or restart the Mac. Then run setup again. |
@@ -144,6 +147,8 @@ your employees.
 - Terminal's typed `yes` and a click on **Set up** in the app count the same. Synthetics can't tell the app from another
   program that runs under your own Mac account, so such a program can set Desk up, or connect to it, without asking you.
   An employee's own session is refused, but that stops mistakes, not an employee that sets out to get around it.
+- A program that runs under your own Mac account can create an employee that names you as its owner. It then shows up in
+  Desk without asking you. That gives it no access to your other employees.
 - Desk doesn't protect you from an employee that sets out to act as you on your own Mac account.
 
 Don't use Desk on a Mac account you share with others.
