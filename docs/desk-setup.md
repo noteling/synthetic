@@ -32,15 +32,14 @@ same command again. More options are in [setup.md](setup.md).
 
 ## Install
 
-1. Double-click the Desk zip you were given and drag **SyntheticsDesk** to Applications.
-2. In Terminal, run:
+1. Double-click the Desk dmg you were given and drag **SyntheticsDesk** to Applications.
+2. Open **SyntheticsDesk** and choose **Set Up…**. It shows your employees and what it will change.
+3. Choose **Set Up**. Desk connects by itself. There is no code to type.
 
-   ```
-   synthetics desk setup
-   ```
+macOS may show "Background Items Added". That is Desk's service.
 
-   It shows your employees and what it will change, and asks once. Type `yes`.
-3. Open **SyntheticsDesk** and choose **Connect**. There is no code to type.
+With a Desk app that has no **Set Up…** button, run `synthetics desk setup` in Terminal, type `yes`, then choose
+**Connect** in the app. Both ways do the same, and you can use either later.
 
 Desk stays connected after you quit it or restart the Mac.
 
@@ -56,14 +55,15 @@ action. Read it before you confirm: it is what you allow, once.
 
 If the request changed or expired in the meantime, nothing is approved and Desk says so.
 
-To turn approvals in Desk off, or on again:
+To turn approvals in Desk off, or on again, choose **Set Up Again…** in the app's ••• menu, change the switch and choose
+**Set Up**. Or in Terminal:
 
 ```
 synthetics desk setup --approvals off
 synthetics desk setup --approvals on
 ```
 
-Then choose **Connect** in the app. Desk keeps your choice when you run a plain `synthetics desk setup` later.
+After the Terminal command, choose **Connect** in the app. Desk keeps your choice when you set it up again later.
 
 ## What Desk can change
 
@@ -78,7 +78,8 @@ Restart and the limit ask you to confirm first. Nothing in Settings changes unti
 
 - **The app:** quit Desk, replace it in Applications with the new one, and open it.
 - **Synthetics:** see [Update Synthetics](#update-synthetics) below.
-- **Employees added or removed:** run `synthetics desk setup` again, then choose **Connect**.
+- **Employees added or removed:** choose **Set Up Again…** in the app's ••• menu, then **Set Up**. Or run
+  `synthetics desk setup` again, then choose **Connect**.
 
 Setup is safe to run as often as you like. If nothing changed, it asks nothing and you stay connected.
 
@@ -102,7 +103,7 @@ Setup is safe to run as often as you like. If nothing changed, it asks nothing a
 
 3. Coming from 0.2.1? There's one more setting to turn on, once: see
    [0.2.1 -> 0.3.0](corp-upgrade.md#021---030-idle-skip).
-4. Run `synthetics desk setup` again.
+4. Set Desk up again, in the app or with `synthetics desk setup`.
 
 ## Disconnect or remove
 
@@ -121,7 +122,9 @@ your employees.
 
 | What you see | What to do |
 |---|---|
-| Desk asks you to run setup | Run `synthetics desk setup`, then choose **Connect**. |
+| Desk says it isn't set up, or can't connect | Choose **Set Up…** (or **Set Up Again…** in the ••• menu). In an older app, run `synthetics desk setup`, then choose **Connect**. |
+| Desk says your Synthetics is too old | Do the steps in [Update Synthetics](#update-synthetics), then choose **Check Again**. |
+| Desk says it doesn't know whether setup finished | Choose **Check Again**. It shows what is left to do. |
 | "Waiting for your desk on this Mac" | Wait a minute after logging in. If it stays, run setup again. |
 | "Your Desk session ended" | Choose **Connect**. This happens after 30 days without Desk, or when employees were added or removed. |
 | Setup says an employee isn't in Desk until it has started once | Run the command you created it with again (`synthetics --home FOLDER setup ...`). It then shows up in Desk by itself. |
