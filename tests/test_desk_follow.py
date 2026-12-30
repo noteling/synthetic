@@ -164,6 +164,13 @@ class Follow(Case):
         policy = self.policy(home)
         self.assertEqual([policy[name] for name in desk_follow.ABILITIES], [True, True, False, False])
         self.assertNotIn("approvals", desk._read_private(self.state / "setup.json"))
+        for other in (self.ada, self.bo, home):  # settings that allow it are no choice the owner made
+            desk._write_private(other / "desk-chat.json", dict(self.policy(other), owner_approvals=True))
+        late, _ = self.new("di", "Di")
+        self.until(lambda: "di" in self.listed())
+        self.assertIs(self.policy(late)["owner_approvals"], False)
+        for other in (self.ada, self.bo, home):
+            desk._write_private(other / "desk-chat.json", dict(self.policy(other), owner_approvals=False))
         stop()
         asked = len(self.asked)
         self.assertIn("approve or decline", self.setup_desk("no"))  # the owner is still asked
@@ -274,8 +281,13 @@ class Follow(Case):
         self.looks()
         self.root.chmod(0o700)
         self.bo.chmod(0)
+        self.addCleanup(self.bo.chmod, 0o700)
+        self.new("di", "Di")  # someone else can still come
+        self.until(lambda: "di" in self.listed())
         self.looks()
         self.bo.chmod(0o700)
+        self.assertEqual(self.names(cookie), ["Ada", "Bo", "Di"])
+        before = self.files()
         away = self.base / "bo"
         real, seen = self.follower._wanted, []
 
@@ -295,11 +307,18 @@ class Follow(Case):
         log.mkdir()  # can't be read: nobody knows who is retired
         self.new()
         self.looks()
-        self.assertEqual(self.listed(), ["ada", "bo"])
+        self.assertEqual(self.listed(), ["ada", "bo", "di"])
         self.assertIn((None, "IsADirectoryError"), self.said)
         log.rmdir()
         self.assertEqual({k: v for k, v in self.files().items() if k in before}, before)
         self.assertEqual(self.names(cookie)[:2], ["Ada", "Bo"])
+
+    def test_leaving_takes_two_looks(self):
+        self.leave("deleted")
+        follower, pin = desk_follow.Follower(self.root), desk_setup.pin(self.root)
+        self.assertEqual(follower.change(pin), pin)
+        self.assertEqual([follower.look(), follower.look()], [False, True])
+        self.assertNotEqual(follower.change(pin), pin)
 
     def test_the_last_one_stays_on_the_list(self):
         self.serve()
@@ -308,6 +327,7 @@ class Follow(Case):
             shutil.rmtree(home)
         self.looks()
         self.assertEqual(self.listed(), ["ada", "bo"])
+        self.assertEqual(self.said, [])
 
     def test_it_keeps_out_of_other_work(self):
         def held():
@@ -345,6 +365,7 @@ class Follow(Case):
         value["homes"].reverse()
         desk._write_private(self.state / "enrollment.json", value)
         self.new()
+        shutil.rmtree(self.bo)
         self.looks()
         self.assertEqual(self.listed(), ["bo", "ada"])
         self.assertEqual(self.get("chat/employees", cookie)[0], 503)
@@ -383,6 +404,7 @@ class Follow(Case):
                 self.assertEqual(self.names(cookie), ["Ada", "Cy"])
                 self.until(lambda: self.keys() == {row["slot"] for row in self.rows()})
                 self.until(lambda: desk._read_private(self.state / "setup.json")["homes"] == ["ada", "cy"])
+                self.until(lambda: "next" not in (self.state / "sessions.json").read_text())
                 stop()
             if len(count) < at:
                 self.assertGreater(at, 7)
@@ -400,7 +422,8 @@ class Follow(Case):
             return real(path, value)
         with patch.object(desk, "_write_private", full):
             self.new()
-            self.until(lambda: (None, "OSError") in self.said)
+            self.until(lambda: self.said.count((None, "OSError")) > 5)
+            self.assertLess(len(self.keys()), 4)  # not one more for each try
             self.assertEqual(self.names(cookie), ["Ada", "Bo"])
         self.until(lambda: "cy" in self.listed())
         self.assertEqual(self.names(cookie), ["Ada", "Bo", "Cy"])

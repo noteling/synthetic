@@ -248,7 +248,13 @@ def people(root, company=None):
     except OSError:
         return found, skipped
     for home in children:
-        if home.is_symlink() or not (home / "state.sqlite3").is_file():
+        try:  # not is_file(): for a folder nobody can enter it raises on Python 3.9 and says False on 3.14
+            if home.is_symlink() or not stat.S_ISREG(os.stat(home / "state.sqlite3").st_mode):
+                continue
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError:
+            skipped[home.name] = UNREADABLE
             continue
         try:
             employee, name = _identity(home)
