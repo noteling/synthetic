@@ -565,6 +565,9 @@ class Worker(unittest.TestCase):
                 ("helper_unsigned", c.t, "signed", raises(OSError())), ("helper_unsigned", c.t, "signed", raises(c.subprocess.TimeoutExpired("codesign", 10)))):
             with self.subTest(why=why), mock.patch.object(target, name, value):
                 self.refused(why)
+        # One that isn't there has no signature either. It is missing, not damaged.
+        with mock.patch.object(c.d, "helper_check", lambda cfg: "helper_missing"), mock.patch.object(c.t, "signed", raises(failed)):
+            self.refused("helper_missing")
         self.assertEqual(self.asked, 0)     # a helper that isn't the approved one is never started
         for why, answer in (("no_accessibility", dict(exit=0, accessibility=False)), ("helper_moved", dict(exit=5, reason="parent_identity")),
                             ("helper_silent", dict(exit=-1, reason="timeout")), ("helper_silent", dict(exit=0)),
