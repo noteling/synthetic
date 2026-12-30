@@ -7,6 +7,8 @@ It works for one person, on their own Mac account, with their own employees.
 
 - macOS 14 or later.
 - A Synthetics version that has Desk. Check in Terminal: `python3 -m synthetics desk --help`.
+  - macOS offers to install its command line developer tools: that's normal on a Mac without Python. Choose **Install**,
+    wait about 5 minutes until it says the software was installed, then run the check again.
   - It says `No module named synthetics`: Synthetics isn't installed for this Python. Run the two commands in step 1 of
     [Update Synthetics](#update-synthetics). They also work for a first install, and you can skip the other steps there.
   - It says `desk` is an invalid choice: do all the steps in [Update Synthetics](#update-synthetics).
