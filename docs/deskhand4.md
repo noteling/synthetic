@@ -293,7 +293,7 @@ a focused, writable, readable empty field and checks the fixture again
 before one AXValue set. Both finite idle ages must reach 60 seconds, and the
 time since the helper started, and
 both flag words must be zero before writing and around exact readback.
-No key posts, AX focus repair, retry, rollback or capture after a stop.
+No key posts, AX focus repair, retry or rollback after a stop.
 The worker requires a single AXValue/read_back_ok receipt. This does not
 test general typing or prove page event delivery. AX reads and the write
 are not atomic: changes can race checks, and even a failed call may have
@@ -333,16 +333,14 @@ locate its private job directory; a terminal or pipe isn't a supported target.
 It starts a temporary loopback-only page on a random port and path. Under the
 host glance lock, with at least 60 seconds HID idle before and after each step:
 check all three grants, open Safari, press Reveal sample via AX, fill the one
-revealed Sample note field via Formhand and verify its value, capture the
-whole main display. No submit, coordinate fallback or retry. It leaves the
+revealed Sample note field via Formhand and verify its value. It takes no
+picture of the screen. No submit, coordinate fallback or retry. It leaves the
 Safari tab open; manual cleanup only. Owner input stops further steps; checks
 cannot undo an event already dispatched. A stopped or interrupted run may
-have acted or left a partial file: inspect before any new authorization.
+have acted: inspect before any new authorization.
 
-Require exit 0, all five JSON records in log.txt showing ok, and a verified
-main.png in that directory. Treat the whole display as sensitive; keep it
-private, never include it in a report or commit. Only capture has a non-null
-capture_path. The URL, field contents and raw helper output are not logged.
+Require exit 0 and all four JSON records in log.txt showing ok. The URL,
+field contents and raw helper output are not logged.
 The Swift selftest and Python fixture tests do not establish Safari AX behavior,
 TCC attribution, or that synthetic keys preserve HID idle on the installed OS.
 
