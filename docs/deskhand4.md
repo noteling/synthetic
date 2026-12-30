@@ -103,11 +103,16 @@ and its text (`on` for a tick). So an employee can fill a page that the helper h
 - **Frames** (maps, captchas, chat boxes, embedded forms) are never read, clicked or typed into, whatever their address. The helper reads only a frame's address, where it is, which elements lie around it, and
   whether the focus is in it. They no longer refuse the page, but:
   - A frame that lies over the field being filled stops the try, right before the write or in the looks after it (`frameCovers`). Its own rectangle or that of the element around it is enough, and so is one that can't be read.
-  - The focus in a frame stops the try (`frameFocus`). If nothing has the focus, that is fine.
+  - The focus in a frame was meant to stop the try (`frameFocus`), but the helper didn't notice it in a background Chrome window. Don't rely on it. A fill doesn't need it: the helper sets each field's value directly and sends no keys. The
+    check goes with a later release.
   - The report has `frames` (host and size of up to 20; a frame that didn't load has the host `unknown`), `frameCount`, and `framesChanged` if a later look had others. It has no path or query: they can hold private data.
   - `formMayBeIncomplete`: a frame lies between the first and the last control of the page, buttons included, or the page has no field of its own. Then part of the form may be in a frame, and nobody has seen it.
   - The worker's answer has the same in `embedded`, and the `note` tells the person.
-  - **Not to be used for a fill yet.** How Chrome shows real frames hasn't been seen. Until a read-only look at real ones has been reviewed, no GO may allow a fill of a page with frames. The helper itself doesn't enforce that.
+  - **A public page with frames may be filled from release29 on, under these conditions.** The helper itself doesn't enforce them.
+    1. Each page needs its own GO. The request for it gives the number of frames, their hosts and `form_may_be_incomplete`, all from a clean probe of that page.
+    2. If `form_may_be_incomplete` is true, the person is told that part of the form may be in a frame and not filled in.
+    3. If the page's source shows a captcha, the page isn't filled here (next point).
+    4. After `frameCovers` or anything unexpected, that page isn't tried again until the result has been looked at.
 - **Look for a captcha before you write a plan.** This Chrome reaches only the form's own host, so a person can't be expected to solve a captcha in this window, nor to send a form that needs one. Read the page's
   source first. If a `<script>` or `<iframe>` loads from an address that contains `recaptcha`, `hcaptcha` or `turnstile` (also in a `data-src`), don't fill the page here. Give the person the page's address and the texts,
   ready to paste into their own browser. The helper never solves or clicks a captcha. This check can miss one that a script adds later, so a captcha can go unnoticed until the person tries to send.
@@ -146,7 +151,9 @@ in the plan's words, and tells the person, if the list hasn't got that choice, n
 The worker checks the address and `fields.json` by the helper's rules before a try is used: `no_go` or `bad_fields` costs nothing. `tests/deskhand_plans.json` holds both to the same cases.
 
 Seen in real Chrome so far, on 2026-12-29: with release27 a fill of our own page from a plan with scrolling, a kept window that a later session still found, and one fill each of two practice pages (W3C and Selenium);
-with release28 a kept window whose page closed itself: helper, Chrome and profile were gone 7 s later. **Not seen yet:** a kept window that a person closes, with the red button or otherwise, and a page with frames.
+with release28 a kept window whose page closed itself: helper, Chrome and profile were gone 7 s later. With release29, on
+2026-12-30, two fills of our own pages with frames: one stopped at the field that a frame covered (`frameCovers`), after filling the one before it; the other filled every field while the focus was in a frame, and that frame's fields
+stayed empty. **Not seen yet:** a kept window that a person closes, with the red button or otherwise, a public page with frames, and a complete fill of a form that has a frame inside it. The first GO request for such a form must say so.
 
 The worker's `form=password`, `form=twice` and `form=missing` serve the same page with a password field, with two Phone fields and
 without Phone. Each must be refused with all five fields `untouched`.
