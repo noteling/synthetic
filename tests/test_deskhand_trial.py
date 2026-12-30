@@ -42,10 +42,6 @@ class Trial(unittest.TestCase):
         self.calls.append(cmd)
         if cmd == self.bad:
             return getattr(self, "failure", dict(exit=-1, reason="Cedar", pixels="raw screen"))
-        if cmd == "--capture-display":
-            data = d.PNG + b"raw screen"
-            Path(args[-1]).write_bytes(data)
-            return dict(exit=0, path=args[-1], display="main", sha256=hashlib.sha256(data).hexdigest())
         return dict(exit=0, accessibility=True, screen_recording=True, post_event=True, fixture_value=True, value_receipt=True,
                     revealed=True, status="verified", fields=[dict(read_back_ok=True, method="AXValue")], ignored="Cedar")
 
@@ -55,7 +51,7 @@ class Trial(unittest.TestCase):
                 patch.object(d, "helper_check", self.pin), patch.object(d, "_launch", return_value=self.launch), \
                 patch.object(t, "sample", self.sample, create=True), patch.object(t, "signed", self.signed, create=True), \
                 redirect_stdout(buf):
-            self.assertEqual(t.run(self.cfg, self.root, "private-url", self.open), success)
+            self.assertEqual(t.run(self.cfg, "private-url", self.open), success)
         self.lock.close.assert_called_once()
         for secret in ("Cedar", "private-url", "raw screen"):
             self.assertNotIn(secret, buf.getvalue())
@@ -83,7 +79,7 @@ class Trial(unittest.TestCase):
                 self.assertEqual(row.get("reason"), None if cause == "Cedar" else cause)
                 if cause == "fixture_changed":
                     self.assertEqual(row.get("fixture_input"), "window")
-                self.assertNotIn("--capture-display", self.calls)
+                self.assertEqual(self.calls[-1], self.bad)
 
     def test_verified_fill_then_input(self):
         self.sample.side_effect = [(600, 0, 0)] * 7 + [(600, 1, 0)]
@@ -127,19 +123,6 @@ class Trial(unittest.TestCase):
                 self.assertNotIn("fixture_input", row)
                 self.assertNotIn("fixture_point", row)
 
-    def test_wrong_capture_digest(self):
-        launch = self.launch
-
-        def wrong_digest(args):
-            report = launch(args)
-            if args[0] == "--capture-display":
-                report["sha256"] = "0" * 64
-            return report
-
-        with patch.object(self, "launch", wrong_digest):
-            row = self.trial()[-1]
-        self.assertEqual((row["action"], row["stage"], row["exit"]), ("capture", "perform", 0))
-
     def test_nonzero_with_all_grants(self):
         self.bad = "--preflight"
         self.failure = dict(exit=5, accessibility=True, post_event=True, fixture_value=True, value_receipt=True, screen_recording=True)
@@ -178,7 +161,7 @@ class Trial(unittest.TestCase):
         self.bad = "--fixture-fill"
         self.failure = dict(exit=0, fields=[dict(read_back_ok=True, method="AXValue")])
         self.assertEqual(self.trial()[-1].get("status"), "unknown")
-        self.assertNotIn("--capture-display", self.calls)
+        self.assertEqual(self.calls[-1], self.bad)
 
     def test_value_only(self):
         self.bad = "--fixture-fill"
@@ -196,16 +179,15 @@ class Trial(unittest.TestCase):
 
     def test_steps(self):
         rows = self.trial(True)
-        self.assertEqual([r["action"] for r in rows], ["preflight", "open", "click", "fill", "capture"])
+        self.assertEqual([r["action"] for r in rows], ["preflight", "open", "click", "fill"])
         for r in rows:
-            keys = {"action", "target", "result", "ms", "capture_path"}
+            keys = {"action", "target", "result", "ms"}
             if r["action"] == "fill":
                 keys.update(("before", "after"))
                 self.assertEqual(r.get("before"), dict(hid_seconds=600, hid=0, combined=0))
                 self.assertEqual(r.get("after"), r["before"])
             self.assertEqual(set(r), keys)
-        self.assertTrue(Path(rows[-1]["capture_path"]).is_file())
-        self.assertEqual(self.calls, ["--preflight", "--fixture-click", "--fixture-fill", "--capture-display"])
+        self.assertEqual(self.calls, ["--preflight", "--fixture-click", "--fixture-fill"])      # and no picture of the screen
 
     def test_post_fill_stop(self):
         self.idle.side_effect = [600]*7 + [0]
@@ -402,7 +384,7 @@ class Trial(unittest.TestCase):
         quiet = (60, 0, 0)
         for sample in [(59, 0, 0), (float("inf"), 0, 0), (float("nan"), 0, 0),
                        (60, 1<<20, 0), (60, 0, 1<<20), RuntimeError("Cedar")]:
-            for index in range(10):
+            for index in range(8):
                 with self.subTest(index=index, sample=sample):
                     self.lock.reset_mock()
                     self.calls.clear()

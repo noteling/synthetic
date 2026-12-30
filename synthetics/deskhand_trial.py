@@ -12,7 +12,6 @@ import time
 from contextlib import closing
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
-from types import SimpleNamespace
 
 from . import deskhand as d
 
@@ -134,10 +133,8 @@ def open_fixture(url):
     time.sleep(3)
 
 
-def run(cfg, root, url, opener):
+def run(cfg, url, opener):
     """stdout goes to jobrun's exclusive log.txt. Never serialize a helper response."""
-    path = str(root / "main.png")
-
     def idle():
         age = d._idle() or 0
         return math.isfinite(age) and age >= 60
@@ -209,10 +206,6 @@ def run(cfg, root, url, opener):
             # Used only if an after-check stops this step.
             diagnostic["status"] = "acted_then_stopped"
             return True
-        if action == "capture":
-            r = invoke(["--capture-display", "--out", path])
-            return (r.get("display") == "main" and r.get("path") == path and
-                    d._check_capture(SimpleNamespace(workspace=root), path, r)[0])
         return False
 
     def check_input(side):
@@ -224,7 +217,7 @@ def run(cfg, root, url, opener):
 
     with closing(d._lock()):
         for action, target in (("preflight", "Deskhand"), ("open", "Safari fixture"),
-                               ("click", "Reveal sample"), ("fill", "Sample note"), ("capture", "main")):
+                               ("click", "Reveal sample"), ("fill", "Sample note")):
             start = time.monotonic()
             diagnostic = {}
             readings = {}
@@ -242,8 +235,7 @@ def run(cfg, root, url, opener):
                 pass  # Stop at the current stage without serializing the exception.
             ok = stage is None
             row = dict(action=action, target=target, result="ok" if ok else "stopped",
-                       ms=int((time.monotonic()-start)*1000),
-                       capture_path=path if action == "capture" else None)
+                       ms=int((time.monotonic()-start)*1000))
             row.update(readings)
             if not ok:
                 row.update(stage=stage, **diagnostic)
