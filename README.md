@@ -166,7 +166,8 @@ python3 -m synthetics --home .synthetics/rowan floor import \
   work before you answer. The message comes through your usual channel, or see `outbox`. It also keeps one short
   summary in its memory.
 - **It's a draft: check it.** It can miss things, above all requests made to everyone with no named owner. Names in a
-  transcript are taken as typed. Raw captions are less tested than a cleaned-up transcript.
+  transcript are taken as typed. Raw captions have been tried on one real meeting, without speaker names. Check names,
+  technical terms and any conditions attached to a decision: the employee may correct a garbled word without saying so.
 
 [How the import works](docs/floor.md#import-the-cheap-tier-172) has the details and limits.
 
