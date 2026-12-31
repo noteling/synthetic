@@ -54,6 +54,7 @@ def supervise(job_dir):
     spec = json.loads((job_dir / "cmd.json").read_text())
     max_seconds = float(spec["max_seconds"])
     grace = float(spec.get("grace", 10))
+    tick = float(spec.get("tick", 0))  # #178: a watch waits for days, so it looks at its command less often
     stopping = []
 
     def on_term(signum, frame):
@@ -75,7 +76,8 @@ def supervise(job_dir):
                 rc = child.wait(timeout=0.1)
                 break
             except subprocess.TimeoutExpired:
-                pass
+                if tick and killed_at is None and not stopping:
+                    time.sleep(tick)
             if killed_at is None and (stopping or time.monotonic() >= deadline):
                 reason = "stopped" if stopping else "timeout"
                 _killpg(child.pid, signal.SIGTERM)

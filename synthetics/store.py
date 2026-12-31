@@ -4139,7 +4139,7 @@ class Store(_MeetingStore):
     # -- #180 slice 3: detached jobs (synthetics/jobs.py, docs/jobs.md) ---------------------------------------
 
     def job_record(self, job_id, work_id, label, argv, dir, log, pid, pid_started, max_seconds, wait=False,
-                   child_pid=None, child_started=None):
+                   child_pid=None, child_started=None, watch=None):
         """Record a job whose wrapper already wrote started.json; with wait, the work waits on it (no wake_at)."""
         now = timestamp()
         with self._tx():
@@ -4150,6 +4150,8 @@ class Store(_MeetingStore):
                           pid=pid, pid_started=pid_started, child_pid=child_pid, child_started=child_started,
                           max_seconds=max_seconds, status="running",
                           outcome=None, started_at=now, ended_at=None, event_id=None)
+            if watch:
+                record["watch"] = watch  # #178: {ref, for}; only `job watch-pr` sets it
             self._save("jobs", record, "job.started")
             if wait:
                 work = self._work_view(work)
@@ -4174,13 +4176,19 @@ class Store(_MeetingStore):
         running = [job for job in self._all("jobs") if job["status"] == "running"]
         if not running:
             return 0
-        from .jobs import TAIL_BYTES, tail
+        from .jobs import TAIL_BYTES, end_watch, tail, wrapper_gone
         from .jobrun import proc_lstart
         count = 0
         for job in running:
+            if job.get("watch") and (self._find("works", job["work_id"]) or {}).get("status") not in ("ready", "waiting"):
+                # #178: nobody waits for this pull request any more. It ends without an input, so no session starts.
+                end_watch(job)
+                job.update(status="stopped", outcome={"reason": "work_closed", "rc": None, "signal": None}, ended_at=now)
+                self._save("jobs", job, "job.exited")
+                continue
             exit_file = Path(job["dir"]) / "exit.json"
             outcome = None
-            if not exited_only and not exit_file.exists() and proc_lstart(job["pid"]) != job["pid_started"]:
+            if not exited_only and not exit_file.exists() and wrapper_gone(job):
                 if not exit_file.exists():  # it may have finished between the two checks
                     outcome = {"reason": "lost", "rc": None, "signal": None}
             if outcome is None:
@@ -4230,7 +4238,8 @@ class Store(_MeetingStore):
         return count
 
     def jobs_view(self, limit=10):
-        """Snapshot `jobs`: running jobs and the latest settled ones, newest first, at most limit rows."""
+        """Snapshot `jobs`: every running job (at most 12: jobs.MAX_RUNNING + MAX_WATCHES), then the latest settled
+        ones, newest first, up to limit rows."""
         rows = sorted(self._all("jobs"), key=lambda j: (j["status"] != "running", j.get("ended_at") or "",
                                                          j["started_at"]), reverse=False)
         running = [j for j in rows if j["status"] == "running"]
@@ -4239,7 +4248,7 @@ class Store(_MeetingStore):
         return [dict(job_id=j["id"], work_id=j["work_id"], label=j["label"], status=j["status"],
                      started_at=j["started_at"], ended_at=j.get("ended_at"), log=j["log"],
                      outcome=(j.get("outcome") or {}).get("reason"), rc=(j.get("outcome") or {}).get("rc"))
-                for j in (running + settled)[:limit]]
+                for j in running + settled[:max(0, limit - len(running))]]
 
     def _jobs_line(self):
         """Left out (zero bytes) when this home has no job."""
