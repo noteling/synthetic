@@ -156,6 +156,9 @@ class Waiting(unittest.TestCase):
             self.assertIn(prwatch.HELP[code], self.said[-1])
         self.assertEqual(self.wait(["login", "login", pr(), "login", "login", pr(state="CLOSED")]), 0,
                          "a look that worked starts the count again")
+        self.assertEqual(self.wait(["failed", "failed", "login", "login", pr(state="CLOSED")]), 0,
+                         "other trouble doesn't count towards the three")
+        self.assertEqual(self.wait(["login", "failed", "login", "login"]), 3)
 
 
 class Fake(Base):
@@ -331,6 +334,32 @@ class Watch(Fake):
             self.assertTrue(wait_for(lambda: not alive(wrapper["child_pid"]) and not alive(wrapper["pid"])))
             self.store.due_events()
             self.assertEqual(len(self.events()), before)
+
+    def test_no_answer_from_ps_leaves_the_watch_of_closed_work_for_the_next_pass(self):
+        job = self.watch()
+        wrapper = self.store._get("jobs", job["job_id"])
+        self.store.work_put(id=self.work["id"], status="cancelled", cancel_reason="x")
+        with mock.patch.object(jobs, "proc_lstart", return_value=None):
+            self.store.due_events()
+        self.assertEqual(self.store._get("jobs", job["job_id"])["status"], "running")
+        self.store.due_events()
+        self.assertEqual(self.store._get("jobs", job["job_id"])["status"], "stopped")
+        self.assertTrue(wait_for(lambda: not alive(wrapper["child_pid"]) and not alive(wrapper["pid"])))
+
+    def test_from_a_folder_with_another_synthetics(self):
+        other = Path(self.temp.name) / "clone"
+        (other / "synthetics").mkdir(parents=True)
+        (other / "synthetics" / "__init__.py").write_text("")
+        here = os.getcwd()
+        self.addCleanup(os.chdir, here)
+        os.chdir(str(other))
+        job = self.quick(wait=True)
+        self.answer(pr=pr(state="CLOSED"))
+        self.assertTrue(self.exited(job))
+        self.assertIn("closed without a merge", self.settle()[0]["body"])
+        plain = self.start([sys.executable, "-c", "import os; print(os.getcwd())"])
+        self.assertTrue(self.exited(plain))
+        self.assertEqual(Path(plain["log"]).read_text().strip(), os.path.realpath(str(other)), "the command stays here")
 
     def test_an_ordinary_job_of_closed_work_is_still_reported(self):
         self.start(["sleep", "0.2"])

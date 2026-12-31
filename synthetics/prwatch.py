@@ -156,7 +156,7 @@ def changes(before, now, wants):
 def wait(ref, wants, before, every=EVERY, clock=time.monotonic, sleep=time.sleep, say=print, look=look):
     armed = not checks_done(before)     # checks that were finished from the start are no news
     finished = None                     # (head, number of checks) seen finished once
-    failing, looks, delay = None, 0, every
+    failing, hard, delay = None, 0, every
     head = before["head"]
     while True:
         sleep(delay)
@@ -164,10 +164,10 @@ def wait(ref, wants, before, every=EVERY, clock=time.monotonic, sleep=time.sleep
             now = look(ref)
         except LookError as exc:
             if failing is None:
-                failing, looks = clock(), 0
-            looks += 1
+                failing, hard = clock(), 0
+            hard += exc.code in HARD
             say("can't look: %s" % exc.code)
-            if (exc.code in HARD and looks >= HARD_LOOKS) or clock() - failing >= SOFT_SECONDS:
+            if (exc.code in HARD and hard >= HARD_LOOKS) or clock() - failing >= SOFT_SECONDS:
                 say("PR %s: GAVE UP, nothing is watching it now. %s" % (
                     ref, HELP.get(exc.code) or "GitHub couldn't be asked for a whole day (last: %s)." % exc.code))
                 return 3
