@@ -36,11 +36,9 @@ def need(record, run):
 
 
 def _asked_here(store, question, run):
-    """A question belongs to the need or approval it asks for; a plain one to the session it was asked in."""
+    """A need's question belongs to the need, so asking an old one again keeps it private."""
     if question.get("need_id"):
         return (store._find("needs", question["need_id"]) or {}).get("opened_by_run") == run["id"]
-    if question.get("approval_id"):
-        return (store._find("approvals", question["approval_id"]) or {}).get("run_id") == run["id"]
     return question["created_at"] >= run["started_at"]
 
 
