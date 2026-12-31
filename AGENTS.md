@@ -26,6 +26,7 @@ the employee's lifetime. Read README.md and docs/design.md before changing behav
 
 Python 3.9+ and its standard library. Run `python3 -m unittest discover -v`.
 To run it in parallel, or only some files: `python3 -m tests.parallel [FILE ...]` (docs/validation.md).
+To merge a reviewed pull request, here or in another repository: `python3 scripts/merge_pr.py --help`.
 Use temporary employee homes for tests. Never run tests against someone's live memory.
 Claude CLI is an execution adapter, not the durable store. See `python3 -m synthetics --help`.
 Example host configuration (the development Mac, not a requirement): worker jobs use
