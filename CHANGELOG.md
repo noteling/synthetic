@@ -9,6 +9,9 @@
 - `form_prepare` is ready for other Macs, once the helper app Deskhand 4 can be downloaded: the app belongs in the Applications
   folder and is built for macOS 14 and later, Apple silicon and Intel (so far used only on Apple silicon with macOS 26).
   If Chrome, the app or its permission is missing, the tool says so and nothing is used up. A block says who can lift it and how.
+- `synthetics job watch-pr OWNER/REPO#N`: an employee's work wakes when a GitHub pull request is reviewed, its checks finish,
+  or it is merged or closed, instead of at a guessed time. No session runs while nothing changed. It needs `gh`, logged
+  in, in the employee's shell ([docs/jobs.md](docs/jobs.md), "Waiting for a pull request", #178).
 - `inbox_take`: a session can take in colleagues' messages that arrive while it runs, so a message it has already
   dealt with no longer starts another session. Messages from people always start their own
   ([docs/inbox-take.md](docs/inbox-take.md)).
