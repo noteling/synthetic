@@ -53,9 +53,10 @@ What wakes the work:
   before acting on it, and start another watch to wait again. Set the watch as the last thing you do on the pull
   request: your own review comments count too.
 - **Checks count as finished** when two looks a minute apart both find them all finished, because some start late. A
-  pull request without any checks never gets there.
+  pull request without any checks never gets there. Checks that were already finished, then ran again on the same commit
+  and finished between two looks, aren't noticed.
 - **It gives up loudly.** If `gh` is missing or logged out, or the pull request can't be found any more, the work
-  wakes after three looks. With network or GitHub trouble it looks less often, at most an hour apart, and wakes the
+  wakes after three looks that say so. With network or GitHub trouble it looks less often, at most an hour apart, and wakes the
   work after a day. After `--days` (default 7, at most 30) it ends as a `timeout`, and a host reboot ends it as
   `lost`; both wake the work.
 - **It ends silently when its work is done or cancelled:** no input, no session.
@@ -63,7 +64,7 @@ What wakes the work:
   pull request twice.
 - One look costs one point of GitHub's 5000 an hour. The default is a look every 5 minutes (`--every`, 1 to 60).
 
-It is an ordinary job that runs `python -m synthetics.prwatch`, a program of its own: the engine itself never calls
+It is an ordinary job that runs `synthetics/prwatch.py`, a program of its own: the engine itself never calls
 GitHub, and the program never opens the Store. An ordinary `job start` keeps its limit of 6 hours, whatever it runs.
 Its log and the input hold only fixed words, counts, commit IDs and login names, never a title, a comment or a check's
 name.

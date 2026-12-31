@@ -103,7 +103,9 @@ def _start(home, work_id, argv, label, max_seconds, wait, env, grace=None, watch
         (job_dir / "cmd.json").write_text(json.dumps(spec, sort_keys=True))
         launcher = subprocess.Popen([sys.executable, "-m", "synthetics.jobrun", str(job_dir)],
                                     env=stop_git_above_home(dict(os.environ if env is None else env), home),
-                                    cwd=os.getcwd(),
+                                    # -m looks in the current folder first, which may be another clone; the
+                                    # command itself runs in spec["cwd"]. machine.job_deadline reads this command line.
+                                    cwd=str(Path(__file__).resolve().parent.parent),
                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                     close_fds=True)
         launcher.wait()
@@ -145,7 +147,9 @@ def watch_pr(home, work_id, ref, wants=None, days=None, every=None, wait=False, 
         raise ValueError("--head takes the commit you last saw, at least 7 characters of it.")
     if not 1 <= every <= 60:
         raise ValueError("--every must be between 1 and 60 minutes.")
-    program = [sys.executable, "-m", "synthetics.prwatch"]
+    # By path: -m would look in the current folder first, which may be another clone. -I keeps the engine's file names off
+    # the import path; the program needs only the standard library.
+    program = [sys.executable, "-I", os.path.abspath(prwatch.__file__)]
     done = subprocess.run(program + ["look", ref], env=dict(os.environ if env is None else env),
                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                           universal_newlines=True)
@@ -198,13 +202,19 @@ def wrapper_gone(job):
 
 
 def end_watch(job):
-    """The work of this watch is closed: end the wrapper, which ends its command. Only while it is that process."""
+    """The work of this watch is closed: end the wrapper, which ends its command. Only while it is that process. False
+    when ps gave no answer about a process that exists: nothing was signalled, so ask again on the next pass."""
     _checked.pop(job["id"], None)
-    if proc_lstart(job["pid"]) == job["pid_started"]:
-        try:
+    found = proc_lstart(job["pid"])
+    try:
+        if found == job["pid_started"]:
             os.kill(job["pid"], signal.SIGTERM)
-        except (ProcessLookupError, PermissionError):
-            pass
+        elif found is None:
+            os.kill(job["pid"], 0)
+            return False
+    except (ProcessLookupError, PermissionError):
+        pass
+    return True
 
 
 def _abandon(started):

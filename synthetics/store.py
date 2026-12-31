@@ -4182,7 +4182,8 @@ class Store(_MeetingStore):
         for job in running:
             if job.get("watch") and (self._find("works", job["work_id"]) or {}).get("status") not in ("ready", "waiting"):
                 # #178: nobody waits for this pull request any more. It ends without an input, so no session starts.
-                end_watch(job)
+                if not end_watch(job):
+                    continue
                 job.update(status="stopped", outcome={"reason": "work_closed", "rc": None, "signal": None}, ended_at=now)
                 self._save("jobs", job, "job.exited")
                 continue
