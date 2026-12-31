@@ -2,6 +2,7 @@
 import hashlib
 import json
 
+from . import groupview
 from .boundedreads import dump, token, untoken
 
 
@@ -36,7 +37,7 @@ def row(work):
 
 def rows(store, status):
     """Open rows in engine order (Store.work_list's); closed rows newest change first."""
-    works = store.work_list()
+    works = groupview.works(store, store.work_list())
     opened = [w for w in works if w["status"] in OPEN and status in ("open", "all", w["status"])]
     closed = [w for w in works if w["status"] in CLOSED and status in ("all", w["status"])]
     closed.sort(key=lambda w: (w["updated_at"], w["id"]), reverse=True)

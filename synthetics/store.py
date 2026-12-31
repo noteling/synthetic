@@ -17,6 +17,7 @@ from pathlib import Path
 from . import desk_policy
 from . import board
 from . import capture
+from . import groupview
 from . import imagefile
 from . import ledgerline
 from . import needs
@@ -5545,7 +5546,11 @@ class Store(_MeetingStore):
         threads = {thread: self._thread_history(thread, limit=30, run=run) for thread in thread_ids}
         active_ids = {memory["id"] for memory in self._all("memories") if not memory.get("superseded_by")}
         active_count = len(active_ids)
-        work, questions = self.work_list("open"), self.question_list("open")
+        # A group turn is read by the group: no request the employee opened elsewhere, only that some are left out.
+        group = groupview.is_group(dict(events=events))
+        work = [groupview.work(w) if group else w for w in self.work_list("open")]
+        questions = [] if group else self.question_list("open")
+        asked = {"group_withheld": groupview.NOTE} if group else dict(self._approvals_line(), **self._needs_line())
         roster_sections = self._roster_sections(identity, events, work, questions)
         # C1: self_memories is gone from the snapshot. Self-subject memories listed as an ID+gist index
         # inside `self` (self.md) are left out of both `memories` and memory_index, so each memory appears
@@ -5561,7 +5566,6 @@ class Store(_MeetingStore):
         hidden = active_ids - {m["id"] for m in memories} - apart
         # Before any optional budget processing: prior runs contain full
         # captured events and summaries. Never auto-project across routes.
-        group = any(e.get("group_turn") for e in events)
 
         def recent(record):
             if group or any(e.get("group_turn") for e in record.get("events", ())):
@@ -5585,7 +5589,7 @@ class Store(_MeetingStore):
                     routines_due=self.routines_due(run, now=as_of),
                     **self._reminder_line(), **self._board_section(run_id), **self._team_ask_section(),
                     **self._background_line(events),
-                    **self._jobs_line(), **self._approvals_line(), **self._needs_line())
+                    **self._jobs_line(), **asked)
 
     def _needs_line(self):
         """Open needs from a human, those to check first; left out when there are none."""

@@ -4,6 +4,8 @@ import hashlib
 import json
 from datetime import datetime, timezone
 
+from . import groupview
+
 
 NAMES = ('employee_context', 'outbox_list', 'reminder_list')
 # reminder_list has no selectors and no window: its cursor carries only the position and the source hash.
@@ -74,7 +76,7 @@ def page(store, name, args, notice=None):
     else:
         if state['status'] not in (None, 'pending', 'uncertain', 'failed', 'delivered') or type(state['limit']) is not int or not 1 <= state['limit'] <= 500:
             raise ValueError('Invalid continuation cursor.')
-        items = store.outbox_list(status=state['status'])
+        items = groupview.outbox(store, store.outbox_list(status=state['status']))
         if state['before'] is not None:
             matches = [i for i, item in enumerate(items) if item['id'] == state['before']]
             if len(matches) != 1:

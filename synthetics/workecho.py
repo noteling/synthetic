@@ -4,6 +4,7 @@ Store.work_put and Store.work_get are unchanged (engine, CLI, floor_accept and L
 the MCP layer shortens what a session sees: work_put echoes what the call set plus the items it appended, not the
 work's whole evidence history; work_get returns a work that fits whole and pages the evidence of a larger one.
 """
+from . import groupview
 from .boundedreads import dump, token, untoken
 
 
@@ -82,7 +83,7 @@ def get(store, args, notice=None):
     """MCP work_get: the whole work when it fits max_bytes (identical to Store.work_get); otherwise the work with
     the newest evidence that fits, evidence_total, evidence_partial and evidence_next_cursor for older items."""
     budget = _budget(args)
-    record = store.work_get(args["id"])
+    record, = groupview.works(store, [store.work_get(args["id"])])
     whole = dict(record, **{"yield": notice}) if notice is not None else record
     cursor = args.get("evidence_cursor")
     history = list(record.get("evidence") or [])
