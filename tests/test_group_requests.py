@@ -1,9 +1,11 @@
 """A Desk group turn doesn't get the text of requests the employee opened elsewhere. Every other session does."""
 import json
+import sqlite3
 import unittest
 from uuid import uuid4
 
-from synthetics import contextbudget, countersign, engine, group_gate as gate, group_turns as turns, mcp, needs
+from synthetics import (contextbudget, countersign, engine, group_gate as gate, group_turns as turns, groupview, mcp,
+                        needs)
 from synthetics.brain import BrainResult
 from synthetics.promptcontext import render_context
 from synthetics.store import Store
@@ -149,6 +151,75 @@ class Requests(GateFixture, unittest.TestCase):
                           server.call("outbox_list", {})):
                 self.assertEqual(self.leaks(json.dumps(value)), [])
         self.group(act)
+
+    def broken(self, *args, **kwargs):
+        raise sqlite3.OperationalError("disk I/O error")
+
+    def test_no_session_reads_its_run_again_after_a_tool_worked(self):
+        def act(context, server):
+            # The receipt has its own, older read of the run; this is about the group check.
+            with patch.object(server.store, "run_get", self.broken), patch.object(server, "receipt"):
+                for name, args in (("need_list", {}), ("docket", {}), ("work_list", {}), ("outbox_list", {}),
+                                   ("work_get", {"id": self.work}), ("work_put", {"id": self.work, "note": "seen"}),
+                                   ("question_ask", dict(to="colleague", body="own-question", key="own-q"))):
+                    try:
+                        server.call(name, args)
+                    except sqlite3.OperationalError:
+                        failed.append(name)
+        for session in (self.ordinary, self.group):
+            with self.subTest(session.__name__):
+                failed = []
+                session(act)
+                self.assertEqual(failed, [])
+
+    def test_a_failed_check_in_a_group_hides_the_text_and_keeps_the_result(self):
+        def act(context, server):
+            store, real = server.store, {}
+
+            def then_broken(name):
+                def method(*args, **kwargs):
+                    value = real[name](*args, **kwargs)
+                    store._find = self.broken  # from here on only the group check reads
+                    return value
+                return method
+            for name, tool in (("docket", "docket"), ("outbox_list", "outbox_list")):
+                real[name] = getattr(store, name)
+                with patch.object(store, name, then_broken(name)):
+                    try:
+                        value = server.call(tool, {})
+                    finally:
+                        store.__dict__.pop("_find", None)
+                self.assertEqual(self.leaks(json.dumps(value)), [], name)
+                self.assertIn(groupview.TEXT, json.dumps(value), name)  # still listed, only without its text
+            with patch.object(needs, "get", self.broken):
+                with self.assertRaises(ValueError) as refused:
+                    server.call("need_close", {"need_id": self.need["id"], "outcome": "met", "reason": "x"})
+            self.assertEqual(self.leaks(str(refused.exception)), [])
+        self.group(act)
+
+    def test_a_group_session_whose_first_read_failed_is_still_a_group_session(self):
+        def act(context, server):
+            store = server.store
+            with patch.object(store, "run_get", self.broken):
+                late = mcp.Server(store, context["run"]["id"])
+                with self.assertRaises(sqlite3.OperationalError):  # before the tool did anything
+                    late.call("question_ask", dict(to="colleague", body="own-question", key="own-q"))
+            self.assertEqual([q for q in store.question_list("open") if q["body"] == "own-question"], [])
+            self.assertEqual(self.leaking(late), [])
+        self.group(act)
+
+    def test_the_stand_in_never_replaces_what_a_work_waits_for(self):
+        def act(context, server):
+            shown = server.call("work_get", {"id": self.work})["waiting_for"]
+            for text in (shown, "still: %s, and more" % shown):
+                with self.assertRaisesRegex(ValueError, "Leave waiting_for out"):
+                    server.call("work_put", {"id": self.work, "note": "lost", "waiting_for": text})
+            server.call("work_put", {"id": self.work, "note": "kept"})
+        self.group(act)
+        with Store(self.home) as store:
+            work = store.work_get(self.work)
+            self.assertEqual((work["waiting_for"], work["note"]), ("private-wait", "kept"))
+            self.assertEqual(store.work_put(id=self.work, waiting_for="new-wait")["waiting_for"], "new-wait")
 
     def test_the_stored_records_and_the_next_session_keep_everything(self):
         self.group(lambda context, server: self.leaking(server))

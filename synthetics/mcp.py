@@ -363,11 +363,17 @@ class Server:
         self.group = False
         self.meeting = None
         self.text_mode = "full"
+        store.group_run = None
+        self.run_read = not run_id
         if run_id:
             try:
                 run = store.run_get(run_id)
-            except Exception:  # noqa: BLE001 - unknown run: ordinary tools; ownership is checked on each write
+                self.run_read = True
+            except ValueError:  # unknown run: ordinary tools; ownership is checked on each write
+                run, self.run_read = None, True
+            except Exception:  # noqa: BLE001 - call() reads it again before a tool runs
                 run = None
+            store.group_run = run if groupview.is_group(run) else None
             if run and run.get("status") == "running":
                 self.group = any(e.get("group_turn") for e in run.get("events", []))
             if run and run.get("kind") == "meeting":
@@ -437,6 +443,10 @@ class Server:
                     not self.meeting and name in floortools.NAMES):
                 raise ValueError("Unknown tool: %s" % name)  # MTG F2 C5: the meeting allow-list, in code
             validate_arguments(METHODS[name], arguments)
+            if not self.run_read:  # what a group turn may see is settled before the tool runs, never after it
+                run = self.store.run_get(self.run_id)
+                self.store.group_run = run if groupview.is_group(run) else None
+                self.run_read = True
             self.store.resolved = {}
             # Store(home, run_id=...) validates run ownership within the same write
             # transaction. A separate read here would race recovery of an orphan run.

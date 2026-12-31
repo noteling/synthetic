@@ -799,3 +799,5 @@ hide the same text. What the turn asks itself stays readable. Requests from
 an earlier turn in the same group are hidden too. Work titles and notes,
 memory, conversation history (event_get, event_search, thread_history),
 project boards and the shell are not trimmed.
+work_put refuses the stand-in "(not shown in a group turn)" as waiting_for, so
+it can't replace the stored text.

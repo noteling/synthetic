@@ -239,6 +239,7 @@ class Store(_MeetingStore):
         # True during a tool call (mcp.Server), the only way a session writes: its waits need something that ends them
         # and its questions to a human are needs (needs.py). The owner's command line and the engine aren't held to it.
         self.employee_tools = False
+        self.group_run = None  # the Desk group turn this session is (groupview.py); set by mcp.Server
         self.home.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.workspace = self.home / "workspace"
         self.workspace.mkdir(exist_ok=True, mode=0o700)
@@ -1368,6 +1369,9 @@ class Store(_MeetingStore):
         # Backlog 24 (K2/K3): expand short ID prefixes before any check and before the idempotency payload.
         id = self._resolve(id, "works")
         if isinstance(waiting_for, str):
+            if groupview.TEXT.strip("()") in waiting_for:
+                raise ValueError("waiting_for \"%s\" only stands in for text a group turn doesn't show. Leave waiting_for "
+                                 "out to keep the stored text, or say what the work waits for." % groupview.TEXT)
             waiting_for = self._resolve_text(waiting_for)
         if isinstance(evidence, list):
             # Backlog 30 (R2): workspace-relative file refs too, so both forms replay as one call.
