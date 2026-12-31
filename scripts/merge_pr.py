@@ -10,7 +10,7 @@ pushed once, never with force, and main is read back.
 It stops when the pull request isn't open for main, its head isn't COMMIT, the merge conflicts, or main has
 changed a file the pull request also changes. It does not check that anyone approved COMMIT.
 
-Exit status: 0 prepared or merged, 1 stopped and nothing was merged, 3 pushed but main couldn't be read back.
+Exit status: 0 prepared or merged, 1 stopped and nothing was merged, 3 the push was sent and its outcome isn't certain.
 Needs git with SSH access to the repository, and `gh`, logged in.
 """
 
@@ -30,7 +30,7 @@ class Stop(Exception):
 
 
 class Unknown(Exception):
-    """The push was sent and its result couldn't be read."""
+    """The push was sent and may have arrived."""
 
 
 class Clone:
@@ -110,7 +110,7 @@ def check_overlap(clone, main, head, looked_at):
 
 
 def push(clone, url, merge, main):
-    pushed = clone.run("git", "push", url, merge + ":refs/heads/main")
+    pushed = clone.run("git", "push", "--porcelain", url, merge + ":refs/heads/main")
     # The push's own result isn't enough: a lost connection can hide a push that arrived.
     read = clone.run("git", "fetch", "-q", "--no-tags", url, "+refs/heads/main:refs/merge/after")
     if read.returncode:
@@ -119,8 +119,13 @@ def push(clone, url, merge, main):
                       % (merge, pushed.stderr.strip(), read.stderr.strip()))
     after = clone.git("rev-parse", "refs/merge/after")
     if clone.run("git", "merge-base", "--is-ancestor", merge, after).returncode:
+        said = (pushed.stdout + pushed.stderr).strip()
+        # Only git's own "rejected" is certain. After a lost connection, or a read that lags, main may still change.
+        if not re.search(r"^!\t.*\t\[(remote )?rejected\]", pushed.stdout, re.M):
+            raise Unknown("The push was sent, but main is %s and doesn't contain %s (yet). Check main again before "
+                          "running this again.\n%s" % (after, merge, said))
         why = "main moved to %s in between. Run this again." % after if after != main else "main is still %s." % main
-        raise Stop("The push was refused; %s\n%s" % (why, pushed.stderr.strip()))
+        raise Stop("The push was refused; %s\n%s" % (why, said))
     if after != merge:
         print("main has already moved on to %s, which contains this merge." % after)
 
