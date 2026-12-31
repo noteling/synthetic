@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from synthetics import authority, flooraccept, floortools, mcp
+from synthetics import authority, flooraccept, floortools, mcp, needs
 from synthetics import floorjournal as fj
 from synthetics.store import SESSION_ENV, Store
 from tests import test_authority as _warrant  # module import: never re-collect the WarrantTest classes here
@@ -738,6 +738,158 @@ class T10R1WaitingTracker(ImportedMeeting):
         with Store(self.home) as store:
             store.run_finish(run, "wrap")
         self.assertEqual([k for k, _ in self.kinds(run)], ["unattributed_meeting_work"])
+
+
+class T12StateAtSessionEnd(ImportedMeeting):
+    """Codex event-48a3f4b7 (after the first real public meeting): verify judges a work by its state when the session
+    ends, not each work_put as it comes, and names the work."""
+    TITLE, NEED, ask = T10R1WaitingTracker.TITLE, T10R1WaitingTracker.NEED, T10R1WaitingTracker.ask
+
+    def session(self):
+        run = self.wrap_run()
+        return run, self.server(run)
+
+    def end(self, run, server):
+        server.call(*self.summary())
+        with Store(self.home) as store:
+            store.run_finish(run, "wrap")
+
+    def flagged(self, run):
+        return [(v["kind"], v["receipt_line"], v["work"]) for v in flooraccept.verify(self.home, run)["violations"]]
+
+    def track(self, server, **kw):
+        return server.call("work_put", dict({"title": self.TITLE, "status": "ready", "note": "Read m1."}, **kw))["id"]
+
+    def need(self, server, work):
+        return server.call("need_open", dict(self.NEED, work_ids=[work], key="m1-confirm"))
+
+    def question_of(self, work):
+        with Store(self.home) as store:
+            return [q for q in store._all("questions") if work in (q.get("work_ids") or [q.get("work_id")])][-1]["id"]
+
+    def answer(self, qid, sender="david", auth=True):
+        with Store(self.home) as store:
+            event = store.feed(sender, "Both.", reply_to=qid)
+            if auth:
+                with store._tx():
+                    data = dict(store._find("events", event["id"]), auth=dict(channel="fieldpost"))
+                    store.db.execute("UPDATE events SET data=? WHERE id=?", (json.dumps(data), event["id"]))
+        return event["id"]
+
+    def test_ready_first_then_waiting_on_the_confirmer_is_clean(self):
+        run, server = self.session()                                    # the false alarm of the first real meeting
+        work = self.track(server)
+        need = self.need(server, work)
+        server.call("work_put", {"id": work, "status": "waiting", "waiting_for": need["id"], "note": "Asked about m1."})
+        self.end(run, server)
+        self.assertEqual(self.flagged(run), [])
+
+    def test_ready_first_and_only_the_question_makes_it_wait_is_clean(self):
+        run, server = self.session()
+        self.need(server, self.track(server))
+        self.end(run, server)
+        self.assertEqual(self.flagged(run), [])
+
+    def left(self, **last):
+        run, server = self.session()
+        work = self.track(server)
+        self.need(server, work)
+        server.call("work_put", dict(last, id=work[:15]))               # a short ID: the report has the full one
+        self.end(run, server)
+        self.assertEqual(self.flagged(run), [("unattributed_meeting_work", 3, work)])
+
+    def test_left_ready_is_flagged_once_with_its_id(self):
+        self.left(status="ready", note="m1 go")
+
+    def test_left_done_is_flagged_once_with_its_id(self):
+        self.left(status="done", note="m1 done", evidence=[{"level": "observed", "ref": self.result["wrap_event"]}])
+
+    def test_new_work_is_named(self):
+        run, server = self.session()
+        work = self.track(server)
+        self.end(run, server)
+        self.assertEqual(self.flagged(run), [("unattributed_meeting_work", 1, work)])
+
+    def test_need_withdrawn_in_the_session_is_flagged(self):
+        run, server = self.session()
+        work = self.track(server, status="waiting", wake_at="2999-01-01T00:00:00Z")
+        need = self.need(server, work)
+        server.call("need_close", {"need_id": need["id"], "outcome": "withdrawn", "reason": "not needed"})
+        self.end(run, server)
+        self.assertEqual(self.flagged(run), [("unattributed_meeting_work", 1, work)])
+
+    def test_question_to_someone_else_after_ready_is_flagged(self):
+        run, server = self.session()
+        work = self.track(server)
+        server.call("question_ask", {"to": "rowan", "body": "Which m1 proposals?", "work_id": work, "key": "m1-q"})
+        self.end(run, server)
+        self.assertEqual(self.flagged(run), [("unattributed_meeting_work", 1, work)])
+
+    def test_citation_given_once_holds_for_a_later_note(self):
+        ok = self.question("david")
+        run, server = self.session()
+        work = self.track(server, evidence=[{"level": "verified", "ref": ok}])
+        server.call("work_put", {"id": work, "note": "m1 lines 3-4."})
+        self.end(run, server)
+        self.assertEqual(self.flagged(run), [])
+
+    def test_what_happens_after_the_session_changes_nothing(self):
+        run, server = self.session()
+        good = self.track(server, title="Good m1")
+        self.need(server, good)
+        bad = self.track(server, title="Bad m1")
+        self.end(run, server)
+        before = self.flagged(run)
+        self.assertEqual(before, [("unattributed_meeting_work", 3, bad)])
+        with Store(self.home) as store:
+            needs.close(store, store._all("needs")[-1]["id"], "withdrawn", "later")     # open when the session ended
+            store.work_put(id=good, status="ready")
+        self.ask("david", work_id=bad)                                  # asked too late
+        with Store(self.home) as store:
+            store.work_put(id=bad, status="waiting", waiting_for="David", wake_at="2999-01-01T00:00:00Z")
+        self.assertEqual(self.flagged(run), before)
+
+    def test_answer_arriving_during_the_session_is_clean(self):
+        run, server = self.session()
+        work = self.track(server)
+        self.need(server, work)
+        self.answer(self.question_of(work))                             # wakes the work: ready, not by the session
+        server.call("work_put", {"id": work, "note": "m1 read to the end."})
+        self.end(run, server)
+        self.assertEqual(self.flagged(run), [])
+
+    def test_a_wake_before_the_session_is_the_work_s_state(self):
+        with Store(self.home) as store:
+            work = store.work_put(title="Older tracker")["id"]
+            qid = store.question_ask("david", "Which?", work_id=work, key="old")["id"]
+        self.answer(qid)
+        run, server = self.session()
+        server.call("work_put", {"id": work, "note": "More from m1 here"})  # ready since before; no citation
+        self.end(run, server)
+        self.assertEqual(self.flagged(run), [("unattributed_meeting_work", 1, work)])
+
+    def test_set_ready_by_the_session_after_an_answer_still_needs_the_citation(self):
+        run, server = self.session()
+        work = self.track(server)
+        self.need(server, work)
+        qid = self.question_of(work)
+        self.answer(qid)
+        server.call("work_put", {"id": work, "status": "ready", "note": "m1 confirmed."})
+        self.end(run, server)
+        self.assertEqual(self.flagged(run), [("unattributed_meeting_work", 3, work)])
+
+
+class T13OwnerHearsTheDecisions(unittest.TestCase):
+    """Codex event-48a3f4b7: the instructions send the decisions to whoever handed the transcript over."""
+    def rule(self):
+        text = (Path(mcp.__file__).parent / "prompts" / "employee.md").read_text(encoding="utf-8")
+        return [l for l in text.splitlines() if l.startswith("- An `import:meeting` wrap is a transcript")][0]
+
+    def test_decisions_question_and_unowned_requests(self):
+        rule = self.rule()
+        for words in ("Send `handed_by` the decisions", "in the same message as your question",
+                      "nothing to ask, still send them", "no named owner"):
+            self.assertIn(words, rule)
 
 
 class T11R1BoardReserved(Base):
