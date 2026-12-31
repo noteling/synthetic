@@ -12,7 +12,7 @@ import os
 import re
 import sys
 
-from . import __version__, boundedreads, browser_host, ledgerline, sharedstatus, workecho, worklist
+from . import __version__, boundedreads, browser_host, groupview, ledgerline, sharedstatus, workecho, worklist
 from .store import Store
 
 
@@ -498,9 +498,15 @@ class Server:
                 finally:
                     self.store.employee_tools = False
                 if name == "work_put":
+                    if "waiting_for" not in arguments:
+                        value, = groupview.works(self.store, [value])
                     value = workecho.echo(value, arguments)  # #64: the MCP result, not the whole stored work
+            value = groupview.result(self.store, name, value)
         except Exception as exc:
-            self.receipt(name, arguments, success=False, error=str(exc))
+            text = groupview.refusal(self.store, name, arguments, str(exc))
+            self.receipt(name, arguments, success=False, error=text)
+            if text != str(exc):
+                raise ValueError(text) from None
             raise
         if name in STATUS_TOOLS:
             sharedstatus.write(self.store)  # VIS C1: Lookout sees in-session work/question changes; never fails the call

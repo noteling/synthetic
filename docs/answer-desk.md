@@ -790,3 +790,12 @@ Return {"reply":"text"} (up to 8192 UTF-8 bytes) or {"reply":null}.
 A pass on a mention or malformed output counts as failed. A reply adds a
 post and deliveries but no more turns. Ordinary tools and memory remain
 available: the transcript boundary is **not** confidentiality isolation.
+
+A group turn isn't given the text of requests the employee opened elsewhere.
+Its snapshot leaves out open questions, needs and approvals, and hides what
+works wait for; `group_withheld` says so. need_list, docket, outbox_list,
+work_list, work_get and the results of the need, question and work_put tools
+hide the same text. What the turn asks itself stays readable. Requests from
+an earlier turn in the same group are hidden too. Work titles and notes,
+memory, conversation history (event_get, event_search, thread_history),
+project boards and the shell are not trimmed.
