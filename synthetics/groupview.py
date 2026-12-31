@@ -19,12 +19,9 @@ def is_group(run):
 
 
 def turn(store):
-    """The group turn this store's session is, or None for any other session."""
-    try:
-        run = store.run_get(store.run_id) if store.run_id else None
-    except ValueError:  # unknown run: ordinary tools, as in mcp.Server
-        return None
-    return run if is_group(run) else None
+    """The group turn this store's session is, or None for any other session. mcp.Server settles it before the first
+    tool runs, so nothing is read here after a tool has done its work."""
+    return store.group_run
 
 
 def _kept(record, fields):
@@ -35,11 +32,23 @@ def need(record, run):
     return record if record.get("opened_by_run") == run["id"] else _kept(record, NEED)
 
 
+def _find(store, table, record_id):
+    """The tool has already done its work here: a failed read hides the text, it doesn't fail the call."""
+    try:
+        return store._find(table, record_id) or {}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _need_here(store, need_id, run):
+    return _find(store, "needs", need_id).get("opened_by_run") == run["id"]
+
+
 def _asked_here(store, question, run):
     """A need's question belongs to the need, so asking an old one again keeps it private."""
     if question.get("need_id"):
-        return (store._find("needs", question["need_id"]) or {}).get("opened_by_run") == run["id"]
-    return question["created_at"] >= run["started_at"]
+        return _need_here(store, question["need_id"], run)
+    return question.get("created_at", "") >= run["started_at"]
 
 
 def question(store, record, run):
@@ -67,16 +76,17 @@ def outbox(store, messages):
         return messages
     out = []
     for message in messages:
-        asked = store._find("questions", message.get("question_id") or "") if message.get("kind") == "question" else None
-        out.append(message if asked is None or _asked_here(store, asked, run) else dict(message, body=TEXT))
+        shown = message.get("kind") != "question" or _asked_here(
+            store, _find(store, "questions", message.get("question_id") or ""), run)
+        out.append(message if shown else dict(message, body=TEXT))
     return out
 
 
 def _docket(store, view, run):
     from . import docket
-    items = [item if _asked_here(store, store._get("questions", item["question_id"]), run)
+    items = [item if _asked_here(store, _find(store, "questions", item["question_id"]), run)
              else dict(item, summary=TEXT, approval=None, need=None) for item in view["items"]]
-    check = [n if store._get("needs", n["id"]).get("opened_by_run") == run["id"] else dict(n, title=TEXT)
+    check = [n if _need_here(store, n["id"], run) else dict(n, title=TEXT)
              for n in view["needs_to_check"]]
     view = dict(view, items=items, needs_to_check=check)
     return dict(view, text=docket.render(view))
@@ -106,6 +116,8 @@ def refusal(store, name, arguments, text):
     from . import needs
     try:
         record = needs.get(store, arguments.get("need_id"))
-    except ValueError:
+    except ValueError:  # no such need: nothing of it is quoted
         return text
+    except Exception:  # noqa: BLE001 - can't tell what the refusal quotes
+        return "need_close was refused; the reason is " + TEXT[1:-1] + "."
     return text if need(record, turn(store)) is record else text.replace(record["done_when"], TEXT)
