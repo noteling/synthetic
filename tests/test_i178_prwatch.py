@@ -108,7 +108,7 @@ class Waiting(unittest.TestCase):
 
     def test_a_decision_without_a_new_review(self):
         self.wait([pr(reviewDecision="APPROVED")])
-        self.assertIn("review decision APPROVED, was REVIEW_REQUIRED", self.said[0])
+        self.assertIn("review decision changed to APPROVED", self.said[0])
 
     def test_merge_and_close_always_count(self):
         for wants in (("review",), ("checks",), ("commits",)):
@@ -120,7 +120,8 @@ class Waiting(unittest.TestCase):
     def test_only_what_was_asked_for(self):
         self.wait([pr(headRefOid=B), pr(reviews=[review()], headRefOid=B)], ("review",))
         self.wait([pr(reviews=[review()], reviewDecision="APPROVED"), pr(headRefOid=B)], ("commits",))
-        self.assertIn("new commits: head was " + A, self.said[0])
+        self.assertIn("new commits.\nWas: open, head %s, review decision REVIEW_REQUIRED, 0 reviews, checks: 0 of 1 "
+                      "finished.\nNow: open, head %s," % (A, B), self.said[0])
         self.wait([pr(statusCheckRollup=[run_check()])] * 3 + [pr(state="CLOSED")], ("review",))
 
     def test_checks_have_to_be_finished_twice(self):
@@ -239,7 +240,9 @@ class Watch(Fake):
         self.settle()
         [event] = self.settle()
         self.assertIn("rc=0", event["body"])
-        self.assertIn("PR octo/tools#7: new review: APPROVED by ann; review decision APPROVED", event["body"])
+        self.assertIn("PR octo/tools#7: new review: APPROVED by ann; review decision changed to APPROVED.", event["body"])
+        self.assertIn("Was: open", event["body"])
+        self.assertIn("Now: open", event["body"])
         self.assertEqual((event["work_id"], event["sender"]), (self.work["id"], "runtime"))
         self.assertNotIn("SECRET", event["body"])
         self.assertNotIn("project_ref", event)
@@ -255,6 +258,30 @@ class Watch(Fake):
         self.assertIn("GAVE UP", event["body"])
         self.assertNotIn("SECRET", event["body"])
         self.assertEqual(self.store._get("works", self.work["id"])["status"], "ready")
+
+    def test_the_time_limit_and_a_lost_wrapper_wake_the_work(self):
+        real = jobs._start
+        with mock.patch.object(jobs, "_start", lambda h, w, a, l, seconds, *rest, **kw: real(h, w, a, l, 1, *rest, **kw)):
+            job = self.watch(wait=True)
+        self.assertTrue(self.exited(job))
+        self.assertIn("timeout", self.settle()[0]["body"])
+        self.assertEqual(self.store._get("works", self.work["id"])["status"], "ready")
+        record = self.store._get("jobs", self.watch(wait=True)["job_id"])
+        os.kill(record["pid"], signal.SIGKILL)
+        self.assertTrue(wait_for(lambda: not alive(record["pid"])))
+        jobs._checked.clear()
+        self.assertIn("lost", self.settle()[1]["body"])
+        self.assertEqual(self.store._get("works", self.work["id"])["status"], "ready")
+
+    def test_the_commit_last_seen(self):
+        self.assertEqual(self.watch(head=A[:7])["now"]["head"], A)
+        with self.assertRaises(ValueError) as caught:
+            self.watch(ref="octo/tools#8", head=B)
+        self.assertIn("was %s, now it is %s" % (B, A), str(caught.exception))
+        for bad in ("", "abc", "HEAD~1", A.upper()):
+            with self.assertRaises(ValueError):
+                self.watch(ref="octo/tools#8", head=bad)
+        self.assertEqual(len(self.store._all("jobs")), 1)
 
     def test_a_watch_is_a_wake_by_itself(self):
         self.watch(wait=True)
@@ -339,8 +366,11 @@ class Watch(Fake):
 
     def test_days(self):
         self.assertEqual(self.store._get("jobs", self.watch()["job_id"])["max_seconds"], 7 * 86400)
-        with self.assertRaises(ValueError):
-            self.start(["true"], max_seconds=21601)
+        # An ordinary job can't get those days by running the same program.
+        done = self.cli("job", "start", "--work", self.work["id"], "--max-seconds", "21601", "--", sys.executable, "-m",
+                        "synthetics.prwatch", "wait", REF, "--for", "review", "--seen", "{}")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("between 1 and 21600", done.stderr)
 
     def test_the_command_line(self):
         done = self.cli("job", "watch-pr", "--work", self.work["id"], "--for", "commits", "--wait", REF)

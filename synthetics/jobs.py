@@ -13,6 +13,7 @@ work, when the pull request changes. It may stay up for days, has slots of its o
 
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -129,7 +130,7 @@ def _start(home, work_id, argv, label, max_seconds, wait, env, grace=None, watch
             "work_id": work_id, "max_seconds": max_seconds, "waiting": bool(wait)}
 
 
-def watch_pr(home, work_id, ref, wants=None, days=None, every=None, wait=False, env=None):
+def watch_pr(home, work_id, ref, wants=None, days=None, every=None, wait=False, env=None, head=None):
     """#178: look once now, so that the caller sees what the watch starts from and a wrong name or a missing login shows
     at once; then start the watch as a job. Only synthetics.prwatch talks to GitHub, always in a process of its own."""
     from . import prwatch
@@ -140,6 +141,8 @@ def watch_pr(home, work_id, ref, wants=None, days=None, every=None, wait=False, 
     every = prwatch.EVERY // 60 if every is None else every
     if not 1 <= days <= WATCH_DAYS_CAP:
         raise ValueError("--days must be between 1 and %d." % WATCH_DAYS_CAP)
+    if head is not None and not re.fullmatch(r"[0-9a-f]{7,64}", head):
+        raise ValueError("--head takes the commit you last saw, at least 7 characters of it.")
     if not 1 <= every <= 60:
         raise ValueError("--every must be between 1 and 60 minutes.")
     program = [sys.executable, "-m", "synthetics.prwatch"]
@@ -156,6 +159,9 @@ def watch_pr(home, work_id, ref, wants=None, days=None, every=None, wait=False, 
     if now["state"] != "OPEN":
         raise ValueError("job: %s is already %s%s; there is nothing to wait for." % (
             ref, now["state"].lower(), " as " + now["merge"] if now["merge"] else ""))
+    if head and not now["head"].startswith(head):
+        raise ValueError("job: %s changed since you last looked: its newest commit was %s, now it is %s. Not watching; look "
+                         "at it first. Now: %s." % (ref, head, now["head"], prwatch.describe(now)))
     if wants == ["checks"] and prwatch.checks_done(now):
         raise ValueError("job: %s, %s, at %s; there is nothing to wait for." % (
             ref, prwatch.describe_checks(now["checks"]), now["head"]))
@@ -265,6 +271,7 @@ def add_parser(sub):
     w.add_argument("--work", required=True)
     w.add_argument("--for", dest="wants", help="review, checks, commits; several with commas (default review,checks). "
                                                "A merge or a close always counts")
+    w.add_argument("--head", help="the newest commit you saw; if it is another one by now, this says so and starts nothing")
     w.add_argument("--days", type=int, help="give up after this many days (default %d, at most %d)"
                                             % (WATCH_DAYS, WATCH_DAYS_CAP))
     w.add_argument("--every", type=int, help="minutes between two looks (default 5)")
@@ -287,7 +294,7 @@ def cli(args, home):
             argv = argv[1:]
         return start(home, args.work, argv, label=args.label, max_seconds=args.max_seconds, wait=args.wait)
     if args.job_command == "watch-pr":
-        return watch_pr(home, args.work, args.ref, args.wants, args.days, args.every, args.wait)
+        return watch_pr(home, args.work, args.ref, args.wants, args.days, args.every, args.wait, head=args.head)
     if args.job_command == "stop":
         return stop(home, args.job_id)
     return {"jobs": list_jobs(home)}

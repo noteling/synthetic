@@ -110,7 +110,8 @@ def summary(data):
 
 def seen(now):
     """The part `wait` compares with: small enough for a command line."""
-    return dict(head=now["head"], decision=now["decision"], reviews=len(now["reviews"]), checks_done=checks_done(now))
+    return dict(state=now["state"], head=now["head"], decision=now["decision"], reviews=len(now["reviews"]),
+                checks=now["checks"])
 
 
 def checks_done(now):
@@ -126,6 +127,13 @@ def describe_checks(checks):
                                         if checks["failed"] else "none failed")
 
 
+def describe(now):
+    count = now["reviews"] if isinstance(now["reviews"], int) else len(now["reviews"])
+    return "%s, head %s, review decision %s, %d review%s, %s" % (
+        now["state"].lower(), now["head"], now["decision"] or "none", count, "" if count == 1 else "s",
+        describe_checks(now["checks"]))
+
+
 def changes(before, now, wants):
     """Plain sentences for what changed; checks are judged by `wait`, which has to see them finished twice."""
     if now["state"] == "MERGED":
@@ -134,19 +142,19 @@ def changes(before, now, wants):
         return ["closed without a merge"]
     out = []
     if "commits" in wants and now["head"] != before["head"]:
-        out.append("new commits: head was %s" % before["head"])
+        out.append("new commits")
     if "review" in wants:
         new = now["reviews"][before["reviews"]:]
         if new:
             out.append("new review: " + ", ".join("%s by %s" % tuple(r) for r in new[-5:])
                        + (" (%d in all)" % len(new) if len(new) > 5 else ""))
         if now["decision"] != before["decision"]:
-            out.append("review decision %s, was %s" % (now["decision"] or "none", before["decision"] or "none"))
+            out.append("review decision changed to %s" % (now["decision"] or "none"))
     return out
 
 
 def wait(ref, wants, before, every=EVERY, clock=time.monotonic, sleep=time.sleep, say=print, look=look):
-    armed = not before["checks_done"]   # checks that were finished from the start are no news
+    armed = not checks_done(before)     # checks that were finished from the start are no news
     finished = None                     # (head, number of checks) seen finished once
     failing, looks, delay = None, 0, every
     head = before["head"]
@@ -180,9 +188,7 @@ def wait(ref, wants, before, every=EVERY, clock=time.monotonic, sleep=time.sleep
         else:
             finished = None
         if news:
-            say("PR %s: %s. Now: %s, head %s, review decision %s, %s." % (
-                ref, "; ".join(news), now["state"].lower(), now["head"], now["decision"] or "none",
-                describe_checks(now["checks"])))
+            say("PR %s: %s.\nWas: %s.\nNow: %s." % (ref, "; ".join(news), describe(before), describe(now)))
             return 0
 
 

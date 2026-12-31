@@ -20,7 +20,8 @@ session: the runtime records it, bounds it, and wakes the linked work when it ex
 - `--wait` also puts the work in `waiting` with `waiting_for: "job <id>"` and `waiting_job_ids`. A running job counts
   as a real wake for #124, so no guessed `wake_at` is needed; one may still be added as a backstop.
 - Limits (ruling (c)): `--max-seconds` defaults to 7200 and is capped at 21600 (6 h); at most 4 running jobs per home.
-  Only `watch-pr` (below) runs longer. At the limit the wrapper sends SIGTERM to the command's process group, waits 10 s, then SIGKILL (reason `timeout`).
+  Only `watch-pr` (below) runs longer.
+  At the limit the wrapper sends SIGTERM to the command's process group, waits 10 s, then SIGKILL (reason `timeout`).
 - `stop` checks that the recorded wrapper pid still has the recorded start time, then sends it SIGTERM; the wrapper
   stops the command's group and records reason `stopped`. Nothing is ever killed by pattern.
 - If the wrapper itself fails while the command runs (for example its job folder was deleted), it kills the
@@ -28,7 +29,7 @@ session: the runtime records it, bounds it, and wakes the linked work when it ex
 
 ## Waiting for a pull request (#178)
 
-    synthetics job watch-pr --work WORK [--for review,checks,commits] [--days N] [--every MINUTES] [--wait] OWNER/REPO#N
+    synthetics job watch-pr --work WORK [--for review,checks,commits] [--days N] [--every MINUTES] [--head COMMIT] [--wait] OWNER/REPO#N
 
 The work wakes when the pull request changes, not at a guessed time, and no session runs in between. It needs GitHub's
 command line tool `gh`, logged in, in the employee's shell; the watch sees what that login sees. For another GitHub
@@ -43,27 +44,33 @@ What wakes the work:
 | `checks` (default) | every check on the newest commit has finished, whatever the result |
 | `commits` | the newest commit is another one |
 
-- **It looks once at the start** and prints what it saw: commit, review decision, last review, checks. Compare that with
-  what you expect, because only later changes wake the work. If there is nothing to wait for (already merged or closed; for
-  `checks` alone, already finished), or if `gh` can't see the pull request, it says so and starts nothing.
+- **It looks once at the start** and prints what it saw: commit, review decision, last review, checks. Compare that
+  with what you expect, because only later changes wake the work. If there is nothing to wait for (already merged or
+  closed; for `checks` alone, already finished), if `--head` names the commit you last saw and there is a newer one,
+  or if `gh` can't see the pull request, it says so and starts nothing.
 - A plain comment in the conversation is not a review and wakes nothing.
-- **It wakes once.** The input says what changed and what the state is now. Look at the pull request yourself before acting
-  on it, and start another watch to wait again. Set the watch as the last thing you do on the pull request: your own
-  review comments count too.
+- **It wakes once.** The input says what changed, and the state before and now. Look at the pull request yourself
+  before acting on it, and start another watch to wait again. Set the watch as the last thing you do on the pull
+  request: your own review comments count too.
 - **Checks count as finished** when two looks a minute apart both find them all finished, because some start late. A
   pull request without any checks never gets there.
-- **It gives up loudly.** If `gh` is missing or logged out, or the pull request can't be found any more, the work wakes
-  after three looks. With network or GitHub trouble it looks less often, at most an hour apart, and wakes the work after a
-  day. After `--days` (default 7, at most 30) it ends as a `timeout`, and a host reboot ends it as `lost`; both wake the work.
+- **It gives up loudly.** If `gh` is missing or logged out, or the pull request can't be found any more, the work
+  wakes after three looks. With network or GitHub trouble it looks less often, at most an hour apart, and wakes the
+  work after a day. After `--days` (default 7, at most 30) it ends as a `timeout`, and a host reboot ends it as
+  `lost`; both wake the work.
 - **It ends silently when its work is done or cancelled:** no input, no session.
-- At most 8 watches run in a home. They don't use the 4 places for other jobs, and the same work can't watch the same pull
-  request twice.
+- At most 8 watches run in a home. They don't use the 4 places for other jobs, and the same work can't watch the same
+  pull request twice.
 - One look costs one point of GitHub's 5000 an hour. The default is a look every 5 minutes (`--every`, 1 to 60).
 
-It is an ordinary job that runs `python -m synthetics.prwatch`, a program of its own: the engine itself never calls GitHub, and
-the program never opens the Store. Its log and the input hold only fixed words, counts, commit IDs and login names, never a
-title, a comment or a check's name. As for every job, employees on Codex's workspace-write shell can't start one
-([docs/executors.md](executors.md)).
+It is an ordinary job that runs `python -m synthetics.prwatch`, a program of its own: the engine itself never calls
+GitHub, and the program never opens the Store. An ordinary `job start` keeps its limit of 6 hours, whatever it runs.
+Its log and the input hold only fixed words, counts, commit IDs and login names, never a title, a comment or a check's
+name.
+
+Which employees can start one: those on Claude with the ordinary shell, and those on Codex if the owner has set
+`"sandbox": "host-account"` ([docs/executors.md](executors.md)). Codex's default shell (workspace-write) can't start
+any job, and Claude's boxed shell has no network.
 
 ## Files
 
