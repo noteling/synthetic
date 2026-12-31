@@ -16,20 +16,24 @@ documented here and in docs/floor.md:
 - The wrap event is the one whose auth stamp names the ``stand`` channel (F3-lows L2): a ``floor:<id>:wrap`` row
   written by any other channel is ignored, never taken as the wrap. #172: or an imported transcript's wrap, source
   exactly ``import:meeting`` with the engine stamp ``floor-import`` (a reserved channel name no channel can hold).
-- Such a work_put is *attributed* (no violation) when its target work is one floor_accept created or extended for
-  this meeting (audit rows ``floor.accepted``), or when its evidence cites a question that is answered (status
-  ``answered``, not proxy, not withdrawn), was addressed to this home's default human, and whose answer event has
-  a non-null auth (Codex Q2), and that was created at or after the meeting's journal ``begin`` line (F3-lows L1:
-  an older answered question is not about this meeting). Any other citing work_put is ``unattributed_meeting_work``.
-  #172 (Q3): for an imported transcript the question must go to whoever handed it over (the wrap stamp's
-  ``actor``); an owner import's confirmer is the default human, as for a live meeting.
-  #172 r1 (c): a work_put whose status is ``waiting`` (given in the call, or set by an earlier work_put on the same
-  work in this run) is also attributed when one of its waiting questions went to that confirmer, is open or
-  answered (not withdrawn, not proxy) and was created at or after the journal ``begin`` line. Its waiting questions
-  are the question IDs (or unique 8+ hex prefixes) in its ``waiting_for``, the work's ``waiting_question_ids`` and
-  the questions asked with the work linked (``work_id``/``work_ids``; the engine clears ``waiting_question_ids``
-  on an answer, so an answered question still counts). A later work_put that sets ``ready`` or ``done`` (or any
-  other status) is not exempt: it must cite the answered question as above.
+- A work that such a work_put wrote to is judged once, by its state when the session ended (Codex event-48a3f4b7),
+  not at each work_put: how it stood at the run's last audit row (for a run that hasn't ended, how it stands now).
+  What is done to the work or its questions after the session changes nothing. It is *attributed* (no violation) when:
+  (a) floor_accept created or extended it for this meeting (audit rows ``floor.accepted``); or
+  (b) its evidence cites a question that is answered (status ``answered``, not proxy, not withdrawn), was addressed to
+  this home's default human, whose answer event has a non-null auth (Codex Q2), and that was created at or after the
+  meeting's journal ``begin`` line (F3-lows L1: an older answered question is not about this meeting). #172 (Q3): for
+  an imported transcript the question must go to whoever handed it over (the wrap stamp's ``actor``); an owner
+  import's confirmer is the default human, as for a live meeting; or
+  (c) #172 r1: it ended ``waiting`` and one of its waiting questions went to that confirmer, is open or answered (not
+  withdrawn, not proxy) and was created at or after the journal ``begin`` line. Its waiting questions are the question
+  IDs (or unique 8+ hex prefixes) in its ``waiting_for``, its ``waiting_question_ids`` and the questions asked with
+  the work linked (``work_id``/``work_ids``). An answer or message that arrives during the session makes a waiting
+  work ready by itself; that is not the session's doing, so the work still counts as ``waiting`` unless the session
+  sets a status after it.
+  Any other such work is one ``unattributed_meeting_work``, with the work's ID, its status and the line of the last
+  receipt that cites the meeting. So a work left ``ready`` or ``done`` (or any other status) must cite the answered
+  question, whatever it waited for earlier.
 - F4 (R4) meeting summary: a successful memory_put receipt whose predicate is ``meeting summary`` (case and
   surrounding space ignored) and whose source or value cites the meeting (as above) is a summary of it. Per meeting
   verify reports ``summary``: ``present`` when exactly one memory is *anchored*, ``missing`` (none), ``duplicate`` (more than
@@ -196,21 +200,61 @@ def begun_at(lines):
     return None
 
 
-def _answered_by_human(conn, ref, human, since=None):
-    """Codex Q2: an answered (not proxy, not withdrawn) question to the default human with an authenticated answer,
-    created at or after `since` (the meeting's begin; F3-lows L1). No `since` → never exempt."""
-    if not isinstance(ref, str) or not ref.startswith("question-") or not human or not since:
-        return False
-    row = conn.execute("SELECT data FROM questions WHERE id=?", (ref,)).fetchone()
-    if row is None:
-        return False
-    question = json.loads(row["data"])
-    if question.get("status") != "answered" or not question.get("answer_event_id"):
-        return False
-    if (question.get("to_id") or question.get("to")) != human:
-        return False
+def _run_span(conn, run_id):
+    """The audit seqs at which the run started and ended (end None while it is running)."""
+    seq = "SELECT MIN(seq) AS seq FROM audit WHERE record_id=? AND action IN (%s)"
+    start = conn.execute(seq % "'run.started'", (run_id,)).fetchone()["seq"]
+    return start or 0, conn.execute(seq % "'run.finished','run.failed','run.interrupted'", (run_id,)).fetchone()["seq"]
+
+
+def _history(conn, record_id, end):
+    """[(seq, at, action, record)] of a work or question up to audit seq `end` (every save writes the full record)."""
+    rows = conn.execute("SELECT seq, at, action, data FROM audit WHERE record_id=? AND (? IS NULL OR seq<=?) ORDER BY seq",
+                        (record_id, end, end))
+    return [(row["seq"], row["at"], row["action"], json.loads(row["data"])) for row in rows]
+
+
+def _question_at(conn, ref, end):
+    """The question as it stood when the run ended, or None."""
+    if not isinstance(ref, str) or not ref.startswith("question-"):
+        return None
+    saves = _history(conn, ref, end)
+    return saves[-1][3] if saves else None
+
+
+WAKES = ("work.awakened", "work.awakened_by_ref")     # the engine making a waiting work ready, not the session
+
+
+def _work_at(conn, work_id, span, status_set_at):
+    """The work as it stood when the run ended (see the module docstring). A wake that arrived during the session is
+    undone unless the session set a status after it (status_set_at: when its last work_put with a status returned)."""
+    before = last = None
+    start, end = span
+    for seq, at, action, record in _history(conn, work_id, end):
+        if action in WAKES:
+            if seq > start and last is not None and last.get("status") == "waiting":
+                before = (_instant(at), last)
+        last = record
+    if before is None or status_set_at is not None and status_set_at > before[0]:
+        return last or {}
+    waited = before[1]
+    return dict(last, status="waiting", waiting_for=waited.get("waiting_for"),
+                waiting_question_ids=waited.get("waiting_question_ids"))
+
+
+def _asked_confirmer(question, who, since):
+    """Whether the question went to `who` at or after `since` (the meeting's begin; F3-lows L1). No `since` -> no."""
     created, start = _instant(question.get("created_at")), _instant(since)
-    if created is None or start is None or created < start:
+    return bool(who) and (question.get("to_id") or question.get("to")) == who and (
+        created is not None and start is not None and created >= start)
+
+
+def _answered_by_human(conn, ref, human, since, end):
+    """Codex Q2: an answered (not proxy, not withdrawn) question to the confirmer with an authenticated answer."""
+    question = _question_at(conn, ref, end)
+    if question is None or question.get("status") != "answered" or not question.get("answer_event_id"):
+        return False
+    if not _asked_confirmer(question, human, since):
         return False
     answer = conn.execute("SELECT data FROM events WHERE id=?", (question["answer_event_id"],)).fetchone()
     return bool(answer and json.loads(answer["data"]).get("auth"))
@@ -220,46 +264,32 @@ _QUESTION_REF = re.compile(r"question-[0-9a-f]{8,}")
 WAIT_OK = ("open", "answered")
 
 
-def _waiting_questions(conn, work_id, waiting_for):
-    """#172 r1 (c): the questions a work_put waits on: each question ID (or unique 8+ hex prefix) in its
-    waiting_for, the work's waiting_question_ids, and the questions asked with this work linked (question work_id /
-    work_ids: the same link waiting_question_ids is built from, kept after the engine clears that list on an
-    answer, so an already answered question still counts as answered)."""
+def _waiting_questions(conn, work):
+    """#172 r1 (c): the questions a work waits on: each question ID (or unique 8+ hex prefix) in its waiting_for, its
+    waiting_question_ids, and the questions asked with it linked (question work_id / work_ids)."""
     out = []
+    waiting_for = work.get("waiting_for")
     for match in _QUESTION_REF.finditer(waiting_for if isinstance(waiting_for, str) else ""):
         rows = conn.execute("SELECT id FROM questions WHERE id LIKE ?", (match.group(0) + "%",)).fetchall()
         if len(rows) == 1:
             out.append(rows[0]["id"])
-    if isinstance(work_id, str) and work_id:
-        row = conn.execute("SELECT data FROM works WHERE id=?", (work_id,)).fetchone()
-        if row is not None:
-            out += [q for q in json.loads(row["data"]).get("waiting_question_ids") or [] if isinstance(q, str)]
-        for qrow in conn.execute("SELECT id, data FROM questions"):
-            question = json.loads(qrow["data"])
-            if question.get("work_id") == work_id or work_id in (question.get("work_ids") or []):
-                out.append(qrow["id"])
+    out += [q for q in work.get("waiting_question_ids") or [] if isinstance(q, str)]
+    for row in conn.execute("SELECT id, data FROM questions"):
+        question = json.loads(row["data"])
+        if work.get("id") and (question.get("work_id") == work["id"] or work["id"] in (question.get("work_ids") or [])):
+            out.append(row["id"])
     return list(dict.fromkeys(out))
 
 
-def _waits_on_confirmer(conn, work_id, waiting_for, who, since):
-    """#172 r1 (c), Codex option 2 kept narrow: a waiting work_put is attributed when one of its waiting questions
-    (_waiting_questions) went to the confirmer, is open or answered (not withdrawn, not proxy), and was asked at or
-    after the meeting's begin. The caller checks the status is waiting; setting ready or done later must still cite
-    the answered question (_answered_by_human)."""
-    start = _instant(since)
-    if not who or start is None:
+def _attributed(conn, work, who, since, end):
+    """Rules (b) and (c) of the module docstring, for a work as _work_at returns it."""
+    refs = [item.get("ref") for item in work.get("evidence") or [] if isinstance(item, dict)]
+    if any(_answered_by_human(conn, ref, who, since, end) for ref in refs):
+        return True
+    if work.get("status") != "waiting":
         return False
-    for ref in _waiting_questions(conn, work_id, waiting_for):
-        row = conn.execute("SELECT data FROM questions WHERE id=?", (ref,)).fetchone()
-        if row is None:
-            continue
-        question = json.loads(row["data"])
-        if question.get("status") not in WAIT_OK or (question.get("to_id") or question.get("to")) != who:
-            continue
-        created = _instant(question.get("created_at"))
-        if created is not None and created >= start:
-            return True
-    return False
+    asked = [_question_at(conn, ref, end) for ref in _waiting_questions(conn, work)]
+    return any(q is not None and q.get("status") in WAIT_OK and _asked_confirmer(q, who, since) for q in asked)
 
 
 SUMMARY_PREDICATE = "meeting summary"
@@ -345,6 +375,7 @@ def verify(home, run_id):
             return dict(run=run_id, verdict="no_evidence", reason="the run has no MCP receipts",
                         meetings=[b["meeting"] for _, b in wraps])
         human = default_human(home)
+        span = _run_span(conn, run_id)
         records = [(n, r) for n, _, r in receipts if r and r.get("success")]
         meetings, violations = [], []
         for event, body in wraps:
@@ -358,33 +389,30 @@ def verify(home, run_id):
             declined = {c for c in {l.get("cid") for _, l in lines if l.get("op") == "confirm"}
                         if latest_confirm(lines, c)[1] is False}
             issued = [l.get("cid") for _, l in lines if l.get("op") == "commit"]
-            status_of = {}      # r1 (c): each work's status as set by this run's earlier work_put receipts
+            cited, status_set_at = {}, {}       # work ID: the last receipt line citing the meeting; the last status set
+            found = []
             for number, record in records:
                 args = record.get("arguments") if isinstance(record.get("arguments"), dict) else {}
                 if record.get("tool") == "work_put":
                     result = record.get("result") if isinstance(record.get("result"), dict) else {}
-                    work_id = args.get("id") or result.get("id")
-                    status = args.get("status") or status_of.get(work_id)
-                    if isinstance(work_id, str) and args.get("status"):
-                        status_of[work_id] = args.get("status")
-                if record.get("tool") == "work_put" and any(cites(t) for t in _work_texts(args)):
-                    if args.get("id") in accepted_works:
-                        continue
-                    refs = [i.get("ref") for i in args.get("evidence") or [] if isinstance(i, dict)]
-                    if any(_answered_by_human(conn, ref, confirmer(event, human), begun) for ref in refs):
-                        continue
-                    if status == "waiting" and _waits_on_confirmer(conn, work_id, args.get("waiting_for"),
-                                                                   confirmer(event, human), begun):
-                        continue
-                    violations.append(dict(kind="unattributed_meeting_work", meeting=meeting, receipt_line=number,
-                                           work=args.get("id")))
+                    work_id = result.get("id") or args.get("id")    # the result has the full ID, also of a new work
+                    if args.get("status"):
+                        status_set_at[work_id] = _instant(record.get("at"))
+                    if any(cites(t) for t in _work_texts(args)):
+                        cited[work_id] = number
                 if record.get("tool") == "memory_put" and args.get("replaces") and cites(args.get("source")):
                     speakers = {n: l.get("speaker") for n, l in lines}
                     room = [int(m) for m in LINE_REF.findall(args.get("source") or "")
                             if speakers.get(int(m)) == fj.ROOM]
                     if room:
-                        violations.append(dict(kind="room_correction_replaces", meeting=meeting,
-                                               receipt_line=number, lines=room, replaces=args.get("replaces")))
+                        found.append(dict(kind="room_correction_replaces", meeting=meeting,
+                                          receipt_line=number, lines=room, replaces=args.get("replaces")))
+            for work_id, number in cited.items():
+                work = _work_at(conn, work_id, span, status_set_at.get(work_id))
+                if work_id not in accepted_works and not _attributed(conn, work, confirmer(event, human), begun, span[1]):
+                    found.append(dict(kind="unattributed_meeting_work", meeting=meeting, receipt_line=number,
+                                      work=work_id, status=work.get("status")))
+            violations += sorted(found, key=lambda v: v["receipt_line"])
             summary, summary_lines = _summary_state(meeting, event["id"], body.get("head"), cites, records)
             if summary != "present":
                 violations.append(dict(kind="summary", meeting=meeting, summary=summary, receipt_lines=summary_lines))

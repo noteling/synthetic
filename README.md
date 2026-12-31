@@ -150,6 +150,26 @@ This is the integration boundary for chat, email, repository, and meeting adapte
 The CLI itself is a trusted local input interface: a supplied sender label is not
 authentication. External delivery requires a separately configured adapter.
 
+## Hand over a meeting transcript
+
+After a meeting, give an employee the written transcript:
+
+```sh
+python3 -m synthetics --home .synthetics/rowan floor import \
+  --file /path/to/standup.vtt --meeting standup-2026-01-12 --title "Monday standup"
+```
+
+- **Files:** plain text, or the `.vtt` and `.srt` caption files that meeting tools export; up to 512 KiB. Word and
+  PDF files don't work: save them as plain text first. `--meeting` is a name you choose, a new one for each meeting.
+- **What comes back:** the employee reads it in its next session (`serve`, or one `run`). It sends you the decisions
+  and the follow-ups it heard, and asks which ones to track. It is told not to turn any of them into
+  work before you answer. The message comes through your usual channel, or see `outbox`. It also keeps one short
+  summary in its memory.
+- **It's a draft: check it.** It can miss things, above all requests made to everyone with no named owner. Names in a
+  transcript are taken as typed. Raw captions are less tested than a cleaned-up transcript.
+
+[How the import works](docs/floor.md#import-the-cheap-tier-172) has the details and limits.
+
 ## Manage credentials
 
 Use [managed credentials](docs/secrets.md) to keep gateway and single-home Telegram
