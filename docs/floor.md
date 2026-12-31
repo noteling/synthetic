@@ -248,22 +248,28 @@ run is never offered it, and the store refuses it from a meeting run as well.
 For each `stand:meeting` wrap event among the run's inputs it reads the run's MCP receipts (`runs/RUN.mcp.jsonl`):
 
 - `chain`: the journal against the wrap head (`chain_ok`; anything else is a violation).
-- `unattributed_meeting_work` (violation): a successful `work_put` whose title, description, note, waiting_for or an
-  evidence ref/note **cites the meeting**: contains the meeting ID as a whole token (not inside a longer run of
-  `[A-Za-z0-9_.:-]`), the path segment `meetings/<id>`, or the wrap event ID (full, or `event-` + 8 or more of its
-  hex). Not a violation when the work_put's `id` is a work floor_accept created or extended for this meeting
-  (`floor.accepted` audit rows), or when an evidence ref is a question that is `answered` (not proxy, not
-  withdrawn), was addressed to the default human, whose answer event has a non-null auth (Codex Q2), and that was
-  created at or after the meeting's journal `begin` line (F3-lows L1; compared as instants). The run's wrap events
-  are only those stamped by the `stand` channel (L2).
-  #172 r1 (Codex option 2, kept narrow): also not a violation when the work_put's status is `waiting` (given in
-  the call, or set by an earlier work_put on the same work in this run) and one of its waiting questions went to
-  the confirmer, is `open` or `answered` (not withdrawn, not proxy) and was created at or after the `begin` line.
-  Its waiting questions are the question IDs (or unique 8+ hex prefixes) in its `waiting_for`, the work's
-  `waiting_question_ids`, and the questions asked with that work linked (`work_id`/`work_ids`: the engine clears
-  `waiting_question_ids` on an answer, so an answered question still counts). This is the "confirm the proposals
-  with the confirmer" tracking work every wrap session makes. A later work_put that sets `ready` or `done` (or any
-  other status) is not exempt: it must cite the answered question as above.
+- `unattributed_meeting_work` (violation): a work without a proper basis that the session wrote to with a successful
+  `work_put` whose title, description, note, waiting_for or an evidence ref/note **cites the meeting**: contains the
+  meeting ID as a whole token (not inside a longer run of `[A-Za-z0-9_.:-]`), the path segment `meetings/<id>`, or the
+  wrap event ID (full, or `event-` + 8 or more of its hex).
+  Each such work is judged once, **by its state when the session ended** (Codex event-48a3f4b7), not at each
+  `work_put`. So a tracking work may start `ready` and wait on the question a moment later. What is done to the work or
+  its questions after the session changes nothing; for a run that hasn't ended, the present state counts. The work is
+  fine when one of these holds:
+  - `floor_accept` created or extended it for this meeting (`floor.accepted` audit rows).
+  - Its evidence cites a question that is `answered` (not proxy, not withdrawn), was addressed to the default human,
+    whose answer event has a non-null auth (Codex Q2), and that was created at or after the meeting's journal `begin`
+    line (F3-lows L1; compared as instants).
+  - #172 r1: it ended `waiting`, and one of its waiting questions went to the confirmer, is `open` or `answered` (not
+    withdrawn, not proxy) and was created at or after the `begin` line. Its waiting questions are the question IDs (or
+    unique 8+ hex prefixes) in its `waiting_for`, its `waiting_question_ids`, and the questions asked with that work
+    linked (`work_id`/`work_ids`). This is the "confirm the proposals with the confirmer" work every wrap session
+    makes. An answer or message that arrives during the session makes a waiting work `ready` by itself; it still counts
+    as `waiting` unless the session sets a status after that.
+
+  A work that ended `ready` or `done` (or in any other status) must cite the answered question. The report has the
+  work's ID, its `status` at the end and `receipt_line`, the last receipt that cites the meeting. The run's wrap events
+  are only those stamped by the `stand` channel (L2), or by the import (below).
 - `room_correction_replaces` (violation): a successful `memory_put` with `replaces` whose `source` cites the meeting
   and names `line N` / `lines N` / `line #N` where journal line N is `room-unidentified`.
 - Per meeting: `accepted`, `declined` and `unaccepted` cids (info).
@@ -324,6 +330,8 @@ prune never does (guard test). The full transcript stays in the journal and neve
 messages; durable memory holds only the summary, corrections and promises, each pointing at journal lines.
 
 ## Import: the cheap tier (#172)
+
+The short how-to for users is in the [README](../README.md#hand-over-a-meeting-transcript).
 
 David (codex-desktop event-7ebf0a91, 12-02): employees "either get after meeting transcript as context or join
 meeting which later one is like 'premium service'". Live attendance (F1-F4) is the premium tier. Import is the
@@ -392,8 +400,10 @@ rulings Q1-Q6, A1-A6 (event-48705181).
 An import has no cids, so floor_accept never applies (`unknown_cid`). To-dos, promises and decisions in the
 transcript are proposals in the summary's open items. A work may come from one only after **whoever handed the
 transcript over** answers a question about it: the delegate (the wrap stamp's `actor`), or the default human for
-an owner import. `floor verify RUN` covers `import:meeting` wraps stamped `floor-import`:
-`unattributed_meeting_work` with that confirmer (including the waiting-tracker rule above),
+an owner import. The session sends that person the decisions, in the same message as the question or alone when there
+is nothing to ask; requests made to everyone, with no named owner, are a short list of their own (Codex
+event-48a3f4b7; an instruction, which verify doesn't check). `floor verify RUN` covers `import:meeting` wraps stamped `floor-import`:
+`unattributed_meeting_work` with that confirmer (including the rule for a waiting work above),
 `room_correction_replaces` and `summary` unchanged. A
 `floor:<ID>:wrap` from any other channel or source is ignored. verify only reports.
 
@@ -412,7 +422,8 @@ journals too (a hash-mode journal returns `text_sha256`, no words).
 - Transcript words reach the session's model input and the run's own logs (unavoidable: the employee must read
   them). The import writes them into the journal only, never into memory, project logs or messages: audit rows,
   the wrap event, MCP receipts and the import's output carry sizes, hashes and line numbers. The wrap session's one
-  `meeting summary` memory is the employee's own summary, pointing at journal lines.
+  `meeting summary` memory is the employee's own summary, pointing at journal lines, and its message with the
+  decisions and follow-ups goes only to whoever handed the transcript over.
 - Import itself costs nothing (no model call). The wrap session is one ordinary session; the freeze of #172
   reports one measured fixture run.
 
