@@ -181,16 +181,32 @@ class MergePr(unittest.TestCase):
         self.assertEqual(self.main(), moved)
 
     def test_a_refused_push_says_main_is_unchanged(self):
-        self.hook("pre-push", "exit 1")
+        self.server_hook("pre-receive", "exit 1")
         self.stops("The push was refused; main is still " + self.base)
 
+    def test_says_unknown_when_an_accepted_push_does_not_show(self):
+        self.server_hook("post-receive", "git update-ref refs/heads/main " + self.base)
+        self.unknown("main is %s and doesn't contain" % self.base)
+
+    def test_says_unknown_when_the_push_fails_without_a_rejection(self):
+        # As after a lost connection: git reports a failure, but not that the other side said no.
+        self.hook("pre-push", "exit 1")
+        self.unknown("main is %s and doesn't contain" % self.base)
+
     def test_says_unknown_when_main_cannot_be_read_back(self):
-        hook = self.remote / "hooks" / "post-receive"
-        hook.write_text('#!/bin/sh\nmv "%s" "%s"\n' % (self.remote, self.root / "gone.git"))
+        self.server_hook("post-receive", 'mv "%s" "%s"' % (self.remote, self.root / "gone.git"))
+        self.unknown("couldn't be read back")
+
+    def server_hook(self, name, line):
+        hook = self.remote / "hooks" / name
+        hook.write_text("#!/bin/sh\n%s\n" % line)
         hook.chmod(0o755)
+
+    def unknown(self, text):
         code, out = self.merge("--push")
         self.assertEqual(code, 3, out)
         self.assertIn("UNKNOWN", out)
+        self.assertIn(text, out)
         self.assertNotIn("nothing merged", out)
 
     def hook(self, name, line):
