@@ -12,6 +12,7 @@ import uuid
 
 from .brain import SessionDeadline
 from .brain import BrainError, BrainResult, ClaudeBrain, CURRENT, ProviderUnavailable, recorded_profile, system_prompt
+from .brain import GIT_CEILING, stop_git_above_home
 from .promptcontext import render_context
 
 
@@ -125,7 +126,8 @@ class CodexBrain(ClaudeBrain):
             "web_search": "disabled",
             "history.persistence": "none",
             "allow_login_shell": False,
-            "shell_environment_policy.set": dict(fence, PYTHONPATH=package_root),
+            "shell_environment_policy.set": dict(fence, PYTHONPATH=package_root, **{
+                GIT_CEILING: stop_git_above_home(dict(os.environ), self.home)[GIT_CEILING]}),
         }
         # A2 X1: host-account = the CLI's danger-full-access (same OS-account reach as a Claude shell). The
         # workspace-write network override means nothing there, so it is sent only under workspace-write.
@@ -181,7 +183,7 @@ class CodexBrain(ClaudeBrain):
             env["CODEX_HOME"] = str(gateway_home)
         env["SYNTHETICS_HOME"] = str(self.home)
         env["SYNTHETICS_SESSION_RUN"] = record_id
-        return env
+        return stop_git_above_home(env, self.home)
 
     @classmethod
     def _read_events(cls, stream, reducer, deadline):

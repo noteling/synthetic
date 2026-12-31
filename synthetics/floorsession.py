@@ -27,7 +27,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from . import floorjournal as fj
 from . import floortools
-from .brain import ClaudeBrain, system_prompt
+from .brain import ClaudeBrain, stop_git_above_home, system_prompt
 
 MEETING_BLOCK = """
 
@@ -211,7 +211,7 @@ class MeetingSession:
         environment.pop("CLAUDECODE", None)
         environment["SYNTHETICS_HOME"] = str(self.home)
         environment["SYNTHETICS_SESSION_RUN"] = self.run_id
-        return environment
+        return stop_git_above_home(environment, self.home)
 
     def start(self, preamble=None):
         with self.lock:

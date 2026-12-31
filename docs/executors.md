@@ -196,6 +196,20 @@ the session must have a successful terminal turn and a final agent message. A qu
 stream, timeout or missing completion is a failed session even if it emitted earlier text. As with
 Claude, side effects may already exist, so retries must reconcile durable state first.
 
+### Git in a session
+
+An employee's home can sit inside a checkout, even the one the engine runs from. Git started in a folder that is no
+repository searches upwards and would use that checkout. Sessions (Claude, Codex and meetings) and `synthetics job start`
+therefore put the folder that holds the home into `GIT_CEILING_DIRECTORIES`, in front of any value already set. In the
+home, and in the homes and folders beside it, git now says "not a git repository" instead.
+
+- A clone or worktree inside the workspace works as usual, from its subfolders too.
+- A repository named by path (`git -C PATH`, or `cd PATH` first) still works, the outer checkout included. This prevents
+  accidents and isn't an access limit.
+- If the home lies directly in a checkout's top folder, git in that checkout's other subfolders isn't found either; start
+  it in the top folder.
+- The folder that holds the homes is itself not covered: git started exactly there still searches upwards.
+
 ## Known differences (Codex CLI, A1 trial 12-12)
 
 These are recorded, not fixed:

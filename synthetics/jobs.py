@@ -17,6 +17,7 @@ import time
 import uuid
 from pathlib import Path
 
+from .brain import stop_git_above_home
 from .jobrun import proc_lstart
 from .store import Store, timestamp
 
@@ -76,7 +77,8 @@ def start(home, work_id, argv, label=None, max_seconds=None, wait=False, env=Non
             spec["grace"] = float(grace)
         (job_dir / "cmd.json").write_text(json.dumps(spec, sort_keys=True))
         launcher = subprocess.Popen([sys.executable, "-m", "synthetics.jobrun", str(job_dir)],
-                                    env=dict(os.environ if env is None else env), cwd=os.getcwd(),
+                                    env=stop_git_above_home(dict(os.environ if env is None else env), home),
+                                    cwd=os.getcwd(),
                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                     close_fds=True)
         launcher.wait()

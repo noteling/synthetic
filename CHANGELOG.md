@@ -27,6 +27,9 @@
   the Team view too, without running setup again (#434).
 - Desk service: the question before raising today's limit gives the time as 7:00 PM, like the rest of Desk. A settings
   tab whose file doesn't exist and can't be started from Desk says who to ask and which file is missing.
+- Git started by an employee in a folder that is no repository no longer picks up a checkout its home happens to sit in, such
+  as the one the engine runs from; it says "not a git repository". Clones inside the workspace work as before
+  ([docs/executors.md](docs/executors.md), "Git in a session").
 - Desk service: when an employee's own message connection (a `com.synthetics.adapter.*` launch agent) is stopped, Desk can
   offer "Start connection". It never replaces a running one, and an adapter shared by several employees gets no button
   (docs/answer-desk.md, #392).
