@@ -34,7 +34,8 @@ started_at, ended_at}`, written atomically). The wrapper (`python -m synthetics.
 
 ## Environment
 
-The job runs with the session's environment unchanged, `SYNTHETICS_SESSION_RUN` and `SYNTHETICS_HOME` included
+The job runs with the session's environment, `SYNTHETICS_SESSION_RUN` and `SYNTHETICS_HOME` included, and with git's
+upward search limited as in every session ([docs/executors.md](executors.md), "Git in a session")
 (fold-in F2). Once that run has finished, the Store refuses the stale run id, so a job can never act as a later
 session: a `synthetics job start` from inside it is refused (`run_inactive`).
 

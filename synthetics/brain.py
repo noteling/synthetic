@@ -17,6 +17,22 @@ from .promptcontext import render_context
 
 HOST_RULES = "prompt.local.md"   # optional per-home host rules (untracked), appended after the company's
 HOST_RULES_POLICY = "host.rules"  # company-log policy: host rules for every home under the company root
+GIT_CEILING = "GIT_CEILING_DIRECTORIES"
+
+
+def stop_git_above_home(environment, home):
+    """Keep git, started anywhere in ``home`` or a folder beside it, from using a repository further up.
+
+    Homes can sit inside a checkout, even the one the engine runs from. Without this, git in a folder that is no
+    repository searches upwards and works on that checkout. Repositories inside the home are still found, and so is
+    any repository named by path. Ours goes first: an empty entry in an existing value changes how git reads the
+    entries after it.
+    """
+    ceiling = str(Path(home).expanduser().resolve().parent)
+    existing = environment.get(GIT_CEILING, "")
+    if ceiling not in existing.split(os.pathsep):
+        environment[GIT_CEILING] = ceiling + (os.pathsep + existing if existing else "")
+    return environment
 
 
 def host_rules(home):
@@ -588,6 +604,7 @@ class ClaudeBrain:
         # M22: marks every process in the session; the CLI refuses credential
         # and channel operations when it is set (defense in depth, not a boundary).
         environment["SYNTHETICS_SESSION_RUN"] = record_id
+        stop_git_above_home(environment, self.home)
         context = dict(context)
         images = context.pop("_desk_images", ())
         user_message = render_context(context, preamble=(
