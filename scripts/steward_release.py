@@ -91,6 +91,7 @@ synthetics/group_gate.py
 synthetics/group_ledger.py
 synthetics/group_paging.py
 synthetics/group_turns.py
+synthetics/groupview.py
 synthetics/hire.py
 synthetics/hire_control.py
 synthetics/hire_profiles.py
@@ -133,6 +134,7 @@ synthetics/projectstore/sqlite.py
 synthetics/projecttools.py
 synthetics/projectview.py
 synthetics/promptcontext.py
+synthetics/prwatch.py
 synthetics/readiness.py
 synthetics/reference_adapter.py
 synthetics/remoteproject.py
