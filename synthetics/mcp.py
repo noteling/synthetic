@@ -358,38 +358,54 @@ class Server:
         self.store = store
         self.run_id = run_id
         self.tool_use_id = None  # E4a: set by respond() for the duration of one tools/call
-        # MTG F2 (C5): a meeting run sees only floortools.MEETING_TOOLS. Decided from the run row the attach created,
-        # never from anything the model sends.
         self.group = False
         self.meeting = None
         self.text_mode = "full"
+        self.say_grant = None
         store.group_run = None
         self.run_read = not run_id
-        if run_id:
-            try:
-                run = store.run_get(run_id)
-                self.run_read = True
-            except ValueError:  # unknown run: ordinary tools; ownership is checked on each write
-                run, self.run_read = None, True
-            except Exception:  # noqa: BLE001 - call() reads it again before a tool runs
-                run = None
-            store.group_run = run if groupview.is_group(run) else None
-            if run and run.get("status") == "running":
-                self.group = any(e.get("group_turn") for e in run.get("events", []))
-            if run and run.get("kind") == "meeting":
-                self.meeting = run.get("meeting")
-                self.text_mode = run.get("text_mode") or "full"  # C8: the meeting's heard-text mode
+        self.run_known = False
+        try:
+            self._settle()
+        except Exception:  # noqa: BLE001 - tools() and call() try again; no tool runs before it is settled
+            pass
 
+    def _settle(self):
+        """Read the run once and set what this session may see and do. MTG F2 (C5): a meeting run sees only
+        floortools.MEETING_TOOLS. Decided from the run row the attach created, never from anything the model sends."""
+        if self.run_read:
+            return
+        try:
+            run = self.store.run_get(self.run_id)
+        except ValueError:  # unknown run: ordinary tools; ownership is checked on each write
+            run = None
+        self.run_known = run is not None
+        self.store.group_run = run if groupview.is_group(run) else None
+        if run and run.get("status") == "running":
+            self.group = any(e.get("group_turn") for e in run.get("events", []))
+        if run and run.get("kind") == "meeting":
+            self.meeting = run.get("meeting")
+            self.text_mode = run.get("text_mode") or "full"  # C8: the meeting's heard-text mode
         self.say_grant = os.environ.get("SYNTHETICS_SAY_GRANT") if self.meeting else None
+        self.run_read = True
 
     def tools(self):
-        if self.meeting:
+        try:
+            self._settle()
+        except Exception:  # noqa: BLE001 - listed as a meeting below; call() refuses every tool until it is read
+            pass
+        if self.meeting or not self.run_read:  # unread: it may be a meeting, so never offer more than one gets
             tools = floortools.filter_tools(TOOLS + floortools.TOOLS)
             return tools + [SAY] if self.say_grant else tools
         return (offered(self.store.home) + ([BOX] if self.boxed else [])
                 + ([GROUP_HISTORY] if self.group else []))
 
     def call(self, name, arguments):
+        try:
+            self._settle()  # before any tool, so a failed first read never widens a session or fails a finished call
+        except Exception:
+            self.receipt(name, {}, success=False, error="The run could not be read; the tool did not run.")
+            raise
         if name == "desk_group_history" and self.group and not self.meeting:
             try:
                 validate_arguments(GROUP_HISTORY, arguments)
@@ -443,10 +459,6 @@ class Server:
                     not self.meeting and name in floortools.NAMES):
                 raise ValueError("Unknown tool: %s" % name)  # MTG F2 C5: the meeting allow-list, in code
             validate_arguments(METHODS[name], arguments)
-            if not self.run_read:  # what a group turn may see is settled before the tool runs, never after it
-                run = self.store.run_get(self.run_id)
-                self.store.group_run = run if groupview.is_group(run) else None
-                self.run_read = True
             self.store.resolved = {}
             # Store(home, run_id=...) validates run ownership within the same write
             # transaction. A separate read here would race recovery of an orphan run.
@@ -593,6 +605,10 @@ class Server:
             self.store.run_get(self.run_id)
         except ValueError:
             return
+        except Exception as exc:  # noqa: BLE001 - the call is over: a failed read must not turn it into a failure
+            if not self.run_known:
+                print("synthetics MCP receipt failed: %s" % type(exc).__name__, file=sys.stderr)
+                return
         if name in BROWSER_TOOLS:
             arguments = {"private": True}
             if error is not None:
