@@ -392,9 +392,9 @@ class Server:
     def tools(self):
         try:
             self._settle()
-        except Exception:  # noqa: BLE001 - only a list: call() refuses every tool until the run is read
+        except Exception:  # noqa: BLE001 - listed as a meeting below; call() refuses every tool until it is read
             pass
-        if self.meeting:
+        if self.meeting or not self.run_read:  # unread: it may be a meeting, so never offer more than one gets
             tools = floortools.filter_tools(TOOLS + floortools.TOOLS)
             return tools + [SAY] if self.say_grant else tools
         return (offered(self.store.home) + ([BOX] if self.boxed else [])

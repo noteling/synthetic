@@ -82,7 +82,7 @@ class RunReadFails(unittest.TestCase):
     def nothing_runs_until_read(self, meeting):
         server = self.server(fails=10, meeting=meeting)
         with self.quiet():
-            self.names(server)
+            self.assertEqual(self.names(server), set(floortools.MEETING_TOOLS))  # never the full list while unread
             with self.assertRaises(sqlite3.OperationalError):
                 server.call("message_send", dict(to="x", body="y", key="k"))
         self.assertEqual(self.queued(), [])
@@ -95,6 +95,7 @@ class RunReadFails(unittest.TestCase):
 
     def test_an_ordinary_session_runs_nothing_until_its_run_is_read(self):
         server = self.nothing_runs_until_read(meeting=False)
+        self.assertIn("message_send", self.names(server))
         server.call("message_send", dict(to="x", body="y", key="k"))
         self.assertEqual(len(self.queued()), 1)
 
