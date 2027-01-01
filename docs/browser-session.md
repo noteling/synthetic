@@ -47,6 +47,12 @@ model transcripts, human messages or site-side records.
 * goto takes an HTTP(S) url. click and fill take an exact accessible name,
   optionally role. fill also takes a non-secret value. submit activates a
   named form submitter. Missing or ambiguous: read again, don't guess.
+* When several buttons, links or fields share a name, add near: the exact visible text
+  of the same list item, table row or card. For example, click "Add to cart" near "Blue
+  backpack". It acts only if exactly one fits. `missing` means none does: the text isn't
+  on the page, its item has no such button, or the page doesn't show clearly where one
+  item ends and the next begins. `ambiguous` means several do. It never takes the closest
+  or the first one. Leave near out when the name occurs only once.
 * For goto, click or submit that changes the landmark, pass next_origin and
   next_name together on that action. For example, clicking Cart from Inventory
   may require the same origin with Your Cart as next_name. If omitted, the

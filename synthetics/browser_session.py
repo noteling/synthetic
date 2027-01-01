@@ -253,7 +253,7 @@ class BrowserSessions:
         return await self._action(None, None, *args, **kwargs)
 
     async def _action(self, check, store, /, session, action, *, url=None, name=None, role=None, value=None,
-                      next_origin=None, next_name=None, zone=None, meeting_ref=None):
+                      near=None, next_origin=None, next_name=None, zone=None, meeting_ref=None):
         s = self.sessions.get(session)
         if not s:
             raise ValueError("Unknown browser session.")
@@ -282,7 +282,9 @@ class BrowserSessions:
                 raise ValueError("Expected exact accessible name.")
             if role is not None and (not isinstance(role, str) or not role.isalpha()):
                 raise ValueError("Expected a role.")
-        elif name is not None or role is not None:
+            if near is not None and (not isinstance(near, str) or not near.strip() or len(near) > 512):
+                raise ValueError("Expected exact visible text for near.")
+        elif name is not None or role is not None or near is not None:
             raise ValueError("Unexpected target.")
         if action != "goto" and url is not None:
             raise ValueError("Unexpected URL.")
@@ -309,7 +311,8 @@ class BrowserSessions:
                 # Consume before yielding, including on refusal or cancellation.
                 s.meeting = None
             try:
-                result = await s.run(self._dispatch(s, action, url, name, role, value, check, zone, meeting, store))
+                result = await s.run(self._dispatch(s, action, url, name, role, value, near, check, zone,
+                                                    meeting, store))
             except _Inactive:
                 raise
             except asyncio.CancelledError:
@@ -341,7 +344,7 @@ class BrowserSessions:
                     raise
             return s.report(result)
 
-    async def _dispatch(self, s, action, url, name, role, value, check, zone, meeting, store):
+    async def _dispatch(self, s, action, url, name, role, value, near, check, zone, meeting, store):
         if await s.window.ready(*s.expected):
             s.confirmed = s.expected[0]
         elif (not s.confirmed or time.monotonic() - s.wrote < SETTLE
@@ -383,4 +386,6 @@ class BrowserSessions:
             return {"status": "ready"}
         if action == "read":
             return await s.window.read()
-        return await s.window.perform(action, url, name, role, value)
+        if near is None:
+            return await s.window.perform(action, url, name, role, value)
+        return await s.window.perform(action, url, name, role, value, near)
