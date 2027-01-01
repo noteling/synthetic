@@ -53,16 +53,23 @@ NEAR = r"""([els, near]) => {
     const flat = s => (s || '').replace(/\s+/g, '').toLowerCase();
     const visible = el => el.getClientRects().length && getComputedStyle(el).visibility === 'visible';
     const classes = el => [...el.classList];
+    // Two comparisons, each erring towards a refusal. alike: may be two items or names,
+    // a sold out one often has classes of its own. same: surely two of a kind.
+    const pair = (a, b) => a.localName === b.localName &&
+        [classes(a), classes(b)].sort((p, q) => p.length - q.length);
     const alike = (a, b) => {
-        if (a.localName !== b.localName) return false;
-        const [x, y] = [classes(a), classes(b)].sort((p, q) => p.length - q.length);
-        return x.length ? x.every(c => y.includes(c)) : !y.length;
+        const [x, y] = pair(a, b) || [];
+        return !!x && (!x.length || x.some(c => y.includes(c)));
+    };
+    const same = (a, b) => {
+        const [x, y] = pair(a, b) || [];
+        return !!x && (x.length ? x.every(c => y.includes(c)) : !y.length);
     };
     const kind = el => el.getAttribute('role') || el.localName;
     const row = el => ['tr', 'row'].includes(kind(el));
     const entry = el => row(el) || ['li', 'listitem', 'article'].includes(kind(el));
     const item = el => entry(el) || (classes(el).length && el.parentElement &&
-        [...el.parentElement.children].some(other => other !== el && alike(el, other)));
+        [...el.parentElement.children].some(other => other !== el && same(el, other)));
     const control = 'button,a[href],input,select,textarea,[role=button],[role=link]';
     const wanted = norm(near), key = flat(near);
     let names = [...document.body.querySelectorAll('*')].filter(el =>
@@ -88,7 +95,7 @@ NEAR = r"""([els, near]) => {
             box = box.parentElement;
             if (!box || box === document.body) return false;
         }
-        return ![...box.querySelectorAll(name.localName)].some(el => alike(el, name) &&
+        return ![...box.querySelectorAll(CSS.escape(name.localName))].some(el => alike(el, name) &&
             visible(el) && norm(el.innerText) && norm(el.innerText) !== wanted);
     };
     return els.flatMap((el, i) => names.some(name => together(name, el)) ? [i] : []);
