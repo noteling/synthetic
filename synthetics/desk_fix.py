@@ -8,21 +8,28 @@ import json
 import math
 import os
 import re
+import sqlite3
 import stat
 import subprocess
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import authority, chat_history, install, lookout, postern, service
-from .engine import limit_today, read_limit_override, utc_day, write_limit_override
+from . import authority, chat_history, install, lookout, postern, service, sharedstatus
+from .desk_approve import QUOTES, _plain
+from .engine import (FAILURE_SCAN, FAILURE_WINDOW, failure_streak, limit_today, read_limit_override, utc_day,
+                     write_limit_override)
+from .sqlro import connect_ro
 
-LABELS = {"restart": "Restart", "raise_limit": "Raise today’s limit", "start_adapter": "Start connection"}
+LABELS = {"restart": "Restart", "raise_limit": "Raise today’s limit", "start_adapter": "Start connection",
+          "try_again": "Resume"}  # the app has its own "Try again", which repeats a click whose reply was lost
 REASONS = {"restart": "%s isn’t running", "raise_limit": "%s has reached today’s limit",
-           "start_adapter": "%s’s message connection isn’t running"}
+           "start_adapter": "%s’s message connection isn’t running",
+           "try_again": "%s is paused after failed sessions"}
 START_WAIT = 8.0  # the app gives one request 15 seconds
 STEADY = 2.0  # an adapter that crashes at once also has a process for a moment
 LOOK_WAIT = 2.0
+QUOTE_MAX = 200
 
 
 class Refusal(Exception):
@@ -128,6 +135,37 @@ def _stopped_adapter(home, asked=None):
     return next((label for label in _adapters(home) if _adapter_job(label, asked)[0] == "stopped"), None)
 
 
+def _stop(home, db):
+    """The newest run of the failures that keep this employee stopped, or None. The worker reads the same two things:
+    the runs when it starts, and the owner's answer to them at every poll."""
+    runs = [json.loads(r[0]) for r in db.execute("SELECT data FROM runs ORDER BY rowid DESC LIMIT ?", (FAILURE_SCAN,))]
+    streak = failure_streak(runs)
+    if streak is None or read_limit_override(home).get("resume_after_run") == streak:
+        return None
+    return next(r for r in runs if r["id"] == streak)
+
+
+def _paused_for(status):
+    """The run that a running worker says it is paused for, or None. Only failed sessions, never another pause."""
+    pause = status["session"].get("paused") or {}
+    return pause.get("run_id") if pause.get("reason") == "recent_failures" else None
+
+
+def _can_resume(home, status):
+    """The worker reads the owner's answer at its next poll, so its own word can be a moment old: look at the runs too."""
+    run = _paused_for(status)
+    if run is None:
+        return False
+    try:
+        db = connect_ro(Path(home) / "state.sqlite3")
+        try:
+            return (_stop(home, db) or {}).get("id") == run
+        finally:
+            db.close()
+    except sqlite3.Error:
+        return False
+
+
 def offered(home, employee, name, health, status, asked=None):
     """What Desk may show beside this light, and why. The light itself can be hidden by a question."""
     action = None
@@ -138,6 +176,8 @@ def offered(home, employee, name, health, status, asked=None):
         # The light can lag a raise or midnight UTC by a moment. Don't offer a second raise meanwhile.
         if pause.get("day") == utc_day() and 0 < _limits(home)[1] <= pause["cost_usd"]:
             action = "raise_limit"
+    elif health == "paused" and _can_resume(home, status):
+        action = "try_again"
     actions = [action] if action else []
     if health != "retired" and _stopped_adapter(home, asked):
         actions.append("start_adapter")
@@ -199,12 +239,41 @@ def _seen(day, limit, new):
     return "%s %r %r" % (day, limit, new)
 
 
+def _why_stopped(name, run):
+    said = QUOTES.sub("'", _plain(str(run.get("error") or "")))
+    if len(said) > QUOTE_MAX:
+        said = said[:QUOTE_MAX - 1].rstrip() + "…"
+    return "%s stopped because the last %d sessions failed or were cut off.%s" % (
+        name, FAILURE_WINDOW, " The last one said: “%s”" % said if said else "")
+
+
+def _check_paused(store, name):
+    """The stop a running worker is paused for."""
+    home = store.home
+    stop = _stop(home, store.db)
+    status = sharedstatus.read(home) or {}
+    if (stop is None or _health(home, store.identity()["id"]) != "paused"
+            or _paused_for(status) != stop["id"]):
+        raise Refusal("changed", "%s’s status has changed, so nothing was changed." % name)
+    return stop
+
+
 def prepare(store, action):
     name = store.identity()["name"]
+    again = "If sessions keep failing, %s stops again." % name
     if action == "restart":
         _check_restart(store, name)
+        stop = _stop(store.home, store.db)
+        if stop:
+            return dict(title="Restart %s?" % name, confirm="Restart", seen=stop["id"],
+                        text="%s\n\nThis starts %s again, and waiting messages get picked up. %s"
+                             % (_why_stopped(name, stop), name, again))
         return dict(title="Restart %s?" % name, confirm="Restart", seen="",
                     text="%s isn’t running. This starts %s again, and waiting messages get picked up." % (name, name))
+    if action == "try_again":
+        stop = _check_paused(store, name)
+        return dict(title="Let %s try again?" % name, confirm="Resume", seen=stop["id"],
+                    text="%s\n\nWaiting messages then get picked up. %s" % (_why_stopped(name, stop), again))
     if action == "start_adapter":
         label = None
         if _health(store.home, store.identity()["id"]) != "retired":
@@ -260,26 +329,84 @@ def _raise(store, human, nonce, seen):
     return done()
 
 
-def _restart(store, human, nonce):
+def _clear(store, human, nonce, seen, row):
+    """Let the employee try again after exactly the failures the owner saw. True if this call did it. Only the field for
+    this stop: a sign-in or quota pause, the daily limit and a hold keep their own."""
+    with store._tx():  # one click at a time, and no raise of the limit in between
+        if any("cleared_run" in r for r in _click(store, nonce)):
+            return False
+        if (_stop(store.home, store.db) or {}).get("id") != seen:
+            raise Refusal("changed", "%s’s status has changed, so nothing was changed." % store.identity()["name"])
+        store._audit("desk.fix", nonce, dict(row, cleared_run=seen))
+        write_limit_override(store.home, resume_after_run=seen, resumed_by=human)
+    return True
+
+
+def _stopped_again(name):
+    return dict(receipt="unconfirmed", text="%s got another try, but sessions failed again. Look at the status in a "
+                                            "minute." % name)
+
+
+def _allow_clear(human, home):
+    authority.require("limit.resume", target_home=home, what="limit resume %s" % home, extra=dict(by=human, via="desk"))
+
+
+def _try_again(store, human, nonce, seen):
     name, home = store.identity()["name"], store.home
-    if _alive(home):  # it came back by itself, or this is the same click again
+    stop = _stop(home, store.db)
+    done = dict(receipt="done", text="%s can try again." % name)
+    before = _click(store, nonce)
+    if any("cleared_run" in r for r in before):  # the same click again
+        return _stopped_again(name) if stop else done
+    if _check_paused(store, name)["id"] != seen:
+        raise Refusal("changed", "%s’s status has changed, so nothing was changed." % name)
+    row = dict(action="try_again", by=human)
+    _allow_clear(human, home)
+    if not before:
+        store.audit_note("desk.fix", nonce, dict(row, stage="requested"))
+    _clear(store, human, nonce, seen, dict(row, stage="outcome", outcome="confirmed"))
+    return done
+
+
+def _restart(store, human, nonce, seen):
+    name, home = store.identity()["name"], store.home
+    stop = (_stop(home, store.db) or {}).get("id")
+    back = _alive(home)
+    if back and stop is None:  # it came back by itself, or this is the same click again
         return dict(receipt="done", text="%s is running." % name)
     path = refusal = error = None
-    try:
-        path = _check_restart(store, name)
-    except Refusal as exc:
-        refusal = exc
+    if not back:
+        try:
+            path = _check_restart(store, name)
+        except Refusal as exc:
+            refusal = exc
     # Read after the check: a worker this click started has no clear status until it is up.
     before = _click(store, nonce)
-    if before:
-        error = before[-1].get("outcome") == "failed"
-    elif refusal:
+    acted = any(r["stage"] != "requested" for r in before)
+    if back and acted:
+        return _stopped_again(name)
+    if refusal and not before:
         raise refusal
-    else:
-        row = dict(action="restart", by=human, label=path.stem)
-        authority.require("worker.manage", target_home=home, what="worker restart %s" % home,
-                          extra=dict(op="restart", by=human, via="desk"))
-        store.audit_note("desk.fix", nonce, dict(row, stage="requested"))
+    if not acted and stop != (seen or None) and not (seen and read_limit_override(home).get("resume_after_run") == seen):
+        raise Refusal("changed", "%s’s status has changed, so nothing was restarted." % name)
+    # A first try that broke off before it cleared the stop is finished by the same click.
+    act = not before or (not acted and stop is not None and refusal is None)
+    if act:
+        row = dict(action="restart", by=human, **({} if back else dict(label=path.stem)))
+        if not back:
+            authority.require("worker.manage", target_home=home, what="worker restart %s" % home,
+                              extra=dict(op="restart", by=human, via="desk"))
+        if stop:
+            _allow_clear(human, home)
+        if not before:
+            store.audit_note("desk.fix", nonce, dict(row, stage="requested"))
+        if back:  # it came back while the question was open, but it is paused: no start needed
+            _clear(store, human, nonce, seen, dict(row, stage="outcome", outcome="confirmed"))
+            return dict(receipt="done", text="%s can try again." % name)
+        act = not stop or _clear(store, human, nonce, seen, dict(row, stage="cleared"))
+    if before and not act:
+        error = before[-1].get("outcome") == "failed"
+    if act:
         try:
             # Never `kickstart -k`: if the worker came back a moment ago, this leaves it and its session alone.
             install.start_if_needed(path)
@@ -289,7 +416,7 @@ def _restart(store, human, nonce):
     while not (alive := _alive(home)) and time.monotonic() < deadline:
         time.sleep(0.25)
     outcome = "confirmed" if alive else "failed" if error else "uncertain"
-    if not before:
+    if act:
         store.audit_note("desk.fix", nonce, dict(row, stage="outcome", outcome=outcome, error=error))
     if outcome == "failed":
         raise Refusal("failed", "This Mac couldn’t start %s." % name)
@@ -367,7 +494,9 @@ def contract(store, key, human, request, *, binding):
         if step != "run":
             raise ValueError("Unknown step.")
         if action == "restart":
-            return _restart(store, human, request["nonce"])
+            return _restart(store, human, request["nonce"], request["seen"])
+        if action == "try_again":
+            return _try_again(store, human, request["nonce"], request["seen"])
         if action == "start_adapter":
             return _start_adapter(store, human, request["nonce"], request["seen"])
         return _raise(store, human, request["nonce"], request["seen"])

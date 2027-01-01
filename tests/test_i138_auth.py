@@ -3,8 +3,6 @@ three-failure stop, tells the owner plainly that a person must sign in again (on
 and fails an open runtime probation. Fail-first on 9173a46. The 401 shape is SYNTHETIC (isought's sample on the
 issue); no 401 was observed on this host."""
 
-import shlex
-import sys
 import threading
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -12,7 +10,7 @@ from pathlib import Path
 
 from synthetics import brain as brainmod, runtime
 from synthetics.brain import BrainError, ClaudeBrain, ProviderUnavailable
-from synthetics.engine import PROVIDER_IDLE, ProviderStep, failure_streak
+from synthetics.engine import PROVIDER_IDLE, ProviderStep, failure_streak, owner_command
 from synthetics.store import Store
 from tests.test_i98_engine import OBSERVED, Base, FakeCli, Seq, baseline, iso, quota
 
@@ -248,8 +246,7 @@ class T4Escalate(Base):
         engine = self.engine(Seq([brainmod.classify_provider(refusal)]))
         engine._step()
         (told,) = self.outbox("limit resume")
-        self.assertIn(": %s -m synthetics --home %s limit resume"
-                      % (shlex.quote(sys.executable), shlex.quote(str(engine.home))), told["body"])
+        self.assertIn(": %s limit resume" % owner_command(engine.home), told["body"])
 
     def test_the_expired_sign_in_message_names_a_command_that_runs_as_pasted(self):
         self.check_command(AUTH_SYNTHETIC)

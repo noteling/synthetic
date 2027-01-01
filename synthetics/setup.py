@@ -91,8 +91,9 @@ def _child_env():
     return env
 
 
-OWNER_ONLY_NOTE = ("Claude works for you here, but not yet for an employee: your API key or company cloud account is set "
-                   "in your Terminal or in Claude's settings, and employees get neither. What works instead: " + DOCS
+OWNER_ONLY_NOTE = ("Claude works for you here, but not yet for an employee: your API key, company cloud account or "
+                   "CLAUDE_CONFIG_DIR is set in your Terminal or in Claude's settings, and employees get neither. What "
+                   "works instead: " + DOCS
                    + "setup.md#claude-with-an-api-key-or-a-cloud-account")
 
 
@@ -111,15 +112,17 @@ def next_step(home, name, apps=None, connection=None, agents=None):
     try:
         connection = connection or desk_setup.Connection()
         root = desk_setup.find_root(None, home, agents, connection)
-        if not any(person.home == home for person in desk_setup.people(root)[0]):
-            return ("Next: talk to %s. Desk shows the employees in %s, and %s isn't one of them: "
-                    "%ssetup.md#talking-to-the-employee" % (name, root, name, DOCS))
-        record = desk_setup._record(root / "answer-desk") if connection.root() == root else None
+        plan = desk_setup.make_plan(root)  # what Desk's own setup would do now
+        connected = connection.root() == root
     except (OSError, ValueError, SystemExit):
         return "Next: talk to %s, see %sdesk-setup.md" % (name, DOCS)
-    if record and home.name in record["homes"]:
+    if not any(person.home == home for person in plan.people):
+        why = plan.skipped.get(home.name) if home.parent == root else "Desk shows the employees in %s" % root
+        return ("Next: talk to %s. Desk can't show %s (%s): %ssetup.md#talking-to-the-employee"
+                % (name, name, why or "not found", DOCS))
+    if connected and not plan.changed:
         return "Next: open SyntheticsDesk and talk to %s." % name
-    button = "Set Up Again\u2026 in the \u2022\u2022\u2022 menu" if record else "Set Up\u2026"
+    button = "Set Up Again\u2026 in the \u2022\u2022\u2022 menu" if connected else "Set Up\u2026"
     return ("Next: open SyntheticsDesk, choose %s, then Set Up. Then talk to %s there.\n"
             "No such button? Run `%s setup`, then choose Connect in the app." % (button, name, desk_setup.command()))
 

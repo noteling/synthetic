@@ -167,7 +167,9 @@ def write_limit_override(home, **fields):
 def owner_command(home):
     """The command as an owner can paste it: pip's script folder is often not on the PATH, and `python3` may be another
     Python than the one this worker runs on."""
-    return "%s -m synthetics --home %s" % (shlex.quote(sys.executable), shlex.quote(str(home)))
+    root = Path(__file__).resolve().parent.parent
+    found = "PYTHONPATH=%s " % shlex.quote(str(root)) if (root / "pyproject.toml").exists() else ""  # not installed
+    return "%s%s -m synthetics --home %s" % (found, shlex.quote(sys.executable), shlex.quote(str(home)))
 
 
 def failure_streak(runs, window=FAILURE_WINDOW):

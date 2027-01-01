@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import plistlib
+import shutil
 import sqlite3
 import stat
 import subprocess
@@ -17,6 +18,7 @@ from unittest import mock
 
 from synthetics import capture, install, readiness, setup
 from synthetics.store import SESSION_ENV
+from tests.test_desk_setup import Case as DeskCase
 
 REPO = Path(__file__).resolve().parent.parent
 ALL_FLAGS_HELP = "Usage: lookalike [options]\n" + "\n".join("  %s  x" % f for f in readiness.PROBE_FLAGS)
@@ -357,53 +359,57 @@ class SignInTests(SetupCase):
 
 
 @unittest.skipUnless(sys.platform == "darwin", "Desk is a Mac app")
-class NextStepTests(SetupCase):
+class NextStepTests(DeskCase):
+    """Ada and Bo belong to sam; Desk's own setup runs for real, without its service."""
+
     def setUp(self):
         super().setUp()
-        self.root = self.tmp / "people"
-        self.home = self.root / "ada"
-        self.apps = self.tmp / "Applications"
-        self.run_setup()
-        from synthetics import desk_setup
-        self.connection = desk_setup.Connection(self.tmp / "app")
+        self.apps = self.base / "Applications"
+        (self.apps / "SyntheticsDesk.app").mkdir(parents=True)
 
-    def line(self, home=None):
-        return setup.next_step(home or self.home, "Ada", apps=[self.apps], connection=self.connection,
-                               agents=self.agents)
-
-    def desk(self, root, homes):
-        state = root / "answer-desk"
-        state.mkdir(mode=0o700, parents=True)
-        for path, value in ((state / "setup.json", dict(v=1, generation="g", port=1, homes=homes)),
-                            (self.connection.path, dict(v=1, root=str(root), port=1))):
-            path.parent.mkdir(mode=0o700, exist_ok=True)
-            path.write_text(json.dumps(value))
-            path.chmod(0o600)
+    def line(self, home=None, name="Ada"):
+        before = self.files()
+        said = setup.next_step(home or self.ada, name, apps=[self.apps], connection=self.connection,
+                               agents=self.base / "agents")
+        self.assertEqual(self.files(), before)
+        return said
 
     def test_without_the_app_it_says_how_to_get_it(self):
+        (self.apps / "SyntheticsDesk.app").rmdir()
         self.assertIn("install Synthetics Desk", self.line())
         self.assertNotIn("open SyntheticsDesk", self.line())
 
     def test_with_the_app_it_says_what_to_press(self):
-        (self.apps / "SyntheticsDesk.app").mkdir(parents=True)
         self.assertIn("open SyntheticsDesk, choose Set Up\u2026, then Set Up", self.line())
-        self.desk(self.root, [])
-        self.assertIn("Set Up Again\u2026", self.line())
-
-    def test_an_employee_already_in_desk_needs_only_the_app(self):
-        (self.apps / "SyntheticsDesk.app").mkdir(parents=True)
-        self.desk(self.root, ["ada"])
+        self.setup_desk()
         self.assertEqual(self.line(), "Next: open SyntheticsDesk and talk to Ada.")
+        self.assertIn("Set Up Again\u2026", self.line(self.hire("cy", "Cy"), "Cy"))
+
+    def test_a_folder_set_up_again_under_the_same_name(self):
+        self.setup_desk()
+        shutil.rmtree(self.ada)
+        self.assertIn("Set Up Again\u2026", self.line(self.hire("ada", "Ada")))
+
+    def test_desk_for_someone_else_is_not_recommended(self):
+        self.setup_desk()
+        said = self.line(self.hire("cy", "Cy", owner="kim"), "Cy")
+        self.assertIn("Desk can't show Cy (its owner is kim)", said)
+        self.assertNotIn("open SyntheticsDesk", said)
+
+    def test_two_owners_and_no_desk_yet(self):
+        said = self.line(self.hire("cy", "Cy", owner="kim"), "Cy")
+        self.assertIn("Next: talk to Cy", said)
+        self.assertNotIn("open SyntheticsDesk", said)
 
     def test_desk_for_another_folder_is_not_recommended(self):
-        (self.apps / "SyntheticsDesk.app").mkdir(parents=True)
-        self.desk(self.tmp / "elsewhere", [])
-        self.assertIn("isn't one of them", self.line())
-        self.assertNotIn("open SyntheticsDesk", self.line())
+        self.setup_desk()
+        other = self.base / "elsewhere" / "ada"
+        said = self.line(other)
+        self.assertIn("Desk shows the employees in %s" % self.root, said)
+        self.assertNotIn("open SyntheticsDesk", said)
 
     def test_an_unreadable_desk_file_never_breaks_setup(self):
-        (self.apps / "SyntheticsDesk.app").mkdir(parents=True)
-        self.connection.folder.mkdir()
+        self.app.mkdir()
         self.connection.path.write_text("{")
         self.assertIn("Next: talk to Ada", self.line())
 

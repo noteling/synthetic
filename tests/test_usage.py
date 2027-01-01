@@ -11,9 +11,10 @@ import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 from synthetics.brain import BrainError, ClaudeBrain
-from synthetics.engine import Engine, WorkerStopped, read_limit_override, utc_day, write_limit_override
+from synthetics.engine import Engine, WorkerStopped, owner_command, read_limit_override, utc_day, write_limit_override
 from synthetics.service import write_launch_agent
 from synthetics.store import Store
 from synthetics import capture
@@ -193,8 +194,8 @@ class SoftLimitTests(Base):
         self.assertEqual(len(notices), 1)
         self.assertEqual(notices[0]["to"], "codex-manager")
         self.assertIn("Daily soft limit", notices[0]["body"])
-        self.assertIn("To continue today: %s -m synthetics --home %s limit raise USD."
-                      % (shlex.quote(sys.executable), shlex.quote(str(Path(self.home).resolve()))), notices[0]["body"])
+        self.assertIn("To continue today: %s limit raise USD." % owner_command(Path(self.home).resolve()),
+                      notices[0]["body"])
         self.assertEqual([u["reason"] for u in updates if u["type"] == "paused"], ["daily_limit"])
 
     def test_raise_lifts_pause_on_same_poll_and_other_dates_are_ignored(self):
@@ -311,6 +312,18 @@ class SoftLimitTests(Base):
         self.assertEqual(brain.contexts, [])
 
 
+class OwnerCommandTests(unittest.TestCase):
+    def test_only_a_source_checkout_needs_to_say_where_it_is(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve() / "with space"
+            root.mkdir()
+            with mock.patch("synthetics.engine.__file__", str(root / "synthetics" / "engine.py")):
+                plain = "%s -m synthetics --home '/a b'" % shlex.quote(sys.executable)
+                self.assertEqual(owner_command("/a b"), plain)
+                (root / "pyproject.toml").write_text("")
+                self.assertEqual(owner_command("/a b"), "PYTHONPATH='%s' %s" % (root, plain))
+
+
 class FailurePauseTests(Base):
     def fail_three(self):
         with Store(self.home) as store:
@@ -336,9 +349,15 @@ class FailurePauseTests(Base):
         self.assertEqual(brain.contexts, [])
         paused = [u for u in stop_after if u["type"] == "paused"][0]
         self.assertEqual(paused["reason"], "recent_failures")
-        self.assertIn("runs: %s -m synthetics --home %s limit resume."
-                      % (shlex.quote(sys.executable), shlex.quote(str(Path(self.home).resolve()))),
-                      self.outbox()[0]["body"])
+        said = self.outbox()[0]["body"]
+        self.assertIn("runs: %s limit resume." % owner_command(Path(self.home).resolve()), said)
+        # As pasted into a new Terminal window: another folder, and nothing of this process's environment.
+        pasted = said.split("runs: ")[1].rstrip(".")
+        ran = subprocess.run(["/bin/sh", "-c", pasted], cwd="/", env={"PATH": "/usr/bin:/bin", "HOME": str(self.home)},
+                             capture_output=True, text=True, timeout=60)
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        self.assertEqual(read_limit_override(self.home)["resume_after_run"], paused["run_id"])
+        (self.home / "usage_limit.json").unlink()
         # Raising the daily limit does not clear a failure pause.
         write_limit_override(self.home, date=utc_day(), limit_usd=1000.0, set_by="test")
         engine = Engine(self.home, brain, daily_limit=0)

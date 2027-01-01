@@ -3,8 +3,10 @@ import json
 import os
 import sqlite3
 import subprocess
+import threading
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from synthetics import answer_desk as desk, desk_contract, desk_fix, engine, install, service, sharedstatus
@@ -305,6 +307,278 @@ class Fix(Base):
         desk._write_private(policy, dict(json.loads(policy.read_bytes()), human="other"))
         self.api("POST", "restart", 403, good)
         self.assertEqual((self.launchctl, self.log()), ([], []))
+
+
+class Stopped(Base):
+    """Three failed sessions stop an employee. Only the owner's click lets it try again, and only after those three."""
+
+    def failed(self, times=3, error="Claude CLI exited with status 1."):
+        with Store(self.home) as store:
+            for _ in range(times):
+                run = store.run_begin()["id"]
+                store.run_fail(run, error)
+        return run
+
+    def paused(self, run, reason="recent_failures"):
+        """Its worker runs again, for example after the Mac restarted, and says why it does nothing."""
+        self.live()
+        with Store(self.home) as store:
+            sharedstatus.write(store, paused=dict(reason=reason, run_id=run))
+
+    def saved(self):
+        return engine.read_limit_override(self.home)
+
+    def stages(self):
+        return [(r["action"], r["stage"], r.get("outcome"), r.get("cleared_run")) for r in self.log()]
+
+    def serve(self, *errors):
+        """The real worker loop, until its pause or the last of these sessions. Returns (sessions, pause reasons)."""
+        brain, pauses, stop, answers = SimpleNamespace(sessions=0), [], threading.Event(), list(errors)
+
+        def run(_context):
+            brain.sessions += 1
+            error = answers.pop(0)
+            if not answers:
+                stop.set()
+            if error:
+                raise engine.BrainError(error)
+            return SimpleNamespace(summary="ok", cost=0.0)
+        brain.run = run
+
+        def update(value):
+            if value["type"] == "paused":
+                pauses.append(value["reason"])
+                stop.set()
+        for made_up in ("worker.lock", "runtime.state.json"):
+            (self.home / made_up).unlink()
+        with Store(self.home) as store:
+            store.feed("human", "Are you there?")
+        guard = threading.Timer(30, stop.set)
+        guard.start()
+        try:
+            engine.Engine(self.home, brain, on_update=update, daily_limit=0).serve(0.01, 0.01, stop=stop)
+        except engine.WorkerStopped:
+            pauses.append("stopped")
+        finally:
+            guard.cancel()
+            self.down()
+        return brain.sessions, pauses
+
+    def test_restart_lets_it_try_again(self):
+        run = self.failed()
+        shown = self.api("GET", "restart")
+        self.assertEqual(shown["seen"], run)
+        self.assertIn("Fern stopped because the last 3 sessions failed or were cut off. The last one said: “Claude CLI "
+                      "exited with status 1.”", shown["text"])
+        self.assertIn("If sessions keep failing, Fern stops again.", shown["text"])
+        self.assertEqual(self.saved(), {})
+        for _ in range(2):  # and the same click after a lost reply
+            self.assertEqual(self.press("restart", shown=shown)["receipt"], "done")
+        self.assertEqual(len(self.launchctl), 1)
+        saved = self.saved()
+        self.assertEqual((saved["resume_after_run"], saved["resumed_by"]), (run, "human"))
+        self.assertNotIn("provider_resume_at", saved)  # a sign-in or quota pause keeps its own time
+        self.assertEqual(self.stages(), [("restart", "requested", None, None), ("restart", "cleared", None, run),
+                                         ("restart", "outcome", "confirmed", None)])
+        self.assertEqual([r["action"] for r in self.log("authority.owner")], ["worker.manage", "limit.resume"])
+        self.assertEqual(self.serve(None), (1, []))
+
+    def test_only_a_click_ends_the_stop(self):
+        self.failed()
+        for _ in range(2):  # a crash, a Mac restart or a start in Terminal
+            self.assertEqual(self.serve(None), (0, ["recent_failures"]))
+        self.down()
+        self.press("restart")
+        self.assertEqual(self.serve("a", "b", "c"), (3, ["stopped"]))
+        self.assertEqual(self.serve(None), (0, ["recent_failures"]))
+        self.down()
+        self.assertNotEqual(self.api("GET", "restart")["seen"], "")
+
+    def test_resume_when_the_worker_runs_but_is_paused(self):
+        run = self.failed()
+        self.paused(run)
+        self.assertEqual(self.fixes(), ("paused", ["try_again"]))
+        _, _, body = self.request("GET", "/api/v1/inbox", cookie=self.cookie)
+        self.assertEqual(json.loads(body)["team"][0]["fixes"],
+                         [dict(action="try_again", label="Resume", text="Fern is paused after failed sessions")])
+        shown = self.api("GET", "try_again")
+        self.assertEqual((shown["title"], shown["confirm"], shown["seen"]), ("Let Fern try again?", "Resume", run))
+        for _ in range(2):
+            self.assertEqual(self.press("try_again", shown=shown), dict(receipt="done", text="Fern can try again."))
+        self.assertEqual(self.saved()["resume_after_run"], run)
+        self.assertNotIn("provider_resume_at", self.saved())
+        self.assertEqual(self.stages(), [("try_again", "requested", None, None),
+                                         ("try_again", "outcome", "confirmed", run)])
+        self.assertEqual([r["action"] for r in self.log("authority.owner")], ["limit.resume"])
+        self.assertEqual(self.launchctl, [])
+        # The worker reads it at its next poll. Until then it still says "paused".
+        self.assertEqual(self.fixes(), ("paused", []))
+        self.assertEqual(self.api("GET", "try_again", 409)["error"], "changed")
+        # It failed again since: the same old click must not say that all is well.
+        self.paused(self.failed())
+        self.assertEqual(self.press("try_again", shown=shown)["receipt"], "unconfirmed")
+        self.assertEqual(self.saved()["resume_after_run"], run)
+
+    def test_resume_only_for_this_pause(self):
+        run = self.failed()
+        for reason, named in (("provider_unavailable", run), ("host_slept", run), ("recent_failures", "run-" + "0" * 32)):
+            with self.subTest(reason=reason):
+                self.paused(named, reason)
+                self.assertEqual(self.fixes(), ("paused", []))
+                self.api("GET", "try_again", 409)
+        self.paused(run)
+        with Store(self.home) as store:
+            store.run_finish(store.run_begin()["id"], "fine again", cost=0)
+            sharedstatus.write(store, paused=dict(reason="recent_failures", run_id=run))
+        self.assertEqual(self.fixes(), ("paused", []))
+        self.assertEqual(self.saved(), {})
+
+    def test_it_comes_back_while_the_question_is_open(self):
+        run = self.failed()
+        shown = self.api("GET", "restart")
+        self.paused(run)
+        for _ in range(2):
+            answer = self.press("restart", shown=shown)
+            self.assertEqual(answer["receipt"], "done")
+        self.assertEqual(self.saved()["resume_after_run"], run)
+        self.assertEqual(self.launchctl, [])
+        self.assertEqual(self.stages()[-1], ("restart", "outcome", "confirmed", run))
+
+    def test_it_comes_back_and_answers_honestly(self):
+        self.failed()
+        shown = self.api("GET", "restart")
+        self.paused(shown["seen"])
+        self.assertEqual(self.press("restart", shown=shown), dict(receipt="done", text="Fern can try again."))
+
+    def test_another_stop_than_the_one_shown(self):
+        nothing = self.api("GET", "restart")
+        self.assertEqual(nothing["seen"], "")
+        first = self.failed()
+        self.assertEqual(self.press("restart", 409, nothing)["error"], "changed")  # it stopped after the question
+        self.paused(first)
+        self.assertEqual(self.press("restart", 409, nothing)["error"], "changed")
+        resume = self.api("GET", "try_again")
+        self.down()
+        restart = self.api("GET", "restart")
+        second = self.failed(1)
+        self.assertEqual(self.press("restart", 409, restart)["error"], "changed")
+        self.paused(second)
+        self.assertEqual(self.press("try_again", 409, resume)["error"], "changed")
+        self.assertEqual((self.saved(), self.log(), self.launchctl), ({}, [], []))
+
+    def test_same_click_after_it_broke_off_before_the_write(self):
+        run = self.failed()
+        for action in ("restart", "try_again"):
+            with self.subTest(action=action):
+                if action == "try_again":
+                    run = self.failed()
+                    self.paused(run)
+                before = self.saved().get("resume_after_run")
+                shown = self.api("GET", action)
+                with patch.object(desk_fix, "write_limit_override", side_effect=OSError):
+                    self.press(action, 500, shown)
+                self.assertEqual(self.saved().get("resume_after_run"), before)
+                self.assertEqual(self.log()[-1]["stage"], "requested")
+                self.assertEqual(self.press(action, shown=shown)["receipt"], "done")
+                self.assertEqual(self.saved()["resume_after_run"], run)
+        self.assertEqual(len(self.launchctl), 1)
+
+    def test_broke_off_and_failed_once_more(self):
+        self.failed()
+        shown = self.api("GET", "restart")
+        with patch.object(desk_fix, "write_limit_override", side_effect=OSError):
+            self.press("restart", 500, shown)
+        self.failed(1)
+        self.assertEqual(self.press("restart", 409, shown)["error"], "changed")
+        self.assertEqual((self.saved(), self.launchctl), ({}, []))
+
+    def test_it_fails_again_between_the_check_and_the_write(self):
+        allow = desk_fix._allow_clear
+
+        def another_failure(*args):
+            self.failed(1)
+            allow(*args)
+        for action in ("restart", "try_again"):
+            with self.subTest(action=action):
+                run = self.failed()
+                if action == "try_again":
+                    self.paused(run)
+                shown = self.api("GET", action)
+                with patch.object(desk_fix, "_allow_clear", another_failure):
+                    self.assertEqual(self.press(action, 409, shown)["error"], "changed")
+                self.assertEqual(self.press(action, 409, shown)["error"], "changed")  # and the same click again
+        self.assertEqual((self.saved(), self.launchctl), ({}, []))
+
+    def test_two_windows(self):
+        run = self.failed()
+        shown = self.api("GET", "restart")
+        self.press("restart", shown=shown)
+        self.down()
+        other = dict(shown, nonce="e" * 32, token=desk.csrf(
+            self.cookie, "/api/v1/fix/%s/restart\n%s" % (self.employee, run), "e" * 32))
+        self.assertEqual(self.press("restart", shown=other)["receipt"], "done")  # only the start is left to do
+        self.assertEqual([s[1] for s in self.stages()].count("cleared"), 1)
+
+    def test_start_refused_by_the_mac(self):
+        run = self.failed()
+        self.starts = subprocess.CalledProcessError(5, "launchctl")
+        self.assertEqual(self.press("restart", 503)["error"], "failed")
+        self.assertEqual(self.saved()["resume_after_run"], run)
+        self.starts = True
+        self.assertNotIn("stopped because", self.api("GET", "restart")["text"])
+        self.assertEqual(self.press("restart")["receipt"], "done")
+
+    def test_the_limit_and_this_keep_each_other(self):
+        run = self.failed()
+        self.paused(run)
+        self.press("try_again")
+        self.limit()
+        self.press("raise_limit")
+        self.assertEqual((self.saved()["resume_after_run"], self.saved()["limit_usd"]), (run, 16.0))
+        run = self.failed()
+        self.paused(run)
+        self.press("try_again")
+        self.assertEqual((self.saved()["resume_after_run"], self.saved()["limit_usd"]), (run, 16.0))
+
+    def test_other_pauses_stay(self):
+        self.failed()
+        later = "2099-01-01T00:00:00Z"
+        with Store(self.home) as store:
+            store.db.execute("CREATE TABLE IF NOT EXISTS capture_meta (k TEXT PRIMARY KEY, v TEXT NOT NULL)")
+            store.db.execute("INSERT INTO capture_meta(k,v) VALUES (?,?)", (engine.PROVIDER_KEY, json.dumps(dict(
+                kind="auth", run_id="run-x", next_try_at=later, updated_at="2020-01-01T00:00:00Z", attempts=1))))
+            store.db.commit()
+        self.press("restart")
+        worker = engine.Engine(self.home, None, daily_limit=0)
+        with Store(self.home) as store:
+            pause = worker.pause_state(store)
+        self.assertEqual((pause["reason"], pause["next_try_at"]), ("provider_unavailable", later))
+
+    def test_hold_stays(self):
+        self.failed()
+        shown = self.api("GET", "restart")
+        with Store(self.home) as store:
+            store.worker_hold_acquire(dict(op="install", actor="owner"))
+        self.assertEqual(self.press("restart", 409, shown)["error"], "busy")
+        self.assertEqual((self.saved(), self.launchctl), ({}, []))
+
+    def test_what_the_last_one_said_is_plain_text(self):
+        self.failed(error="one\ntwo \u202ethree” \x07" + "x" * 300)
+        text = self.api("GET", "restart")["text"].split("\n\n")[0]
+        self.assertIn("The last one said: “one two three' xxx", text)
+        self.assertTrue(text.endswith("x…”"))
+        self.assertLess(len(text), 320)
+        self.failed(error=" ")
+        self.assertTrue(self.api("GET", "restart")["text"].split("\n\n")[0].endswith("or were cut off."))
+
+    def test_owner_only(self):
+        self.paused(self.failed())
+        shown = self.api("GET", "try_again")
+        good = {k: shown[k] for k in ("nonce", "token", "seen")}
+        self.api("POST", "try_again", 401, good, cookie="f" * 64)
+        self.api("POST", "try_again", 403, dict(good, token="0" * 64))
+        self.api("POST", "restart", 403, good)
+        self.assertEqual((self.saved(), self.log()), ({}, []))
 
 
 class Adapter(Base):

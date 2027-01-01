@@ -76,7 +76,8 @@ too long or gives another answer, or the executable doesn't have it, setup says 
 
 Claude may work for you without a sign-in, through an API key or a company cloud account such as Amazon Bedrock or
 Google Vertex AI. An employee gets neither your Terminal's variables nor Claude's settings files, so what is set there
-works for you but not for the employee. Setup notices this, says so, and goes on.
+works for you but not for the employee. The same goes for a sign-in that needs `CLAUDE_CONFIG_DIR`. Setup notices this,
+says so, and goes on.
 
 For a cloud account, let the employee start Claude through a small script that sets the same variables. For example
 `~/bin/claude-bedrock`, made executable with `chmod 700`:
