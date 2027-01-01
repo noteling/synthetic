@@ -73,11 +73,13 @@ Then choose **Connect** in the app. Desk keeps your choice when you run a plain 
 ## What Desk can change
 
 - **Restart:** if an employee isn't running, its chat shows **Restart**.
+- **Resume:** if an employee runs but is paused after three failed sessions, its chat shows **Resume**. Both let it try
+  again. If its sessions keep failing, it stops again.
 - **Raise today's limit:** if an employee has reached its daily limit, its chat shows a button that raises it.
   The usual limit is back at midnight UTC.
 - **Settings:** if whoever gave you Desk added settings tabs, you can edit those files in **Settings**.
 
-Restart and the limit ask you to confirm first. Nothing in Settings changes until you choose **Save**.
+These ask you to confirm first. Nothing in Settings changes until you choose **Save**.
 
 ## Update
 
@@ -131,7 +133,8 @@ your employees.
 | Setup says Claude isn't installed | Install [Claude Code](https://claude.com/claude-code), run `claude` once and sign in, then run the setup command again. |
 | Setup says nobody is signed in to Claude | In Terminal, run `claude` and sign in, then run the setup command again. |
 | An employee says nobody is signed in to Claude | In Terminal, run `claude` and sign in. The employee goes on by itself within an hour. To go on at once, run the command in its message. |
-| An employee "stopped after 3 failed sessions" and is paused after **Restart** | Often Claude isn't signed in: run `claude` in Terminal and sign in. Then run `python3 -m synthetics --home ~/.synthetics/ada limit resume`, with your employee's folder. It then answers the messages that are waiting. |
+| An employee "stopped after 3 failed sessions" | Choose **Restart** or **Resume** in its chat. The question quotes the last error, so fix that first if you can. It then answers the messages that are waiting. |
+| It's still paused after **Restart**, and there's no **Resume** | Synthetics 0.4.0 and older can't end this pause from Desk. Run `python3 -m synthetics --home ~/.synthetics/ada limit resume`, with your employee's folder. |
 | "Your Desk session ended" | Choose **Connect**. This happens after 30 days without Desk, or when employees were added or removed. |
 | Setup says an employee isn't in Desk until it has started once | Run the command you created it with again (`synthetics --home FOLDER setup ...`). It then shows up in Desk by itself. |
 | "This needs your approval, which Desk can't give yet" | Update Synthetics and the app, then run `synthetics desk setup`. Or, if you turned approvals off, turn them on (see [Approvals](#approvals)). If this employee also messages you in another app, such as Telegram, reply there. Otherwise it won't be done: the request expires and the employee doesn't take that action. |

@@ -179,7 +179,8 @@ boundary against malicious processes running as that user. Lookout remains keyle
   light: it appears when a `com.synthetics.adapter.*` launch agent installed for this employee alone (its one
   `--home`, or the one home in Postern's config file) is stopped, and only when macOS clearly says it isn't loaded or
   isn't running. An adapter that serves several employees, or is waiting to start again after a crash, gets no
-  button. A row can carry `start_adapter` together with one of the others.
+  button. A row can carry `start_adapter` together with one of the others. `try_again` ("Resume") appears when health
+  is `paused` because of failed sessions (`recent_failures`), and for no other pause.
   - GET `/api/v1/fix/<employee_id>/<action>` changes nothing and returns `{title,text,confirm,seen,nonce,token}`:
     the confirmation to show, the word for its button, and what the click will be held to.
   - POST to the same URL with Origin, cookie, `application/json` and exactly `{nonce,token,seen}` does it. 200 is
@@ -190,14 +191,21 @@ boundary against malicious processes running as that user. Lookout remains keyle
     work is still running (`busy`). 503 with a `message` (`failed`): the Mac refused the start.
   - Restart only ever starts a stopped worker; it never replaces a running one. It is refused while a session's
     processes outlive their worker, or while something else holds the home (an install, a meeting).
+  - After three failed or cut-off sessions in a row the worker stops, and pauses at every later start. Restart and Resume
+    end that, and nothing else does except `limit resume`: not a crash, a Mac restart or the employee. The confirmation
+    says so and quotes the last error as plain text, at most 200 characters. `seen` is the run ID of the newest
+    failure, so a click ends exactly the stop that was shown. It writes `resume_after_run` and leaves today's limit, a
+    sign-in or quota pause and a hold alone. If sessions keep failing, the employee stops again.
+  - Resume starts nothing: the worker runs already and reads the answer at its next poll. Until then health can still be
+    `paused`, without the button.
   - Raise today's limit sets today's override, as `limit raise` does: what is spent plus half the usual daily limit,
     rounded up to a whole dollar. It ends at midnight UTC. It is never permanent.
   - Start connection starts that one adapter and never replaces a running one; the employee isn't touched. macOS can't
     say whether an adapter crashed or was stopped on purpose, so the confirmation says so and names the launch agent.
     `done` means the same process was there for 2 seconds after the start, or that the adapter was already running
     when the click arrived (then nothing is started and nobody waits). With several stopped adapters, each click starts one.
-  - All run as the owner through the authority path (`authority.owner` with `worker.manage`, `limit.raise` or
-    `adapter.manage`), and each click that acts is recorded as `desk.fix` in the employee's audit first. If that
+  - All run as the owner through the authority path (`authority.owner` with `worker.manage`, `limit.resume`,
+    `limit.raise` or `adapter.manage`), and each click that acts is recorded as `desk.fix` in the employee's audit first. If that
     record can't be written, nothing is done.
 * GET `/api/v1/q/<home>/<question-id>` checks the contract and returns
   `{question_id,body,nonce,token}`. Use the row's home and ref.id, not the row id.
