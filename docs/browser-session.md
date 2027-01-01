@@ -55,8 +55,14 @@ model transcripts, human messages or site-side records.
   page no longer shows the expected text, for example after a click without the new
   pair. Use goto with next_origin and next_name to reach a known page. Nothing can be
   read or clicked until then. This appears at the earliest 10 seconds after the last
-  write, so that goto doesn't cut off a page still loading. On a page with a password
-  field or on another origin it stays plain `waiting`: that is the human's turn.
+  write, even one that failed or was interrupted, so that goto doesn't cut off a page
+  still loading. On a page with a password field or on another origin it stays plain
+  `waiting`: that is the human's turn. Known limit: on the same origin goto can also
+  interrupt the human on a page that asks only for a user name or a one-time code, shows
+  the password in plain text, or has the password field in a frame or shadow root.
+  Nothing on such a page can be read or filled.
+* After a goto to an address that can't be reached, every action answers `waiting`, goto
+  included. Ask the human to open a page of the site in that window.
 * Dispatched isn't success. Read back the result. On interruption the effect
   may be unknown; never automatically repeat a write. Report progress and
   results in the original thread without sensitive detail. Use close when done.
