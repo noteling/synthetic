@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Employee browser: the message that asks a person to sign in now also asks them to write when they're signed in. And a click
+  that did nothing is no longer reported as done when a tab from something earlier appears at that moment
+  ([docs/browser-session.md](docs/browser-session.md), #301).
 - Employee browser: `near` picks one of several buttons, links or fields with the same name by a text in the same list item,
   table row or card, such as the product next to "Add to cart". If none or several fit, nothing is clicked. On some pages it can
   still pick another item's button, so read the page afterwards ([docs/browser-session.md](docs/browser-session.md), #301).
