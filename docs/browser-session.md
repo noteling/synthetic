@@ -67,8 +67,8 @@ model transcripts, human messages or site-side records.
   interrupt the human on a page that asks only for a user name or a one-time code, shows
   the password in plain text, or has the password field in a frame or shadow root.
   Nothing on such a page can be read or filled.
-* After a goto to an address that can't be reached, every action answers `waiting`, goto
-  included. Ask the human to open a page of the site in that window.
+* An address that can't be reached leaves the browser's own error page. After the same 10
+  seconds it also answers `"landmark": "missing"`: use goto to return to a known page.
 * Dispatched isn't success. Read back the result. On interruption the effect
   may be unknown; never automatically repeat a write. Report progress and
   results in the original thread without sensitive detail. Use close when done.

@@ -39,7 +39,8 @@ TARGET = """(el, [site, action]) => {
     return true;
 }"""
 
-LOST = """sites => sites.includes(location.origin) &&
+# Chromium's own error page has no site's origin and nothing for the human to fill in.
+LOST = """sites => location.protocol === 'chrome-error:' || sites.includes(location.origin) &&
     !document.querySelector('input[type=password]')"""
 
 # Which of several equal controls stands in the same list item, table row or card as
@@ -168,7 +169,9 @@ class Window:
         return (await self._probe(False))["status"] == "ready"
 
     async def lost(self, sites):
-        """On one of these origins, without a password field. Says nothing else about the page."""
+        """On one of these origins without a password field, or on the browser's own error page.
+
+        Says nothing else about the page."""
         try:
             return await self.page.evaluate(LOST, sites)
         except Exception:  # navigating
