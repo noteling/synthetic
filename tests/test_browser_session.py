@@ -17,6 +17,7 @@ class Window:
         self.release = asyncio.Event()
         self.origin = "https://login.example"
         self.visible = set()
+        self.password = False
         self.reads = 0
 
     async def goto(self, url):
@@ -25,6 +26,9 @@ class Window:
 
     async def ready(self, origin, name):
         return self.origin == origin and name in self.visible
+
+    async def lost(self, origins):
+        return self.origin in origins and not self.password
 
     async def read(self):
         self.reads += 1
@@ -286,6 +290,73 @@ class Sessions(unittest.IsolatedAsyncioTestCase):
         self.window.origin = destination["next_origin"]
         self.assertIn("text", await read())
         self.assertEqual((await self.controller.request(**self.args))["session"], session)
+
+    async def lost_landmark(self):
+        """Signed in, then a click without the new landmark leads to a page that doesn't show the old one."""
+        from unittest.mock import AsyncMock
+        self.window.release.set()
+        self.window.origin = self.args["return_origin"]
+        session = (await self.controller.request(**self.args))["session"]
+        self.window.perform = AsyncMock(return_value={"status": "dispatched"})
+        self.window.visible.add("Inventory")
+        act = lambda action, **kw: self.controller.action(session, action, **kw)
+        self.assertEqual((await act("click", name="Item"))["status"], "dispatched")
+        self.window.visible.clear()
+        self.window.perform.reset_mock()
+        return act
+
+    async def test_goto_leaves_a_page_without_the_landmark(self):
+        act = await self.lost_landmark()
+        there = dict(url="https://app.example/list", next_origin="https://app.example", next_name="List")
+        # Still loading, perhaps: nothing may cut that off.
+        self.assertEqual(await act("goto", **there), {"status": "waiting"})
+        with patch("synthetics.browser_session.SETTLE", 0, create=True):
+            for action, kw in (("status", {}), ("read", {}), ("click", dict(name="Buy")), ("fill", dict(name="Note", value="x")),
+                               ("submit", dict(name="Buy"))):
+                self.assertEqual(await act(action, **kw), {"status": "waiting", "landmark": "missing"})
+            self.window.perform.assert_not_called()
+            self.assertEqual(self.window.reads, 0)
+            self.assertEqual((await act("goto", **there))["status"], "dispatched")
+        self.window.visible.add("List")
+        self.assertIn("text", await act("read"))
+
+    async def test_goto_waits_after_a_write_that_failed(self):
+        act = await self.lost_landmark()
+        there = dict(url="https://app.example/list", next_origin="https://app.example", next_name="List")
+        session = next(iter(self.controller.sessions.values()))
+        session.wrote -= 60  # the first click is long over
+        self.window.visible.add("Inventory")
+        self.window.perform.side_effect = TimeoutError("sentinel")
+        self.assertEqual((await act("submit", name="Save"))["effect"], "unknown")
+        self.window.perform.side_effect = None
+        self.window.perform.reset_mock()
+        self.window.visible.clear()  # the page moves on only now
+        self.assertEqual(await act("goto", **there), {"status": "waiting"})
+        self.window.perform.assert_not_called()
+        session.wrote -= 5
+        self.assertEqual(await act("goto", **there), {"status": "waiting"})
+        session.wrote -= 6  # a refused goto didn't start the wait again
+        self.assertEqual((await act("goto", **there))["status"], "dispatched")
+
+    async def test_goto_waits_for_the_human(self):
+        act = await self.lost_landmark()
+        with patch("synthetics.browser_session.SETTLE", 0, create=True):
+            self.window.password = True  # signed out
+            self.assertEqual(await act("goto", url="https://app.example/"), {"status": "waiting"})
+            self.window.password = False
+            self.window.origin = "https://login.example"
+            self.assertEqual(await act("goto", url="https://app.example/"), {"status": "waiting"})
+        self.window.perform.assert_not_called()
+
+    async def test_goto_waits_for_the_first_sign_in(self):
+        from unittest.mock import AsyncMock
+        self.window.release.set()
+        self.window.origin = self.args["return_origin"]  # a start page without a password field yet
+        self.window.perform = AsyncMock(return_value={"status": "dispatched"})
+        session = (await self.controller.request(**self.args))["session"]
+        with patch("synthetics.browser_session.SETTLE", 0, create=True):
+            self.assertEqual(await self.controller.action(session, "goto", url="https://app.example/"), {"status": "waiting"})
+        self.window.perform.assert_not_called()
 
     async def test_stop_during_launch_waits_for_cleanup(self):
         entered = asyncio.Event()

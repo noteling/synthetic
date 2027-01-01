@@ -39,6 +39,9 @@ TARGET = """(el, [site, action]) => {
     return true;
 }"""
 
+LOST = """sites => sites.includes(location.origin) &&
+    !document.querySelector('input[type=password]')"""
+
 ROLES = ("button", "link", "textbox", "searchbox", "checkbox", "radio",
          "combobox", "option", "tab", "menuitem", "switch", "spinbutton")
 
@@ -111,6 +114,13 @@ class Window:
     async def ready(self, site, landmark):
         self.site, self.landmark = site, landmark
         return (await self._probe(False))["status"] == "ready"
+
+    async def lost(self, sites):
+        """On one of these origins, without a password field. Says nothing else about the page."""
+        try:
+            return await self.page.evaluate(LOST, sites)
+        except Exception:  # navigating
+            return False
 
     async def _probe(self, read):
         labels = self.page.get_by_text(self.landmark, exact=True)

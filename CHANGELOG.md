@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Employee browser: a click or address that led to a page without the expected text locked the signed-in window until the human
+  clicked in it. The employee now sees `"landmark": "missing"` and can go to a known page with `goto`
+  ([docs/browser-session.md](docs/browser-session.md), #301).
 - `form_prepare`: when their person asks, an employee can fill in a public web page's form in a separate Chrome window, which
   stays open for the person to check and send. Off unless a home has `form-prepare.json`; tried live once,
   on our own page. The helper isn't available for download yet, so this works only on our own Mac.
