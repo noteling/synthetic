@@ -74,9 +74,9 @@ model transcripts, human messages or site-side records.
   The answer then is `dispatched` with `new_tab`: the click happened and may have changed
   something, so read and check before trying it again. next_origin and next_name from that
   call are ignored. With another status, such as `missing`, your click did nothing and the
-  closed tab came from something earlier. A tab that opens later, or whose page takes longer to answer, stays
-  open, because nobody can tell whose it is: ask the human to close it. Pages that open
-  only in a new tab can't be read.
+  closed tab came from something earlier. A tab that opens later, or whose page takes
+  longer to answer, stays open, because nobody can tell whose it is: ask the human to
+  close it. Pages that open only in a new tab can't be read.
 * `waiting` with `"landmark": "missing"` means that the human had signed in, but the
   page no longer shows the expected text, for example after a click without the new
   pair. Use goto with next_origin and next_name to reach a known page. Nothing can be

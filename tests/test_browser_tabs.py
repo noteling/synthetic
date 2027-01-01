@@ -75,7 +75,7 @@ class Tabs(unittest.IsolatedAsyncioTestCase):
                 result = await self.window.perform(action, None, name, None, None)
                 self.assertFalse(self.window.closed.is_set())
                 self.assertEqual(result["status"], "dispatched")
-                self.assertIn("closed", result.get("new_tab", ""))
+                self.assertIn("closed; the action itself happened", result.get("new_tab", ""))
                 await self.tabs(1)
                 text = (await self.window.read())["text"]
                 self.assertIn("none" if name == "Send" else "clicked", text)
