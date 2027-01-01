@@ -483,6 +483,84 @@ class Stopped(Base):
                 self.assertEqual(self.saved()["resume_after_run"], run)
         self.assertEqual(len(self.launchctl), 1)
 
+    def cut_after_the_write(self, action, shown):
+        """The stop is cleared on disk, but the log's row about it is rolled back."""
+        write = desk_fix.write_limit_override
+
+        def cut(*args, **kwargs):
+            write(*args, **kwargs)
+            raise OSError
+        with patch.object(desk_fix, "write_limit_override", cut):
+            self.press(action, 500, shown)
+        self.assertEqual(self.saved()["resume_after_run"], shown["seen"])
+        self.assertEqual([s[1] for s in self.stages()], ["requested"])
+
+    def test_restart_cut_off_after_the_write(self):
+        self.failed()
+        shown = self.api("GET", "restart")
+        self.cut_after_the_write("restart", shown)
+        for _ in range(2):
+            self.assertEqual(self.press("restart", shown=shown)["receipt"], "done")
+        self.assertEqual(len(self.launchctl), 1)
+        self.assertEqual(self.stages()[1:], [("restart", "outcome", "confirmed", None)])
+
+    def test_restart_cut_off_before_the_start(self):
+        for failures in (3, 0):  # and a plain restart, without a stop
+            with self.subTest(failures=failures):
+                self.down()
+                if failures:
+                    self.failed(failures)
+                shown = self.api("GET", "restart")
+                self.assertEqual(bool(shown["seen"]), bool(failures))
+                self.launchctl.clear()
+                with patch.object(install, "start_if_needed", side_effect=KeyError("cut")):
+                    self.press("restart", 500, shown)
+                for _ in range(2):
+                    self.assertEqual(self.press("restart", shown=shown)["receipt"], "done")
+                self.assertEqual(len(self.launchctl), 1)
+                self.assertEqual(self.stages()[-1], ("restart", "outcome", "confirmed", None))
+
+    def test_restart_cut_off_then_stopped_again(self):
+        self.failed()
+        shown = self.api("GET", "restart")
+        with patch.object(install, "start_if_needed", side_effect=KeyError("cut")):
+            self.press("restart", 500, shown)
+        allowed = self.log("authority.owner")
+        self.failed()  # started some other way: the old click covers only the failures it showed
+        self.assertEqual(self.press("restart", shown=shown)["receipt"], "unconfirmed")
+        self.assertEqual((self.saved()["resume_after_run"], self.launchctl), (shown["seen"], []))
+        self.assertEqual(self.log("authority.owner"), allowed)
+
+    def test_restart_cut_off_while_it_starts_some_other_way(self):
+        self.failed()
+        shown = self.api("GET", "restart")
+        with patch.object(install, "start_if_needed", side_effect=KeyError("cut")):
+            self.press("restart", 500, shown)
+        # A starting worker takes its lock before it publishes its state.
+        (self.home / "worker.lock").write_text(str(os.getpid()))
+        self.assertEqual(self.press("restart", shown=shown)["receipt"], "unconfirmed")
+        self.assertEqual(self.launchctl, [])
+
+    def test_resume_cut_off_after_the_write(self):
+        run = self.failed()
+        self.paused(run)
+        shown = self.api("GET", "try_again")
+        self.cut_after_the_write("try_again", shown)
+        for _ in range(2):
+            self.assertEqual(self.press("try_again", shown=shown), dict(receipt="done", text="Fern can try again."))
+        self.assertEqual(self.stages()[1:], [("try_again", "outcome", "confirmed", None)])
+        self.paused(self.failed())
+        self.assertEqual(self.press("try_again", shown=shown)["receipt"], "unconfirmed")
+        self.assertEqual(self.saved()["resume_after_run"], run)
+
+    def test_refused_without_a_trace_when_resumed_elsewhere(self):
+        run = self.failed()
+        shown = self.api("GET", "restart")
+        engine.write_limit_override(self.home, resume_after_run=run)
+        self.failed()
+        self.assertEqual(self.press("restart", 409, shown)["error"], "changed")
+        self.assertEqual((self.log(), self.launchctl), ([], []))
+
     def test_broke_off_and_failed_once_more(self):
         self.failed()
         shown = self.api("GET", "restart")
