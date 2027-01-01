@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Employee browser: `near` picks one of several buttons, links or fields with the same name by a text in the same list item,
+  table row or card, such as the product next to "Add to cart". If none or several fit, nothing is clicked. On some pages it can
+  still pick another item's button, so read the page afterwards ([docs/browser-session.md](docs/browser-session.md), #301).
 - Employee browser: a click or address that led to a page without the expected text locked the signed-in window until the human
   clicked in it. The employee now sees `"landmark": "missing"` and can go to a known page with `goto`
   ([docs/browser-session.md](docs/browser-session.md), #301).

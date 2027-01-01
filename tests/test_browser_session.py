@@ -291,6 +291,23 @@ class Sessions(unittest.IsolatedAsyncioTestCase):
         self.assertIn("text", await read())
         self.assertEqual((await self.controller.request(**self.args))["session"], session)
 
+    async def test_near_reaches_the_page_only_for_a_target(self):
+        from unittest.mock import AsyncMock
+        self.window.release.set()
+        self.window.origin = self.args["return_origin"]
+        session = (await self.controller.request(**self.args))["session"]
+        self.window.perform = AsyncMock(return_value={"status": "dispatched"})
+        self.window.visible.add("Inventory")
+        act = lambda action, **kw: self.controller.action(session, action, **kw)
+        for action, kw in [("read", {}), ("goto", {"url": "https://app.example"}), ("click", {"name": "Add"})]:
+            with self.assertRaisesRegex(ValueError, "near|Unexpected target"):
+                await act(action, near=" " if action == "click" else "Cup", **kw)
+        self.window.perform.assert_not_called()
+        await act("click", name="Add", near="Cup")
+        self.window.perform.assert_awaited_with("click", None, "Add", None, None, "Cup")
+        await act("click", name="Add")
+        self.window.perform.assert_awaited_with("click", None, "Add", None, None)
+
     async def lost_landmark(self):
         """Signed in, then a click without the new landmark leads to a page that doesn't show the old one."""
         from unittest.mock import AsyncMock

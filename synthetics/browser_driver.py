@@ -42,6 +42,65 @@ TARGET = """(el, [site, action]) => {
 LOST = """sites => sites.includes(location.origin) &&
     !document.querySelector('input[type=password]')"""
 
+# Which of several equal controls stands in the same list item, table row or card as
+# an exact visible text? Returns the indexes that fit. Nearness on the screen says
+# nothing: an item may lack the button while its neighbour has it. So both must share
+# an item we can recognize, and nothing in it may look like a second item's name.
+# When the page doesn't show where items begin and end, nothing fits.
+NEAR = r"""([els, near]) => {
+    const norm = s => (s || '').replace(/\s+/g, ' ').trim();
+    const flat = s => (s || '').replace(/\s+/g, '').toLowerCase();
+    const visible = el => el.getClientRects().length && getComputedStyle(el).visibility === 'visible';
+    const classes = el => [...el.classList];
+    // Two comparisons, each erring towards a refusal. alike: may be two items or names,
+    // a sold out one often has classes of its own. same: surely two of a kind.
+    const pair = (a, b) => a.localName === b.localName &&
+        [classes(a), classes(b)].sort((p, q) => p.length - q.length);
+    const alike = (a, b) => {
+        const [x, y] = pair(a, b) || [];
+        return !!x && (!x.length || x.some(c => y.includes(c)));
+    };
+    const same = (a, b) => {
+        const [x, y] = pair(a, b) || [];
+        return !!x && (x.length ? x.every(c => y.includes(c)) : !y.length);
+    };
+    const kind = el => el.getAttribute('role') || el.localName;
+    const row = el => ['tr', 'row'].includes(kind(el));
+    const entry = el => row(el) || ['li', 'listitem', 'article'].includes(kind(el));
+    const item = el => entry(el) || (classes(el).length && el.parentElement &&
+        [...el.parentElement.children].some(other => other !== el && same(el, other)));
+    const control = 'button,a[href],input,select,textarea,[role=button],[role=link]';
+    const wanted = norm(near), key = flat(near);
+    let names = [...document.body.querySelectorAll('*')].filter(el =>
+        flat(el.textContent).includes(key) && visible(el) && norm(el.innerText) === wanted);
+    names = names.filter(el => !names.some(other => other !== el && el.contains(other)) &&
+        !els.some(button => button.contains(el)));
+    const together = (name, button) => {
+        let shared = name.parentElement, a = name, b = button;
+        while (shared && !shared.contains(button)) [a, shared] = [shared, shared.parentElement];
+        if (!shared) return false;
+        while (b.parentElement !== shared) b = b.parentElement;
+        // An item that holds only one of the two: they belong to different items.
+        for (const end of [name, button])
+            for (let el = end; el !== shared; el = el.parentElement) if (entry(el)) return false;
+        if (row(shared)) {
+            // Cells of one row look alike. Text beside the button may name another item.
+            const rest = b.cloneNode(true);
+            rest.querySelectorAll(control).forEach(el => el.remove());
+            if (a.rowSpan > 1 || b !== button && norm(rest.textContent)) return false;
+        } else if (alike(a, b)) return false;
+        let box = row(shared) ? a : shared;
+        while (!row(shared) && !item(box)) {
+            box = box.parentElement;
+            if (!box || box === document.body) return false;
+        }
+        return ![...box.querySelectorAll(CSS.escape(name.localName))].some(el => alike(el, name) &&
+            visible(el) && norm(el.innerText) && norm(el.innerText) !== wanted);
+    };
+    return els.flatMap((el, i) => names.some(name => together(name, el)) ? [i] : []);
+}"""
+
+
 ROLES = ("button", "link", "textbox", "searchbox", "checkbox", "radio",
          "combobox", "option", "tab", "menuitem", "switch", "spinbutton")
 
@@ -167,7 +226,7 @@ class Window:
                 with suppress(Exception):
                     await node.dispose()
 
-    async def perform(self, action, url, name, role, value):
+    async def perform(self, action, url, name, role, value, near=None):
         if action == "goto":
             await self.goto(url)
         else:
@@ -180,13 +239,19 @@ class Window:
             # Pin the selected node: do not silently retarget after rerender.
             elements = await locator.filter(visible=True).element_handles()
             try:
-                if len(elements) != 1:
-                    return {"status": "ambiguous" if elements else "missing"}
-                el = elements[0]
+                found = elements
+                if near is not None:
+                    fits = await self.page.evaluate(NEAR, [elements, near])
+                    found = [elements[i] for i in fits]
+                if len(found) != 1:
+                    return {"status": "ambiguous" if found else "missing"}
+                el = found[0]
                 if (not await el.is_enabled() or
                         (action == "fill" and not await el.is_editable()) or
                         (await self._probe(False))["status"] != "ready" or
-                        not await el.evaluate(TARGET, [self.site, action])):
+                        not await el.evaluate(TARGET, [self.site, action]) or
+                        # A list may reuse the same button for another item meanwhile.
+                        (near is not None and await self.page.evaluate(NEAR, [elements, near]) != fits)):
                     return {"status": "unavailable"}
                 if action == "fill":
                     await el.fill(value)
