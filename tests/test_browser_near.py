@@ -50,6 +50,26 @@ CASES = {
     "sold out name with an extra class": (
         parts("<div class=gone><p class='name old'>%s</p></div>", "<div class=card><p class=name>%s</p>%s</div>"),
         "A", "missing", None),
+    "sold out card and name with classes of their own": (
+        parts("<div class='card card--out'><h3 class='name name--out'>%s</h3></div>",
+              "<div class='card card--new'><h3 class='name name--new'>%s</h3>%s</div>"), "A", "missing", None),
+    "sold out card and name styled with utility classes": (
+        parts("<div class='p-4 opacity-50'><p class='font-bold text-gray-400'>%s</p></div>",
+              "<div class='p-4 shadow'><p class='font-bold text-black'>%s</p>%s</div>"), "A", "missing", None),
+    "sold out name struck through": (
+        parts("<div class='card card--out'><h3><s>%s</s></h3></div>",
+              "<div class='card card--new'><h3>%s</h3>%s</div>"), "A", "missing", None),
+    "sold out name with classes, the other without": (
+        parts("<div class=gone><h3 class=old>%s</h3></div>", "<div class=card><h3>%s</h3>%s</div>"),
+        "A", "missing", None),
+    "flat part beside a plain element": (
+        page("<div class=main><h2>A</h2>Sold out<p>B</p>%s</div><div>Delivery</div>" % (ADD % "b")),
+        "A", "missing", None),
+    "flat part beside one that shares a layout class": (
+        page("<div class='col main'><h2>A</h2>Sold out<p>B</p>%s</div><div class='col side'>Help</div>" % (ADD % "b")),
+        "A", "missing", None),
+    "name in a tag with a colon": (
+        page("<ul><li><o:p>A</o:p>%s</li><li><b>B</b>%s</li></ul>" % (ADD % "a", ADD % "b")), "A", "dispatched", "a"),
     "flat list without items": (
         page("<h3>A</h3><p>Sold out</p><h3>B</h3>", ADD % "b", "<h3>C</h3>", ADD % "c"), "A", "missing", None),
     "flat list, its own button": (

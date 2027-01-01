@@ -32,8 +32,9 @@ def schemas(tool, text_property):
                  "name": text_property("Exact accessible name for click, fill or submit"),
                  "role": text_property("Optional target role"),
                  "near": text_property("Optional for click, fill or submit when several targets share the name: exact "
-                                       "visible text in the same list item, row or card, e.g. the product name. "
-                                       "Acts only if exactly one target fits"),
+                                       "visible text in the same list item, row or card. Use the item's own name, "
+                                       "not a heading or price. It can still pick another item's target on unusual "
+                                       "pages: read after the click and check that the right item changed"),
                  "value": text_property("Non-secret fill text only"),
              }, ["session", "action"]),
     ]
