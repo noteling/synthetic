@@ -153,6 +153,7 @@ DETAILS = "id => {" + _CALENDAR + """
 
 LATE = 1  # seconds after a click in which a new tab still counts as opened by it
 NEW_TAB = "closed; the action itself happened, so read and check before trying it again"
+OLD_TAB = "closed; it came from something earlier, this action did nothing"
 
 
 class Window:
@@ -264,7 +265,8 @@ class Window:
             self.opened = None
         if opened:
             await self._close_tabs(opened)
-            result["new_tab"] = NEW_TAB if all(tab.is_closed() for tab in opened) else "open"
+            closed = NEW_TAB if result["status"] == "dispatched" else OLD_TAB
+            result["new_tab"] = closed if all(tab.is_closed() for tab in opened) else "open"
         return result
 
     async def _close_tabs(self, tabs):

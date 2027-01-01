@@ -83,6 +83,24 @@ class Tabs(unittest.IsolatedAsyncioTestCase):
     async def test_no_word_of_a_tab_when_none_opened(self):
         self.assertEqual(await self.window.perform("click", None, "Plain", None, None), {"status": "dispatched"})
 
+    async def test_an_earlier_tab_doesnt_make_a_click_that_did_nothing_look_done(self):
+        self.body += "<button>Twin</button><button>Twin</button><button disabled>Off</button>"
+        act = self.window._act
+
+        async def late(*args):  # the tab of something earlier is reported only now
+            await self.page.evaluate("() => { window.open('/other'); }")
+            await self.tabs(2)
+            return await act(*args)
+        for name, status in (("Gone", "missing"), ("Twin", "ambiguous"), ("Off", "unavailable")):
+            with self.subTest(name):
+                await self.start()
+                with patch.object(self.window, "_act", late):
+                    result = await self.window.perform("click", None, name, None, None)
+                self.assertEqual(result["status"], status)
+                self.assertIn("closed", result["new_tab"])
+                self.assertIn("did nothing", result["new_tab"])
+                await self.tabs(1)
+
     async def test_a_late_tab_stays_open(self):
         with patch.object(browser_driver, "LATE", .2, create=True):
             self.assertEqual(await self.window.perform("click", None, "Later", None, None), {"status": "dispatched"})

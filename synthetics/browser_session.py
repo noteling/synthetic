@@ -226,6 +226,7 @@ class BrowserSessions:
         if check:
             check()
         body = (f"Browser {s.id}: please sign in yourself in the new window for {site}. "
+                "Write to me here when you're signed in. "
                 f"Task and intended changes: {why}. I can use sites accessible through this sign-in. "
                 "Reply stop to this message to close my browsers in this thread.")
         try:

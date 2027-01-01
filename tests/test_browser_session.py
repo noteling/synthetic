@@ -179,6 +179,7 @@ class Sessions(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["message_id"], message["id"])
         self.assertNotIn("sentinel", str((message, result)))
         self.assertIn("stop", message["body"])
+        self.assertIn("Write to me here when you're signed in.", message["body"])
         read = lambda: self.controller.action(result["session"], "read")
         self.window.visible.add("Inventory")
         self.assertEqual(await read(), {"status": "waiting"})
