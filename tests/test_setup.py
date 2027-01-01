@@ -280,6 +280,164 @@ class RefusalTests(SetupCase):
         self.assertFalse(self.postern.exists())
 
 
+def signing_cli(directory, owner, employee="", name="claude",
+                help_text=ALL_FLAGS_HELP + "\n  auth   Manage authentication"):
+    """A Claude whose `auth status` runs the shell line OWNER, or EMPLOYEE when asked the way an employee starts it.
+    Each such call is written down with its API key variable."""
+    path = Path(directory) / name
+    path.write_text("""#!/bin/sh
+case "$*" in
+  --version) echo "9.9.9 (fake)"; exit 0;;
+  --help) cat <<'EOF'
+%s
+EOF
+  exit 0;;
+  "auth status") echo "owner key=$ANTHROPIC_API_KEY run=$SYNTHETICS_SESSION_RUN" >> "$0.calls"
+  %s;;
+  "--setting-sources  auth status") echo "employee key=$ANTHROPIC_API_KEY" >> "$0.calls"
+  %s;;
+  *) echo "unexpected: $*" >> "$0.calls"; exit 9;;
+esac
+""" % (help_text, owner, employee))
+    path.chmod(0o700)
+    return str(path)
+
+
+YES, NO = """echo '{"loggedIn": true}'""", """echo '{"loggedIn": false}'; exit 1"""
+
+
+class SignInTests(SetupCase):
+    def calls(self):
+        path = Path(self.claude + ".calls")
+        return path.read_text().splitlines() if path.exists() else []
+
+    def test_nobody_signed_in_stops_before_the_home_exists(self):
+        self.claude = signing_cli(self.tmp, NO, YES)
+        done, result = self.run_setup()
+        self.assertEqual((done.returncode, result["failed"]), (1, "preflight"))
+        detail = result["steps"][-1]["detail"]
+        for words in ("Nobody is signed in to Claude", self.claude, "run this command again"):
+            self.assertIn(words, detail)
+        self.assertFalse(self.home.exists())
+        self.assertFalse(self.agents.exists())
+
+    def test_signed_in_goes_on(self):
+        self.claude = signing_cli(self.tmp, YES, YES)
+        done, result = self.run_setup()
+        self.assertEqual(self.states(result)["worker"], "done")
+        self.assertIn("; signed in to Claude", result["steps"][0]["detail"])
+
+    def test_an_api_key_of_the_owners_shell_is_no_reason_to_stop_or_to_sign_in(self):
+        self.claude = signing_cli(self.tmp, YES, NO)
+        done, result = self.run_setup(env={"ANTHROPIC_API_KEY": "made-up"})
+        self.assertEqual(self.states(result)["worker"], "done")
+        detail = result["steps"][0]["detail"]
+        self.assertIn("works for you here, but not yet for an employee", detail)
+        self.assertNotIn("sign in", detail)
+        self.assertEqual(self.calls(), ["owner key=made-up run=", "employee key="])  # the worker never gets the key
+
+    def test_any_unclear_answer_goes_on_and_says_it_could_not_check(self):
+        for answer in ("echo oops; exit 1", "exit 3", "echo '[]'", """echo '{"loggedIn": "false"}'""", "echo '{}'"):
+            for owner, employee in ((answer, NO), (YES, answer)):
+                with self.subTest(owner=owner, employee=employee):
+                    made = setup.Setup(self.home, "alex", executor=signing_cli(self.tmp, owner, employee))
+                    made.preflight()
+                    self.assertIn("couldn't check whether Claude is signed in", made.steps[0]["detail"])
+
+    def test_a_check_that_hangs_goes_on(self):
+        slow = signing_cli(self.tmp, "exec sleep 30", YES)
+        self.assertEqual(readiness.sign_in(slow, dict(os.environ), dict(os.environ), timeout=0.5), "unknown")
+
+    def test_a_cli_without_the_command_is_never_asked(self):  # it could take "auth status" for a prompt
+        self.claude = signing_cli(self.tmp, NO, NO, help_text=ALL_FLAGS_HELP + "\n  --auth-dir  authentication")
+        made = setup.Setup(self.home, "alex", executor=self.claude)
+        made.preflight()
+        self.assertIn("couldn't check", made.steps[0]["detail"])
+        self.assertEqual(self.calls(), [])
+
+
+@unittest.skipUnless(sys.platform == "darwin", "Desk is a Mac app")
+class NextStepTests(SetupCase):
+    def setUp(self):
+        super().setUp()
+        self.root = self.tmp / "people"
+        self.home = self.root / "ada"
+        self.apps = self.tmp / "Applications"
+        self.run_setup()
+        from synthetics import desk_setup
+        self.connection = desk_setup.Connection(self.tmp / "app")
+
+    def line(self, home=None):
+        return setup.next_step(home or self.home, "Ada", apps=[self.apps], connection=self.connection,
+                               agents=self.agents)
+
+    def desk(self, root, homes):
+        state = root / "answer-desk"
+        state.mkdir(mode=0o700, parents=True)
+        for path, value in ((state / "setup.json", dict(v=1, generation="g", port=1, homes=homes)),
+                            (self.connection.path, dict(v=1, root=str(root), port=1))):
+            path.parent.mkdir(mode=0o700, exist_ok=True)
+            path.write_text(json.dumps(value))
+            path.chmod(0o600)
+
+    def test_without_the_app_it_says_how_to_get_it(self):
+        self.assertIn("install Synthetics Desk", self.line())
+        self.assertNotIn("open SyntheticsDesk", self.line())
+
+    def test_with_the_app_it_says_what_to_press(self):
+        (self.apps / "SyntheticsDesk.app").mkdir(parents=True)
+        self.assertIn("open SyntheticsDesk, choose Set Up\u2026, then Set Up", self.line())
+        self.desk(self.root, [])
+        self.assertIn("Set Up Again\u2026", self.line())
+
+    def test_an_employee_already_in_desk_needs_only_the_app(self):
+        (self.apps / "SyntheticsDesk.app").mkdir(parents=True)
+        self.desk(self.root, ["ada"])
+        self.assertEqual(self.line(), "Next: open SyntheticsDesk and talk to Ada.")
+
+    def test_desk_for_another_folder_is_not_recommended(self):
+        (self.apps / "SyntheticsDesk.app").mkdir(parents=True)
+        self.desk(self.tmp / "elsewhere", [])
+        self.assertIn("isn't one of them", self.line())
+        self.assertNotIn("open SyntheticsDesk", self.line())
+
+    def test_an_unreadable_desk_file_never_breaks_setup(self):
+        (self.apps / "SyntheticsDesk.app").mkdir(parents=True)
+        self.connection.folder.mkdir()
+        self.connection.path.write_text("{")
+        self.assertIn("Next: talk to Ada", self.line())
+
+
+class ClosingLineTests(unittest.TestCase):
+    def closing(self, ok=True, sign_in="yes", adapter=None, start=True):
+        import argparse
+        import contextlib
+        import io
+        parser = argparse.ArgumentParser()
+        setup.add_parser(parser.add_subparsers())
+        args = parser.parse_args(["setup", "--owner", "alex"] + ([] if start else ["--no-start"]))
+
+        def run(made):
+            made.identity, made.sign_in = {"name": "Ada"}, sign_in
+            return dict({"ok": ok, "steps": []}, **(
+                {"adapter": dict(label="L", sender="alex", source_prefix="acme:", key_file="K")} if adapter
+                else {"postern": {}}))
+        out = io.StringIO()
+        with mock.patch.object(setup.Setup, "run", run), mock.patch.object(setup, "next_step", lambda *a: "NEXT"), \
+                contextlib.redirect_stdout(out):
+            code = setup.cli(args, "/nowhere/ada")
+        self.assertEqual(code, 0 if ok else 1)
+        return out.getvalue()
+
+    def test_each_outcome_has_its_own_last_line(self):
+        self.assertEqual(self.closing(), "NEXT\n")
+        self.assertIn("not yet for an employee", self.closing(sign_in="owner_only"))
+        self.assertIn("Not ready yet", self.closing(ok=False))
+        self.assertEqual(self.closing(ok=False, start=False), "")
+        self.assertIn("your adapter L", self.closing(adapter=True))
+        self.assertNotIn("NEXT", self.closing(adapter=True))
+
+
 class HelperTests(unittest.TestCase):
     def test_child_env_drops_session_variables(self):
         env = {"PATH": "/bin", SESSION_ENV: "run-x", "SYNTHETICS_SESSION_TOKEN": "t"}

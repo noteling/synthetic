@@ -22,7 +22,7 @@ no new authority.
 
 | step | what it does | on a rerun |
 |---|---|---|
-| preflight | Python >= 3.9; owner ID shape; `--model` is 1-512 printable characters; `--adapter` inputs (below); the executor passes `doctor --executor-probe` (version plus every flag the brain passes) | repeats the checks |
+| preflight | Python >= 3.9; owner ID shape; `--model` is 1-512 printable characters; `--adapter` inputs (below); the executor passes `doctor --executor-probe` (version plus every flag the brain passes); someone is signed in to Claude (below) | repeats the checks |
 | employee | `init --human OWNER --human-channel postern:` | `already` when the home has its employee and `default_human` is the owner; refused if the owner is someone else (setup never rewrites `humans.json`) |
 | channel | `channel provision postern-<id8> --route OWNER`; Postern config at `~/.local/share/synthetics/postern/<id8>/postern.json` (0600), `inbox/` (0700) | `already` when the channel routes the owner and its key exists; a config with other settings is refused (move it aside or pass `--postern-dir`) |
 | routines | `routine seed --kinds dream,hourly-check,compact` | existing routines are untouched |
@@ -58,8 +58,38 @@ report `already`, and the run resumes from the failed step.
 
 ## Talking to the employee
 
-On success, setup prints the Postern directory. Write JSON lines with `sender` set to the owner and a `source`
-starting with `postern:` into a file `<dir>/inbox/<name>.jsonl` (write a temporary name, then rename). Replies appear in `<dir>/outbox`. See [postern.md](postern.md).
+The easiest way is [Synthetics Desk](desk-setup.md), a chat app for the Mac. When setup succeeds, its last line says
+what to do next: open Desk, set it up, or install it. With your own adapter (below), setup names that instead.
+
+Without Desk, exchange files. Setup's `channel` line names the Postern directory, and `--json` has it under `postern`.
+Write JSON lines with `sender` set to the owner and a `source` starting with `postern:` into a file
+`<dir>/inbox/<name>.jsonl` (write a temporary name, then rename). Replies appear in `<dir>/outbox`. See
+[postern.md](postern.md).
+
+## Is Claude signed in?
+
+Before it creates anything, setup asks Claude itself (`claude auth status`; no model call). It stops only if Claude
+clearly says that nobody is signed in: run `claude`, sign in, and run the same command again. If the check fails, takes
+too long or gives another answer, or the executable doesn't have it, setup says it couldn't check and goes on.
+
+### Claude with an API key or a cloud account
+
+Claude may work for you without a sign-in, through an API key or a company cloud account such as Amazon Bedrock or
+Google Vertex AI. An employee gets neither your Terminal's variables nor Claude's settings files, so what is set there
+works for you but not for the employee. Setup notices this, says so, and goes on.
+
+For a cloud account, let the employee start Claude through a small script that sets the same variables. For example
+`~/bin/claude-bedrock`, made executable with `chmod 700`:
+
+```sh
+#!/bin/sh
+export CLAUDE_CODE_USE_BEDROCK=1 AWS_REGION=us-east-1 AWS_PROFILE=work
+exec "$HOME/.local/bin/claude" "$@"
+```
+
+Then run the setup command again with `--executor ~/bin/claude-bedrock --reinstall`. Use a login your cloud's own tools
+keep and renew; don't write a key into the script. Setup's check accepts such a script, but no employee has run on
+a real cloud account or API key yet, so send it a first message to be sure.
 
 ## Always on
 

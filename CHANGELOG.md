@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Setup checks that someone is signed in to Claude before it creates the employee, and ends by saying what to do next, such as
+  opening Synthetics Desk. If Claude works for you only through an API key or cloud account that employees don't get, it
+  says so ([docs/setup.md](docs/setup.md#is-claude-signed-in)).
 - If nobody is signed in to Claude yet, an employee now says so in its chat, waits, and goes on by itself after the sign-in.
   Before, it stopped after three tries and stayed paused until someone ran a command. And setup says what to do when Claude
   isn't installed ([docs/desk-setup.md](docs/desk-setup.md)).
