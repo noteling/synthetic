@@ -18,6 +18,7 @@ Nothing here writes the home.
 
 from __future__ import annotations
 
+import json
 import os
 import plistlib
 import re
@@ -67,7 +68,38 @@ def executor_probe(executable, runner=None, timeout=PROBE_TIMEOUT, env=None):
     result["missing_flags"] = [f for f in PROBE_FLAGS if not _flag_shown(help_text, f)]
     result["missing_optional"] = [f for f in OPTIONAL_FLAGS if not _flag_shown(help_text, f)]
     result["ok"] = not result["missing_flags"]
+    result["sign_in_check"] = bool(re.search(r"(?m)^ +auth\b", help_text))
     return result
+
+
+SIGNED_IN, NOT_SIGNED_IN, OWNER_ONLY, UNKNOWN = "yes", "no", "owner_only", "unknown"
+
+
+def _auth_status(argv, env, runner, timeout):
+    """loggedIn as the CLI answers it, None for anything but a clear true or false."""
+    try:
+        done = runner(argv + ["auth", "status"], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                      timeout=timeout, env=env)
+        value = json.loads(done.stdout)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    answer = value.get("loggedIn") if isinstance(value, dict) else None
+    return answer if isinstance(answer, bool) else None
+
+
+def sign_in(executable, env, employee_env, runner=None, timeout=PROBE_TIMEOUT):
+    """Is anybody signed in to this Claude? Makes no model call. Asked twice, because an employee's session gets neither
+    the shell's variables nor Claude's settings files: an API key or cloud account set up there works for the owner only
+    (observed 2027-01-01 with Claude Code 2.1.358: `auth status` says true, the session ends with no_credential).
+    Call it only when executor_probe found the command: an older CLI would take `auth status` for a prompt."""
+    runner = runner or subprocess.run
+    owner = _auth_status([executable], env, runner, timeout)
+    if owner is None:
+        return UNKNOWN
+    if not owner:
+        return NOT_SIGNED_IN
+    employee = _auth_status([executable, "--setting-sources", ""], employee_env, runner, timeout)
+    return {True: SIGNED_IN, False: OWNER_ONLY}.get(employee, UNKNOWN)
 
 
 def model_route(model):

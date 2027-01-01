@@ -3,6 +3,7 @@
 import fcntl
 import json
 import os
+import shlex
 import sys
 import threading
 from datetime import datetime, timedelta, timezone
@@ -161,6 +162,12 @@ def write_limit_override(home, **fields):
     tmp.write_text(json.dumps(value, indent=2, sort_keys=True), encoding="utf-8")
     os.replace(tmp, path)
     return value
+
+
+def owner_command(home):
+    """The command as an owner can paste it: pip's script folder is often not on the PATH, and `python3` may be another
+    Python than the one this worker runs on."""
+    return "%s -m synthetics --home %s" % (shlex.quote(sys.executable), shlex.quote(str(home)))
 
 
 def failure_streak(runs, window=FAILURE_WINDOW):
@@ -450,8 +457,9 @@ class Engine:
                 # #142 R5: a slept pause sends nothing; a real refusal after one is still told once
                 body = ("Synthetics home %s: the model provider refused a session (%s; provider said: %s). New "
                         "sessions are paused; next try %s UTC, then it keeps retrying with backoff and resumes by "
-                        "itself. No action needed. To try sooner: synthetics --home %s limit resume."
-                        % (self.home, error.kind, error.text or "no text", pause["next_try_at"], self.home))
+                        "itself. No action needed. To try sooner: %s limit resume."
+                        % (self.home, error.kind, error.text or "no text", pause["next_try_at"],
+                           owner_command(self.home)))
                 try:
                     store.message_send(self.limit_notify, body, key="provider-pause-%s" % pause["run_id"],
                                        level="urgent")  # #170 U2
@@ -502,19 +510,22 @@ class Engine:
         `provider-pause-<first run>` key when auth opened the pause (else `provider-auth-<first run>`); the one
         escalation uses `provider-auth-escalate-<first run>`."""
         quoted = " ".join((error.text or "no text").split()).replace('"', "'")
+        nobody = getattr(error, "api_error", None) == NOT_SIGNED_IN
         # #144 A1: the sign-in belongs to the Mac, not to one employee, and this message may come from any home.
         if escalate:
             key = "provider-auth-escalate-%s" % pause["run_id"]
             homes = pause.get("auth_homes")
-            lead = ("Synthetics: the Claude sign-in on this Mac has still not been renewed after 12 hours (first "
-                    "refused %s UTC%s). Someone needs to sign in again. Work resumes by itself within an hour after "
-                    "that. No further reminders will be sent."
-                    % (pause.get("auth_episode_since") or pause.get("auth_since"),
-                       "; %d employee home(s) on this Mac paused" % homes if homes else ""))
+            state = ("there is still nobody signed in to Claude on this Mac" if nobody else
+                     "the Claude sign-in on this Mac has still not been renewed")
+            lead = ("Synthetics: %s after 12 hours (first refused %s UTC%s). %s Work resumes by itself within an hour "
+                    "after that. No further reminders will be sent."
+                    % (state, pause.get("auth_episode_since") or pause.get("auth_since"),
+                       "; %d employee home(s) on this Mac paused" % homes if homes else "",
+                       "Open Terminal, run `claude` and sign in." if nobody else "Someone needs to sign in again."))
         else:
             key = "provider-%s-%s" % ("pause" if pause.get("run_id") == pause.get("last_run") else "auth",
                                       pause["run_id"])
-            if getattr(error, "api_error", None) == NOT_SIGNED_IN:
+            if nobody:
                 lead = ("Synthetics: nobody is signed in to Claude on this Mac; all employees here are paused. Open "
                         "Terminal, run `claude` and sign in. Work resumes by itself within an hour after that.")
             else:
@@ -523,7 +534,7 @@ class Engine:
         body = "\n".join([
             lead,
             'Provider said (quoted): "%s"' % quoted,
-            "Optional, to try at once after signing in: python3 -m synthetics --home %s limit resume" % self.home])
+            "Optional, to try at once after signing in: %s limit resume" % owner_command(self.home)])
         try:
             store.message_send(self.limit_notify, body, key=key, level="urgent")  # #170 U2
         except ValueError:
@@ -581,13 +592,14 @@ class Engine:
         if pause["reason"] == "daily_limit":
             key = "daily-soft-limit-%s-%s" % (pause["day"], pause["limit_usd"])
             body = ("Daily soft limit reached for %s (UTC): known spend $%.2f of $%.2f; %d run(s) of unknown cost. "
-                    "New sessions are paused until UTC midnight. To continue today: synthetics --home %s limit raise USD."
-                    % (pause["day"], pause["cost_usd"], pause["limit_usd"], pause["unknown_cost_runs"], self.home))
+                    "New sessions are paused until UTC midnight. To continue today: %s limit raise USD."
+                    % (pause["day"], pause["cost_usd"], pause["limit_usd"], pause["unknown_cost_runs"],
+                       owner_command(self.home)))
         else:
             key = "worker-failure-pause-%s" % pause["run_id"]
             body = ("Worker restarted after its %d most recent sessions failed or were interrupted (latest %s). "
                     "It is paused and will not call the model until an operator inspects the runs and runs: "
-                    "synthetics --home %s limit resume." % (FAILURE_WINDOW, pause["run_id"], self.home))
+                    "%s limit resume." % (FAILURE_WINDOW, pause["run_id"], owner_command(self.home)))
         try:
             store.message_send(self.limit_notify, body, key=key, level="urgent")  # #170 U2
         except ValueError:

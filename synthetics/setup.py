@@ -6,7 +6,8 @@ Every action runs the existing owner CLI (`python -m synthetics --home H ...`) a
 environment, so setup gains no authority that the separate commands lack, and a session cannot run setup at all.
 
 Steps:
-  preflight  python >= 3.9; the executor answers --version/--help with every flag the brain passes (readiness)
+  preflight  python >= 3.9; the executor answers --version/--help with every flag the brain passes (readiness);
+             stops when `claude auth status` clearly says that nobody is signed in
   employee   init --human OWNER --human-channel postern: (skipped when the home already has its employee)
   channel    channel provision postern-<id8> --route OWNER (idempotent) and the Postern config + inbox dir
   routines   routine seed --kinds dream,hourly-check,compact (idempotent)
@@ -41,6 +42,8 @@ import hashlib
 import json
 import os
 import re
+import shlex
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -59,6 +62,10 @@ MODEL_MAX = 512
 MIN_PYTHON = (3, 9)
 START_WAIT = 60.0
 OWNER_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.@-]{0,127}")
+
+
+DOCS = "https://github.com/noteling/synthetic/blob/main/docs/"
+DESK_APP = "SyntheticsDesk.app"
 
 
 class SetupError(ValueError):
@@ -82,6 +89,39 @@ def _child_env():
     for key in [k for k in env if k.startswith("SYNTHETICS_SESSION")] + [SESSION_ENV]:
         env.pop(key, None)
     return env
+
+
+OWNER_ONLY_NOTE = ("Claude works for you here, but not yet for an employee: your API key or company cloud account is set "
+                   "in your Terminal or in Claude's settings, and employees get neither. What works instead: " + DOCS
+                   + "setup.md#claude-with-an-api-key-or-a-cloud-account")
+
+
+def next_step(home, name, apps=None, connection=None, agents=None):
+    """The line that ends a successful setup: Desk when this person has the app and it can show this employee, else how
+    to get it. Reads only."""
+    from . import desk_setup
+    other = "Without Desk: %ssetup.md#talking-to-the-employee" % DOCS
+    home = Path(home)
+    folders = apps if apps is not None else (Path("/Applications"), Path.home() / "Applications")
+    if sys.platform != "darwin":
+        return "Next: talk to %s, see %ssetup.md#talking-to-the-employee" % (name, DOCS)
+    if not any((Path(folder) / DESK_APP).is_dir() for folder in folders):
+        return ("Next: to chat with %s, install Synthetics Desk, a Mac app: %sdesk-setup.md#install\n%s"
+                % (name, DOCS, other))
+    try:
+        connection = connection or desk_setup.Connection()
+        root = desk_setup.find_root(None, home, agents, connection)
+        if not any(person.home == home for person in desk_setup.people(root)[0]):
+            return ("Next: talk to %s. Desk shows the employees in %s, and %s isn't one of them: "
+                    "%ssetup.md#talking-to-the-employee" % (name, root, name, DOCS))
+        record = desk_setup._record(root / "answer-desk") if connection.root() == root else None
+    except (OSError, ValueError, SystemExit):
+        return "Next: talk to %s, see %sdesk-setup.md" % (name, DOCS)
+    if record and home.name in record["homes"]:
+        return "Next: open SyntheticsDesk and talk to %s." % name
+    button = "Set Up Again\u2026 in the \u2022\u2022\u2022 menu" if record else "Set Up\u2026"
+    return ("Next: open SyntheticsDesk, choose %s, then Set Up. Then talk to %s there.\n"
+            "No such button? Run `%s setup`, then choose Connect in the app." % (button, name, desk_setup.command()))
 
 
 class Setup:
@@ -114,6 +154,7 @@ class Setup:
         self.preset_name = preset
         self.ask = ask or ask_terminal
         self.identity = None
+        self.sign_in = None
         self.steps = []
 
     # -- helpers -----------------------------------------------------------------------------------------------
@@ -203,9 +244,24 @@ class Setup:
         if not probe["ok"]:
             raise SetupError("executor %s failed the probe: %s" % (
                 self.executor, probe.get("error") or "missing flags " + ", ".join(probe["missing_flags"])))
-        self.record("preflight", "ok", "python %d.%d, executor %s (%s)%s" % (sys.version_info[:2] + (
+        signed_in = self.check_sign_in(probe)
+        self.record("preflight", "ok", "python %d.%d, executor %s (%s)%s; %s" % (sys.version_info[:2] + (
             self.executor, (probe.get("version") or "?").strip()[:60],
-            ", model %s via brain-config" % self.model if self.configured else "")))
+            ", model %s via brain-config" % self.model if self.configured else "", signed_in)))
+
+    def check_sign_in(self, probe):
+        """Stops only when Claude clearly says that nobody is signed in. Anything else is said, and setup goes on."""
+        self.sign_in = readiness.UNKNOWN
+        if probe["sign_in_check"]:
+            # The worker gets the plist's environment, never the owner's shell: ask about that one too.
+            self.sign_in = readiness.sign_in(self.executor, _child_env(), install.service_environment())
+        if self.sign_in == readiness.NOT_SIGNED_IN:
+            command = "claude" if self.executor == shutil.which("claude") else shlex.quote(self.executor)
+            raise SetupError("Nobody is signed in to Claude on this Mac. Run `%s`, sign in, then run this command "
+                             "again." % command)
+        return {readiness.SIGNED_IN: "signed in to Claude",
+                readiness.OWNER_ONLY: OWNER_ONLY_NOTE,
+                readiness.UNKNOWN: "couldn't check whether Claude is signed in"}[self.sign_in]
 
     def check_shell(self):
         if "non_file_needs" not in self.identity or not self.configured:
@@ -513,8 +569,10 @@ def cli(args, home, out=None):
         a = result["adapter"]
         print("your adapter %s feeds sender %r with a source starting %r; check the key and this install with: "
               "synthetics channel selftest --key-file %s" % (a["label"], a["sender"], a["source_prefix"], a["key_file"]))
-    elif result.get("postern"):
-        p = result["postern"]
-        print("talk to the employee: write JSON lines with sender %r and a source starting %r into %s/inbox; "
-              "replies appear in %s/outbox (docs/postern.md)" % (p["sender"], p["source_prefix"], p["dir"], p["dir"]))
+    elif result["ok"] and setup.sign_in == readiness.OWNER_ONLY:
+        print("Next: " + OWNER_ONLY_NOTE)
+    elif result["ok"]:
+        print(next_step(setup.home, setup.identity.get("name") or "the employee"))
+    elif "failed" not in result and setup.start:
+        print("Not ready yet. Fix what the last line names, then run this command again.")
     return 0 if result["ok"] else 1

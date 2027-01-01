@@ -2,6 +2,7 @@
 
 import json
 import plistlib
+import shlex
 import signal
 import subprocess
 import sys
@@ -192,6 +193,8 @@ class SoftLimitTests(Base):
         self.assertEqual(len(notices), 1)
         self.assertEqual(notices[0]["to"], "codex-manager")
         self.assertIn("Daily soft limit", notices[0]["body"])
+        self.assertIn("To continue today: %s -m synthetics --home %s limit raise USD."
+                      % (shlex.quote(sys.executable), shlex.quote(str(Path(self.home).resolve()))), notices[0]["body"])
         self.assertEqual([u["reason"] for u in updates if u["type"] == "paused"], ["daily_limit"])
 
     def test_raise_lifts_pause_on_same_poll_and_other_dates_are_ignored(self):
@@ -333,7 +336,9 @@ class FailurePauseTests(Base):
         self.assertEqual(brain.contexts, [])
         paused = [u for u in stop_after if u["type"] == "paused"][0]
         self.assertEqual(paused["reason"], "recent_failures")
-        self.assertIn("limit resume", self.outbox()[0]["body"])
+        self.assertIn("runs: %s -m synthetics --home %s limit resume."
+                      % (shlex.quote(sys.executable), shlex.quote(str(Path(self.home).resolve()))),
+                      self.outbox()[0]["body"])
         # Raising the daily limit does not clear a failure pause.
         write_limit_override(self.home, date=utc_day(), limit_usd=1000.0, set_by="test")
         engine = Engine(self.home, brain, daily_limit=0)

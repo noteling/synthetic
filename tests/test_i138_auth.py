@@ -3,6 +3,8 @@ three-failure stop, tells the owner plainly that a person must sign in again (on
 and fails an open runtime probation. Fail-first on 9173a46. The 401 shape is SYNTHETIC (isought's sample on the
 issue); no 401 was observed on this host."""
 
+import shlex
+import sys
 import threading
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -226,6 +228,37 @@ class T4Escalate(Base):
         self.assertEqual(len(self.outbox("still not been renewed")), 1)
         self.assertEqual(len(self.outbox("has expired")), 1)
         self.assertEqual(self.pause_row(engine)["attempts"], 5)
+
+
+    def test_t4_escalation_when_nobody_ever_signed_in(self):
+        self.feed()
+        engine = self.engine(Seq([brainmod.classify_provider(NOT_SIGNED_IN) for _ in range(2)]))
+        engine._step()
+        self.back_date(engine, 12.1)
+        engine._step()
+        (told,) = self.outbox("after 12 hours")
+        self.assertIn("there is still nobody signed in to Claude on this Mac", told["body"])
+        self.assertIn("run `claude` and sign in. Work resumes by itself", told["body"])
+        for wrong in ("renewed", "sign in again"):
+            self.assertNotIn(wrong, told["body"])
+
+    def check_command(self, refusal):
+        """A newcomer has no `synthetics` in PATH, and `python3` can be another Python than the worker's."""
+        self.feed()
+        engine = self.engine(Seq([brainmod.classify_provider(refusal)]))
+        engine._step()
+        (told,) = self.outbox("limit resume")
+        self.assertIn(": %s -m synthetics --home %s limit resume"
+                      % (shlex.quote(sys.executable), shlex.quote(str(engine.home))), told["body"])
+
+    def test_the_expired_sign_in_message_names_a_command_that_runs_as_pasted(self):
+        self.check_command(AUTH_SYNTHETIC)
+
+    def test_the_not_signed_in_message_names_a_command_that_runs_as_pasted(self):
+        self.check_command(NOT_SIGNED_IN)
+
+    def test_the_quota_message_names_a_command_that_runs_as_pasted(self):
+        self.check_command(OBSERVED)
 
 
 class T5Probation(Base):
