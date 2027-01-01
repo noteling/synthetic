@@ -13,6 +13,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from synthetics import capture, install, readiness, setup
 from synthetics.store import SESSION_ENV
@@ -223,6 +224,20 @@ class RefusalTests(SetupCase):
         self.assertEqual(result["failed"], "preflight")
         self.assertIn("--no-chrome", result["steps"][-1]["detail"])
         self.assertFalse(self.home.exists())
+
+    def test_without_claude_setup_says_what_to_install_before_the_home_exists(self):
+        empty = self.tmp / "nobody"
+        empty.mkdir()
+        with mock.patch.dict(os.environ, {"HOME": str(empty), "PATH": str(empty)}):
+            made = setup.Setup(self.home, "alex", name="Ada", role="helper")
+            with self.assertRaises(setup.SetupError) as caught:
+                made.preflight()
+        for words in ("Claude isn't installed here", "https://claude.com/claude-code", "sign in", "--executor"):
+            self.assertIn(words, str(caught.exception))
+        self.assertFalse(self.home.exists())
+        with self.assertRaises(setup.SetupError) as caught:  # a path the owner named keeps its own message
+            setup.Setup(self.home, "alex", name="Ada", role="helper", executor=str(empty / "claude")).preflight()
+        self.assertIn("is not an executable file", str(caught.exception))
 
     def test_new_home_needs_name_and_role(self):
         done, result = self.run_setup(new=False)

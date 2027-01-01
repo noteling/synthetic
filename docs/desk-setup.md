@@ -19,8 +19,10 @@ and below. If you installed with `/usr/bin/python3`, use `/usr/bin/python3 -m sy
 
 ## Your first employee
 
-You need the Claude command-line app on this Mac, signed in. In Terminal, with your own ID, and a name and
-role for the employee:
+You need [Claude Code](https://claude.com/claude-code), the Claude command-line app, on this Mac. Install it, run `claude`
+once in Terminal and sign in. Setup checks that Claude is there, but not that you're signed in.
+
+Then, in Terminal, with your own ID, and a name and role for the employee:
 
 ```
 synthetics --home ~/.synthetics/ada setup --owner david --name Ada --role "Research assistant"
@@ -125,6 +127,9 @@ your employees.
 |---|---|
 | Desk asks you to run setup | Run `synthetics desk setup`, then choose **Connect**. |
 | "Waiting for your desk on this Mac" | Wait a minute after logging in. If it stays, run setup again. |
+| Setup says Claude isn't installed | Install [Claude Code](https://claude.com/claude-code), run `claude` once and sign in, then run the setup command again. |
+| An employee says nobody is signed in to Claude | In Terminal, run `claude` and sign in. The employee goes on by itself within an hour. To go on at once, run the command in its message. |
+| An employee "stopped after 3 failed sessions" and is paused after **Restart** | Often Claude isn't signed in: run `claude` in Terminal and sign in. Then run `python3 -m synthetics --home ~/.synthetics/ada limit resume`, with your employee's folder. It then answers the messages that are waiting. |
 | "Your Desk session ended" | Choose **Connect**. This happens after 30 days without Desk, or when employees were added or removed. |
 | Setup says an employee isn't in Desk until it has started once | Run the command you created it with again (`synthetics --home FOLDER setup ...`). It then shows up in Desk by itself. |
 | "This needs your approval, which Desk can't give yet" | Update Synthetics and the app, then run `synthetics desk setup`. Or, if you turned approvals off, turn them on (see [Approvals](#approvals)). If this employee also messages you in another app, such as Telegram, reply there. Otherwise it won't be done: the request expires and the employee doesn't take that action. |

@@ -13,6 +13,8 @@ reverted good settings, quarantined routines, and after three tries stopped the 
   `kind="outage"`: **untested**, classified on documented fields with a synthetic fixture only, no observed sample.
   `401` / `authentication_error` is `kind="auth"` (#138), checked **before** quota so an expired sign-in is never
   read as quota; **untested**, synthetic sample only (isought's repro on #138), no 401 observed on this host.
+  `api_error: "no_credential"` is `kind="auth"` too: nobody is signed in to Claude on this Mac. Observed 2027-01-01 with
+  Claude Code 2.1.358 and an empty home; that result has no status and no type.
   `403` / `permission_error` stays a failure. Everything else keeps today's path; an absent or invalid `claude.json` with a nonzero exit gives today's
   message byte for byte. Turn count, duration and stderr are never used.
 - Codex: there is no structured error field, so `codexevents` classifies on the failure text. Authentication is
@@ -27,6 +29,8 @@ keeping auth a failure (it "needs a human") still holds:
   quoted, and `limit resume` is only an optional last line. It replaces the quota entry message (no "No action
   needed") under `provider-pause-<first run>`; if the pause began as quota and turns into auth, the quota message
   stays and this one is sent under `provider-auth-<first run>`.
+- If nobody was signed in yet (`no_credential`), the message says that instead and names the step: open Terminal, run
+  `claude` and sign in.
 - If auth is still refused 12 h after it was first seen in the pause, one more message
   (`provider-auth-escalate-<first run>`), then no more until the resume message. It is sent at the first try past
   12 h, so up to an hour later.
