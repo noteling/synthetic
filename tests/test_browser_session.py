@@ -18,6 +18,7 @@ class Window:
         self.origin = "https://login.example"
         self.visible = set()
         self.password = False
+        self.tab = False
         self.reads = 0
 
     async def goto(self, url):
@@ -26,6 +27,9 @@ class Window:
 
     async def ready(self, origin, name):
         return self.origin == origin and name in self.visible
+
+    def other_tab(self):
+        return self.tab
 
     async def lost(self, origins):
         return self.origin in origins and not self.password
@@ -364,6 +368,42 @@ class Sessions(unittest.IsolatedAsyncioTestCase):
             self.window.origin = "https://login.example"
             self.assertEqual(await act("goto", url="https://app.example/"), {"status": "waiting"})
         self.window.perform.assert_not_called()
+
+    async def signed_in(self):
+        from unittest.mock import AsyncMock
+        self.window.release.set()
+        self.window.origin = self.args["return_origin"]
+        self.window.visible = {"Inventory"}
+        self.window.perform = AsyncMock(return_value={"status": "dispatched"})
+        session = (await self.controller.request(**self.args))["session"]
+        self.assertEqual(await self.controller.action(session, "status"), {"status": "ready"})
+        return lambda action, **kw: self.controller.action(session, action, **kw)
+
+    async def test_another_open_tab_is_the_humans_turn(self):
+        act = await self.signed_in()
+        self.window.tab = True
+        for action, kw in (("status", {}), ("read", {}), ("goto", dict(url="https://app.example/")), ("click", dict(name="Add")),
+                           ("fill", dict(name="Note", value="x")), ("submit", dict(name="Add"))):
+            self.assertEqual(await act(action, **kw), {"status": "waiting", "other_tab": "open"})
+        self.window.perform.assert_not_called()
+        self.assertEqual(self.window.reads, 0)
+        self.window.tab = False
+        self.assertIn("text", await act("read"))
+        self.window.tab = True
+        self.assertEqual((await act("close"))["status"], "closed")
+
+    async def test_stop_with_another_tab_open(self):
+        await self.signed_in()
+        self.window.tab = True
+        self.feed("stop")
+        await asyncio.wait_for(self.window.closed.wait(), 2)
+
+    async def test_landmark_stays_when_the_click_opened_a_tab(self):
+        act = await self.signed_in()
+        self.window.perform.return_value = {"status": "dispatched", "new_tab": "closed"}
+        help_page = dict(name="Help", next_origin="https://app.example", next_name="Help page")
+        self.assertEqual(await act("click", **help_page), {"status": "dispatched", "new_tab": "closed"})
+        self.assertEqual(await act("status"), {"status": "ready"})
 
     async def test_goto_waits_for_the_first_sign_in(self):
         from unittest.mock import AsyncMock

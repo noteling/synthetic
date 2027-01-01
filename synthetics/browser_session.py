@@ -327,7 +327,8 @@ class BrowserSessions:
                 result = {"status": "failed"}
             if s.closed or s.window.closed.is_set() or s.stopped(self.db, self.cfg):
                 result = await s.close()
-            if next_origin and result.get("status") == "dispatched":
+            # An action that opened a tab usually left this page as it was.
+            if next_origin and result.get("status") == "dispatched" and "new_tab" not in result:
                 s.expected = (next_origin, next_name)
             if write and result.get("status") in ("closed", "failed", "uncertain"):
                 result["effect"] = "unknown"
@@ -343,6 +344,8 @@ class BrowserSessions:
             return s.report(result)
 
     async def _dispatch(self, s, action, url, name, role, value, near, check, zone, meeting, store):
+        if s.window.other_tab():  # a login popup, say: the human's turn
+            return {"status": "waiting", "other_tab": "open"}
         if await s.window.ready(*s.expected):
             s.confirmed = s.expected[0]
         elif (not s.confirmed or time.monotonic() - s.wrote < SETTLE
