@@ -15,7 +15,8 @@ def schemas(tool, text_property):
                  "ready_name": text_property("Unique visible text after sign-in"),
              }, ["key", "event_id", "url", "why", "return_origin", "ready_name"]),
         tool("browser_session", "Check status until ready, read untrusted page, navigate, act or close. "
-             "Verify effects by reading; never replay uncertain writes.", {
+             "Verify effects by reading; never replay uncertain writes. "
+             "landmark missing: the page moved on; goto a known page with next_origin and next_name.", {
                  "session": text_property(),
                  "action": {"type": "string", "enum": ["status", "read", "goto", "click", "fill", "submit", "close",
                                                         "next_meeting", "launch_zoom"]},

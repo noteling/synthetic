@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 import json
 import re
 import secrets
+import time
 from urllib.parse import urlsplit
 
 from . import capture, sqlro, stand_transport, zoom_launch
@@ -30,6 +31,9 @@ def origin(url):
     return parts.scheme + "://" + host + suffix
 
 
+SETTLE = 10  # seconds a dispatched write gets to finish loading before goto may leave without the landmark
+
+
 class _Inactive(ValueError):
     pass
 
@@ -40,6 +44,8 @@ class _Session:
         self.id = secrets.token_hex(16)
         self.args = args
         self.expected = args[-2:]
+        self.confirmed = None  # origin where a landmark was last seen: the human has signed in
+        self.wrote = 0.0
         self.launching = None
         self.sender = event["sender"]
         self.thread = event["thread"]
@@ -318,6 +324,8 @@ class BrowserSessions:
                 result = {"status": "failed"}
             if s.closed or s.window.closed.is_set() or s.stopped(self.db, self.cfg):
                 result = await s.close()
+            if write and result.get("status") == "dispatched":
+                s.wrote = time.monotonic()
             if next_origin and result.get("status") == "dispatched":
                 s.expected = (next_origin, next_name)
             if write and result.get("status") in ("closed", "failed", "uncertain"):
@@ -334,8 +342,15 @@ class BrowserSessions:
             return s.report(result)
 
     async def _dispatch(self, s, action, url, name, role, value, check, zone, meeting, store):
-        if not await s.window.ready(*s.expected):
+        if await s.window.ready(*s.expected):
+            s.confirmed = s.expected[0]
+        elif (not s.confirmed or time.monotonic() - s.wrote < SETTLE
+                or not await s.window.lost([s.confirmed, s.expected[0]])):
             return {"status": "waiting"}
+        elif action != "goto":
+            return {"status": "waiting", "landmark": "missing"}
+        # Else an earlier action left the landmark. Only goto may leave such a
+        # page: it reads nothing, and without it the session is stuck for good.
         if s.stopped(self.db, self.cfg):
             return await s.close()
         if check:

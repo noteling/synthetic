@@ -51,6 +51,12 @@ model transcripts, human messages or site-side records.
   next_name together on that action. For example, clicking Cart from Inventory
   may require the same origin with Your Cart as next_name. If omitted, the
   old pair still applies. If the destination cannot be confirmed, report it.
+* `waiting` with `"landmark": "missing"` means that the human had signed in, but the
+  page no longer shows the expected text, for example after a click without the new
+  pair. Use goto with next_origin and next_name to reach a known page. Nothing can be
+  read or clicked until then. This appears at the earliest 10 seconds after the last
+  write, so that goto doesn't cut off a page still loading. On a page with a password
+  field or on another origin it stays plain `waiting`: that is the human's turn.
 * Dispatched isn't success. Read back the result. On interruption the effect
   may be unknown; never automatically repeat a write. Report progress and
   results in the original thread without sensitive detail. Use close when done.
