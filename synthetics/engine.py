@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from . import authmark
-from .brain import BrainError, ClaudeBrain, SessionDeadline, SessionTimeout
+from .brain import NOT_SIGNED_IN, BrainError, ClaudeBrain, SessionDeadline, SessionTimeout
 from . import asks
 from . import board
 from . import capture
@@ -514,12 +514,16 @@ class Engine:
         else:
             key = "provider-%s-%s" % ("pause" if pause.get("run_id") == pause.get("last_run") else "auth",
                                       pause["run_id"])
-            lead = ("Synthetics: the Claude sign-in on this Mac has expired; all employees here are paused. Someone "
-                    "needs to sign in again. Work resumes by itself within an hour after that.")
+            if getattr(error, "api_error", None) == NOT_SIGNED_IN:
+                lead = ("Synthetics: nobody is signed in to Claude on this Mac; all employees here are paused. Open "
+                        "Terminal, run `claude` and sign in. Work resumes by itself within an hour after that.")
+            else:
+                lead = ("Synthetics: the Claude sign-in on this Mac has expired; all employees here are paused. "
+                        "Someone needs to sign in again. Work resumes by itself within an hour after that.")
         body = "\n".join([
             lead,
             'Provider said (quoted): "%s"' % quoted,
-            "Optional, to try at once after signing in: synthetics --home %s limit resume" % self.home])
+            "Optional, to try at once after signing in: python3 -m synthetics --home %s limit resume" % self.home])
         try:
             store.message_send(self.limit_notify, body, key=key, level="urgent")  # #170 U2
         except ValueError:

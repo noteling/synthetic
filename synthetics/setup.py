@@ -190,9 +190,14 @@ class Setup:
                 raise SetupError("--adapter-cmd is not an executable file: %s" % self.adapter_cmd)
             if {"--home", "--key-file"} & set(self.adapter_args):
                 raise SetupError("setup appends --home and --key-file to the adapter's arguments; don't pass them")
+        wanted = self.executor
         try:
-            self.executor = install.resolve_claude(self.executor)
+            self.executor = install.resolve_claude(wanted)
         except ValueError as error:
+            if not wanted:
+                raise SetupError("Claude isn't installed here: no ~/.local/bin/claude and no `claude` in PATH. Install "
+                                 "Claude Code (https://claude.com/claude-code), run `claude` once and sign in, then run "
+                                 "this command again. Installed elsewhere? Add --executor /full/path/to/claude.")
             raise SetupError(str(error))
         probe = readiness.executor_probe(self.executor)
         if not probe["ok"]:

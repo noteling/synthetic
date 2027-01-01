@@ -18,6 +18,11 @@ from tests.test_i98_engine import OBSERVED, Base, FakeCli, Seq, baseline, iso, q
 AUTH_SYNTHETIC = {"type": "result", "subtype": "success", "is_error": True, "num_turns": 1, "duration_ms": 120,
                   "total_cost_usd": 0, "terminal_reason": "api_error", "api_error_status": 401,
                   "api_error_type": "authentication_error", "result": "Invalid API key · Please run /login"}
+# OBSERVED 2027-01-01: the result line of Claude Code 2.1.358 (--print, stream-json, an empty home), exit status 1.
+NOT_SIGNED_IN = {"type": "result", "subtype": "success", "is_error": True, "num_turns": 1, "total_cost_usd": 0,
+                 "terminal_reason": "api_error", "api_error_status": None, "api_error": "no_credential",
+                 "result": "Not logged in · Please run /login"}
+SIGNED_IN = {"type": "result", "subtype": "success", "is_error": False, "result": "done", "total_cost_usd": 0}
 SIGN_IN = "sign in again"
 NO_ACTION = "No action needed"
 
@@ -46,6 +51,12 @@ class T1Classify(unittest.TestCase):
         for raw in (only_type, only_status):
             with self.subTest(raw=sorted(raw)):
                 self.assertEqual(brainmod.classify_provider(raw).kind, "auth")
+
+    def test_nobody_signed_in_is_auth(self):
+        error = brainmod.classify_provider(NOT_SIGNED_IN)
+        self.assertIsInstance(error, ProviderUnavailable)
+        self.assertEqual((error.kind, error.api_error, error.status), ("auth", "no_credential", None))
+        self.assertIsNone(brainmod.classify_provider(dict(NOT_SIGNED_IN, terminal_reason="completed")))
 
     def test_t1_control_403_permission_error_stays_a_failure(self):
         raw = dict(AUTH_SYNTHETIC, api_error_status=403, api_error_type="permission_error")
@@ -132,6 +143,24 @@ class T3Serve(Base):
         self.assertIn("limit resume", lines[2])
         self.assertNotIn("limit resume", lines[0])
         self.assertEqual(entry[0]["to"], "codex-manager")
+
+    def test_nobody_signed_in_pauses_says_so_once_and_answers_after_signing_in(self):
+        """A newcomer who skipped the sign-in: before, three failures stopped the worker for good."""
+        self.feed()
+        fake = FakeCli(Path(self.temp.name), [{"result": NOT_SIGNED_IN, "exit": 1}] * 4 + [{"result": SIGNED_IN, "exit": 0}])
+        stop = threading.Event()
+        engine = self.engine(ClaudeBrain(self.home, executable=str(fake.path), timeout=60))
+        engine.provider_backoff = (0.0,) * 5
+        engine.on_update = lambda update: stop.set() if update["type"] == "finished" else None
+        guard = threading.Timer(60, stop.set)
+        guard.start()
+        self.addCleanup(guard.cancel)
+        engine.serve(poll_seconds=0.01, retry_seconds=0.01, stop=stop)
+        self.assertEqual([r["status"] for r in self.runs()][0], "finished")
+        told = self.outbox("nobody is signed in to Claude on this Mac")
+        self.assertEqual(len(told), 1)
+        self.assertIn("run `claude` and sign in", told[0]["body"])
+        self.assertNotIn("has expired", told[0]["body"])
 
     def test_t3_pause_row_and_lookout_kind_auth(self):
         self.feed()

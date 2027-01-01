@@ -253,10 +253,14 @@ def measured_sleep(before, after):
         return None
 
 
+NOT_SIGNED_IN = "no_credential"  # observed 2027-01-01, Claude Code 2.1.358 with an empty home: no status, no type
+
+
 def classify_provider(raw, now=None, slept_s=None):
     """#98 D1: a ProviderUnavailable for a Claude result whose terminal_reason is
-    api_error with auth (#138: 401 / authentication_error, checked first; UNTESTED:
-    synthetic sample only), quota (429 / rate_limit_error / usage_limit_reached) or
+    api_error with auth (#138: 401 / authentication_error, UNTESTED: synthetic sample
+    only; or api_error no_credential, observed: nobody is signed in; checked first),
+    quota (429 / rate_limit_error / usage_limit_reached) or
     outage (529 / overloaded_error; UNTESTED: no observed sample, synthetic fixture
     only) fields; #142: api_error computer_slept is slept only when the engine measured slept_s >=
     SLEPT_MIN_SECONDS of host sleep (checked last; UNTESTED against a real sleep: synthetic sample only, no
@@ -269,7 +273,7 @@ def classify_provider(raw, now=None, slept_s=None):
     status = status if isinstance(status, int) and not isinstance(status, bool) else None
     etype = raw.get("api_error_type") if isinstance(raw.get("api_error_type"), str) else None
     api_error = raw.get("api_error") if isinstance(raw.get("api_error"), str) else None
-    if status == 401 or etype == "authentication_error":
+    if status == 401 or etype == "authentication_error" or api_error == NOT_SIGNED_IN:
         kind = "auth"  # #138 R1: before quota (as codexevents does), so an expired sign-in is never read as quota
     elif status == 429 or etype == "rate_limit_error" or api_error == "usage_limit_reached":
         kind = "quota"

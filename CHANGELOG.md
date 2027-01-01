@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- If nobody is signed in to Claude yet, an employee now says so in its chat, waits, and goes on by itself after the sign-in.
+  Before, it stopped after three tries and stayed paused until someone ran a command. And setup says what to do when Claude
+  isn't installed ([docs/desk-setup.md](docs/desk-setup.md)).
 - Employee browser: the message that asks a person to sign in now also asks them to write when they're signed in. And a click
   that did nothing is no longer reported as done when a tab from something earlier appears at that moment
   ([docs/browser-session.md](docs/browser-session.md), #301).
