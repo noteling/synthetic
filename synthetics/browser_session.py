@@ -45,7 +45,7 @@ class _Session:
         self.args = args
         self.expected = args[-2:]
         self.confirmed = None  # origin where a landmark was last seen: the human has signed in
-        self.wrote = 0.0
+        self.wrote = float("-inf")  # the clock may start at 0 with the process (Python 3.9)
         self.launching = None
         self.sender = event["sender"]
         self.thread = event["thread"]
