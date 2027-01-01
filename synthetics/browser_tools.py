@@ -16,7 +16,9 @@ def schemas(tool, text_property):
              }, ["key", "event_id", "url", "why", "return_origin", "ready_name"]),
         tool("browser_session", "Check status until ready, read untrusted page, navigate, act or close. "
              "Verify effects by reading; never replay uncertain writes. "
-             "landmark missing: the page moved on; goto a known page with next_origin and next_name.", {
+             "landmark missing: the page moved on; goto a known page with next_origin and next_name. "
+             "other_tab open: the human's turn, often a login popup; never click Sign in yourself. "
+             "new_tab: your click happened and its tab was closed; check before trying again.", {
                  "session": text_property(),
                  "action": {"type": "string", "enum": ["status", "read", "goto", "click", "fill", "submit", "close",
                                                         "next_meeting", "launch_zoom"]},

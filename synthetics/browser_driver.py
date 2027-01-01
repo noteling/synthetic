@@ -39,9 +39,18 @@ TARGET = """(el, [site, action]) => {
     return true;
 }"""
 
-# Chromium's own error page has no site's origin and nothing for the human to fill in.
+# Chromium's own error page has no site's origin. A certificate warning is one too:
+# goto can take it from the human, a known limit in docs/browser-session.md.
+# A visible field marked as user name or one-time code means somebody is signing in
+# again. Hidden ones are often there for password managers only.
 LOST = """sites => location.protocol === 'chrome-error:' || sites.includes(location.origin) &&
-    !document.querySelector('input[type=password]')"""
+    !document.querySelector('input[type=password]') &&
+    ![...document.querySelectorAll('input[autocomplete]')].some(el => {
+        const box = el.getBoundingClientRect();
+        return /(^|\\s)(username|one-time-code)(\\s|$)/i.test(el.getAttribute('autocomplete')) &&
+            el.checkVisibility({checkOpacity:true, checkVisibilityCSS:true}) &&
+            box.width > 1 && box.height > 1 && box.right + scrollX > 0 && box.bottom + scrollY > 0;
+    })"""
 
 # Which of several equal controls stands in the same list item, table row or card as
 # an exact visible text? Returns the indexes that fit. Nearness on the screen says
@@ -142,6 +151,10 @@ DETAILS = "id => {" + _CALENDAR + """
 }"""
 
 
+LATE = 1  # seconds after a click in which a new tab still counts as opened by it
+NEW_TAB = "closed; the action itself happened, so read and check before trying it again"
+
+
 class Window:
     def __init__(self, driver, browser, page):
         self.driver = driver
@@ -152,8 +165,13 @@ class Window:
         page.on("close", lambda *_: self.closed.set())
         page.on("crash", lambda *_: self.closed.set())
         browser.on("disconnected", lambda *_: self.closed.set())
-        # One tab only. End the entire session rather than driving a stale tab.
-        page.context.on("page", lambda *_: self.closed.set())
+        # Only the first tab is ever read or driven. Others are the human's, for
+        # example a login popup, unless one opens during the employee's own action.
+        self.opened = None
+        page.context.on("page", lambda tab: self.opened is not None and self.opened.append(tab))
+
+    def other_tab(self):
+        return any(tab is not self.page for tab in self.page.context.pages)
 
     async def close(self):
         self.closed.set()
@@ -230,6 +248,31 @@ class Window:
                     await node.dispose()
 
     async def perform(self, action, url, name, role, value, near=None):
+        # goto may load for long, and the human can open a login popup meanwhile.
+        clicks = action in ("click", "submit")
+        opened = []
+        if clicks:
+            self.opened = opened
+        try:
+            result = await self._act(action, url, name, role, value, near)
+            if clicks and result["status"] == "dispatched":
+                await asyncio.sleep(LATE)
+        except Exception:
+            await self._close_tabs(opened)
+            raise
+        finally:
+            self.opened = None
+        if opened:
+            await self._close_tabs(opened)
+            result["new_tab"] = NEW_TAB if all(tab.is_closed() for tab in opened) else "open"
+        return result
+
+    async def _close_tabs(self, tabs):
+        for tab in tabs:
+            with suppress(Exception):
+                await asyncio.wait_for(tab.close(), 5)
+
+    async def _act(self, action, url, name, role, value, near):
         if action == "goto":
             await self.goto(url)
         else:
