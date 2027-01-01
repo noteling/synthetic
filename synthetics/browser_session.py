@@ -327,8 +327,6 @@ class BrowserSessions:
                 result = {"status": "failed"}
             if s.closed or s.window.closed.is_set() or s.stopped(self.db, self.cfg):
                 result = await s.close()
-            if write and result.get("status") == "dispatched":
-                s.wrote = time.monotonic()
             if next_origin and result.get("status") == "dispatched":
                 s.expected = (next_origin, next_name)
             if write and result.get("status") in ("closed", "failed", "uncertain"):
@@ -386,6 +384,8 @@ class BrowserSessions:
             return {"status": "ready"}
         if action == "read":
             return await s.window.read()
-        if near is None:
-            return await s.window.perform(action, url, name, role, value)
-        return await s.window.perform(action, url, name, role, value, near)
+        target = (action, url, name, role, value) + (() if near is None else (near,))
+        try:
+            return await s.window.perform(*target)
+        finally:  # also after a timeout or interruption: the page may still be loading
+            s.wrote = time.monotonic()

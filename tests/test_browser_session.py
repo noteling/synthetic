@@ -337,6 +337,24 @@ class Sessions(unittest.IsolatedAsyncioTestCase):
         self.window.visible.add("List")
         self.assertIn("text", await act("read"))
 
+    async def test_goto_waits_after_a_write_that_failed(self):
+        act = await self.lost_landmark()
+        there = dict(url="https://app.example/list", next_origin="https://app.example", next_name="List")
+        session = next(iter(self.controller.sessions.values()))
+        session.wrote -= 60  # the first click is long over
+        self.window.visible.add("Inventory")
+        self.window.perform.side_effect = TimeoutError("sentinel")
+        self.assertEqual((await act("submit", name="Save"))["effect"], "unknown")
+        self.window.perform.side_effect = None
+        self.window.perform.reset_mock()
+        self.window.visible.clear()  # the page moves on only now
+        self.assertEqual(await act("goto", **there), {"status": "waiting"})
+        self.window.perform.assert_not_called()
+        session.wrote -= 5
+        self.assertEqual(await act("goto", **there), {"status": "waiting"})
+        session.wrote -= 6  # a refused goto didn't start the wait again
+        self.assertEqual((await act("goto", **there))["status"], "dispatched")
+
     async def test_goto_waits_for_the_human(self):
         act = await self.lost_landmark()
         with patch("synthetics.browser_session.SETTLE", 0, create=True):
