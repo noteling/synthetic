@@ -20,6 +20,10 @@
 - If nobody is signed in to Claude yet, an employee now says so in its chat, waits, and goes on by itself after the sign-in.
   Before, it stopped after three tries and stayed paused until someone ran a command. And setup says what to do when Claude
   isn't installed ([docs/desk-setup.md](docs/desk-setup.md)).
+- The commands that `setup` and `desk setup` print now work when `python3` is another Python than the one with Synthetics, such
+  as Homebrew's ([docs/desk-setup.md](docs/desk-setup.md)).
+- If the Python an employee uses was removed, `worker restart` and **Restart** in Desk now say so, and to install it again.
+  Before, the command hung and Desk only wasn't sure whether it had worked.
 - Employee browser: the message that asks a person to sign in now also asks them to write when they're signed in. And a click
   that did nothing is no longer reported as done when a tab from something earlier appears at that moment
   ([docs/browser-session.md](docs/browser-session.md), #301).

@@ -144,8 +144,12 @@ class OtherPython(unittest.TestCase):
         self.assertNotIn("pip install", said)
 
     def test_a_python_that_is_gone(self):
-        self.job(self.label, self.package(self.root / "old", "old"), python=str(self.root / "gone/python3"))
-        self.assertIn("That Python is no longer on this Mac", self.refused())
+        gone = str(self.root / "gone/python3")
+        for folder in (self.package(self.root / "old", "old"), self.new):  # also without an update: launchctl would hang
+            self.job(self.label, folder, python=gone)
+            said = self.refused()
+            self.assertIn("the Python it uses is no longer on this Mac: %s. Install that Python again" % gone, said)
+            self.assertNotIn("pip install", said)
 
     def test_stop_and_start_still_work(self):
         self.job(self.label, self.package(self.root / "old", "old"))
