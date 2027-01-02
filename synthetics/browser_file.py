@@ -274,6 +274,7 @@ class Catch:
         self.heard = []
         self.files = {}  # by Chromium's id: name, url, ours, state
         self.came = False  # a page came, in our page or a tab of ours
+        self.shown = False  # something else that Chromium shows by itself, such as JSON or an image
         self.owners = {}
         self.tasks = set()
         self.loading = {}  # requests of pages and scripts: is it a page?
@@ -296,8 +297,8 @@ class Catch:
 
     async def on(self):
         info, _ = await asyncio.wait_for(self._info(self.page), 5)
-        self.context = info["browserContextId"]
-        self.mine = {info["targetId"]}
+        self.context, self.own = info["browserContextId"], info["targetId"]
+        self.mine = {self.own}
         if self.cdp is None:
             self.cdp = await self.browser.new_browser_cdp_session()
         context = self.page.context
@@ -353,12 +354,20 @@ class Catch:
 
     def _requested(self, request):
         if request.resource_type in ("document", "fetch", "xhr"):
-            self.touched = time.monotonic()
             self.loading[request] = request.resource_type == "document"
+            self._heard(request)
 
     def _answered(self, request):
         if self.loading.pop(request, None) is not None:
+            self._heard(request)
+
+    def _heard(self, request):
+        # A page may fetch a report first and then make the file itself. Once a file is there, its other calls don't matter.
+        if request.resource_type == "document" or not self._started():
             self.touched = time.monotonic()
+
+    def _started(self):
+        return [f for f in self.files.values() if f["ours"] is not False]
 
     async def ours(self, frame):
         """True for our page and tabs opened from it, False for the person's, None if unknown."""
@@ -413,8 +422,11 @@ class Catch:
         # Asked now, whatever comes: a tab that only brings a file is gone when the download starts.
         ours = await self.ours(frame)
         if code != 200 or not (sent or kind in DISPLAYED):
-            if kind in PAGE and ours and frame in self.mine:
-                self.came = True
+            if ours and frame in self.mine:
+                if kind in PAGE:
+                    self.came = True
+                elif kind and code not in (204, 205):  # these leave the page as it is
+                    self.shown = True  # unless it's a download, then a file starts
             return {}
         if not ours:
             if ours is None:
@@ -456,8 +468,7 @@ class Catch:
             await self.cdp.send("Browser.cancelDownload", {"guid": guid, "browserContextId": self.context})
 
     def _busy(self):
-        started = [f for f in self.files.values() if f["ours"] is not False]
-        # A page may fetch a report first and then make the file itself. Once a file is there, its other calls don't matter.
+        started = self._started()
         return (bool(self.tasks) or any(f["state"] == "inProgress" for f in started)
                 or any(page or not started for page in self.loading.values()))
 
@@ -468,7 +479,7 @@ class Catch:
             now = time.monotonic()
             if not self._busy() and now - self.touched >= LATE:
                 return True
-            if now - start > (LOADING if any(f["ours"] is not False for f in self.files.values()) else STARTING):
+            if now - start > (LOADING if self._started() else STARTING):
                 return False
             await asyncio.sleep(.05)
 
@@ -480,18 +491,30 @@ class Catch:
         if len(files) > 1:
             return "several", None, None
         if not files:
-            return ("page" if self.came else "none"), None, None
+            return ("page" if self.came else "shown" if self.shown else "none"), None, None
         (guid, file), = files
         return {"completed": "ok", "too large": "too large", "late": "took too long"}.get(
             file["state"], "download failed"), guid, file
 
     async def tabs(self):
-        """Tabs our click opened."""
-        found = []
-        for page in self.page.context.pages:
-            if page is not self.page:
-                with suppress(Exception):
-                    info, _ = await asyncio.wait_for(self._info(page), 2)
-                    if self._tab(info):
-                        found.append(page)
+        """Tabs our click opened. Asked of Chromium: Playwright doesn't list one whose site hasn't answered yet."""
+        infos, size = (await self.cdp.send("Target.getTargets"))["targetInfos"], 0
+        while size != len(self.mine):  # a tab may have opened another
+            size = len(self.mine)
+            found = [info for info in infos if info["type"] == "page" and self._tab(info) and info["targetId"] != self.own]
         return found
+
+    async def close_tabs(self):
+        """However the click ended. One that won't close shows up later as other_tab."""
+        async def close():
+            while True:
+                tabs = await self.tabs()
+                if not tabs:
+                    return
+                for tab in tabs:
+                    with suppress(Exception):  # it may just have closed
+                        await self.cdp.send("Target.closeTarget", {"targetId": tab["targetId"]})
+                await asyncio.sleep(.05)
+        if self.heard:
+            with suppress(Exception):
+                await asyncio.wait_for(close(), 5)

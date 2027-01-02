@@ -57,9 +57,12 @@ INVENTORY = "<!doctype html><h1>Inventory</h1><label>Note <input></label>" + "".
     ("/a.csv", "Table"), ("/a.csv target=_blank", "Table tab"), ("/log.txt", "Log"), ("/hop", "Redirect"), ("/slow.pdf", "Slow"),
     ("/frame", "Frame"), ("/frame target=_blank", "Frame tab"), ("/r.pdf?token=secret#part", "Token"), ("/token.csv?token=secret", "Odd name"),
     ("/login", "Expired"), ("/login target=_blank", "Expired tab"), ("/gone", "Gone"), ("/gone.pdf", "Gone file"), ("/reset", "Broken"),
-    ("/big.pdf", "Big"), ("/endless.bin", "Endless"), ("/endless.bin?slow", "Long"), ("/app.zip", "Archive"), ("/hang.pdf", "Hang"), ("/stall.csv", "Stalled"))) + (
+    ("/big.pdf", "Big"), ("/endless.bin", "Endless"), ("/endless.bin?slow", "Long"), ("/app.zip", "Archive"), ("/hang.pdf", "Hang"),
+    ("/hang.pdf target=_blank", "Hang tab"), ("/login target=_blank rel=opener", "Popup"),
+    ("/data.json", "Data"), ("/data.json target=_blank", "Data tab"), ("/pic.svg", "Picture"), ("/empty", "Empty"), ("/stall.csv", "Stalled"))) + (
     "<form method=post action=/r.pdf><button>Form</button></form>") + "".join(BUTTON % pair for pair in (
     ("let b = new Blob(['x,y']); " + SAVE, "Made"), ("fetch('/a.csv?wait').then(r => r.blob()).then(b => " + SAVE + ")", "Made late"),
+    ("setInterval(() => fetch('/login'), 300); location = '/a.csv'", "Polling"),
     ("let w = window.open(''); setTimeout(() => w.location = '/r.pdf', 200)", "Blank first"), ("this.dataset.n = 1", "Nothing"),
     ("fetch('/r.pdf').then(r => r.blob()).then(b => window.open(window.URL.createObjectURL(b)))", "Made tab"),
     ("fetch('/r.pdf').then(r => r.blob()).then(b => { location = window.URL.createObjectURL(b) })", "Made here"),
@@ -81,6 +84,11 @@ class Pages(BaseHTTPRequestHandler):
             if path == "/reset":
                 self.close_connection = True
                 return self.connection.shutdown(socket.SHUT_RDWR)
+            if path in ("/data.json", "/pic.svg"):
+                return self.out(200, [("Content-Type", "application/json" if "json" in path else "image/svg+xml")],
+                                b"<svg xmlns='http://www.w3.org/2000/svg'/>")
+            if path == "/empty":
+                return self.out(204, [("Content-Type", "application/json")])
             if path == "/hop":
                 return self.out(302, [("Location", "/r.pdf")])
             if path == "/slow.pdf" or "wait" in self.path:
@@ -248,6 +256,8 @@ class Opened(base.Sessions):
         for name, why in (("Nothing", "no file came"), ("Broken", "no file came"), ("Expired", "a page came"),
                                 ("Gone", "a page came"), ("Gone file", "a page came"), ("Expired tab", "a page came"),
                                 ("Made tab", "the page made"), ("Made here", "the page made"), ("Two", "several files"),
+                                ("Data", "the click led to something"), ("Data tab", "the click led to something"),
+                                ("Picture", "the click led to something"), ("Empty", "no file came"),
                                 ("Big", "too large"), ("Endless", "too large"), ("Archive", "unknown type")):
             with self.subTest(name):
                 result = await self.open(name)
@@ -293,6 +303,25 @@ class Opened(base.Sessions):
         with patch.multiple(browser_file, STARTING=1.5, LOADING=3):
             result = await self.open("Hang")
         self.assertEqual(result["file"]["status"], "took too long")
+        await self.closed_off()
+
+    async def test_a_tab_whose_site_never_answers(self):
+        with patch.multiple(browser_file, STARTING=1.5, LOADING=3):
+            result = await self.open("Hang tab")
+        self.assertEqual(result["file"]["status"], "took too long")
+        await self.no_tab_comes()
+
+    async def no_tab_comes(self):
+        Pages.go.set()
+        await asyncio.sleep(1)  # the tab would be reported now
+        self.assertEqual(len(self.context.pages), 1)
+        self.assertEqual((await self.act("status"))["status"], "ready")
+        await self.refused()
+
+    async def test_a_page_that_keeps_fetching(self):
+        began = time.monotonic()
+        self.assertIn("login.py,12", (await self.open("Polling"))["text"])
+        self.assertLess(time.monotonic() - began, 10)  # not LOADING
         await self.closed_off()
 
     async def test_a_file_that_never_ends(self):
@@ -397,6 +426,34 @@ class Opened(base.Sessions):
         await self.act("click", "Same tab")
         await self.until(lambda: self.page.url == SITE + "/r.pdf")
 
+    async def test_interrupted_call_closes_its_tab(self):
+        for name, there in (("Popup", lambda: len(self.context.pages) == 2), ("Hang tab", lambda: "/hang.pdf" in Pages.seen)):
+            with self.subTest(name):
+                task = asyncio.create_task(self.act("open_file", name))
+                await self.until(there)
+                task.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task
+                await self.no_tab_comes()
+                Pages.go.clear()
+
+    async def test_window_goes_when_switching_off_is_interrupted(self):
+        """Held pages would hang otherwise, the person's too."""
+        real, began = browser_file.Catch._off, asyncio.Event()
+
+        async def off(catch):
+            began.set()
+            await real(catch)
+        with patch.object(browser_file.Catch, "_off", off):
+            task = asyncio.create_task(self.act("open_file", "Table"))
+            await began.wait()
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+        await self.until(lambda: not self.window.browser.is_connected())
+        self.assertEqual((await self.act("status"))["status"], "closed")
+        self.assertFalse(self.session.folder.path.exists())
+
     async def test_window_goes_when_it_cannot_be_switched_off(self):
         async def stuck(catch):
             raise RuntimeError
@@ -441,6 +498,19 @@ class Kept(unittest.TestCase):
         catch.cdp, catch.files = Cdp(), {"first": {"ours": True, "state": "inProgress"}}
         asyncio.run(catch._off())
         self.assertEqual(sent[-1], "Fetch.disable")
+
+    def test_tabs_opened_by_our_tabs(self):
+        catch = browser_file.Catch(None, None, self.home)
+        catch.own, catch.mine = "own", {"own"}
+        tabs = [{"targetId": one, "openerId": by, "type": kind, "url": ""} for one, by, kind in (
+            ("second", "first", "page"), ("first", "own", "page"), ("own", "", "page"), ("frame", "own", "iframe"),
+            ("other", "person", "page"), ("person", "", "page"))]
+
+        class Cdp:
+            async def send(self, name):
+                return {"targetInfos": tabs}
+        catch.cdp = Cdp()
+        self.assertEqual([tab["targetId"] for tab in asyncio.run(catch.tabs())], ["second", "first"])
 
     def test_sweep_takes_only_what_nobody_holds(self):
         browser_file.sweep(self.home)

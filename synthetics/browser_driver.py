@@ -163,6 +163,7 @@ FOLLOWED = "followed; you work in it now, close_tab goes back to the first page"
 NO_FILE = {
     "none": "no file came; " + DONE,
     "page": "a page came instead of a file; " + DONE,
+    "shown": "the click led to something other than a page, PDF or text file, such as JSON or an image, which can't be read; " + DONE,
     "made": "the page made the file itself and only shows it, which can't be read; " + DONE,
     "several": "several files came, so none was read; " + DONE,
     "unclear": "a file came, but it's unclear whose it is, so it wasn't read; " + DONE,
@@ -386,24 +387,21 @@ class Window:
         about = {"site": self.site, "page": page.url.split("#")[0].split("?")[0], "page_text": self.landmark}
         catch = browser_file.Catch(self.browser, page, folder.path, self.file_cdp)
         try:
-            opened = []
             try:
                 await catch.on()
                 result = await self._act("click", None, name, role, None, near, wait=False)
                 if result["status"] != "dispatched":
                     return result
                 in_time = await catch.wait()
-                opened = await catch.tabs()
-                made = any(tab.url.startswith("blob:") for tab in [page] + opened)
+                made = any(url.startswith("blob:") for url in [page.url] + [tab["url"] for tab in await catch.tabs()])
             finally:
                 self.file_cdp = catch.cdp
                 try:
                     await catch.off()
-                except Exception:
+                except BaseException:  # also when interrupted: held pages would hang, the person's too
                     self.closed.set()  # it might still accept files, so the window must go
                     raise
-                finally:
-                    await self._close_tabs(opened)
+                await catch.close_tabs()
             status, guid, file = catch.found()
             if status == "none":
                 status = "made" if made else status if in_time else "took too long"

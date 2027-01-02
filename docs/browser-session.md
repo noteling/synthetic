@@ -143,7 +143,7 @@ CSV and logs; the content decides, not the name. Everything else is refused. The
   often there. Only the last file is kept, until the next open_file, close, stop or worker restart.
 
 Without text, `file.status` says why: no file came, a page came instead (often a login that
-expired), several files, unclear whose it is, `password`, `copying not allowed`, `no text` (a scan),
+expired), something else that can't be read, such as JSON or an image, several files, unclear whose it is, `password`, `copying not allowed`, `no text` (a scan),
 `unknown type`, `unknown encoding`, `too large`, `damaged`, `took too long`. **The click happened all
 the same**, so check before repeating it. If a page came, the expected text may be missing now, as after a click.
 
