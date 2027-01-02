@@ -2,6 +2,7 @@
 import asyncio
 import contextlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import socket
 import threading
 import time
 from unittest.mock import patch
@@ -22,6 +23,7 @@ FIRST = "<!doctype html><title>first</title><h1>Inventory</h1>" + COUNT + "".joi
     ("let w = window.open(''); setTimeout(() => w.location = '/report', 200)", "Blank first"),
     ("window.open('/login')", "Login"),
     ("window.open('/empty', '_blank', 'noopener')", "Empty"),
+    ("window.open('/reset')", "Broken"),
     ("window.open('OTHER/report')", "Elsewhere"),
     ("let w = window.open('/report'); setTimeout(() => w.close(), 200)", "Brief")))
 REPORT = "<!doctype html><title>second</title><h1>Report</h1>" + COUNT + OPEN % ("window.open('/report')", "More") + OPEN % (
@@ -38,6 +40,10 @@ class Pages(BaseHTTPRequestHandler):
     def do_GET(self):
         time.sleep(self.delay.get(self.path, 0))
         with contextlib.suppress(OSError):  # the browser may have gone
+            if self.path == "/reset":  # the connection breaks
+                self.close_connection = True
+                self.connection.shutdown(socket.SHUT_RDWR)
+                return
             if self.path in MOVED:  # a company login redirects like this
                 self.send_response(302 if MOVED[self.path] else 204)
                 self.send_header("Location", MOVED[self.path])
@@ -267,6 +273,25 @@ class Follow(base.Sessions):
         result = await self.act("click", name, pair=(SITE, "Report"))
         self.assertIn("followed;", result.get("new_tab", ""))
         return self.window.page
+
+    async def test_an_earlier_tab_whose_page_fails_during_the_click(self):
+        self.delay["/reset"] = 1.2
+        for name, pair in (("Save", None), ("Save", (SITE, "Inventory")), ("Report", (SITE, "Report"))):
+            with self.subTest(name, pair=pair):
+                await self.page.get_by_role("button", name="Broken").click()  # the human's
+                await asyncio.sleep(.6)
+                result = await self.act("click", name, pair=pair)
+                self.assertEqual(result["status"], "dispatched")
+                if name == "Report":
+                    self.assertIn("followed;", result.get("new_tab", ""))
+                    self.assertEqual(self.window.page.url, SITE + "/report")
+                else:
+                    self.assertNotIn("new_tab", result)
+                    self.assertIs(self.window.page, self.page)
+                broken = [page for page in self.context.pages if page not in (self.page, self.window.page)]
+                self.assertEqual(len(broken), 1)
+                await broken[0].close()
+                await self.act("close_tab")
 
     async def test_a_tab_asked_for_just_before_the_click_is_not_ours(self):
         probe, checks = self.window._probe, []

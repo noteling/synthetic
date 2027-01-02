@@ -181,6 +181,7 @@ class Window:
         # click asked for it. Chromium reports a tab only when its page starts to answer, but
         # the request for that page at once, so a tab is as old as its first request.
         self.coming = {}  # requests of tabs not reported yet: when they started
+        self.failed = {}  # the same for requests that failed; an error page may still be reported
         self.tabs = {}  # reported tabs: when they were asked for
         page.context.on("request", self._requested)
         page.context.on("requestfailed", self._failed)
@@ -191,14 +192,16 @@ class Window:
         if request.is_navigation_request() and not request.redirected_from and not self._tab_of(request):
             self.coming[request] = time.monotonic()
 
-    def _failed(self, request):  # a download or an empty answer, say: no tab will come
+    def _failed(self, request):  # a download or an empty answer, say: no use waiting for a tab
         while request.redirected_from:
             request = request.redirected_from
-        self.coming.pop(request, None)
+        if request in self.coming:
+            self.failed[request] = self.coming.pop(request)
 
     def _reported(self, tab):
-        requests = [request for request in self.coming if self._tab_of(request) is tab]
-        self.tabs[tab] = min([self.coming.pop(request) for request in requests], default=time.monotonic())
+        asked = [requests.pop(request) for requests in (self.coming, self.failed) for request in list(requests)
+                 if self._tab_of(request) is tab]
+        self.tabs[tab] = min(asked, default=time.monotonic())
 
     def _tab_of(self, request):
         try:

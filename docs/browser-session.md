@@ -83,7 +83,9 @@ model transcripts, human messages or site-side records.
   `"tab": "not followed"` means that you gave a pair, but didn't get into the tab; `new_tab`
   in the answer to that click says why. After either, nothing acts and every answer repeats
   it until you call status, which then answers for the page you're on. So calls you had
-  already sent for the tab can't land on the page behind it. Look where you are before going on.
+  already sent for the tab can't land on the page behind it. But status ends that: a call
+  sent together with it may act on the first page. So send status alone, and look where you
+  are before going on.
 * Without the pair, a tab from your own click is closed, a login popup too. The answer is
   `dispatched` with `new_tab`: the click happened and may have changed something, so read and
   check before trying it again. With another status, such as `missing`, your click did nothing
