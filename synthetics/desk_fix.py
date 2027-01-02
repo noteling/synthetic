@@ -440,15 +440,15 @@ def _adapter_changed(name):
     return Refusal("changed", "%s’s message connection has changed, so nothing was started." % name)
 
 
-def _adapter_up(label, wait):
-    """True once one and the same process has been there for STEADY seconds."""
+def _adapter_up(label, wait, old=None):
+    """True once one and the same process has been there for STEADY seconds. The process ``old`` doesn't count."""
     pid = since = None
     deadline = time.monotonic() + wait
     while True:
         now = _adapter_job(label)[1]
         at = time.monotonic()
-        if now is None or now != pid:
-            pid, since = now, at
+        if now is None or now == old or now != pid:
+            pid, since = None if now == old else now, at
         elif at - since >= STEADY:
             return True
         if at >= deadline:

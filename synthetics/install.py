@@ -19,6 +19,7 @@ from pathlib import Path
 WORKER_PREFIX = "com.synthetics.worker."
 ADAPTER_PREFIX = "com.synthetics.adapter."
 ROOT = Path(__file__).resolve().parent.parent
+CONNECTION_WAIT = 40.0  # launchd starts an adapter at most once in 30 seconds (service.py, ThrottleInterval)
 
 
 def worker_label(identity):
@@ -288,7 +289,10 @@ def handle(args, home):
         identity = store.identity()
     label = _check_prefix(args.label or worker_label(identity), WORKER_PREFIX)
     if args.worker_command != "install":
-        return _control("worker", args.worker_command, label, args)
+        result = _control("worker", args.worker_command, label, args)
+        if args.worker_command == "restart":
+            result["connections"] = restart_connections(home, identity)
+        return result
     selected = getattr(args, "brain", "claude")
     configuration_path = getattr(args, "brain_config", None)
     from .runtime import check_brain_config_options
@@ -303,6 +307,41 @@ def handle(args, home):
     from . import pininstall
     policy = pininstall.policy(home, args, claude, codex)
     return _owner_install(home, identity, label, argv, agents, args.no_start, policy)
+
+
+def restart_connections(home, identity):
+    """The owner's `worker restart` also moves this employee's own Postern onto the installed code: an update runs
+    that command, and nothing else would restart Postern before the next login. Cutting it off is safe: a file it
+    hadn't finished is read again and the contract drops the repeats, and a claimed message is settled from the
+    outbox (postern.py). A stopped one stays stopped, since someone may have stopped it on purpose. An adapter that
+    isn't Postern, or that serves other employees too, is left alone."""
+    from . import desk_fix, service
+
+    rows, failed = [], []
+    for label, path in desk_fix._adapters(home).items():
+        configuration = service._managed_plist(path)
+        argv = configuration["ProgramArguments"]
+        if ("postern", "run") not in zip(argv, argv[1:]):
+            continue
+        state, pid = desk_fix._adapter_job(label)
+        if state == "stopped":
+            rows.append({"label": label, "restarted": False, "why": "it wasn't running"})
+            continue
+        try:
+            service.request_restart(label)
+            up = desk_fix._adapter_up(label, CONNECTION_WAIT, old=pid)
+        except (OSError, RuntimeError, subprocess.SubprocessError):
+            up = False
+        if up:
+            rows.append({"label": label, "restarted": True})
+        else:
+            failed.append(configuration.get("StandardErrorPath"))
+    if failed:
+        raise RuntimeError(
+            "%s was restarted, but its message connection didn't restart properly, so messages may not get through. Run "
+            "the same command again. If it says this again, log out of this Mac and log in. The reason may be in %s"
+            % (identity["name"], ", ".join(map(str, failed))))
+    return rows
 
 
 def _owner_job(label):
