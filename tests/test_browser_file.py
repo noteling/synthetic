@@ -57,7 +57,7 @@ INVENTORY = "<!doctype html><h1>Inventory</h1><label>Note <input></label>" + "".
     ("/a.csv", "Table"), ("/a.csv target=_blank", "Table tab"), ("/log.txt", "Log"), ("/hop", "Redirect"), ("/slow.pdf", "Slow"),
     ("/frame", "Frame"), ("/frame target=_blank", "Frame tab"), ("/r.pdf?token=secret#part", "Token"), ("/token.csv?token=secret", "Odd name"),
     ("/login", "Expired"), ("/login target=_blank", "Expired tab"), ("/gone", "Gone"), ("/gone.pdf", "Gone file"), ("/reset", "Broken"),
-    ("/big.pdf", "Big"), ("/endless.bin", "Endless"), ("/app.zip", "Archive"), ("/hang.pdf", "Hang"))) + (
+    ("/big.pdf", "Big"), ("/endless.bin", "Endless"), ("/app.zip", "Archive"), ("/hang.pdf", "Hang"), ("/stall.csv", "Stalled"))) + (
     "<form method=post action=/r.pdf><button>Form</button></form>") + "".join(BUTTON % pair for pair in (
     ("let b = new Blob(['x,y']); " + SAVE, "Made"), ("fetch('/a.csv?wait').then(r => r.blob()).then(b => " + SAVE + ")", "Made late"),
     ("let w = window.open(''); setTimeout(() => w.location = '/r.pdf', 200)", "Blank first"), ("this.dataset.n = 1", "Nothing"),
@@ -88,6 +88,9 @@ class Pages(BaseHTTPRequestHandler):
             if path == "/hang.pdf":
                 self.go.wait(20)
                 path = "/r.pdf"
+            if path == "/stall.csv":
+                self.out(200, [("Content-Type", "text/csv"), ("Content-Length", "1000")], b"file,line\n")
+                return self.go.wait(20)
             if path == "/big.pdf":
                 return self.out(200, [("Content-Type", "application/pdf"), ("Content-Length", str(browser_file.MAX_BYTES + 1))], b"%PDF-")
             if path == "/endless.bin":
@@ -267,6 +270,13 @@ class Opened(base.Sessions):
         self.assertEqual(result["file"]["status"], "took too long")
         await self.closed_off()
 
+    async def test_a_file_that_never_ends(self):
+        with patch.multiple(browser_file, STARTING=1.5, LOADING=3):
+            result = await self.open("Stalled")
+        self.assertEqual(result["file"]["status"], "took too long")
+        self.assertNotIn("text", result)
+        await self.closed_off()
+
     async def test_refused_where_click_is(self):
         self.assertEqual(await self.open("Unknown"), {"status": "missing"})
         person = await self.context.new_page()
@@ -393,6 +403,22 @@ class Kept(unittest.TestCase):
             folder.empty()
             folder.remove()
             self.assertFalse(folder.path.exists())
+
+    def test_a_file_that_starts_while_it_is_switched_off(self):
+        catch = browser_file.Catch(None, None, self.home)
+        catch.context, sent = "context", []
+
+        class Cdp:
+            async def send(self, name, args=None):
+                sent.append(name)
+                if name == "Browser.cancelDownload":
+                    catch.files["second"] = {"ours": None, "state": "inProgress"}
+
+            async def detach(self):
+                sent.append("detach")
+        catch.cdp, catch.files = Cdp(), {"first": {"ours": True, "state": "inProgress"}}
+        asyncio.run(catch._off())
+        self.assertEqual(sent[-2:], ["Fetch.disable", "detach"])
 
     def test_sweep_takes_only_what_nobody_holds(self):
         browser_file.sweep(self.home)

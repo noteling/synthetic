@@ -331,8 +331,9 @@ class Catch:
     async def _off(self):
         await self.cdp.send("Browser.setDownloadBehavior", {
             "behavior": "deny", "browserContextId": self.context, "eventsEnabled": True})
-        for guid, file in self.files.items():
+        for guid, file in list(self.files.items()):  # another may start meanwhile
             if file["state"] == "inProgress":
+                file["state"] = "late"  # not the site's fault, as "canceled" would say
                 await self._cancel(guid)
         await self.cdp.send("Fetch.disable")  # a held answer goes on
         await self.cdp.detach()
@@ -480,7 +481,7 @@ class Catch:
         if not files:
             return ("page" if self.came else "none"), None, None
         (guid, file), = files
-        return {"completed": "ok", "too large": "too large", "inProgress": "took too long"}.get(
+        return {"completed": "ok", "too large": "too large", "late": "took too long"}.get(
             file["state"], "download failed"), guid, file
 
     async def tabs(self):
