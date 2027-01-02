@@ -18,7 +18,7 @@ class Window:
         self.origin = "https://login.example"
         self.visible = set()
         self.password = False
-        self.tab = False
+        self.others = False
         self.reads = 0
 
     async def goto(self, url):
@@ -29,7 +29,10 @@ class Window:
         return self.origin == origin and name in self.visible
 
     def other_tab(self):
-        return self.tab
+        return self.others
+
+    def tab(self):
+        return None
 
     async def lost(self, origins):
         return self.origin in origins and not self.password
@@ -382,20 +385,20 @@ class Sessions(unittest.IsolatedAsyncioTestCase):
 
     async def test_another_open_tab_is_the_humans_turn(self):
         act = await self.signed_in()
-        self.window.tab = True
+        self.window.others = True
         for action, kw in (("status", {}), ("read", {}), ("goto", dict(url="https://app.example/")), ("click", dict(name="Add")),
                            ("fill", dict(name="Note", value="x")), ("submit", dict(name="Add"))):
             self.assertEqual(await act(action, **kw), {"status": "waiting", "other_tab": "open"})
         self.window.perform.assert_not_called()
         self.assertEqual(self.window.reads, 0)
-        self.window.tab = False
+        self.window.others = False
         self.assertIn("text", await act("read"))
-        self.window.tab = True
+        self.window.others = True
         self.assertEqual((await act("close"))["status"], "closed")
 
     async def test_stop_with_another_tab_open(self):
         await self.signed_in()
-        self.window.tab = True
+        self.window.others = True
         self.feed("stop")
         await asyncio.wait_for(self.window.closed.wait(), 2)
 

@@ -45,6 +45,7 @@ class _Session:
         self.args = args
         self.expected = args[-2:]
         self.confirmed = None  # origin where a landmark was last seen: the human has signed in
+        self.first = None  # while in a new tab: expected and confirmed of the first one
         self.wrote = float("-inf")  # the clock may start at 0 with the process (Python 3.9)
         self.launching = None
         self.sender = event["sender"]
@@ -270,7 +271,7 @@ class BrowserSessions:
         elif meeting_ref is not None:
             raise ValueError("Unexpected meeting reference.")
         write = action in ("click", "fill", "submit", "goto", "next_meeting", "launch_zoom")
-        if not write and action not in ("status", "read", "close"):
+        if not write and action not in ("status", "read", "close", "close_tab"):
             raise ValueError("Unknown browser action.")
         if next_origin is not None or next_name is not None:
             if (action not in ("goto", "click", "submit") or origin(next_origin) != next_origin
@@ -308,12 +309,12 @@ class BrowserSessions:
                     raise ValueError("Invalid or consumed meeting reference.")
                 if not zoom_launch.floor_supported(store, store.run_id):
                     return s.report({"status": "refused"})
-            if write:
+            if write or action == "close_tab":
                 # Consume before yielding, including on refusal or cancellation.
                 s.meeting = None
             try:
                 result = await s.run(self._dispatch(s, action, url, name, role, value, near, check, zone,
-                                                    meeting, store))
+                                                    meeting, store, next_origin and (next_origin, next_name)))
             except _Inactive:
                 raise
             except asyncio.CancelledError:
@@ -328,7 +329,9 @@ class BrowserSessions:
                 result = {"status": "failed"}
             if s.closed or s.window.closed.is_set() or s.stopped(self.db, self.cfg):
                 result = await s.close()
-            # An action that opened a tab usually left this page as it was.
+            elif s.window.tab():
+                result["tab"] = s.window.tab()
+            # An action that opened a tab usually left this page as it was. A followed tab has its pair already.
             if next_origin and result.get("status") == "dispatched" and "new_tab" not in result:
                 s.expected = (next_origin, next_name)
             if write and result.get("status") in ("closed", "failed", "uncertain"):
@@ -344,9 +347,23 @@ class BrowserSessions:
                     raise
             return s.report(result)
 
-    async def _dispatch(self, s, action, url, name, role, value, near, check, zone, meeting, store):
+    async def _dispatch(self, s, action, url, name, role, value, near, check, zone, meeting, store, pair):
+        if s.window.tab() in ("closed", "not followed"):
+            # Several calls may be under way, all meant for that tab. None of them may
+            # land on the page behind it, so only status goes on.
+            if action != "status":
+                return {"status": "waiting"}
+            closed = await s.window.back()
+            if closed is not None:
+                self._first_tab(s, closed)
         if s.window.other_tab():  # a login popup, say: the human's turn
             return {"status": "waiting", "other_tab": "open"}
+        if action == "close_tab":
+            if s.window.tab():
+                if not await s.window.close_tab():
+                    return {"status": "failed"}
+                self._first_tab(s, time.monotonic())
+            action = "status"
         if await s.window.ready(*s.expected):
             s.confirmed = s.expected[0]
         elif (not s.confirmed or time.monotonic() - s.wrote < SETTLE
@@ -389,7 +406,19 @@ class BrowserSessions:
         if action == "read":
             return await s.window.read()
         target = (action, url, name, role, value) + (() if near is None else (near,))
+        follow = {"follow": True} if pair and action != "goto" else {}
+        before = s.window.tab()
         try:
-            return await s.window.perform(*target)
+            result = await s.window.perform(*target, **follow)
         finally:  # also after a timeout or interruption: the page may still be loading
             s.wrote = time.monotonic()
+        # No await since the window moved: an interruption can't come between it and the pair.
+        if follow and not before and s.window.tab() in ("new", "closed"):
+            s.first = s.expected, s.confirmed
+            s.expected = pair
+        return result
+
+    def _first_tab(self, s, closed):
+        s.expected, s.confirmed = s.first
+        s.first = None
+        s.wrote = max(s.wrote, closed)  # after a login it often reloads

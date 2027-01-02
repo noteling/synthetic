@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import suppress
+import time
 
 
 # Recheck in the same document and JS turn that produces the text. Never
@@ -152,7 +153,13 @@ DETAILS = "id => {" + _CALENDAR + """
 
 
 LATE = 1  # seconds after a click in which a new tab still counts as opened by it
-NEW_TAB = "closed; the action itself happened, so read and check before trying it again"
+SLOW = 20  # seconds to wait for a tab that was asked for in that time; its page may be slow to answer
+DONE = "the action itself happened, so read and check before trying it again"
+NEW_TAB = "closed; " + DONE + ". To work in such a tab, give next_origin and next_name with the click"
+SEVERAL = "closed; several tabs opened, so none was followed; " + DONE
+THIRD = "closed; a tab opened from the new tab can't be followed; " + DONE
+TOO_SLOW = "asked for, but not open yet; if it opens, ask the human to close it; " + DONE
+FOLLOWED = "followed; you work in it now, close_tab goes back to the first page"
 OLD_TAB = "closed; it came from something earlier, this action did nothing"
 
 
@@ -160,19 +167,86 @@ class Window:
     def __init__(self, driver, browser, page):
         self.driver = driver
         self.browser = browser
-        self.page = page
+        # Work happens in page: the first tab, or one new tab followed from it. page changes
+        # only at the end of perform, in close_tab and in back, never in the middle of an action.
+        self.first = self.page = page
+        self.gone = None  # when the followed tab closed or crashed
+        self.missed = False  # a tab the employee wanted to work in was not followed
         self.closed = asyncio.Event()
         page.set_default_timeout(5000)
         page.on("close", lambda *_: self.closed.set())
         page.on("crash", lambda *_: self.closed.set())
         browser.on("disconnected", lambda *_: self.closed.set())
-        # Only the first tab is ever read or driven. Others are the human's, for
-        # example a login popup, unless one opens during the employee's own action.
-        self.opened = None
-        page.context.on("page", lambda tab: self.opened is not None and self.opened.append(tab))
+        # Any other tab is the human's, for example a login popup, unless the employee's own
+        # click asked for it. Chromium reports a tab only when its page starts to answer, but
+        # the request for that page at once, so a tab is as old as its first request.
+        self.coming = {}  # requests of tabs not reported yet: when they started
+        self.tabs = {}  # reported tabs: when they were asked for
+        page.context.on("request", self._requested)
+        page.context.on("requestfailed", self._failed)
+        page.context.on("page", self._reported)
+
+    def _requested(self, request):
+        # A redirect continues an older request.
+        if request.is_navigation_request() and not request.redirected_from and not self._tab_of(request):
+            self.coming[request] = time.monotonic()
+
+    def _failed(self, request):  # a download or an empty answer, say: no tab will come
+        while request.redirected_from:
+            request = request.redirected_from
+        self.coming.pop(request, None)
+
+    def _reported(self, tab):
+        requests = [request for request in self.coming if self._tab_of(request) is tab]
+        self.tabs[tab] = min([self.coming.pop(request) for request in requests], default=time.monotonic())
+
+    def _tab_of(self, request):
+        try:
+            return request.frame.page
+        except Exception:  # not reported yet
+            return None
 
     def other_tab(self):
-        return any(tab is not self.page for tab in self.page.context.pages)
+        return any(tab not in (self.first, self.page) for tab in self.first.context.pages)
+
+    def tab(self):
+        """Where the employee stands: None is the first tab, "new" a followed one.
+
+        After "closed" and "not followed" nothing may act until back()."""
+        if self.gone is not None:
+            return "closed"
+        if self.missed:
+            return "not followed"
+        return None if self.page is self.first else "new"
+
+    def _follow(self, tab):
+        self.page, self.gone = tab, None
+        tab.set_default_timeout(5000)
+        tab.on("close", lambda *_: self._left(tab))
+        tab.on("crash", lambda *_: self._left(tab))
+        if tab.is_closed():
+            self._left(tab)
+
+    def _left(self, tab):
+        if tab is self.page and self.gone is None:
+            self.gone = time.monotonic()
+
+    async def back(self):
+        """The employee has heard that a tab closed or wasn't followed. Returns when it closed, if it did."""
+        gone, self.missed = self.gone, False
+        if gone is not None:
+            tab = self.page
+            await self._close_tabs([tab])  # a crashed one is still there
+            self.page, self.gone = self.first, None
+        return gone
+
+    async def close_tab(self):
+        """Close the followed tab and go back to the first one. False: still in the tab."""
+        await self._close_tabs([self.page])
+        if not self.page.is_closed():
+            return False
+        self.page, self.gone = self.first, None
+        return True
 
     async def close(self):
         self.closed.set()
@@ -248,26 +322,48 @@ class Window:
                 with suppress(Exception):
                     await node.dispose()
 
-    async def perform(self, action, url, name, role, value, near=None):
+    async def perform(self, action, url, name, role, value, near=None, follow=False):
         # goto may load for long, and the human can open a login popup meanwhile.
-        clicks = action in ("click", "submit")
-        opened = []
-        if clicks:
-            self.opened = opened
+        if action not in ("click", "submit"):
+            return await self._act(action, url, name, role, value, near)
+        self.since = time.monotonic()  # _act moves it to the click itself
+        until = None
+
+        def ours(tabs):
+            return [tab for tab, asked in tabs.items() if self.since <= asked <= (until or asked)]
         try:
             result = await self._act(action, url, name, role, value, near)
-            if clicks and result["status"] == "dispatched":
+            done = result["status"] == "dispatched"
+            if done:
                 await asyncio.sleep(LATE)
-        except Exception:
-            await self._close_tabs(opened)
+            until = time.monotonic()
+            while done and ours(self.coming) and time.monotonic() - until < SLOW:
+                await asyncio.sleep(.05)
+        except BaseException as exc:
+            opened = ours(self.tabs)
+            self.missed = follow and bool(opened or ours(self.coming))
+            if isinstance(exc, Exception):
+                await self._close_tabs(opened)
             raise
-        finally:
-            self.opened = None
-        if opened:
-            await self._close_tabs(opened)
-            closed = NEW_TAB if result["status"] == "dispatched" else OLD_TAB
-            result["new_tab"] = closed if all(tab.is_closed() for tab in opened) else "open"
-        return result
+        opened, slow = ours(self.tabs), done and ours(self.coming)
+        if not opened and not slow:
+            return result
+        if follow and len(opened) == 1 and not slow and done and self.page is self.first:
+            self._follow(opened[0])
+            return dict(result, new_tab=FOLLOWED)
+        self.missed = follow and done
+        await self._close_tabs(opened)
+        if slow:
+            text = TOO_SLOW
+        elif not all(tab.is_closed() for tab in opened):
+            text = "open"
+        elif not done:
+            text = OLD_TAB
+        elif not follow:
+            text = NEW_TAB
+        else:
+            text = SEVERAL if len(opened) > 1 else THIRD
+        return dict(result, new_tab=text)
 
     async def _close_tabs(self, tabs):
         for tab in tabs:
@@ -304,6 +400,7 @@ class Window:
                 if action == "fill":
                     await el.fill(value)
                 else:
+                    self.since = time.monotonic()
                     await el.click()
             finally:
                 for element in elements:
