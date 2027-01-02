@@ -99,17 +99,24 @@ Setup is safe to run as often as you like. If nothing changed, it asks nothing a
    ```
 
    Keep `--force-reinstall`: without it, pip can keep the old copy when both have the same version number.
-   If pip says `externally-managed-environment`, use `/usr/bin/python3` in both commands.
+   If pip says `externally-managed-environment`, use `/usr/bin/python3` instead of `python3` in all commands here.
    If macOS offers to install its command line developer tools, accept, then run the commands again.
 2. Restart each employee, once per folder. It keeps its memory and its work:
 
    ```
-   synthetics --home ~/.synthetics/ada worker restart
+   python3 -m synthetics --home ~/.synthetics/ada worker restart
    ```
 
 3. Coming from 0.2.1? There's one more setting to turn on, once: see
    [0.2.1 -> 0.3.0](corp-upgrade.md#021---030-idle-skip).
-4. Run `synthetics desk setup` again.
+4. Restart Desk's service, so that it uses the new version too:
+
+   ```
+   python3 -m synthetics desk setup
+   ```
+
+   Or in the app, if its ••• menu has **Set Up Again…**: choose that, then **Set Up**. If it says that nothing needs to
+   change, choose **Restart Service** instead; that doesn't sign you out.
 
 ## Disconnect or remove
 
