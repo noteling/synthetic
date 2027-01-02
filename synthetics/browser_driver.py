@@ -191,6 +191,7 @@ class Window:
         self.coming = {}  # requests of tabs not reported yet: when they started
         self.failed = {}  # the same for requests that failed; an error page may still be reported
         self.tabs = {}  # reported tabs: when they were asked for
+        self.file_cdp = None  # open_file's connection to the browser, kept until the window closes
         page.context.on("request", self._requested)
         page.context.on("requestfailed", self._failed)
         page.context.on("page", self._reported)
@@ -383,7 +384,7 @@ class Window:
         from . import browser_file
         page = self.page
         about = {"site": self.site, "page": page.url.split("#")[0].split("?")[0], "page_text": self.landmark}
-        catch = browser_file.Catch(self.browser, page, folder.path)
+        catch = browser_file.Catch(self.browser, page, folder.path, self.file_cdp)
         try:
             opened = []
             try:
@@ -395,6 +396,7 @@ class Window:
                 opened = await catch.tabs()
                 made = any(tab.url.startswith("blob:") for tab in [page] + opened)
             finally:
+                self.file_cdp = catch.cdp
                 try:
                     await catch.off()
                 except Exception:

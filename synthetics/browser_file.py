@@ -267,9 +267,11 @@ class Catch:
     their PDFs open as always, their downloads are refused as always.
     """
 
-    def __init__(self, browser, page, folder):
+    def __init__(self, browser, page, folder, cdp=None):
         self.browser, self.page, self.folder = browser, page, folder
-        self.cdp = None
+        # Kept for the window's whole life: if it's detached, Chromium goes back to its own default, which can save files.
+        self.cdp = cdp
+        self.heard = []
         self.files = {}  # by Chromium's id: name, url, ours, state
         self.came = False  # a page came, in our page or a tab of ours
         self.owners = {}
@@ -296,14 +298,16 @@ class Catch:
         info, _ = await asyncio.wait_for(self._info(self.page), 5)
         self.context = info["browserContextId"]
         self.mine = {info["targetId"]}
-        self.cdp = await self.browser.new_browser_cdp_session()
-        self.cdp.on("Fetch.requestPaused", lambda e: self._start(self._paused(e)))
-        self.cdp.on("Browser.downloadWillBegin", self._begins)
-        self.cdp.on("Browser.downloadProgress", self._progress)
+        if self.cdp is None:
+            self.cdp = await self.browser.new_browser_cdp_session()
         context = self.page.context
-        context.on("request", self._requested)
-        context.on("requestfinished", self._answered)
-        context.on("requestfailed", self._answered)
+        self.heard = [(self.cdp, "Fetch.requestPaused", lambda e: self._start(self._paused(e))),
+                      (self.cdp, "Browser.downloadWillBegin", self._begins),
+                      (self.cdp, "Browser.downloadProgress", self._progress),
+                      (context, "request", self._requested), (context, "requestfinished", self._answered),
+                      (context, "requestfailed", self._answered)]
+        for source, name, heard in self.heard:
+            source.on(name, heard)
         await self.cdp.send("Browser.setDownloadBehavior", {
             "behavior": "allowAndName", "browserContextId": self.context,
             "downloadPath": str(self.folder), "eventsEnabled": True})
@@ -312,19 +316,17 @@ class Catch:
 
     async def off(self):
         """Raises if the browser lives on and might still accept files."""
-        if self.cdp is None:
+        if not self.heard:  # it was never switched on
             return
-        context = self.page.context
-        for name, heard in (("request", self._requested), ("requestfinished", self._answered),
-                            ("requestfailed", self._answered)):
-            with suppress(Exception):
-                context.remove_listener(name, heard)
         try:
             await asyncio.wait_for(self._off(), 5)
         except Exception:
             if self.browser.is_connected():
                 raise
         finally:
+            for source, name, heard in self.heard:
+                with suppress(Exception):
+                    source.remove_listener(name, heard)
             for task in self.tasks:
                 task.cancel()
 
@@ -336,7 +338,6 @@ class Catch:
                 file["state"] = "late"  # not the site's fault, as "canceled" would say
                 await self._cancel(guid)
         await self.cdp.send("Fetch.disable")  # a held answer goes on
-        await self.cdp.detach()
 
     def _start(self, work):
         self.touched = time.monotonic()

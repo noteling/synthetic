@@ -57,7 +57,7 @@ INVENTORY = "<!doctype html><h1>Inventory</h1><label>Note <input></label>" + "".
     ("/a.csv", "Table"), ("/a.csv target=_blank", "Table tab"), ("/log.txt", "Log"), ("/hop", "Redirect"), ("/slow.pdf", "Slow"),
     ("/frame", "Frame"), ("/frame target=_blank", "Frame tab"), ("/r.pdf?token=secret#part", "Token"), ("/token.csv?token=secret", "Odd name"),
     ("/login", "Expired"), ("/login target=_blank", "Expired tab"), ("/gone", "Gone"), ("/gone.pdf", "Gone file"), ("/reset", "Broken"),
-    ("/big.pdf", "Big"), ("/endless.bin", "Endless"), ("/app.zip", "Archive"), ("/hang.pdf", "Hang"), ("/stall.csv", "Stalled"))) + (
+    ("/big.pdf", "Big"), ("/endless.bin", "Endless"), ("/endless.bin?slow", "Long"), ("/app.zip", "Archive"), ("/hang.pdf", "Hang"), ("/stall.csv", "Stalled"))) + (
     "<form method=post action=/r.pdf><button>Form</button></form>") + "".join(BUTTON % pair for pair in (
     ("let b = new Blob(['x,y']); " + SAVE, "Made"), ("fetch('/a.csv?wait').then(r => r.blob()).then(b => " + SAVE + ")", "Made late"),
     ("let w = window.open(''); setTimeout(() => w.location = '/r.pdf', 200)", "Blank first"), ("this.dataset.n = 1", "Nothing"),
@@ -95,8 +95,9 @@ class Pages(BaseHTTPRequestHandler):
                 return self.out(200, [("Content-Type", "application/pdf"), ("Content-Length", str(browser_file.MAX_BYTES + 1))], b"%PDF-")
             if path == "/endless.bin":
                 self.out(200, [("Content-Type", "application/octet-stream")])
-                for _ in range(600):
+                for Pages.sent in range(600):
                     self.wfile.write(bytes(100000))
+                    time.sleep(.01 if "slow" in self.path else 0)
                 return
             if path in FILES:
                 kind, way, data = FILES[path]
@@ -181,11 +182,22 @@ class Opened(base.Sessions):
         """After any outcome: the person's PDFs open, downloads are refused, one tab is left."""
         self.assertEqual(len(self.context.pages), 1)
         await self.again()
-        await self.act("click", "Table")
-        self.assertEqual(self.left(), [])
+        await self.refused()
         self.assertEqual(await self.act("click", "Same tab"), {"status": "dispatched"})
         await self.until(lambda: self.page.url == SITE + "/r.pdf")
         await self.again()
+
+    async def refused(self):
+        """A plain click's download is refused before a byte is taken. Chromium's own default takes them first,
+        and in a visible window it can save the file in the person's Downloads."""
+        ends, cdp = [], self.window.file_cdp
+        heard = lambda e: e["state"] == "inProgress" and not e["receivedBytes"] or ends.append((e["state"], e["receivedBytes"]))
+        cdp.on("Browser.downloadProgress", heard)
+        self.assertEqual((await self.act("click", "Table"))["status"], "dispatched")
+        await self.until(lambda: ends)
+        cdp.remove_listener("Browser.downloadProgress", heard)
+        self.assertEqual(ends, [("canceled", 0)])
+        self.assertEqual(self.left(), [])
 
     async def test_every_way_a_text_file_comes(self):
         await self.page.fill("input", "draft")
@@ -263,6 +275,19 @@ class Opened(base.Sessions):
                     self.assertNotIn("text", result)
                     await self.again()
         await self.closed_off()
+
+    async def test_too_large_is_stopped_on_the_way(self):
+        with patch.object(browser_file, "MAX_BYTES", 10 ** 6):
+            result = await self.open("Long")
+        self.assertEqual(result["file"]["status"], "too large")
+        self.assertLess(Pages.sent, 300)  # of 600
+
+    async def test_listeners_go(self):
+        heard, begins = [], browser_file.Catch._begins
+        with patch.object(browser_file.Catch, "_begins", lambda catch, event: (heard.append(catch), begins(catch, event))):
+            for _ in range(2):
+                self.assertIn("login.py,12", (await self.open("Table"))["text"])
+        self.assertEqual(len(heard), 2)  # one each, the first no longer answers for the second
 
     async def test_a_file_that_never_comes(self):
         with patch.multiple(browser_file, STARTING=1.5, LOADING=3):
@@ -368,8 +393,7 @@ class Opened(base.Sessions):
         self.assertEqual(self.left(), [])
         self.assertEqual((await self.act("status"))["previous_effect"], "unknown")
         await self.again()
-        self.assertEqual((await self.act("click", "Table"))["status"], "dispatched")
-        self.assertEqual(self.left(), [])
+        await self.refused()
         await self.act("click", "Same tab")
         await self.until(lambda: self.page.url == SITE + "/r.pdf")
 
@@ -413,12 +437,9 @@ class Kept(unittest.TestCase):
                 sent.append(name)
                 if name == "Browser.cancelDownload":
                     catch.files["second"] = {"ours": None, "state": "inProgress"}
-
-            async def detach(self):
-                sent.append("detach")
         catch.cdp, catch.files = Cdp(), {"first": {"ours": True, "state": "inProgress"}}
         asyncio.run(catch._off())
-        self.assertEqual(sent[-2:], ["Fetch.disable", "detach"])
+        self.assertEqual(sent[-1], "Fetch.disable")
 
     def test_sweep_takes_only_what_nobody_holds(self):
         browser_file.sweep(self.home)
