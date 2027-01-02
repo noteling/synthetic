@@ -1,7 +1,7 @@
 # Provider pause (#98)
 
-When the model provider refuses a session for quota (or, untested, an outage or a rejected Claude sign-in), the
-worker treats it as
+When the model provider refuses a session for quota or a rejected Claude sign-in (or, untested,
+an outage), the worker treats it as
 **no verdict** on the session, its settings or its work. It pauses, retries by itself, and tells the owner once
 when it stops and once when it recovers. Before #98 the same refusal failed the session, failed probation and
 reverted good settings, quarantined routines, and after three tries stopped the worker (11-19 23:32Z).
@@ -12,9 +12,16 @@ reverted good settings, quarantined routines, and after three tries stopped the 
   `api_error: "usage_limit_reached"` is `ProviderUnavailable(kind="quota")`. `529` / `overloaded_error` is
   `kind="outage"`: **untested**, classified on documented fields with a synthetic fixture only, no observed sample.
   `401` / `authentication_error` is `kind="auth"` (#138), checked **before** quota so an expired sign-in is never
-  read as quota; **untested**, synthetic sample only (isought's repro on #138), no 401 observed on this host.
+  read as quota. Observed 2027-01-01 with Claude Code 2.1.358 for a made-up token, a made-up API key and a made-up saved
+  login without a renewal token.
   `api_error: "no_credential"` is `kind="auth"` too: nobody is signed in to Claude on this Mac. Observed 2027-01-01 with
   Claude Code 2.1.358 and an empty home; that result has no status and no type.
+  A saved login that **can't be renewed** is `kind="auth"` too. Its result line has no status, type or `api_error`, so the
+  engine uses the message before it: the main conversation's last message has `error: "authentication_failed"`. A
+  subagent's error, an earlier error followed by a normal message, or a result line that names any reason of its own
+  doesn't count. Observed the same day with a made-up login whose renewal was refused. **Only with streamed output**, the
+  default: with `stream_output: false` there is just the sentence to go by, so it stays a failure and three in a row stop the
+  worker.
   `403` / `permission_error` stays a failure. Everything else keeps today's path; an absent or invalid `claude.json` with a nonzero exit gives today's
   message byte for byte. Turn count, duration and stderr are never used.
 - Codex: there is no structured error field, so `codexevents` classifies on the failure text. Authentication is
@@ -143,9 +150,10 @@ character boundary. The stream result fact keeps `terminal_reason`, `api_error`,
 - A probation that changes the model to one whose own quota is exhausted stays undecided until that quota returns.
   Future work, once `allowed.models` has more than one entry: fail probation when the request changed the model.
 - The outage kind is untested on this host.
-- The auth kind is untested: synthetic sample only. Whoever sees the first real 401 confirms its shape from the
+- The auth kind was seen only with made-up logins. A login that really expired is untested. Whoever sees the first one
+  confirms its shape from the
   run's stream result fact (`terminal_reason`, `api_error`, `api_error_status`, `api_error_type`,
-  `api_error_text`, ledgerline D2) and `runs/<run>.claude.json`: a real 401 should show `provider.kind` `auth` on
+  `api_error_text`, ledgerline D2) and `runs/<run>.claude.json`: it should show `provider.kind` `auth` on
   the run; if the run instead failed with `Claude CLI exited with status 1`, those fields show what to classify.
 - The slept kind is untested against a real sleep: synthetic sample only (the fields of an 11-23 run). To check the
   first real one, the run should show `provider.kind` `slept` with `slept_s`; compare with the timestamps of
