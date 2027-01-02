@@ -329,6 +329,10 @@ def _raise(store, human, nonce, seen):
     return done()
 
 
+def _cleared(home, seen):
+    return bool(seen) and read_limit_override(home).get("resume_after_run") == seen
+
+
 def _clear(store, human, nonce, seen, row):
     """Let the employee try again after exactly the failures the owner saw. True if this call did it. Only the field for
     this stop: a sign-in or quota pause, the daily limit and a hold keep their own."""
@@ -356,7 +360,12 @@ def _try_again(store, human, nonce, seen):
     stop = _stop(home, store.db)
     done = dict(receipt="done", text="%s can try again." % name)
     before = _click(store, nonce)
-    if any("cleared_run" in r for r in before):  # the same click again
+    # The same click again. It can have been cut off between letting the employee try again and the log's own row.
+    if any("cleared_run" in r for r in before) or (before and _cleared(home, seen)):
+        with store._tx():
+            if not any(r["stage"] == "outcome" for r in _click(store, nonce)):
+                store._audit("desk.fix", nonce, dict(action="try_again", by=human, stage="outcome",
+                                                     outcome="confirmed"))
         return _stopped_again(name) if stop else done
     if _check_paused(store, name)["id"] != seen:
         raise Refusal("changed", "%s’s status has changed, so nothing was changed." % name)
@@ -387,10 +396,11 @@ def _restart(store, human, nonce, seen):
         return _stopped_again(name)
     if refusal and not before:
         raise refusal
-    if not acted and stop != (seen or None) and not (seen and read_limit_override(home).get("resume_after_run") == seen):
+    if not acted and stop != (seen or None) and not (stop is None and _cleared(home, seen)):
         raise Refusal("changed", "%s’s status has changed, so nothing was restarted." % name)
-    # A first try that broke off before it cleared the stop is finished by the same click.
-    act = not before or (not acted and stop is not None and refusal is None)
+    # A first try that was cut off is finished by the same click, from where it broke off. Starting twice is harmless.
+    finished = any(r["stage"] == "outcome" for r in before)
+    act = not before or (not finished and refusal is None and (stop is None or not acted))
     if act:
         row = dict(action="restart", by=human, **({} if back else dict(label=path.stem)))
         if not back:
