@@ -33,7 +33,8 @@ INBOUND_FIELDS = ("external_id", "occurred_at", "sender", "body", "source", "thr
 # Team ask T2 (Codex t1 R-a, 12-10): `asks-out`, `ask-leg`, `ask-in` for the asker's relay client; `team_ask` on an
 # inbound line, `team_pass` rows in the pending view and `leg-handled` for a member's.
 FEATURES = ("inbound.provider", "identity", "inbound.level", "hop", "ack.routed_to", "reconcile.routed_to", "image",
-            "reconcile.final", "team_ask", "request_claim", "ask_leg_claim", "inbound.direct_chat", "chat-history", "chat-send", "chat-display")
+            "reconcile.final", "team_ask", "request_claim", "ask_leg_claim", "inbound.direct_chat", "chat-history", "chat-send", "chat-display",
+            "pending.filter")
 LEVELS = ("urgent", "normal", "background")
 PROVIDER_MAX_BYTES = 256
 PROVIDER_MAX_KEYS = 8
@@ -361,7 +362,8 @@ def run(args, home, stdin=None, stdout=None):
                 return 0
             try:
                 if command == "pending":
-                    for line in store.channel_pending(credential, limit=args.limit, instance=instance):
+                    for line in store.channel_pending(credential, limit=args.limit, instance=instance, to=args.to,
+                                                      after=args.after, thread=args.thread):
                         _emit(stdout, line)
                 elif command == "uncertain":
                     for line in store.channel_uncertain(credential, instance=instance):
@@ -468,6 +470,9 @@ def add_parsers(channel_sub):
     keyed("identity", "employee_id and name of this home's employee (read-only; #100 adapter home pin)")
     pending = keyed("pending", "outbox messages routed to this channel and pending on it")
     pending.add_argument("--limit", type=int, default=50)
+    pending.add_argument("--to", help="only messages to this address (this and the next two apply before --limit)")
+    pending.add_argument("--after", help="only messages created after this ISO 8601 time")
+    pending.add_argument("--thread", help="only messages in this thread or without one")
     claim = keyed("claim", "claim a pending message before any external side effect")
     claim.add_argument("--message", required=True)
     keyed("ack", "stdin JSONL outcomes for claimed messages (a delivered question may carry routed_to)")

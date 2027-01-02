@@ -657,7 +657,13 @@ class HomesAdapter:
         cutoff = self._cutoff(home)
         thread = self._thread(home)
         attempted = []
-        for row in self.contract.call(home["home"], "pending"):
+        wanted = []
+        if "pending.filter" in self.features:
+            # The home leaves these out before it cuts the list: skipped here only, 50 old ones would block every new one.
+            wanted = ["--to=" + home["colleague_id"], "--thread=" + thread]
+            if cutoff is not None:
+                wanted.append("--after=" + cutoff.isoformat())
+        for row in self.contract.call(home["home"], "pending", *wanted):
             if row.get("to") != home["colleague_id"]:
                 continue
             created = _ts(row.get("created_at"))
