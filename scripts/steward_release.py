@@ -30,6 +30,7 @@ synthetics/brain.py
 synthetics/brainconfig.py
 synthetics/browser_calendar.py
 synthetics/browser_driver.py
+synthetics/browser_file.py
 synthetics/browser_host.py
 synthetics/browser_ipc.py
 synthetics/browser_session.py

@@ -9,7 +9,7 @@ import secrets
 import time
 from urllib.parse import urlsplit
 
-from . import capture, sqlro, stand_transport, zoom_launch
+from . import browser_file, capture, sqlro, stand_transport, zoom_launch
 
 
 def origin(url):
@@ -57,6 +57,8 @@ class _Session:
         self.lock = asyncio.Lock()
         self.meeting = None
         self.receipt = None
+        self.folder = None  # made for the first open_file, gone with the window
+        self.file = self.text = None  # the last file read: what it is, and its text, only here
         self.uncertain = False
 
     def report(self, result):
@@ -64,6 +66,14 @@ class _Session:
         if self.uncertain:
             return dict(result, previous_effect="unknown")
         return result
+
+    def part(self, start):
+        """Part of the last file's text. A negative start counts from the end."""
+        size = len(self.text)
+        start = min(size, start) if start >= 0 else max(0, size + start)
+        end = min(size, start + browser_file.PART)
+        return {"status": "ready", "file": dict(self.file), "text": self.text[start:end], "start": start,
+                "next_start": end if end < size else None, "length": size}
 
     def stopped(self, db, cfg):
         # A recovered executor may leave the transport open. Check the run
@@ -87,18 +97,22 @@ class _Session:
     async def _dispose(self):
         # A cancelled launch can lose the only handle to a new browser.
         # Join the bounded launch even when stop wins before assignment.
-        if self.launching:
-            try:
-                self.window = await self.launching
-            except (Exception, asyncio.CancelledError):
-                return
-        if self.window:
-            await self.window.close()
+        try:
+            if self.launching:
+                try:
+                    self.window = await self.launching
+                except (Exception, asyncio.CancelledError):
+                    return
+            if self.window:
+                await self.window.close()
+        finally:
+            if self.folder:
+                self.folder.remove()
 
     async def close(self):
         if not self.closed:
             self.closed = True
-            self.meeting = None
+            self.meeting = self.file = self.text = None
             for task in (self.pending, self.watcher):
                 if task and task is not asyncio.current_task():
                     task.cancel()
@@ -129,6 +143,10 @@ class BrowserSessions:
         self.requests = {}
         self.cfg = capture.humans(store)
         self.db = sqlro.connect_ro(store.path, timeout=.2)
+        try:
+            browser_file.sweep(store.home)
+        except OSError:  # tried again at the next start
+            pass
 
     async def shutdown(self):
         try:
@@ -229,6 +247,7 @@ class BrowserSessions:
         body = (f"Browser {s.id}: please sign in yourself in the new window for {site}. "
                 "Write to me here when you're signed in. "
                 f"Task and intended changes: {why}. I can use sites accessible through this sign-in. "
+                "I can also read reports (PDF, text, CSV) that I open there. "
                 "Reply stop to this message to close my browsers in this thread.")
         try:
             msg = store.message_send(s.sender, body, key="browser:" + s.id,
@@ -255,7 +274,8 @@ class BrowserSessions:
         return await self._action(None, None, *args, **kwargs)
 
     async def _action(self, check, store, /, session, action, *, url=None, name=None, role=None, value=None,
-                      near=None, next_origin=None, next_name=None, zone=None, meeting_ref=None):
+                      near=None, next_origin=None, next_name=None, zone=None, meeting_ref=None,
+                      start=None):
         s = self.sessions.get(session)
         if not s:
             raise ValueError("Unknown browser session.")
@@ -270,8 +290,10 @@ class BrowserSessions:
                 raise ValueError("Expected worker session and meeting reference.")
         elif meeting_ref is not None:
             raise ValueError("Unexpected meeting reference.")
-        write = action in ("click", "fill", "submit", "goto", "next_meeting", "launch_zoom")
-        if not write and action not in ("status", "read", "close", "close_tab"):
+        if (type(start) is not int) if action == "read_file" else start is not None:
+            raise ValueError("Expected a start with read_file, and only there.")
+        write = action in ("click", "fill", "submit", "goto", "open_file", "next_meeting", "launch_zoom")
+        if not write and action not in ("status", "read", "read_file", "close", "close_tab"):
             raise ValueError("Unknown browser action.")
         if next_origin is not None or next_name is not None:
             if (action not in ("goto", "click", "submit") or origin(next_origin) != next_origin
@@ -302,6 +324,8 @@ class BrowserSessions:
                 check()
             if s.closed or s.stopped(self.db, self.cfg) or s.window.closed.is_set():
                 return await s.close()
+            if action == "read_file":  # from memory: it needs no page, and shows nothing of one
+                return s.report(s.part(start) if s.file else {"status": "no_file"})
             meeting = None
             if action == "launch_zoom":
                 meeting = s.meeting
@@ -405,6 +429,19 @@ class BrowserSessions:
             return {"status": "ready"}
         if action == "read":
             return await s.window.read()
+        if action == "open_file":
+            s.file = s.text = None
+            s.folder = s.folder or browser_file.Folder(self.store.home)
+            try:
+                result = await s.window.open_file(name, role, near, s.folder, self.store.home)
+            finally:
+                s.wrote = time.monotonic()
+            file = result.get("file", {})
+            text = file.pop("text", "")
+            if file.get("status") == "ok":
+                s.file, s.text = file, text
+                result.update(s.part(0), status=result["status"])
+            return result
         target = (action, url, name, role, value) + (() if near is None else (near,))
         follow = {"follow": True} if pair and action != "goto" else {}
         before = s.window.tab()
