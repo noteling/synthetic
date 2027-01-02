@@ -83,6 +83,8 @@ class Restart(Base):
         self.assertEqual(result["connections"], [{"label": self.LABEL, "restarted": True}])
 
     def test_other_worker_commands_leave_it_alone(self):
+        with Store(self.home) as store:
+            install.write_worker(self.home, install.worker_label(store.identity()), ["/usr/bin/true"])
         for command in ("start", "stop"):
             self.worker(command)
         self.assertEqual(self.adapters(), [])

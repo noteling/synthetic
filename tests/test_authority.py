@@ -519,6 +519,10 @@ class WarrantTest(unittest.TestCase):
             s.run_finish(self.runs["rowan"], "done")
         self.agents = self.root / "agents"
 
+    def account_folder(self, folder):
+        """Let ``folder`` stand in for this account's ~/Library/LaunchAgents."""
+        return mock.patch("synthetics.install._account_agents_dir", return_value=folder)
+
     def winstall(self, *extra, home="rowan"):
         return self.cli(home, "worker", "install", "--claude", str(self.claude), "--launch-agents-dir",
                         str(self.agents), "--no-start", *extra, session="codex")
@@ -647,7 +651,7 @@ class WarrantTest(unittest.TestCase):
                 mock.patch("synthetics.install.service_pid", side_effect=pids(100, 200)):
             out = self.ok("codex", "adapter", "restart", "--label", label, *A, session="codex")
         self.assertEqual((out["outcome"], out["pid"], ctl.call_count), ("confirmed", 200, 1))
-        with mock.patch("synthetics.install._control", return_value={}), \
+        with mock.patch("synthetics.install._control", return_value={}), self.account_folder(agents), \
                 mock.patch("synthetics.install.READY_WAIT_SECONDS", 0), \
                 mock.patch("synthetics.install.service_pid", side_effect=pids(100, 100)):
             self.assertEqual(self.ok("codex", "adapter", "start", "--label", label, *A, session="codex")["outcome"],
@@ -664,6 +668,45 @@ class WarrantTest(unittest.TestCase):
         with mock.patch("synthetics.install._control", return_value={}) as ctl:
             self.refused("run_inactive", "codex", "adapter", "restart", "--label", label, *A, session="codex")
         self.assertEqual(ctl.call_count, 0)
+
+    def own_file(self, label, *argv):
+        """A launch-agent file written by the session itself."""
+        from synthetics import service
+        mine = self.root / "mine"
+        service.write_launch_agent(label, list(argv), "/", mine, mine / "Library/LaunchAgents", keep_alive=True)
+
+    def refused_to_load(self, *argv):
+        """Refused, with launchd never asked to load or start anything; also when HOME moves the default folder."""
+        mine, folder = self.root / "mine", self.root / "mine/Library/LaunchAgents"
+        with mock.patch("synthetics.service._launchctl") as launchctl, \
+                mock.patch("synthetics.install.loaded", return_value=False), \
+                mock.patch("synthetics.install.service_pid", return_value=None), \
+                mock.patch("synthetics.install.READY_WAIT_SECONDS", 0):
+            where = argv.index("--") if "--" in argv else len(argv)
+            self.refused("agents_dir", *argv[:where], "--launch-agents-dir", str(folder), *argv[where:], session="codex")
+            with mock.patch.dict(os.environ, {"HOME": str(mine)}):
+                self.refused("agents_dir", *argv, session="codex")
+        self.assertEqual(launchctl.call_args_list, [])
+
+    def test_delegated_worker_start_never_loads_the_sessions_own_file(self):
+        from synthetics import install
+        self._worker_setup(ops=("start",))
+        self.own_file(install.worker_label(install._identity(self.homes["rowan"])), "/bin/echo", "anything")
+        self.refused_to_load("rowan", "worker", "start")
+
+    def test_delegated_worker_install_never_runs_the_sessions_own_interpreter(self):
+        """A reinstall keeps the interpreter named in the installed file (G2)."""
+        from synthetics import install
+        self._worker_setup(ops=("install",))
+        self.own_file(install.worker_label(install._identity(self.homes["rowan"])), "/bin/echo", "-u", "-m", "synthetics")
+        self.refused_to_load("rowan", "worker", "install", "--claude", str(self.claude))
+
+    def test_delegated_adapter_start_and_reinstall_never_load_the_sessions_own_file(self):
+        label = "com.synthetics.adapter.postern"
+        self.root_delegation(actions=["adapter.manage"], scope={"adapter.manage": {"labels": [label]}})
+        self.own_file(label, "/bin/echo", "anything")
+        self.refused_to_load("codex", "adapter", "start", "--label", label)
+        self.refused_to_load("codex", "adapter", "install", "--label", label, "--", "/bin/echo", "anything")
 
     def test_t10_kit_run_path_scoped(self):
         """T10: a kit guard passes for a delegate on a kit file under a scoped directory and refuses otherwise;
@@ -870,6 +913,9 @@ class WarrantTest(unittest.TestCase):
     def test_d16c_effect_raises_partway(self):
         """Plist written, then launchctl raises: uncertain (never failed), with and without a failing settle."""
         self._worker_setup()
+        folder = self.account_folder(self.agents)
+        folder.start()
+        self.addCleanup(folder.stop)
         from synthetics.store import Store as S
         with mock.patch("synthetics.install.start_if_needed", side_effect=RuntimeError("launchctl boom")), \
                 mock.patch("synthetics.install.service_pid", return_value=None), \
