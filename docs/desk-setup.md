@@ -133,7 +133,7 @@ your employees.
 | Setup says Claude isn't installed | Install [Claude Code](https://claude.com/claude-code), run `claude` once and sign in, then run the setup command again. |
 | Setup says nobody is signed in to Claude | In Terminal, run `claude` and sign in, then run the setup command again. |
 | An employee says nobody is signed in to Claude | In Terminal, run `claude` and sign in. The employee goes on by itself within an hour. To go on at once, run the command in its message. |
-| An employee "stopped after 3 failed sessions" | Choose **Restart** or **Resume** in its chat. The question quotes the last error, so fix that first if you can. It then answers the messages that are waiting. |
+| An employee "stopped after 3 failed sessions", or "is paused because its last 3 sessions failed" | Choose **Restart** or **Resume** in its chat. The question quotes the last error, so fix that first if you can. It then answers the messages that are waiting. |
 | It's still paused after **Restart**, and there's no **Resume** | Synthetics 0.4.0 and older can't end this pause from Desk. Run `python3 -m synthetics --home ~/.synthetics/ada limit resume`, with your employee's folder. |
 | "Your Desk session ended" | Choose **Connect**. This happens after 30 days without Desk, or when employees were added or removed. |
 | Setup says an employee isn't in Desk until it has started once | Run the command you created it with again (`synthetics --home FOLDER setup ...`). It then shows up in Desk by itself. |
