@@ -6,9 +6,11 @@ import json
 import os
 import plistlib
 import re
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -121,11 +123,48 @@ class ExecutorProbeTests(unittest.TestCase):
         self.assertFalse(result["ok"])
         self.assertIn("timeout", result["error"])
 
+    def wrapper(self, last):
+        """A lookalike that is a script around another program, which hangs and writes its pid down."""
+        path = self.dir / "wrapper"
+        path.write_text("#!/bin/sh\nsleep 30 &\necho $! > '%s/new'\nmv '%s/new' '%s/pid'\n%s\n"
+                        % (self.dir, self.dir, self.dir, last))
+        path.chmod(0o700)
+        return str(path)
+
+    def assert_child_gone(self):
+        pid = int((self.dir / "pid").read_text())
+        (self.dir / "pid").unlink()
+        for _ in range(100):
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return
+            time.sleep(0.05)
+        os.kill(pid, signal.SIGKILL)
+        self.fail("the wrapper's child is still running")
+
+    def test_a_hanging_wrapper_leaves_no_process(self):
+        for last in ("wait", "exit 0"):  # the script waits for its child, or ends while the child keeps the output open
+            with self.subTest(last):
+                result = readiness.executor_probe(self.wrapper(last), timeout=2)
+                self.assertIn("timeout", result.get("error", ""))
+                self.assert_child_gone()
+
+    def test_ctrl_c_leaves_no_process(self):
+        def interrupted(process, *args, **kw):
+            end = time.monotonic() + 20
+            while not (self.dir / "pid").exists() and time.monotonic() < end:
+                time.sleep(0.02)
+            raise KeyboardInterrupt
+        with mock.patch.object(subprocess.Popen, "communicate", interrupted), self.assertRaises(KeyboardInterrupt):
+            readiness.executor_probe(self.wrapper("wait"))
+        self.assert_child_gone()
+
     def test_not_executable_is_failure_without_running(self):
         path = self.dir / "plain"
         path.write_text("x")
         path.chmod(0o600)
-        with mock.patch.object(subprocess, "run", side_effect=AssertionError("ran")):
+        with mock.patch.object(subprocess, "Popen", side_effect=AssertionError("ran")):
             result = readiness.executor_probe(str(path))
         self.assertFalse(result["ok"])
         self.assertIn("not executable", result["error"])
@@ -353,7 +392,7 @@ class ReadyTests(unittest.TestCase):
 
     def test_without_flags_no_process_runs(self):
         self.route()
-        with mock.patch.object(subprocess, "run", side_effect=AssertionError("unexpected process")):
+        with mock.patch.object(subprocess, "Popen", side_effect=AssertionError("unexpected process")):
             report = doctor.diagnose(self.home)
         self.assertNotIn("ready", report)
         self.assertNotIn("executor_probe", report)
@@ -398,7 +437,7 @@ class NoHomeTests(unittest.TestCase):
                               timeout=60)
 
     def test_missing_home_names_the_setup_command(self):
-        with mock.patch.object(subprocess, "run", side_effect=AssertionError("unexpected process")):
+        with mock.patch.object(subprocess, "Popen", side_effect=AssertionError("unexpected process")):
             report = doctor.diagnose(self.home, executor_probe="")
         detail = [f["detail"] for f in report["findings"] if f["code"] == "home_missing"]
         self.assertEqual(len(detail), 1, report["findings"])

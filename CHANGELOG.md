@@ -84,6 +84,8 @@
   password before every approval. `synthetics desk setup` turns this on (`--approvals off` leaves it out), so after an
   update run setup again and choose Connect. Homes without `owner_approvals` in desk-chat.json are unchanged
   (docs/answer-desk.md, "Approving on a card").
+- `setup` and `doctor --executor-probe` no longer leave a process behind when the Claude command is a wrapper script that
+  hangs. Before, they stopped the script after 15 seconds but not the program it had started.
 
 ## 0.3.0
 
