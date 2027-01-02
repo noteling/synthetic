@@ -6,9 +6,11 @@ owned-plist helpers in service.py; nothing here starts a model session.
 """
 
 import hashlib
+import json
 import os
 import pwd
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -313,6 +315,8 @@ def handle(args, home):
         identity = store.identity()
     label = _check_prefix(args.label or worker_label(identity), WORKER_PREFIX)
     if args.worker_command != "install":
+        if args.worker_command == "restart":
+            check_same_code(home, identity, label)
         result = _control("worker", args.worker_command, label, args)
         if args.worker_command == "restart":
             result["connections"] = restart_connections(home, identity)
@@ -331,6 +335,73 @@ def handle(args, home):
     from . import pininstall
     policy = pininstall.policy(home, args, claude, codex)
     return _owner_install(home, identity, label, argv, agents, args.no_start, policy)
+
+
+def _same_code(folder):
+    """Does ``folder`` hold this command's own Synthetics? Only files that pip installs count (pyproject.toml), and a
+    file left over there doesn't: a clone can hold others, or hand pip a deleted module again from its build folder.
+    The printed command couldn't remove such a difference."""
+    if folder.resolve() == ROOT:
+        return True
+    package = ROOT / "synthetics"
+    for path in [*package.rglob("*.py"), *(package / "prompts").rglob("*.md")]:
+        try:
+            if (folder / path.relative_to(ROOT)).read_bytes() != path.read_bytes():
+                return False
+        except FileNotFoundError:
+            return False
+    return True
+
+
+def _pip_source():
+    """What pip installed this command's own Synthetics from, as pip takes it again, or None (PEP 610)."""
+    if (ROOT / "pyproject.toml").exists():
+        return str(ROOT)
+    for path in ROOT.glob("synthetics-*.dist-info/direct_url.json"):
+        try:
+            found = json.loads(path.read_text(encoding="utf-8"))
+            vcs = found.get("vcs_info")
+            return "%s+%s@%s" % (vcs["vcs"], found["url"], vcs["commit_id"]) if vcs else found["url"]
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return None
+    return None
+
+
+def check_same_code(home, identity, label):
+    """Before the owner's `worker restart`: launchd starts a job again with the Python and the Synthetics folder in its
+    plist. After an update with another Python that folder still holds the old version, so a restart would report
+    success and change nothing. Say so, and never move the employee to another Python unasked."""
+    from . import desk_fix, service
+
+    found = [service._agents_directory(None) / (label + ".plist")]
+    found += [path for other, path in desk_fix._adapters(home).items() if desk_fix._adapter_job(other)[0] != "stopped"]
+    for path in found:
+        try:
+            plist = service._managed_plist(path)
+            argv, folder = plist["ProgramArguments"], Path(plist["EnvironmentVariables"]["PYTHONPATH"])
+        except (OSError, KeyError, TypeError):
+            continue  # nothing of ours to compare; launchd answers for it
+        if argv[1:4] != ["-u", "-m", "synthetics"] and ("postern", "run") not in zip(argv, argv[1:]):
+            continue
+        if _same_code(folder):
+            continue
+        python, source = argv[0], _pip_source()
+        said = ("%s was not restarted, because it would still run another version. It uses the Python %s, with the "
+                "Synthetics in %s. " % (identity["name"], python, folder))
+        restart = "%s -m synthetics --home %s worker restart" % (shlex.quote(python), shlex.quote(str(home)))
+        if not os.access(python, os.X_OK):
+            raise RuntimeError(said + "That Python is no longer on this Mac. Install it again, then run the same "
+                               "command again.")
+        if (folder / "pyproject.toml").exists():
+            raise RuntimeError(said + "Update the source in that folder, then run:\n\n  PYTHONPATH=%s %s"
+                               % (shlex.quote(str(folder)), restart))
+        if not source:
+            raise RuntimeError(said + "Install the new version with that Python too, then run:\n\n  "
+                               + restart)
+        # A Python environment (venv) refuses --user; a copy in the user's own folder needs it to be replaced.
+        own = any(base in folder.parents for base in (Path.home() / "Library/Python", Path.home() / ".local/lib"))
+        raise RuntimeError(said + "To update it and restart it, run:\n\n  %s -m pip install %s--force-reinstall %s && %s"
+                           % (shlex.quote(python), "--user " if own else "", shlex.quote(source), restart))
 
 
 def restart_connections(home, identity):

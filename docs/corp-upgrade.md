@@ -184,10 +184,11 @@ One step, at the owner's terminal, after installing 0.3.0 and restarting the emp
 a due time when nothing changed (docs/routines.md "Idle skip"). Employees set up with the v0.2.1 release don't have
 it on. Until then everything works, but every hourly review starts a session, which costs more.
 
-It is the same command as above. The first line only shows what would change; the second changes it:
+It is the same command as above. The first line only shows what would change; the second changes it. If you installed
+with `/usr/bin/python3`, use that instead of `python3`:
 
-    synthetics --home H upgrade cost-defaults --all-homes --by NAME
-    synthetics --home H upgrade cost-defaults --all-homes --by NAME --confirm
+    python3 -m synthetics --home H upgrade cost-defaults --all-homes --by NAME
+    python3 -m synthetics --home H upgrade cost-defaults --all-homes --by NAME --confirm
 
 ## One engine per laptop, one per relay
 
