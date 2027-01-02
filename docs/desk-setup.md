@@ -109,6 +109,9 @@ Setup is safe to run as often as you like. If nothing changed, it asks nothing a
    python3 -m synthetics --home ~/.synthetics/ada worker restart
    ```
 
+   If it says that the employee was not restarted because it uses another Python, run the command that it shows. That
+   installs the new version there too, and restarts the employee.
+
 3. Coming from 0.2.1? There's one more setting to turn on, once: see
    [0.2.1 -> 0.3.0](corp-upgrade.md#021---030-idle-skip).
 4. Restart Desk's service, so that it uses the new version too:
