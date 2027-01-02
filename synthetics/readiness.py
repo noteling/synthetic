@@ -22,6 +22,7 @@ import json
 import os
 import plistlib
 import re
+import signal
 import subprocess
 from pathlib import Path
 
@@ -37,13 +38,28 @@ MODEL_MAX = 512
 _IMPORT_CODE = "import synthetics, sys; sys.stdout.write(synthetics.__file__)"
 
 
+def _run(argv, capture_output, timeout, **kw):
+    """subprocess.run as the probes below call it, but a timeout or Ctrl-C also stops what the command started. A Claude
+    lookalike is often a wrapper script; subprocess.run stops only the script and leaves its child running."""
+    with subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True, **kw) as process:
+        try:
+            out, err = process.communicate(timeout=timeout)
+        except BaseException:  # not waited for yet, so the group number is still ours
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass  # nothing left, or only the ended command itself (macOS answers EPERM)
+            raise
+    return subprocess.CompletedProcess(argv, process.returncode, out, err)
+
+
 def _flag_shown(text, flag):
     return re.search(r"(?<![\w-])%s(?![\w-])" % re.escape(flag), text) is not None
 
 
 def executor_probe(executable, runner=None, timeout=PROBE_TIMEOUT, env=None):
     """{executable, ok, version, missing_flags, missing_optional, error?}. Runs only --version and --help."""
-    runner = runner or subprocess.run
+    runner = runner or _run
     result = {"executable": executable, "ok": False, "version": None, "missing_flags": [], "missing_optional": []}
     path = os.path.realpath(os.path.expanduser(executable or ""))
     if not executable or not os.path.isfile(path) or not os.access(path, os.X_OK):
@@ -92,7 +108,7 @@ def sign_in(executable, env, employee_env, runner=None, timeout=PROBE_TIMEOUT):
     the shell's variables nor Claude's settings files: an API key or cloud account set up there works for the owner only
     (observed 2027-01-01 with Claude Code 2.1.358: `auth status` says true, the session ends with no_credential).
     Call it only when executor_probe found the command: an older CLI would take `auth status` for a prompt."""
-    runner = runner or subprocess.run
+    runner = runner or _run
     owner = _auth_status([executable], env, runner, timeout)
     if owner is None:
         return UNKNOWN
@@ -131,7 +147,7 @@ def read_plist(agents_dir, label):
 
 def import_origin(plist, runner=None, timeout=PROBE_TIMEOUT):
     """{python, pythonpath, worker, bare, ok, error?}: which synthetics the worker's interpreter imports."""
-    runner = runner or subprocess.run
+    runner = runner or _run
     argv = plist.get("ProgramArguments") or []
     env = dict(plist.get("EnvironmentVariables") or {})
     python = argv[0] if argv else None
@@ -178,7 +194,7 @@ def autostart(plist):
 def power_state(runner=None, timeout=PROBE_TIMEOUT):
     """A2: system sleep setting and power source from `pmset -g` / `pmset -g batt` (read only, never changed).
     {sleep_minutes, sleep_prevented_by, ac_power, error?}; a value pmset did not print stays None."""
-    runner = runner or subprocess.run
+    runner = runner or _run
     out = {"sleep_minutes": None, "sleep_prevented_by": None, "ac_power": None}
     texts = []
     for argv in ([PMSET, "-g"], [PMSET, "-g", "batt"]):
