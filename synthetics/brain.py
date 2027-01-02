@@ -648,6 +648,7 @@ class ClaudeBrain:
             except Exception as exc:
                 raise BrainError("boxed_shell startup failed; check active run, macOS sandbox-exec, "
                                  "MCP and directory grants. No native fallback.") from exc
+        self._reducer = None  # a session without the stream must not see the last one's message_error
         before = self._clock_reading()  # #142 R2: just before spawning the CLI
         if self.stream_output:
             process = self._run_stream(command, workspace, environment, user_message, output_path, error_path,
