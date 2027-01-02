@@ -31,13 +31,21 @@ reverted good settings, quarantined routines, and after three tries stopped the 
   failure maps to `ProviderUnavailable` at both codexbrain raise sites; no provider text is carried.
 
 ## No connection
-With no way to reach Claude, Claude Code 2.1.358 tries for about 3 minutes and ends with `api_error: "connection_failed"`.
+With no way to reach Claude, Claude Code 2.1.358 tries again by itself and then ends with `api_error: "connection_failed"`:
+after about 3 minutes when the connection is refused or the server name isn't found, and after about 17 minutes when packets
+get no answer at all.
 Before, that was an ordinary failure, so an internet outage of about ten minutes stopped every employee on the Mac for good.
-- **Retry**: 1, 5, 10, then every 15 min. A try costs nothing, and nobody says when the connection is back, so the longest
-  wait is 15 min. This schedule also counts for a try without a connection during another pause.
+- **Retry**: wait 1, 5, 10, then 15 min after each try. Nobody says when the connection is back, so the longest wait is
+  15 min. With tries of 17 min, they start up to about 32 min apart. This schedule also counts for a try without a
+  connection during another pause, and for a try that the Mac's sleep cut short during an outage.
+- **Cost**: a try that never reaches Claude costs nothing. If the connection drops in the middle of a session, the work is
+  repeated and paid for again, as after a usage limit, and three of those in a row no longer stop the worker.
+- **With `stream_output: false`** and a session timeout shorter than the try (about 17 min when packets get no answer), the
+  session ends as a timeout, and three in a row still stop the worker. This is from reading the code, not tried.
 - **One message** per employee and outage (`provider-pause-<first run>`): Claude can't be reached from this Mac; the internet
   connection, a firewall or a proxy may be the reason; the employee goes on by itself. It gives the time of the try, because
-  over Telegram or Slack it may arrive only once the connection is back. There is no message when work goes on.
+  over Telegram or Slack it may arrive only once the connection is back. It is sent when the first try ends, so after
+  about 3 or 17 minutes. There is no message when work goes on.
 - If the sign-in is refused during the same pause, its own message still goes out. If a usage limit is hit then, only Lookout
   shows it.
 - Lookout and Lantern show kind `outage`; the run's `provider.api_error` is `connection_failed`.
@@ -177,7 +185,8 @@ character boundary. The stream result fact keeps `terminal_reason`, `api_error`,
 - `host_slept_s` (gap 12-05) is untested against a real sleep: fake clocks only. Live check after the next
   lid-closed period: for runs in that window it should be within about 60 s of the Sleep-to-Wake time in
   `pmset -g log`. A `slept` timeout is still a failure verdict; revisit with a week of counts (Codex Q2).
-- A dark-wake cycle can still start up to about 24 sessions a day at the 1 h cap.
+- A dark-wake cycle can still start up to about 24 sessions a day at the 1 h cap, and more during an outage
+  (15 min cap).
 - #144 dedupes only homes under one roster root and one OS account; a home under another root (for example a test
   home) still sends its own messages. A recipient told through a stuck route still counts as told (Lookout shows
   the stuck outbox item).
