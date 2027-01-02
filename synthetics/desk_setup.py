@@ -60,8 +60,11 @@ class SetupError(ValueError):
 
 
 def command():
-    """The command as this owner can type it: pip's script folder is often not on the PATH."""
-    return "synthetics desk" if Path(sys.argv[0]).name == "synthetics" else "python3 -m synthetics desk"
+    """The command as this owner can paste it: pip's script folder is often not on the PATH, and `python3` may be another
+    Python, without Synthetics (Homebrew's, for one)."""
+    if Path(sys.argv[0]).name == "synthetics":
+        return "synthetics desk"
+    return "%s -m synthetics desk" % shlex.quote(sys.executable)
 
 
 def refuse_in_session(what):

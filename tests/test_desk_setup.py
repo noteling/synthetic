@@ -189,6 +189,18 @@ class Setup(Case):
         self.setup_desk(approvals=True)
         self.assertEqual(self.approvals(), [True, True])
 
+    def test_its_commands_work_when_python3_is_another_python(self):
+        other = self.base / "bin" / "python3"  # like Homebrew's: first on the PATH, without Synthetics
+        other.parent.mkdir()
+        other.write_text("#!/bin/sh\necho No module named synthetics >&2; exit 1\n")
+        other.chmod(0o755)
+        said = self.setup_desk()
+        for printed in (r"To leave approvals out: (.*)", r"To undo this later: (.*)"):
+            line = re.search(printed, said).group(1)
+            done = subprocess.run(["/bin/sh", "-c", line + " --help"], cwd=REPO, capture_output=True, text=True,
+                                  env=dict(os.environ, PATH="%s:/usr/bin:/bin" % other.parent))
+            self.assertEqual((line, done.returncode, done.stderr), (line, 0, ""))
+
     def test_an_older_setup_asks_before_it_turns_approvals_on(self):
         self.setup_desk()
         for home in (self.ada, self.bo):
