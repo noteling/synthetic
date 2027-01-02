@@ -683,8 +683,10 @@ class Read(unittest.IsolatedAsyncioTestCase):
             with self.subTest(what), patch.dict(os.environ, SECRET="x"):
                 script = head + "function run() { return JSON.stringify({status: %s}) }" % code
                 self.assertEqual(await self.boxed(script), inside)
-                if what == "home":  # the test's own is a temp folder, too
-                    elsewhere = browser_file.BOX.replace('(subpath "/private/var/folders")', "")
+                if what == "home":  # the test's own is in a temp folder, too: tests.parallel's is in /tmp
+                    elsewhere = browser_file.BOX
+                    for temp in ("/private/tmp", "/private/var/tmp", "/private/var/folders"):
+                        elsewhere = elsewhere.replace('(subpath "%s")' % temp, "")
                     for box, answer in ((elsewhere, "refused"), (elsewhere.replace('(subpath (param "HOME"))', ""), "ok")):
                         with patch.object(browser_file, "BOX", box):
                             self.assertEqual(await self.boxed(script), answer)
