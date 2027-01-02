@@ -367,6 +367,15 @@ def _pip_source():
     return None
 
 
+def gone_python(path):
+    """The Python that a launch agent runs on, if it is no longer on this Mac; else None. launchd then tries again every
+    few seconds without a word, and `launchctl kickstart` never returns."""
+    from . import service
+
+    python = service._managed_plist(path)["ProgramArguments"][0]
+    return None if os.access(python, os.X_OK) else python
+
+
 def check_same_code(home, identity, label):
     """Before the owner's `worker restart`: launchd starts a job again with the Python and the Synthetics folder in its
     plist. After an update with another Python that folder still holds the old version, so a restart would report
@@ -383,15 +392,15 @@ def check_same_code(home, identity, label):
             continue  # nothing of ours to compare; launchd answers for it
         if argv[1:4] != ["-u", "-m", "synthetics"] and ("postern", "run") not in zip(argv, argv[1:]):
             continue
+        if gone_python(path):
+            raise RuntimeError("%s was not restarted, because the Python it uses is no longer on this Mac: %s. Install that "
+                               "Python again, then run the same command again." % (identity["name"], argv[0]))
         if _same_code(folder):
             continue
         python, source = argv[0], _pip_source()
         said = ("%s was not restarted, because it would still run another version. It uses the Python %s, with the "
                 "Synthetics in %s. " % (identity["name"], python, folder))
         restart = "%s -m synthetics --home %s worker restart" % (shlex.quote(python), shlex.quote(str(home)))
-        if not os.access(python, os.X_OK):
-            raise RuntimeError(said + "That Python is no longer on this Mac. Install it again, then run the same "
-                               "command again.")
         if (folder / "pyproject.toml").exists():
             raise RuntimeError(said + "Update the source in that folder, then run:\n\n  PYTHONPATH=%s %s"
                                % (shlex.quote(str(folder)), restart))

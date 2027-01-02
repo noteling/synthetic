@@ -216,6 +216,11 @@ def _check_restart(store, name):
     if store.worker_hold() is not None or _session_alive(store):
         raise Refusal("busy", "%s is still finishing some work, so nothing was restarted. Try again when it’s done."
                       % name)
+    gone = install.gone_python(path)
+    if gone:
+        raise Refusal("failed", "%s can’t start, because the Python it uses is no longer on this Mac: %s. Install that "
+                                "Python again. If %s doesn’t start by itself then, choose Restart again."
+                      % (name, gone, name))
     return path
 
 

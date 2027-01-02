@@ -37,7 +37,7 @@ class Base(unittest.TestCase):
             mock.start()
             self.addCleanup(mock.stop)
         self.label = install.worker_label({"id": self.employee})
-        self.plist = service.write_launch_agent(self.label, ["/bin/false", "--home", str(self.home)], self.root,
+        self.plist = service.write_launch_agent(self.label, ["/usr/bin/false", "--home", str(self.home)], self.root,
                                                 self.home / "services")
         self.assertTrue(str(self.plist).startswith(str(user)))
         self.down()
@@ -128,7 +128,7 @@ class Fix(Base):
 
     def test_other_home(self):
         self.plist.unlink()
-        service.write_launch_agent(self.label, ["/bin/false", "--home", str(self.root)], self.root,
+        service.write_launch_agent(self.label, ["/usr/bin/false", "--home", str(self.root)], self.root,
                                    self.home / "services")
         self.assertEqual(self.fixes(), ("down", []))
 
@@ -167,6 +167,15 @@ class Fix(Base):
         with Store(self.home) as store:
             store.worker_hold_release(hold["token"])
         self.assertEqual(self.press("restart", shown=shown)["receipt"], "done")
+
+    def test_restart_says_when_its_python_is_gone(self):
+        shown = self.api("GET", "restart")
+        gone = str(self.root / "gone/python3")
+        service.write_launch_agent(self.label, [gone, "--home", str(self.home)], self.root, self.home / "services")
+        for said in (self.press("restart", 503, shown), self.api("GET", "restart", 503)):
+            self.assertEqual(said["error"], "failed")
+            self.assertIn("the Python it uses is no longer on this Mac: %s. Install that Python again" % gone, said["message"])
+        self.assertEqual((self.launchctl, self.log()), ([], []))
 
     def test_restart_not_confirmed(self):
         self.starts = False
@@ -678,7 +687,7 @@ class Adapter(Base):
 
     def install(self, label, *argv, state="absent"):
         self.jobs[label] = state
-        return install.write_adapter(self.home, label, ["/bin/false", *argv])
+        return install.write_adapter(self.home, label, ["/usr/bin/false", *argv])
 
     def postern(self, label, *homes, **changes):
         config = self.root / (label + ".json")
@@ -750,7 +759,7 @@ class Adapter(Base):
         # The three adapters on this Mac that have other names, and one this tool didn't write.
         for label in ("com.synthetics.telegram.x", "com.synthetics.fieldpost.x"):
             self.jobs[label] = "absent"
-            service.write_launch_agent(label, ["/bin/false", "--home", str(self.home)], self.root,
+            service.write_launch_agent(label, ["/usr/bin/false", "--home", str(self.home)], self.root,
                                        self.home / "services")
         path = self.install(name % 10, "--home", str(self.home))
         path.write_bytes(path.read_bytes().replace(service.MANAGED_MARKER, b""))
