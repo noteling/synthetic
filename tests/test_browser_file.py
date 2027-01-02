@@ -414,7 +414,8 @@ class Kept(unittest.TestCase):
         self.home = Path(tmp.name)
 
     def test_private_whatever_the_umask(self):
-        (self.home / "browser-files").mkdir(mode=0o755)
+        (self.home / "browser-files").mkdir()
+        (self.home / "browser-files").chmod(0o755)  # mkdir's own mode depends on the umask
         for mask in (0, 0o77):
             old = os.umask(mask)
             try:
