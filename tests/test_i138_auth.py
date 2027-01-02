@@ -1,7 +1,7 @@
 """#138: an expired Claude sign-in (401 / authentication_error) pauses like quota instead of tripping the
 three-failure stop, tells the owner plainly that a person must sign in again (once, plus one escalation at 12 h),
-and fails an open runtime probation. Fail-first on 9173a46. The 401 shape is SYNTHETIC (isought's sample on the
-issue); no 401 was observed on this host."""
+and fails an open runtime probation. Fail-first on 9173a46. The 401 sample is SYNTHETIC (isought's, on the
+issue); the same fields were observed on 2027-01-01 with made-up logins (tests/test_expired_login.py has the rest)."""
 
 import threading
 import unittest

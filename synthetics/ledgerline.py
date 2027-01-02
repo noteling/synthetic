@@ -869,6 +869,7 @@ class StreamReducer:
         self.handle = None
         self.errors = 0
         self.detached = False
+        self.message_error = None  # the `error` of the main conversation's last assistant message
         self.first_call = False  # #164 P1: the first assistant message's usage was recorded
         self.lock = threading.Lock()  # E4-r2: the reader thread feeds while the worker may detach or close
         try:
@@ -894,6 +895,8 @@ class StreamReducer:
             return
         if data["type"] == "result":
             self.result_line = line if line.endswith("\n") else line + "\n"
+        elif data["type"] == "assistant" and data.get("parent_tool_use_id") is None:
+            self.message_error = data["error"] if isinstance(data.get("error"), str) else None
         try:
             for fact in self.facts(data):
                 self.write(fact)
