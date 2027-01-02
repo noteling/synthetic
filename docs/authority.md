@@ -216,6 +216,9 @@ name that `worker` subcommand (D9a; `kickstart` is accepted as an alias for `res
   definition); no unload in time → `uncertain`. **G2:** when a standard worker plist is already installed, the
   delegated install keeps its interpreter (`ProgramArguments[0]`, e.g. CLT `/usr/bin/python3`) instead of the
   delegate's own Python.
+- **start** loads the installed plist again when the job isn't loaded, so it also brings back a worker that was
+  stopped. The same goes for a delegated `adapter start`, as it did for a delegated reinstall. **restart** never does:
+  on a stopped job its outcome is `uncertain` and the error names `start`.
 - **stop, restart, remove** (D9c, D10c) hold the target's idle boundary through the launchd op: in one
   target write transaction the CLI checks that no run is `running` and stores an idle hold
   (`capture_meta worker_hold`, expiry 120 s so a crashed holder cannot block the worker for long). While
