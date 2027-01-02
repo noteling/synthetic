@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- If a saved Claude login can't be renewed, employees now pause, tell their owner once to sign in again, and go on by themselves
+  after that. Before, each stopped after three tries and stayed paused until someone ran a command. Not covered: employees with
+  `stream_output: false` ([docs/provider-pause.md](docs/provider-pause.md)).
 - Desk: **Restart** now really gets an employee going again after three failed sessions. Before, it stayed paused until someone
   ran a command. If it runs but is paused, for example after the Mac restarted, its chat shows **Resume**. The question
   quotes the last error ([docs/desk-setup.md](docs/desk-setup.md)).

@@ -256,16 +256,19 @@ def measured_sleep(before, after):
 NOT_SIGNED_IN = "no_credential"  # observed 2027-01-01, Claude Code 2.1.358 with an empty home: no status, no type
 
 
-def classify_provider(raw, now=None, slept_s=None):
+def classify_provider(raw, now=None, slept_s=None, message_error=None):
     """#98 D1: a ProviderUnavailable for a Claude result whose terminal_reason is
-    api_error with auth (#138: 401 / authentication_error, UNTESTED: synthetic sample
-    only; or api_error no_credential, observed: nobody is signed in; checked first),
+    api_error with auth (#138; checked first: 401 / authentication_error; api_error no_credential, nobody is signed
+    in; or no status, type and api_error at all after a message_error authentication_failed, a saved login whose
+    renewal was refused. All observed 2027-01-01 with made-up logins, Claude Code 2.1.358; a login that really
+    expired is still UNTESTED),
     quota (429 / rate_limit_error / usage_limit_reached) or
     outage (529 / overloaded_error; UNTESTED: no observed sample, synthetic fixture
     only) fields; #142: api_error computer_slept is slept only when the engine measured slept_s >=
     SLEPT_MIN_SECONDS of host sleep (checked last; UNTESTED against a real sleep: synthetic sample only, no
     status or type on the observed results); otherwise None, and the caller keeps today's path. 403 /
-    permission_error stay failures. Never looks at num_turns, duration, stderr or
+    permission_error stay failures. message_error is the `error` of the main conversation's last message
+    (ledgerline.StreamReducer), so stream mode only. Never looks at num_turns, duration, stderr or
     the result text when classifying."""
     if not isinstance(raw, dict) or raw.get("terminal_reason") != "api_error":
         return None
@@ -273,7 +276,9 @@ def classify_provider(raw, now=None, slept_s=None):
     status = status if isinstance(status, int) and not isinstance(status, bool) else None
     etype = raw.get("api_error_type") if isinstance(raw.get("api_error_type"), str) else None
     api_error = raw.get("api_error") if isinstance(raw.get("api_error"), str) else None
-    if status == 401 or etype == "authentication_error" or api_error == NOT_SIGNED_IN:
+    if status == 401 or etype == "authentication_error" or api_error == NOT_SIGNED_IN or (
+            # an expired saved login that can't be renewed: no status, type or api_error on the result line
+            status is None and etype is None and api_error is None and message_error == "authentication_failed"):
         kind = "auth"  # #138 R1: before quota (as codexevents does), so an expired sign-in is never read as quota
     elif status == 429 or etype == "rate_limit_error" or api_error == "usage_limit_reached":
         kind = "quota"
@@ -669,13 +674,14 @@ class ClaudeBrain:
             except (BrokenPipeError, OSError, ValueError):
                 pass
 
+    _reducer = None  # this session's StreamReducer; None without stream_output
     READER_JOIN = 10.0  # seconds the worker waits for the stdout reader after the CLI's process group is stopped
 
     def _run_stream(self, command, workspace, environment, user_message, output_path, error_path, stream_path):
         """E4 (Codex Q1, E4-B): stdout is a pipe read by a reducer thread; only facts go to stream.jsonl and only
         the result line goes to claude.json, so cost and result readers stay unchanged."""
         from . import ledgerline
-        reducer = ledgerline.StreamReducer(stream_path)
+        reducer = self._reducer = ledgerline.StreamReducer(stream_path)
         timed_out = None
         try:
             with open(error_path, "w", encoding="utf-8") as errors:
@@ -758,7 +764,8 @@ class ClaudeBrain:
         if len(stderr) > 16000:
             error_path.write_text(stderr[-16000:], encoding="utf-8")
         try:  # #98 D1: claude.json before the exit status; absent/invalid falls through unchanged (C1)
-            unavailable = classify_provider(json.loads(output_path.read_text(encoding="utf-8")), slept_s=slept_s)
+            unavailable = classify_provider(json.loads(output_path.read_text(encoding="utf-8")), slept_s=slept_s,
+                                            message_error=getattr(self._reducer, "message_error", None))
         except (ValueError, OSError):
             unavailable = None
         if unavailable is not None:
