@@ -24,6 +24,9 @@
   as Homebrew's ([docs/desk-setup.md](docs/desk-setup.md)).
 - If the Python an employee uses was removed, `worker restart` and **Restart** in Desk now say so, and to install it again.
   Before, the command hung and Desk only wasn't sure whether it had worked.
+- Employee browser: an employee can now work in a page that its own click opens in a new tab, and go back with `close_tab`.
+  Before, such a tab was closed at once. If the tab closes or isn't followed, nothing more is clicked until the employee has
+  checked where it is ([docs/browser-session.md](docs/browser-session.md), #301).
 - Employee browser: the message that asks a person to sign in now also asks them to write when they're signed in. And a click
   that did nothing is no longer reported as done when a tab from something earlier appears at that moment
   ([docs/browser-session.md](docs/browser-session.md), #301).

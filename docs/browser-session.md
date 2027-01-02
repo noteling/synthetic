@@ -64,19 +64,39 @@ model transcripts, human messages or site-side records.
   next_name together on that action. For example, clicking Cart from Inventory
   may require the same origin with Your Cart as next_name. If omitted, the
   old pair still applies. If the destination cannot be confirmed, report it.
-* You work only in the first tab. `waiting` with `"other_tab": "open"` means that another
-  tab or a popup is open, often the company's login. That is the human's turn: nothing
-  works except close until they or the login close it. If it stays open and they aren't
-  signing in, ask them to close it. If the login ended with the app in the new tab, they
-  should close that tab and reload the first one.
-* Don't click a "Sign in" button yourself; ask the human to click it. A tab that opens
-  during your own click, or within a second after it, is closed at once, a login popup too.
-  The answer then is `dispatched` with `new_tab`: the click happened and may have changed
-  something, so read and check before trying it again. next_origin and next_name from that
-  call are ignored. With another status, such as `missing`, your click did nothing and the
-  closed tab came from something earlier. A tab that opens later, or whose page takes
-  longer to answer, stays open, because nobody can tell whose it is: ask the human to
-  close it. Pages that open only in a new tab can't be read.
+* `waiting` with `"other_tab": "open"` means that another tab or a popup is open that isn't
+  yours, often the company's login. That is the human's turn: nothing works except close
+  until they or the login close it. If it stays open and they aren't signing in, ask them to
+  close it. If the login ended with the app in the new tab, they should close that tab and
+  reload the first one. Don't click a "Sign in" button yourself; ask the human to click it.
+* A page that opens in a new tab: give next_origin and next_name with the click or submit,
+  for the page you expect in that tab. If exactly one tab opens, you move into it: the
+  answer has `new_tab` starting with `followed`, and every answer has `"tab": "new"` while
+  you're there, also in a later run. Everything works as in the first tab, with the same
+  checks. Without `tab` in the answer, you're in the first tab. close_tab closes the new tab,
+  goes back to the first page with the text expected there before, and answers its status.
+  From a new tab you can't follow another one.
+* If the tab never shows the text you gave, use close_tab and check on the first page whether
+  the click worked. If you can't tell, report it; don't submit again. If you know the tab's
+  address, goto with a corrected pair also works there, without repeating the click.
+* `"tab": "closed"` means that the new tab closed by itself, crashed, or the human closed it.
+  `"tab": "not followed"` means that you gave a pair, but didn't get into the tab; `new_tab`
+  in the answer to that click says why. After either, nothing acts and every answer repeats
+  it until you call status, which then answers for the page you're on. So calls you had
+  already sent for the tab can't land on the page behind it. But status ends that: a call
+  sent together with it may act on the first page. So send status alone, and look where you
+  are before going on.
+* Without the pair, a tab from your own click is closed, a login popup too. The answer is
+  `dispatched` with `new_tab`: the click happened and may have changed something, so read and
+  check before trying it again. With another status, such as `missing`, your click did nothing
+  and the closed tab came from something earlier.
+* A tab counts as yours if the page asked for it during your click or within a second after
+  it; if its page is slow, the call waits up to 20 seconds more. Any other tab stays open and
+  is the human's turn. Known limit: a tab the human opens in that same second can't be told
+  apart from yours. And if the new tab crashes, a first page on the same site may crash with
+  it, which ends the session.
+* If close_tab answers `failed` with `"tab": "new"`, the tab couldn't be closed and you're
+  still in it. Downloads and PDFs can't be read.
 * `waiting` with `"landmark": "missing"` means that the human had signed in, but the
   page no longer shows the expected text, for example after a click without the new
   pair. Use goto with next_origin and next_name to reach a known page. Nothing can be

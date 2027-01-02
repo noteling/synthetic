@@ -18,10 +18,14 @@ def schemas(tool, text_property):
              "Verify effects by reading; never replay uncertain writes. "
              "landmark missing: the page moved on; goto a known page with next_origin and next_name. "
              "other_tab open: the human's turn, often a login popup; never click Sign in yourself. "
-             "dispatched with new_tab: your click happened and its tab was closed; check before trying again.", {
+             "For a page that opens in a new tab, give next_origin and next_name with the click: tab new in an answer "
+             "means you work in that tab, close_tab goes back to the first page. "
+             "tab closed or not followed: nothing acts until you call status, then look where you are. "
+             "dispatched with new_tab: your click happened, new_tab says what became of its tab; "
+             "check before trying again.", {
                  "session": text_property(),
                  "action": {"type": "string", "enum": ["status", "read", "goto", "click", "fill", "submit", "close",
-                                                        "next_meeting", "launch_zoom"]},
+                                                        "close_tab", "next_meeting", "launch_zoom"]},
                  "meeting_ref": text_property("launch_zoom only: single-use next_meeting reference for an "
                                               "authorized native Zoom launch (disabled pending managed mute). "
                                               "Never retry after interruption or unknown effect."),
@@ -29,7 +33,8 @@ def schemas(tool, text_property):
                                        "Calendar Schedule. Worker opens next visible event; returns UTC "
                                        "start and private Zoom reference if found. Does not join."),
                  "url": text_property("goto only"),
-                 "next_origin": text_property("After goto/click/submit: expected origin, paired with next_name"),
+                 "next_origin": text_property("After goto/click/submit: expected origin, paired with next_name. "
+                                              "Also for a page that opens in a new tab"),
                  "next_name": text_property("Exact visible destination landmark; omit both to keep current pair"),
                  "name": text_property("Exact accessible name for click, fill or submit"),
                  "role": text_property("Optional target role"),
