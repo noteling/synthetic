@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- If Claude can't be reached, for example because the internet is down, employees now pause, keep trying, and go on by
+  themselves once it's back. Each tells its owner once that the internet connection, a firewall or a proxy may be the reason.
+  Before, an outage of about ten minutes stopped every employee on the Mac until someone ran a command
+  ([docs/provider-pause.md](docs/provider-pause.md#no-connection)).
 - If a saved Claude login can't be renewed, employees now pause, tell their owner once to sign in again, and go on by themselves
   after that. Before, each stopped after three tries and stayed paused until someone ran a command. Not covered: employees with
   `stream_output: false` ([docs/provider-pause.md](docs/provider-pause.md)).

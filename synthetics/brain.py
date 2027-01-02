@@ -254,6 +254,8 @@ def measured_sleep(before, after):
 
 
 NOT_SIGNED_IN = "no_credential"  # observed 2027-01-01, Claude Code 2.1.358 with an empty home: no status, no type
+# observed 2027-01-01, Claude Code 2.1.358 with the connection blocked: no status, no type, after about 3 minutes
+NO_CONNECTION = "connection_failed"
 
 
 def classify_provider(raw, now=None, slept_s=None, message_error=None):
@@ -264,7 +266,8 @@ def classify_provider(raw, now=None, slept_s=None, message_error=None):
     expired is still UNTESTED),
     quota (429 / rate_limit_error / usage_limit_reached) or
     outage (529 / overloaded_error; UNTESTED: no observed sample, synthetic fixture
-    only) fields; #142: api_error computer_slept is slept only when the engine measured slept_s >=
+    only; or api_error connection_failed without status and type, observed: this Mac can't reach Claude)
+    fields; #142: api_error computer_slept is slept only when the engine measured slept_s >=
     SLEPT_MIN_SECONDS of host sleep (checked last; UNTESTED against a real sleep: synthetic sample only, no
     status or type on the observed results); otherwise None, and the caller keeps today's path. 403 /
     permission_error stay failures. message_error is the `error` of the main conversation's last message
@@ -284,6 +287,8 @@ def classify_provider(raw, now=None, slept_s=None, message_error=None):
         kind = "quota"
     elif status == 529 or etype == "overloaded_error":
         kind = "outage"  # untested: classified on documented fields, no sample on this host
+    elif api_error == NO_CONNECTION and status is None and etype is None:
+        kind = "outage"  # told and retried in its own way (engine._provider_run)
     elif (api_error == "computer_slept" and isinstance(slept_s, (int, float)) and not isinstance(slept_s, bool)
           and slept_s >= SLEPT_MIN_SECONDS):
         kind = "slept"  # #142 R1/R2: the CLI's word AND the engine's own measurement; else an ordinary failure

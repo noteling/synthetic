@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from . import authmark
-from .brain import NOT_SIGNED_IN, BrainError, ClaudeBrain, SessionDeadline, SessionTimeout
+from .brain import NO_CONNECTION, NOT_SIGNED_IN, BrainError, ClaudeBrain, SessionDeadline, SessionTimeout
 from . import asks
 from . import board
 from . import capture
@@ -266,6 +266,8 @@ class Engine:
         self.failure_pause = None  # latest failed run id when serve started in a failure streak
         self.provider_backoff = (300, 600, 1200, 2400, 3600)  # #98 D4 / Codex Q3: seconds, last one is the cap
         self.slept_backoff = (60, 300, 900, 1800, 3600)  # #142 R4 / Codex Q2: first retry 1 min after the wake
+        # no connection: a try costs nothing and nobody says when it is back, so the longest wait is short
+        self.offline_backoff = (60, 300, 600, 900)
         self._last_pause = None
         self._last_background = None  # #170 Q6: pending background count last written to status.json
         self.runtime = runtime  # M19 runtime.Controller, or None for a fixed argv configuration
@@ -399,6 +401,7 @@ class Engine:
             pause = self._provider_pause_read(store)
             first = pause is None
             was_slept = not first and pause.get("kind") == SLEPT_KIND
+            offline = getattr(error, "api_error", None) == NO_CONNECTION
             attempts = 1 if first else int(pause.get("attempts") or 0) + 1
             if error.kind == SLEPT_KIND and not first and not was_slept:
                 # #142 R4: a slept try inside a quota/outage/auth pause is one more try on that pause's own
@@ -409,12 +412,16 @@ class Engine:
             else:
                 if error.kind == SLEPT_KIND:  # #142 R4: its own short schedule, 1 min then up to 1 h
                     next_try = now + timedelta(seconds=self.slept_backoff[min(attempts, len(self.slept_backoff)) - 1])
+                elif offline:
+                    next_try = now + timedelta(seconds=self.offline_backoff[min(attempts, len(self.offline_backoff)) - 1])
                 else:
                     next_try = self._provider_next_try(now, attempts, error.reset_at)
                 pause = dict(pause or {}, kind=error.kind, last_run=run_id, attempts=attempts,
                              next_try_at=_iso(next_try), updated_at=_iso(now), text=error.text)
             if first:
                 pause.update(run_id=run_id, since=_iso(now))
+            if offline and (first or was_slept):
+                pause["offline_told"] = True  # the one message of this pause: it also ends without one
             # #138 R3/R4: an auth pause needs a person. Tell the owner once when auth is first seen in this pause
             # (also if the pause began as quota), and once more after AUTH_ESCALATE_SECONDS; never per try.
             auth_tell = auth_escalate = False
@@ -457,7 +464,8 @@ class Engine:
             elif (first or was_slept) and error.kind not in (SLEPT_KIND, "auth") and self.limit_notify:
                 # #144: an auth try that sent nothing was told by another home (or already told); never the quota text
                 # #142 R5: a slept pause sends nothing; a real refusal after one is still told once
-                body = ("Synthetics home %s: the model provider refused a session (%s; provider said: %s). New "
+                body = self._offline_notice(now, error) if offline else (
+                        "Synthetics home %s: the model provider refused a session (%s; provider said: %s). New "
                         "sessions are paused; next try %s UTC, then it keeps retrying with backoff and resumes by "
                         "itself. No action needed. To try sooner: %s limit resume."
                         % (self.home, error.kind, error.text or "no text", pause["next_try_at"],
@@ -473,6 +481,17 @@ class Engine:
                 pass
         self.on_update(dict(public, type="provider_paused", last_run=run_id))
         return ProviderStep(failed)
+
+    def _offline_notice(self, now, error):
+        """This Mac can't reach Claude. The message may arrive only once the connection is back, so it gives the time."""
+        return "\n".join([
+            "Synthetics: Claude can't be reached from this Mac (last try %s UTC), so the employee in %s is paused. The "
+            "internet connection, a firewall or a proxy may be the reason. It keeps trying, with at most about %d "
+            "minutes between tries, and goes on by itself once Claude can be reached. If the connection is back, "
+            "there's nothing to do."
+            % (_iso(now), self.home, max(self.offline_backoff) // 60),
+            'Claude said (quoted): "%s"' % " ".join((error.text or "no text").split()).replace('"', "'"),
+            "Optional, to try at once: %s limit resume" % owner_command(self.home)])
 
     def _auth_shared(self, now, want_tell, want_escalate):
         """#144: claim this try's auth messages in the host marker. None: no marker here, or it failed (R6, fail
@@ -554,6 +573,7 @@ class Engine:
                                        {"run_id": pause.get("run_id"), "accepted_run": run_id, "outcome": outcome,
                                         "attempts": pause.get("attempts")})
             if (self.limit_notify and pause.get("kind") != SLEPT_KIND  # #142 R5: a slept-only pause ends silently
+                    and not (pause.get("offline_told") and not pause.get("auth_since"))  # one message per outage
                     and self._auth_resume_claim(pause, outcome)):
                 if outcome == "finished" and pause.get("auth_since"):
                     # #144 A1: the sign-in works again for the whole Mac
