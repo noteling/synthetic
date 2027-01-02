@@ -314,15 +314,19 @@ def handle(args, home):
 
 
 def _same_code(folder):
-    """Does ``folder`` hold the same Synthetics as this command's own?"""
-    def files(root):
-        return {p.relative_to(root): p for p in (root / "synthetics").rglob("*")
-                if p.is_file() and "__pycache__" not in p.parts}
-
+    """Does ``folder`` hold this command's own Synthetics? Only files that pip installs count (pyproject.toml), and a
+    file left over there doesn't: a clone can hold others, or hand pip a deleted module again from its build folder.
+    The printed command couldn't remove such a difference."""
     if folder.resolve() == ROOT:
         return True
-    theirs, ours = files(folder), files(ROOT)
-    return theirs.keys() == ours.keys() and all(theirs[k].read_bytes() == ours[k].read_bytes() for k in ours)
+    package = ROOT / "synthetics"
+    for path in [*package.rglob("*.py"), *(package / "prompts").rglob("*.md")]:
+        try:
+            if (folder / path.relative_to(ROOT)).read_bytes() != path.read_bytes():
+                return False
+        except FileNotFoundError:
+            return False
+    return True
 
 
 def _pip_source():

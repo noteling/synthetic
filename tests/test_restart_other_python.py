@@ -101,6 +101,25 @@ class OtherPython(unittest.TestCase):
         self.job(self.label, old)
         self.refused()
 
+    def test_a_file_that_pip_does_not_install_does_not_count(self):
+        (self.new / "synthetics/.DS_Store").write_text("")  # this command runs from a clone that Finder looked into
+        self.job(self.label, self.package(self.root / "other", "new"))
+        self.restart()
+        self.assertEqual(self.calls, [self.label])
+
+    def test_a_module_left_over_from_an_older_version_does_not_count(self):
+        other = self.package(self.root / "other", "new")
+        (other / "synthetics/deleted.py").write_text("")  # pip can install it again from a clone's build/lib
+        self.job(self.label, other)
+        self.restart()
+        self.assertEqual(self.calls, [self.label])
+
+    def test_an_old_prompt_counts(self):
+        old = self.package(self.root / "old", "new")
+        (old / "synthetics/prompts/a.md").write_text("old")
+        self.job(self.label, old)
+        self.refused()
+
     def test_an_old_connection_is_refused_before_anything_restarts(self):
         self.job(self.label, self.new)
         self.job(CONNECTION, self.package(self.root / "old", "old"))
