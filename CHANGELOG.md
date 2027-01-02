@@ -5,6 +5,8 @@
 - Desk: **Restart** now really gets an employee going again after three failed sessions. Before, it stayed paused until someone
   ran a command. If it runs but is paused, for example after the Mac restarted, its chat shows **Resume**. The question
   quotes the last error ([docs/desk-setup.md](docs/desk-setup.md)).
+- When an employee stops or is paused after three failed sessions, its message now starts with what to press in Desk.
+  The last error and the Terminal command come after that.
 - Setup checks that someone is signed in to Claude before it creates the employee, and ends by saying what to do next, such as
   opening Synthetics Desk. If Claude works for you only through an API key or cloud account that employees don't get, it
   says so ([docs/setup.md](docs/setup.md#is-claude-signed-in)).

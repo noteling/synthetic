@@ -350,9 +350,16 @@ class FailurePauseTests(Base):
         paused = [u for u in stop_after if u["type"] == "paused"][0]
         self.assertEqual(paused["reason"], "recent_failures")
         said = self.outbox()[0]["body"]
-        self.assertIn("runs: %s limit resume." % owner_command(Path(self.home).resolve()), said)
+        plain, details = said.split("\n\n")
+        self.assertIn(" is paused because its last 3 sessions failed or were cut off.", plain)
+        self.assertIn("in Synthetics Desk and press Resume. If the cause is still there, it will stop again.", plain)
+        self.assertNotIn("Restart", said)  # it runs: Desk shows no Restart
+        for late in (paused["run_id"], "limit resume", str(self.home)):
+            self.assertNotIn(late, plain)
+        self.assertIn("Last error (%s): crash\n" % paused["run_id"], details)
+        self.assertTrue(said.endswith(" on the Mac: %s limit resume" % owner_command(Path(self.home).resolve())), said)
         # As pasted into a new Terminal window: another folder, and nothing of this process's environment.
-        pasted = said.split("runs: ")[1].rstrip(".")
+        pasted = said.split(" on the Mac: ")[1]
         ran = subprocess.run(["/bin/sh", "-c", pasted], cwd="/", env={"PATH": "/usr/bin:/bin", "HOME": str(self.home)},
                              capture_output=True, text=True, timeout=60)
         self.assertEqual(ran.returncode, 0, ran.stderr)

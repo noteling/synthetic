@@ -599,9 +599,13 @@ class Engine:
                        owner_command(self.home)))
         else:
             key = "worker-failure-pause-%s" % pause["run_id"]
-            body = ("Worker restarted after its %d most recent sessions failed or were interrupted (latest %s). "
-                    "It is paused and will not call the model until an operator inspects the runs and runs: "
-                    "%s limit resume." % (FAILURE_WINDOW, pause["run_id"], owner_command(self.home)))
+            last = next((run for run in store.run_list(FAILURE_SCAN) if run["id"] == pause["run_id"]), {})
+            error = " ".join(str(last.get("error") or "no text").split())[:500]
+            body = ("%s is paused because its last %d sessions failed or were cut off. To let it try again, open its "
+                    "chat in Synthetics Desk and press Resume. If the cause is still there, it will stop again.\n\n"
+                    "Last error (%s): %s\nWithout Desk, run this in Terminal on the Mac: %s limit resume"
+                    % (store.identity().get("name") or "The employee", FAILURE_WINDOW, pause["run_id"], error,
+                       owner_command(self.home)))
         try:
             store.message_send(self.limit_notify, body, key=key, level="urgent")  # #170 U2
         except ValueError:

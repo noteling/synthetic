@@ -9,7 +9,8 @@ import sys
 from pathlib import Path
 
 from . import capture
-from .engine import Engine, HomeSealed, WorkerStopped, failure_streak, status, utc_day, worker_status, write_limit_override
+from .engine import (Engine, HomeSealed, WorkerStopped, failure_streak, owner_command, status, utc_day, worker_status,
+                     write_limit_override)
 from .runtime import EXIT_RESTART, SelfRestart
 from . import channel as channel_contract
 from .store import DEFAULT_CHANNEL_DIR, SESSION_ENV, WORK_ID, Store, read_credential_file
@@ -49,8 +50,13 @@ def _queue_stop_alert(home, reason, failure_count, notify):
                 name = "worker"
             runs = store.run_list(limit=1)
             last = runs[0]["id"] if runs else "none"
-            body = ("%s stopped after %d failed sessions. Last error: %s\nInspect runs, resolve the error, "
-                    "then restart the worker." % (name, failure_count, str(reason)[:500]))
+            command = owner_command(Path(home).resolve())
+            # It can be read late, on a phone, or after the Mac restarted: then the worker runs but is paused.
+            body = ("%s stopped after %d failed sessions. To let it try again, open its chat in Synthetics Desk and "
+                    "press Restart. If you see Resume instead, for example because the Mac has restarted, press that. "
+                    "If the cause is still there, it will stop again.\n\nLast error: %s\n"
+                    "Without Desk, run this in Terminal on the Mac: %s limit resume && %s worker restart"
+                    % (name, failure_count, " ".join(str(reason).split())[:500], command, command))
             return store.message_send(notify, body, key="worker-stop-%s" % last, level="urgent")  # #170 U2
     except Exception as error:
         print("synthetics: stop alert to %s not queued: %s" % (notify, type(error).__name__), file=sys.stderr)
