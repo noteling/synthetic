@@ -268,6 +268,20 @@ class Follow(base.Sessions):
         self.assertIn("followed;", result.get("new_tab", ""))
         return self.window.page
 
+    async def test_a_tab_asked_for_just_before_the_click_is_not_ours(self):
+        probe, checks = self.window._probe, []
+
+        async def opening(read):
+            checks.append(read)
+            if len(checks) == 2:  # the last check before the click
+                await self.page.evaluate("() => { window.open('/old'); }")
+                await asyncio.sleep(.2)
+            return await probe(read)
+        with patch.object(self.window, "_probe", opening):
+            tab = await self.follow_beside("Slow")
+        self.assertTrue(tab.url.endswith("/slow"))
+        self.assertEqual(len(self.context.pages), 3)
+
     async def test_a_popup_of_the_human_during_the_wait_stays(self):
         self.delay["/slow"] = 3
         task = asyncio.create_task(self.act("click", "Slow", pair=(SITE, "Report")))
@@ -307,7 +321,8 @@ class Follow(base.Sessions):
         await self.follow("Elsewhere", (OTHER, "Report"))
         self.assertEqual(await self.act("status"), {"status": "ready", "tab": "new"})
         self.assertEqual(self.session.confirmed, OTHER)
-        self.assertEqual(await self.act("close_tab"), {"status": "ready"})
+        await self.page.goto(SITE + "/plain")  # so that going back doesn't confirm it anew
+        self.assertEqual(await self.act("close_tab"), {"status": "waiting"})
         self.assertEqual((self.session.confirmed, self.session.expected), (SITE, (SITE, "Inventory")))
 
     async def test_goto_leaves_a_first_page_that_reloads_alone(self):
