@@ -156,7 +156,8 @@ PDF. Over a limit nothing is read, never half a report. A fast download can pass
 
 Where it is: in a folder in the employee's home (`browser-files`) that only this Mac account can open,
 and deleted as soon as it's read or refused. Other programs of the same account could read it in those
-seconds. If the worker is killed, the file stays until the worker starts again. The text goes to the model and its transcript,
+seconds. If the worker is killed, the file stays until the worker starts again. If downloads can't be
+switched off again, or the call is interrupted at that moment, the window closes. The text goes to the model and its transcript,
 like page text. macOS's own PDFKit reads PDFs, in a process without network, other files or other programs;
 on other systems only text files work.
 
