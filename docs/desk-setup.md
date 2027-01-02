@@ -116,7 +116,7 @@ Setup is safe to run as often as you like. If nothing changed, it asks nothing a
    ```
 
    Or in the app, if its ••• menu has **Set Up Again…**: choose that, then **Set Up**. If it says that nothing needs to
-   change, choose **Restart Service** instead. You stay connected.
+   change, choose **Restart Service** instead; that doesn't sign you out.
 
 ## Disconnect or remove
 
