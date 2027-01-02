@@ -599,7 +599,7 @@ class Engine:
                        owner_command(self.home)))
         else:
             key = "worker-failure-pause-%s" % pause["run_id"]
-            last = next((run for run in store.run_list(FAILURE_SCAN) if run["id"] == pause["run_id"]), {})
+            last = store._find("runs", pause["run_id"]) or {}
             error = " ".join(str(last.get("error") or "no text").split())[:500]
             body = ("%s is paused because its last %d sessions failed or were cut off. To let it try again, open its "
                     "chat in Synthetics Desk and press Resume. If the cause is still there, it will stop again.\n\n"
