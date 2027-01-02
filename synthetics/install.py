@@ -566,6 +566,23 @@ def _agents_dir_allowed(value):
     return path == default or temp in path.parents
 
 
+def _account_agents_dir():
+    """~/Library/LaunchAgents of this macOS account. Unlike Path.home(), a session can't move it with HOME."""
+    return Path(pwd.getpwuid(os.getuid()).pw_dir) / "Library/LaunchAgents"
+
+
+def check_loads_installed_file(op, args, refuse):
+    """A delegated `start`, or an `install` that starts, hands launchd the file it finds in the launch-agents folder,
+    and the delegation covers the op, not the program. In any other folder the session could have written that file."""
+    from .service import _agents_directory
+
+    if op != "start" and (op != "install" or args.no_start):
+        return
+    value = getattr(args, "launch_agents_dir", None)
+    if _agents_directory(Path(value).absolute() if value else None) != _account_agents_dir():
+        refuse("agents_dir", "from a session, %s loads only from %s" % (op, _account_agents_dir()))
+
+
 def delegated_install_params(home, args, refuse):
     """D9b: a delegated `worker install` writes only the standard worker plist for ``home``. Returns the checked
     install kwargs; any other shape is refused through ``refuse(code, message)`` (audited by the caller)."""
@@ -979,6 +996,7 @@ def delegated_adapter(home, args, warrant, refuse):
     agents = Path(args.launch_agents_dir).absolute() if getattr(args, "launch_agents_dir", None) else None
     if agents is not None and not _agents_dir_allowed(args.launch_agents_dir):
         refuse("agents_dir", "--launch-agents-dir must be the default or a temporary test directory")
+    check_loads_installed_file(op, args, refuse)
     path, installed = _installed_plist(label, agents)
     if installed is None:
         refuse("unknown_label", "%s has no installed plist; installing a new adapter is owner-only" % label)

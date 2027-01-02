@@ -209,7 +209,8 @@ name that `worker` subcommand (D9a; `kickstart` is accepted as an alias for `res
   (P1c). Another executable is `foreign_executable` (adapter install
   stays owner-only). `--allow-model/--allow-claude` may not widen those lists (default: copied), budget
   ≤ 100 (`budget_exceeds`), 0 < daily limit ≤ the `limit.ceiling` policy (`limit_exceeds`), `--limit-allow` is owner-only
-  (`limit_allow_owner_only`), `--launch-agents-dir` is the default or under the system temp dir (`agents_dir`).
+  (`limit_allow_owner_only`), `--launch-agents-dir` is the default or, with `--no-start`, under the system temp dir
+  (`agents_dir`).
   An install over a label launchd already has loaded replaces a running worker, so it holds the idle boundary
   like stop (P1c); busy → `not_idle`, never deferred. Under that hold the label is booted out, its unload awaited
   (≤ 5 s) and the new plist bootstrapped (**G1**: `kickstart` of a loaded label would keep launchd's old
@@ -218,7 +219,9 @@ name that `worker` subcommand (D9a; `kickstart` is accepted as an alias for `res
   delegate's own Python.
 - **start** loads the installed plist again when the job isn't loaded, so it also brings back a worker that was
   stopped. The same goes for a delegated `adapter start`, as it did for a delegated reinstall. **restart** never does:
-  on a stopped job its outcome is `uncertain` and the error names `start`.
+  on a stopped job its outcome is `uncertain` and the error names `start`. From a session, `start`, and an
+  `install` that starts, load only from this account's own `~/Library/LaunchAgents` (`agents_dir`), whatever
+  `--launch-agents-dir` or `HOME` says: a file in another folder could be the session's own, with any program in it.
 - **stop, restart, remove** (D9c, D10c) hold the target's idle boundary through the launchd op: in one
   target write transaction the CLI checks that no run is `running` and stores an idle hold
   (`capture_meta worker_hold`, expiry 120 s so a crashed holder cannot block the worker for long). While
