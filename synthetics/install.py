@@ -147,17 +147,29 @@ def write_adapter(home, label, argv, keep_alive=True, launch_agents_dir=None, cw
                               launch_agents_dir, keep_alive=keep_alive, environment=service_environment())
 
 
+STOPPING_WAIT = 15.0  # launchd kills a job that hasn't ended 5 seconds after the stop
+
+
 def start_if_needed(path):
-    """Bootstrap an unloaded plist, or start a loaded-but-stopped job; never kill a running one."""
+    """Bootstrap an unloaded plist, or start a loaded-but-stopped job; never kill a running one. A job that was just
+    stopped is still listed until its process has ended, so wait for that first."""
+    import time
     from .service import bootstrap_launch_agent, start_launch_agent
 
     target = "gui/%s/%s" % (os.getuid(), path.stem)
-    check = subprocess.run(["/bin/launchctl", "print", target], capture_output=True, text=True)
-    if check.returncode == 0:
-        if re.search(r"^\s*state = running\s*$", check.stdout, re.MULTILINE):
-            return {"label": path.stem, "already_loaded": True}
-        return start_launch_agent(path.stem)
-    return bootstrap_launch_agent(path)
+    deadline = time.monotonic() + STOPPING_WAIT
+    while True:
+        check = subprocess.run(["/bin/launchctl", "print", target], capture_output=True, text=True)
+        if check.returncode != 0:
+            return bootstrap_launch_agent(path)
+        if not re.search(r"^\s*state = SIG(TERM|KILL)ed\s*$", check.stdout, re.MULTILINE):
+            break
+        if time.monotonic() >= deadline:
+            raise RuntimeError("%s is still stopping. Run the same command again in a minute." % path.stem)
+        time.sleep(0.25)
+    if re.search(r"^\s*state = running\s*$", check.stdout, re.MULTILINE):
+        return {"label": path.stem, "already_loaded": True}
+    return start_launch_agent(path.stem)
 
 
 UNLOAD_WAIT_SECONDS = 5.0
@@ -222,8 +234,9 @@ def add_commands(sub):
     for name in ("start", "stop", "restart", "remove"):
         control = ws.add_parser(name)
         control.add_argument("--label")
+        if name in ("start", "remove"):
+            control.add_argument("--launch-agents-dir", help="where the installed plist is (default ~/Library/LaunchAgents)")
         if name == "remove":
-            control.add_argument("--launch-agents-dir")
             control.add_argument("--never-loaded", action="store_true",
                                  help="remove a plist that was written but never bootstrapped")
     adapter = sub.add_parser("adapter", help="install a generic adapter launch agent (com.synthetics.adapter.*)")
@@ -246,14 +259,25 @@ def add_commands(sub):
 
 
 def _control(kind, command, label, args):
-    from .service import remove_launch_agent, restart_launch_agent, start_launch_agent, stop_launch_agent
+    from .service import _agents_directory, remove_launch_agent, restart_launch_agent, stop_launch_agent
 
-    if command == "start":
-        return start_launch_agent(label)
+    if command == "start":  # `stop` unloads the job, so this may have to load it again
+        agents = getattr(args, "launch_agents_dir", None)
+        path = _agents_directory(agents and Path(agents).absolute()) / (label + ".plist")
+        if not path.exists() and loaded(label) is False:
+            raise ValueError("%s isn't installed: there is no %s. Use `%s install`." % (label, path, kind))
+        return start_if_needed(path)
     if command == "stop":
         return stop_launch_agent(label)
     if command == "restart":
-        return restart_launch_agent(label)
+        try:
+            return restart_launch_agent(label)
+        except subprocess.CalledProcessError as error:
+            if error.returncode != 113:  # launchd's "could not find service"
+                raise
+            # Not loaded here: someone may have stopped it on purpose, and a delegation can cover restart alone.
+            raise RuntimeError("%s is stopped, so there is nothing to restart. To start it, use `%s start%s`."
+                               % (label, kind, " --label " + label if kind == "adapter" else "")) from error
     removed = remove_launch_agent(label, args.launch_agents_dir and Path(args.launch_agents_dir).absolute(),
                                   stop=not args.never_loaded)
     return {"label": label, "removed": removed}
@@ -540,6 +564,23 @@ def _agents_dir_allowed(value):
     except (OSError, RuntimeError):
         return False
     return path == default or temp in path.parents
+
+
+def _account_agents_dir():
+    """~/Library/LaunchAgents of this macOS account. Unlike Path.home(), a session can't move it with HOME."""
+    return Path(pwd.getpwuid(os.getuid()).pw_dir) / "Library/LaunchAgents"
+
+
+def check_loads_installed_file(op, args, refuse):
+    """A delegated `start`, or an `install` that starts, hands launchd the file it finds in the launch-agents folder,
+    and the delegation covers the op, not the program. In any other folder the session could have written that file."""
+    from .service import _agents_directory
+
+    if op != "start" and (op != "install" or args.no_start):
+        return
+    value = getattr(args, "launch_agents_dir", None)
+    if _agents_directory(Path(value).absolute() if value else None) != _account_agents_dir():
+        refuse("agents_dir", "from a session, %s loads only from %s" % (op, _account_agents_dir()))
 
 
 def delegated_install_params(home, args, refuse):
@@ -955,6 +996,7 @@ def delegated_adapter(home, args, warrant, refuse):
     agents = Path(args.launch_agents_dir).absolute() if getattr(args, "launch_agents_dir", None) else None
     if agents is not None and not _agents_dir_allowed(args.launch_agents_dir):
         refuse("agents_dir", "--launch-agents-dir must be the default or a temporary test directory")
+    check_loads_installed_file(op, args, refuse)
     path, installed = _installed_plist(label, agents)
     if installed is None:
         refuse("unknown_label", "%s has no installed plist; installing a new adapter is owner-only" % label)

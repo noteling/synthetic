@@ -151,7 +151,7 @@ class OtherPython(unittest.TestCase):
         self.job(self.label, self.package(self.root / "old", "old"))
         for command in ("stop", "start"):
             self.restart(command)
-        self.assertEqual(self.calls, [self.label] * 2)
+        self.assertEqual(self.calls, [self.label, self.label + ".plist"])  # start loads the installed file again
 
 
 if __name__ == "__main__":

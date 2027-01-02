@@ -462,6 +462,7 @@ def _delegated_worker(home, args):
         params = install.delegated_install_params(Path(home).resolve(), args, refuse)
     elif not install._agents_dir_allowed(getattr(args, "launch_agents_dir", None)):
         refuse("agents_dir", "--launch-agents-dir must be the default or a temporary test directory")
+    install.check_loads_installed_file(op, args, refuse)
     if op != "install" and args.label and args.label != install.worker_label(install._identity(home)):
         refuse("label_not_standard", "worker.manage controls only the target's standard worker label")
     # P1c (c): an install over a loaded label replaces a running worker, so it holds the idle boundary too.

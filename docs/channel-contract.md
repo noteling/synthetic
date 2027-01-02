@@ -615,7 +615,10 @@ overrides) and starts it unless `--no-start`. The agent runs
 go to `HOME/services/`. With `--runtime-config` the worker reads
 `HOME/runtime.json` at each start. A missing file is seeded from these arguments,
 and `--allow-model` / `--allow-claude` bound what the employee may later request
-for itself. `worker start|stop|restart|remove [--label L]` control it; as with
+for itself. `worker start|stop|restart|remove [--label L]` control it. `stop`
+also unloads it from launchd, so the worker stays stopped until `worker start` or
+the next login; `start` loads it again from its installed file, and `restart`
+only works while it's loaded. `adapter start|stop|restart` work the same way. As with
 every command, `--home` goes **before** `worker` and `--label` after the
 subcommand, e.g. `python3 -m synthetics --home "$H" worker remove --label
 com.synthetics.worker.<16 hex>` (without `--label` the default label of that
