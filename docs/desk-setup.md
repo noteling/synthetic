@@ -101,8 +101,9 @@ Setup is safe to run as often as you like. If nothing changed, it asks nothing a
    Keep `--force-reinstall`: without it, pip can keep the old copy when both have the same version number.
    If pip says `externally-managed-environment`, use `/usr/bin/python3` instead of `python3` in all commands here.
    If macOS offers to install its command line developer tools, accept, then run the commands again.
-2. Restart each employee, once per folder. It keeps its memory and its work. This also restarts its message
-   connection, if it has one:
+2. Restart each employee, once per folder. It keeps its memory and its work. This also restarts the message
+   connection that setup made for it. Restart other connections, such as Telegram or one shared by several employees,
+   yourself:
 
    ```
    python3 -m synthetics --home ~/.synthetics/ada worker restart

@@ -311,10 +311,12 @@ def handle(args, home):
 
 def restart_connections(home, identity):
     """The owner's `worker restart` also moves this employee's own Postern onto the installed code: an update runs
-    that command, and nothing else would restart Postern before the next login. Cutting it off is safe: a file it
-    hadn't finished is read again and the contract drops the repeats, and a claimed message is settled from the
-    outbox (postern.py). A stopped one stays stopped, since someone may have stopped it on purpose. An adapter that
-    isn't Postern, or that serves other employees too, is left alone."""
+    that command, and nothing else would restart Postern before the next login. Cutting it off loses nothing: a file
+    it hadn't finished is read again and the contract drops the repeats, and a claimed message is settled from the
+    outbox (postern.py). One message can come twice: if the reader takes its outbox file before Postern has confirmed
+    it, and the cut comes right then, Postern writes it again (docs/postern.md). A stopped one stays stopped, since
+    someone may have stopped it on purpose. An adapter that isn't Postern, or that serves other employees too, is
+    left alone."""
     from . import desk_fix, service
 
     rows, failed = [], []
