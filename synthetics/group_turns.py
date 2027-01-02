@@ -268,7 +268,7 @@ def executor_boundary():
     """CLI diagnostics can echo prompt/output. Retain accounting and
     structured verdicts, not executor text in runs, pauses or notices.
     """
-    from .brain import BrainError, ProviderUnavailable, SessionTimeout
+    from .brain import NO_CONNECTION, NOT_SIGNED_IN, BrainError, ProviderUnavailable, SessionTimeout
 
     try:
         yield
@@ -278,6 +278,7 @@ def executor_boundary():
     except ProviderUnavailable as exc:
         raise ProviderUnavailable("Group session refused.", cost=exc.cost,
                                   kind=exc.kind, status=exc.status,
+                                  api_error=exc.api_error if exc.api_error in (NO_CONNECTION, NOT_SIGNED_IN) else None,
                                   reset_at=exc.reset_at, slept_s=exc.slept_s,
                                   text="Group session refused.") from None
     except Exception as exc:

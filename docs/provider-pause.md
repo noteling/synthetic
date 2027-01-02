@@ -22,11 +22,25 @@ reverted good settings, quarantined routines, and after three tries stopped the 
   doesn't count. Observed the same day with a made-up login whose renewal was refused. **Only with streamed output**, the
   default: with `stream_output: false` there is just the sentence to go by, so it stays a failure and three in a row stop the
   worker.
+  `api_error: "connection_failed"` without status and type is `kind="outage"`: Claude can't be reached from this Mac. See
+  "No connection" below.
   `403` / `permission_error` stays a failure. Everything else keeps today's path; an absent or invalid `claude.json` with a nonzero exit gives today's
   message byte for byte. Turn count, duration and stderr are never used.
 - Codex: there is no structured error field, so `codexevents` classifies on the failure text. Authentication is
   checked **before** quota (an auth failure needs a human; read as quota it would retry silently). A quota
   failure maps to `ProviderUnavailable` at both codexbrain raise sites; no provider text is carried.
+
+## No connection
+With no way to reach Claude, Claude Code 2.1.358 tries for about 3 minutes and ends with `api_error: "connection_failed"`.
+Before, that was an ordinary failure, so an internet outage of about ten minutes stopped every employee on the Mac for good.
+- **Retry**: 1, 5, 10, then every 15 min. A try costs nothing, and nobody says when the connection is back, so the longest
+  wait is 15 min. This schedule also counts for a try without a connection during another pause.
+- **One message** per employee and outage (`provider-pause-<first run>`): Claude can't be reached from this Mac; the internet
+  connection, a firewall or a proxy may be the reason; the employee goes on by itself. It gives the time of the try, because
+  over Telegram or Slack it may arrive only once the connection is back. There is no message when work goes on.
+- If the sign-in is refused during the same pause, its own message still goes out. If a usage limit is hit then, only Lookout
+  shows it.
+- Lookout and Lantern show kind `outage`; the run's `provider.api_error` is `connection_failed`.
 
 ## Auth: a person is needed (#138)
 An expired Claude sign-in pauses like quota (no stop, no failure count) but is never silent, so #98's reason for
@@ -149,7 +163,8 @@ character boundary. The stream result fact keeps `terminal_reason`, `api_error`,
   per home per outage, and a home with no route to its `limit_notify` leaves a stuck outbox item.
 - A probation that changes the model to one whose own quota is exhausted stays undecided until that quota returns.
   Future work, once `allowed.models` has more than one entry: fail probation when the request changed the model.
-- The outage kind is untested on this host.
+- The outage kind is untested on this host for `529` / `overloaded_error`. `connection_failed` was seen with the connection
+  blocked on purpose, not in a real outage.
 - The auth kind was seen only with made-up logins. A login that really expired is untested. Whoever sees the first one
   confirms its shape from the
   run's stream result fact (`terminal_reason`, `api_error`, `api_error_status`, `api_error_type`,

@@ -79,6 +79,16 @@ class Classified(Base):
     def test_the_next_session_starts_clean(self):
         self.assertEqual(self.kinds([step([MESSAGE]), step([])]), ["auth", "failure"])
 
+    def test_a_session_without_the_stream_does_not_see_the_last_ones_error(self):
+        fake = FakeCli(Path(self.temp.name), [step([MESSAGE]), step([])])
+        brain = ClaudeBrain(self.home, executable=str(fake.path), timeout=60)
+        with self.assertRaises(ProviderUnavailable):
+            brain.run({"run": {"id": "run-s", "profile": None}})
+        brain.stream_output = False
+        with self.assertRaises(BrainError) as caught:
+            brain.run({"run": {"id": "run-j", "profile": None}})
+        self.assertNotIsInstance(caught.exception, ProviderUnavailable)
+
     def test_without_the_stream_it_stays_a_failure(self):
         """Known limit: `stream_output: false` has only the sentence, and a sentence never classifies."""
         self.assertEqual(self.kinds([step([MESSAGE])], stream=False), ["failure"])
