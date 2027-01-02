@@ -101,6 +101,14 @@ class Worker(Base):
         _, waits = self.steps([offline() for _ in range(8)])
         self.assertEqual([round(wait / 60) for wait in waits], [1, 5, 10, 15, 15, 15, 15, 15])
 
+    def test_a_try_cut_by_sleep_does_not_wait_longer(self):
+        _, waits = self.steps([offline(), offline(), offline(), slept(), slept(), offline()])
+        self.assertEqual([round(wait / 60) for wait in waits], [1, 5, 10, 15, 15, 15])
+
+    def test_after_another_refusal_sleep_keeps_the_usual_waits(self):
+        _, waits = self.steps([offline(), offline(), quota(), slept(), slept()])
+        self.assertEqual([round(wait / 60) for wait in waits], [1, 5, 20, 40, 60])
+
     def test_an_ordinary_failure_afterwards_ends_the_pause_quietly(self):
         self.feed()
         engine = self.engine(Seq([offline(), BrainError("boom")]))

@@ -266,7 +266,7 @@ class Engine:
         self.failure_pause = None  # latest failed run id when serve started in a failure streak
         self.provider_backoff = (300, 600, 1200, 2400, 3600)  # #98 D4 / Codex Q3: seconds, last one is the cap
         self.slept_backoff = (60, 300, 900, 1800, 3600)  # #142 R4 / Codex Q2: first retry 1 min after the wake
-        # no connection: a try costs nothing and nobody says when it is back, so the longest wait is short
+        # no connection: nobody says when it is back, so the longest wait is short
         self.offline_backoff = (60, 300, 600, 900)
         self._last_pause = None
         self._last_background = None  # #170 Q6: pending background count last written to status.json
@@ -389,6 +389,9 @@ class Engine:
         backoff = self.provider_backoff
         return now + timedelta(seconds=backoff[min(attempts, len(backoff)) - 1])
 
+    def _offline_next_try(self, now, attempts):
+        return now + timedelta(seconds=self.offline_backoff[min(attempts, len(self.offline_backoff)) - 1])
+
     def _provider_run(self, run_id, error, host_slept_s=None):
         """#98 D3/D4/D5: the provider refused the session. The run is failed with its cause visible but is no
         verdict: no routine quarantine, no probation decision, no failure-streak or serve count. Inputs stay pending
@@ -406,18 +409,20 @@ class Engine:
             if error.kind == SLEPT_KIND and not first and not was_slept:
                 # #142 R4: a slept try inside a quota/outage/auth pause is one more try on that pause's own
                 # schedule; its kind, text, auth fields and messages stay as they are.
-                next_try = self._provider_next_try(now, attempts, None)
+                next_try = (self._offline_next_try(now, attempts) if pause.get("api_error") == NO_CONNECTION
+                            else self._provider_next_try(now, attempts, None))
                 pause = dict(pause, last_run=run_id, attempts=attempts, next_try_at=_iso(next_try),
                              updated_at=_iso(now))
             else:
                 if error.kind == SLEPT_KIND:  # #142 R4: its own short schedule, 1 min then up to 1 h
                     next_try = now + timedelta(seconds=self.slept_backoff[min(attempts, len(self.slept_backoff)) - 1])
                 elif offline:
-                    next_try = now + timedelta(seconds=self.offline_backoff[min(attempts, len(self.offline_backoff)) - 1])
+                    next_try = self._offline_next_try(now, attempts)
                 else:
                     next_try = self._provider_next_try(now, attempts, error.reset_at)
                 pause = dict(pause or {}, kind=error.kind, last_run=run_id, attempts=attempts,
-                             next_try_at=_iso(next_try), updated_at=_iso(now), text=error.text)
+                             next_try_at=_iso(next_try), updated_at=_iso(now), text=error.text,
+                             api_error=getattr(error, "api_error", None))
             if first:
                 pause.update(run_id=run_id, since=_iso(now))
             if offline and (first or was_slept):
