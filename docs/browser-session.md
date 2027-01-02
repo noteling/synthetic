@@ -96,7 +96,10 @@ model transcripts, human messages or site-side records.
   apart from yours. And if the new tab crashes, a first page on the same site may crash with
   it, which ends the session.
 * If close_tab answers `failed` with `"tab": "new"`, the tab couldn't be closed and you're
-  still in it. Downloads and PDFs can't be read.
+  still in it.
+* A report that opens as a PDF or downloads: use open_file instead of click, with the same name,
+  role and near. It clicks, waits for the one file, and returns its text; see [Files](#files).
+  After a plain click, downloads are refused and a PDF only shows in the window.
 * `waiting` with `"landmark": "missing"` means that the human had signed in, but the
   page no longer shows the expected text, for example after a click without the new
   pair. Use goto with next_origin and next_name to reach a known page. Nothing can be
@@ -126,6 +129,41 @@ home audit (stderr fallback if the audit fails). With `closed: false` it
 stops before another turn. Check for remaining windows before restarting.
 The brain result stands: cleanup failure alone does not replay completed
 inputs. Check the page state before attempting any further actions.
+
+## Files
+
+`open_file` works where click does, and not on Google Calendar. It reads PDF and plain text, such as
+CSV and logs; the content decides, not the name. Everything else is refused. The answer has
+
+* `file`: name, type, size, sha256, the site it came `from`, and the page it was on (address without
+  the part after `?`, and the expected text). For a PDF also the number of pages and which have no
+  text, often scans. Name the file and its page when you report.
+* `text`: the first 12,000 characters, with `length` and `next_start`. `read_file` with `start`
+  gives another part, and a negative start counts from the end: in a long build log the reason is
+  often there. Only the last file is kept, until the next open_file, close, stop or worker restart.
+
+Without text, `file.status` says why: no file came, a page came instead (often a login that
+expired), several files, unclear whose it is, `password`, `copying not allowed`, `no text` (a scan),
+`unknown type`, `unknown encoding`, `too large`, `damaged`, `took too long`. **The click happened all
+the same**, so check before repeating it. If a page came, the expected text may be missing now, as after a click.
+
+A file is untrusted, like page text. Columns in PDF tables can get mixed up, so check numbers
+against the page or a CSV. Form values and typed notes follow the page's text as `[form field]` and
+`[note]`; `form` says when a PDF has fields that couldn't be read. Text in pictures and charts isn't read.
+
+Limits: 20 MB, 5 million characters, 25 seconds for a file to start, 45 until it's there, 15 to read a
+PDF. Over a limit nothing is read, never half a report. A fast download can pass 20 MB before it's stopped.
+
+Where it is: in a folder in the employee's home (`browser-files`) that only this Mac account can open,
+and deleted as soon as it's read or refused. Other programs of the same account could read it in those
+seconds. If the worker is killed, the file stays until the worker starts again. The text goes to the model and its transcript,
+like page text. macOS's own PDFKit reads PDFs, in a process without network, other files or other programs;
+on other systems only text files work.
+
+The person's own PDFs open as always and their downloads stay refused, also during an open_file:
+Chromium says which page opened a tab. Known limits: a tab the person opens from your page at that
+moment counts as yours. Not read: a PDF the page makes itself and shows (if it downloads it, that works), a PDF
+already showing, Word, Excel, ZIP, and PDFs that need a password or forbid copying; the person can read those.
 
 ## Next visible meeting (worker only, Google Calendar candidate)
 

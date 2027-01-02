@@ -160,6 +160,14 @@ SEVERAL = "closed; several tabs opened, so none was followed; " + DONE
 THIRD = "closed; a tab opened from the new tab can't be followed; " + DONE
 TOO_SLOW = "asked for, but not open yet; if it opens, ask the human to close it; " + DONE
 FOLLOWED = "followed; you work in it now, close_tab goes back to the first page"
+NO_FILE = {
+    "none": "no file came; " + DONE,
+    "page": "a page came instead of a file; " + DONE,
+    "made": "the page made the file itself and only shows it, which can't be read; " + DONE,
+    "several": "several files came, so none was read; " + DONE,
+    "unclear": "a file came, but it's unclear whose it is, so it wasn't read; " + DONE,
+    "download failed": "the download stopped; " + DONE,
+}
 OLD_TAB = "closed; it came from something earlier, this action did nothing"
 
 
@@ -368,12 +376,55 @@ class Window:
             text = SEVERAL if len(opened) > 1 else THIRD
         return dict(result, new_tab=text)
 
+    async def open_file(self, name, role, near, folder, home):
+        """Click like click, and read the one file that comes. Nothing of it stays on disk."""
+        if self.site == "https://calendar.google.com":
+            return {"status": "private_calendar"}
+        from . import browser_file
+        page = self.page
+        about = {"site": self.site, "page": page.url.split("#")[0].split("?")[0], "page_text": self.landmark}
+        catch = browser_file.Catch(self.browser, page, folder.path)
+        try:
+            opened = []
+            try:
+                await catch.on()
+                result = await self._act("click", None, name, role, None, near, wait=False)
+                if result["status"] != "dispatched":
+                    return result
+                in_time = await catch.wait()
+                opened = await catch.tabs()
+                made = any(tab.url.startswith("blob:") for tab in [page] + opened)
+            finally:
+                try:
+                    await catch.off()
+                except Exception:
+                    self.closed.set()  # it might still accept files, so the window must go
+                    raise
+                finally:
+                    await self._close_tabs(opened)
+            status, guid, file = catch.found()
+            if status == "none":
+                status = "made" if made else status if in_time else "took too long"
+            if file:
+                if file["name"]:  # refused before it started, it has none yet
+                    about["name"] = browser_file.shown_name(file["name"])
+                about["from"] = browser_file.site_of(file["url"])
+            if status == "ok":
+                about.update(await browser_file.read(folder.path / guid, home))
+                status = about.pop("status")
+            result["file"] = dict(about, status=NO_FILE.get(status, status))
+            if catch.came and status != "page":
+                result["page"] = "the click also led to another page"
+            return result
+        finally:
+            folder.empty()
+
     async def _close_tabs(self, tabs):
         for tab in tabs:
             with suppress(Exception):
                 await asyncio.wait_for(tab.close(), 5)
 
-    async def _act(self, action, url, name, role, value, near):
+    async def _act(self, action, url, name, role, value, near, wait=True):
         if action == "goto":
             await self.goto(url)
         else:
@@ -404,7 +455,8 @@ class Window:
                     await el.fill(value)
                 else:
                     self.since = time.monotonic()
-                    await el.click()
+                    # A report may take longer to answer than a click may wait for its page.
+                    await el.click(**({} if wait else {"no_wait_after": True}))
             finally:
                 for element in elements:
                     with suppress(Exception):
