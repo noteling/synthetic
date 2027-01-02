@@ -313,12 +313,19 @@ failed (retryable) → pending after 60 s, attempt + 1
 pending | uncertain | failed | expired claim → (operator drop) failed, never sent (#140)
 ```
 
-- `channel pending [--limit N]` (default 50, max 200) lists messages routed to
+- `channel pending [--limit N] [--to ADDR] [--after TIME] [--thread ID]`
+  (limit: default 50, max 200) lists messages routed to
   this channel that are pending on it and not delivered by any channel:
   `{"v":1,"message_id","kind","question_id","to","body","thread","in_reply_to",
   "recipient_work_id","project","sender","created_at","attempt","level"}`.
   `level` is the message's level (`urgent|normal|background`, #170; questions
   are `normal`); an adapter that doesn't carry levels ignores it.
+  The list is oldest first. `--to`, `--after` and `--thread` (feature
+  `pending.filter`) apply before the limit: only messages to that address,
+  created after that ISO 8601 time, or in that thread (messages without a thread
+  stay in). An adapter that never sends some of the messages must leave them out
+  this way. They stay pending, and once there are as many as the limit, it
+  would never see a newer one.
 - `channel claim --message ID` must succeed **before** any external side
   effect. It leases the message to this instance for 600 s and returns the same
   view with `"state":"claimed"`. A second claim gets `conflict`.

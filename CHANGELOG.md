@@ -84,6 +84,8 @@
   password before every approval. `synthetics desk setup` turns this on (`--approvals off` leaves it out), so after an
   update run setup again and choose Connect. Homes without `owner_approvals` in desk-chat.json are unchanged
   (docs/answer-desk.md, "Approving on a card").
+- Telegram with several managers in one chat: 50 old unsent messages in an employee's home no longer keep its new ones from
+  going out ([docs/human-channel.md](docs/human-channel.md), #100).
 
 ## 0.3.0
 

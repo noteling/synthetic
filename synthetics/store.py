@@ -2929,14 +2929,27 @@ class Store(_MeetingStore):
         self._expire_claims(channel, now)
         return channel, now
 
-    def channel_pending(self, credential, limit=50, instance=None):
+    def channel_pending(self, credential, limit=50, instance=None, to=None, after=None, thread=None):
+        """Unsent messages this channel routes, oldest first.
+
+        to, after and thread (feature pending.filter) leave messages out BEFORE the list is cut to limit: an adapter
+        that skips them itself would get the same ones every time, and once there are `limit` of them never a new one.
+        thread keeps messages without a thread too; after keeps only messages created later than that time."""
         limit = max(1, min(int(limit), 200))
+        if after is not None:
+            try:
+                after = timestamp(after)
+            except ValueError as exc:
+                raise ChannelError("bad_line", "after: %s" % exc)
         with self._tx():
             channel, now = self._begin(credential, instance)
             routes = set(channel.get("routes") or [])
             out = []
             for message in self._all("messages"):
                 if message["to"] not in routes or self.delivery_summary(message) == "delivered":
+                    continue
+                if ((to is not None and message["to"] != to) or (after is not None and message["created_at"] <= after)
+                        or (thread is not None and message.get("thread") not in (None, thread))):
                     continue
                 if message.get("held") or message.get("dropped") or message.get("cancelled"):
                     continue  # Satchel P2: held after a backup restore until the operator releases it

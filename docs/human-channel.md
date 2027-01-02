@@ -348,7 +348,8 @@ file, which still runs the unchanged single-home adapter).
   are checked before anything is written, so a refused start leaves the state file as it was.
 - **No flood.** A home sends only rows created after its cutoff: the later of its `not_before` and the baseline
   the state keeps (the primary keeps today's `outbox_baseline_at`; a home first seen with neither gets the start
-  time).
+  time). These and messages in another conversation stay pending in the home; `channel pending` leaves them out before
+  it cuts its list (feature `pending.filter`), so they never keep a new message from going out.
 - **Typing.** From each home's `shared/status.json` (session running) while that home owes David an answer
   (it was fed a message and has delivered nothing since). No status file: no typing.
 - `telegram install --with-worker --config F` installs the primary home's worker, notifying the primary
